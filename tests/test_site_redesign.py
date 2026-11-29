@@ -88,7 +88,11 @@ if r.returncode:
 # the redesign rules exist to stop, applied to a throwaway copy.
 
 
-def seeded(label, page, mutate, target='page'):
+def seeded(label, page, mutate, target='page', expect=None):
+    # `expect` is the message the defect must produce. Any edit to site.css also
+    # makes every page's ?v= stale, so a css seed without it would fail for that
+    # reason and prove nothing about the rule it was written for.
+    assert target != 'css' or expect, 'a css seed must name its message: ' + label
     d = tempfile.mkdtemp(prefix='ss-site-')
     try:
         w = os.path.join(d, 'website')
@@ -107,7 +111,8 @@ def seeded(label, page, mutate, target='page'):
         rr = subprocess.run([sys.executable, os.path.join(w, 'check-site.py')],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             universal_newlines=True, env=env)
-        ok(rr.returncode != 0, 'check-site.py FAILS on: ' + label)
+        ok(rr.returncode != 0 and (expect is None or expect in rr.stdout),
+           'check-site.py FAILS on: ' + label + ('' if expect is None else ', saying why'))
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -133,7 +138,29 @@ seeded('a skipped heading level (h1 -> h3)', 'install.html',
 seeded('an asset removed from the deploy ASSETS array', None,
        lambda s: s.replace('  assets/img/logo.svg\n', ''), target='deploy')
 seeded('a hex colour outside the :root tokens', None,
-       lambda s: s + '\n.x { color: #ff0000; }\n', target='css')
+       lambda s: s + '\n.x { color: #ff0000; }\n', target='css',
+       expect='hex colour #ff0000 outside the :root tokens')
+for lbl, rule in (('mint as text', '.x { color: var(--mint); }'),
+                  ('mint as a status', '.st-ok { background: var( --mint-2 ); }'),
+                  ('mint as button text', '.btn-signal { color: var(--mint); }'),
+                  ('mint on part of a button', '.btn-signal span { background: var(--mint); }'),
+                  ('mint on a selector listed beside the button', '.x, .btn-signal { background: var(--mint); }'),
+                  ('mint inside a media query', '@media (min-width: 1px) { .x { background: var(--mint); } }'),
+                  ('mint under another token name', ':root { --y: var(--mint); }')):
+    seeded(lbl, None, lambda s, rule=rule: s + '\n' + rule + '\n', target='css',
+           expect='mint outside the .btn-signal fill')
+VERSIONED = ('assets/css/site.css', 'assets/img/favicon.svg', 'assets/img/favicon.png',
+             'assets/img/icon-180.png', 'assets/img/logo.svg')
+for a in VERSIONED:
+    seeded('no ?v= on ' + a, 'index.html',
+           lambda s, a=a: re.sub(re.escape(a) + r'\?v=\w+', a, s, 1),
+           expect='/%s has no version' % a)
+    seeded('a stale ?v= on ' + a, 'status.html',
+           lambda s, a=a: re.sub(re.escape(a) + r'\?v=\w+', a + '?v=00000000', s, 1),
+           expect='/%s?v=00000000 has a stale version' % a)
+seeded('one byte of site.css changed without its ?v=', None,
+       lambda s: s.replace('max-width: 15ch', 'max-width: 16ch'), target='css',
+       expect='has a stale version')
 seeded('a redirect rule without the /releases exemption', None,
        lambda s: s.replace('RewriteCond %{REQUEST_URI} !^/(releases|serverscrub)(/|$) [NC]\n'
                            'RewriteCond %{REQUEST_URI} !^/\\.well-known/ [NC]\n'
@@ -177,8 +204,9 @@ for p in PAGES:
     want = 'https://www.serverscrub.com/' + ('' if p == 'index.html' else p)
     ok('<link rel="canonical" href="%s">' % want in HTML[p], p + ' names ' + want + ' as canonical')
     ok('<meta property="og:url" content="%s">' % want in HTML[p], 'and og:url agrees')
-    ok('<link rel="icon" href="/assets/img/favicon.svg" type="image/svg+xml">' in HTML[p]
-       and 'href="/assets/img/icon-180.png"' in HTML[p], p + ' has the SVG icon and the touch icon')
+    ok(re.search(r'<link rel="icon" href="/assets/img/favicon\.svg(\?v=[0-9a-f]{8})?" type="image/svg\+xml">', HTML[p])
+       and re.search(r'href="/assets/img/icon-180\.png(\?v=[0-9a-f]{8})?"', HTML[p]),
+       p + ' has the SVG icon and the touch icon')
     ok('class="skip" href="#main"' in HTML[p] and 'id="main"' in HTML[p],
        p + ' has a working skip link')
 ok('<meta name="robots" content="noindex">' in HTML['status.html'], 'status.html stays noindex')
@@ -223,16 +251,138 @@ ok('viewBox="0 0 32 32"' in read(os.path.join(IMG, 'mark.svg')), 'mark.svg is sq
 LOGO = read(os.path.join(IMG, 'logo.svg'))
 vb = re.search(r'viewBox="0 0 ([\d.]+) 32"', LOGO)
 ok(vb is not None, 'logo.svg is 32 units tall')
-sw = [float(x) for x in re.findall(r'stroke="#1b2430" stroke-width="([\d.]+)"', LOGO)]
-ok(sw and min(sw) >= 4.5,
-   'the wordmark stroke is heavy enough to sit beside the bold condensed headings '
-   '(the 3.6-unit monoline read as thinner than the type around it)')
+
+
+# "Switch S": filled shapes whose knobs are cut out. A painted knob is the wrong
+# colour on the footer and in any browser tab. Only favicon.svg may follow the
+# colour scheme: in an <img> the rule follows the visitor's OS, and the wordmark
+# would turn lavender on the pale page (under 2:1).
+def svg_problems(name, src, scheme):
+    bad = []
+    if 'stroke' in src:
+        bad.append('a stroke')
+    if '<circle' in src or 'fill-rule="evenodd"' not in src:
+        bad.append('knobs that are not cut-outs')
+    if set(re.findall(r'fill="([^"]*)"', src)) != {'#3a1fd1', '#00c08b'}:
+        bad.append('fills other than indigo and mint')
+    if ('prefers-color-scheme' in src) != scheme:
+        bad.append('a colour-scheme rule' if not scheme else 'no colour-scheme rule')
+    if not scheme and ('<style' in src or re.search(r'#[0-9a-fA-F]{3,8}\b', re.sub(r'fill="#(3a1fd1|00c08b)"', '', src))):
+        bad.append('another colour')
+    return bad
+
+
+for name, scheme in (('logo.svg', False), ('mark.svg', False), ('favicon.svg', True)):
+    src = read(os.path.join(IMG, name))
+    eq([], svg_problems(name, src, scheme), name + ' is two flat fills with cut-out knobs')
+    for what, mutated in (
+            ('a stroke', src.replace('<path', '<path stroke="#3a1fd1"', 1)),
+            ('knobs that are not cut-outs', src.replace('</svg>', '<circle r="1"/></svg>')),
+            ('fills other than indigo and mint', src.replace('#3a1fd1', '#1b2430')),
+            ('no colour-scheme rule' if scheme else 'a colour-scheme rule',
+             src.replace('prefers-color-scheme', 'min-width') if scheme
+             else src.replace('</title>', '</title><style>@media (prefers-color-scheme: dark){}</style>'))):
+        assert mutated != src, what
+        ok(what in svg_problems(name, mutated, scheme), '%s with %s is caught' % (name, what))
+
+# The old pattern ended logo\.svg" and would have matched nothing once ?v= was
+# added, passing without looking. It must find exactly the header and the footer.
+LOGO_IMG = re.compile(r'<img src="/assets/img/logo\.svg(?:\?v=[0-9a-f]{8})?"[^>]*width="(\d+)" height="(\d+)"')
+CSS_SIZE = [tuple(re.search(r'^\.%s img \{ width: (\d+)px; height: (\d+)px;' % c, CSS, re.M).groups())
+            for c in ('brand', 'foot-brand')]
+
+
+def logo_size_problems(html, ratio):
+    found = LOGO_IMG.findall(html)
+    bad = [] if len(found) == 2 else ['%d logos found, expected the header and the footer' % len(found)]
+    bad += ['squeezed %sx%s' % f for f in found if abs(int(f[0]) / int(f[1]) - ratio) >= 0.05]
+    if len(found) == 2 and found != CSS_SIZE:
+        bad.append('attributes %r disagree with site.css %r' % (found, CSS_SIZE))
+    return bad
+
+
 if vb:
-    w = float(vb.group(1))
+    ratio = float(vb.group(1)) / 32
     for p in PAGES:
-        for m in re.finditer(r'<img src="/assets/img/logo\.svg"[^>]*width="(\d+)" height="(\d+)"', HTML[p]):
-            ok(abs(int(m.group(1)) / int(m.group(2)) - w / 32) < 0.05,
-               '%s: the logo is shown at its own aspect ratio (%sx%s), not squeezed' % (p, m.group(1), m.group(2)))
+        eq([], logo_size_problems(HTML[p], ratio),
+           p + ': both logos are shown at their own aspect ratio and the stylesheet\'s size')
+    ix = HTML['index.html']
+    ok(any('squeezed' in b for b in logo_size_problems(ix.replace('width="205"', 'width="222"'), ratio)),
+       'a squeezed logo is caught')
+    ok(any('expected the header' in b for b in logo_size_problems(re.sub(r'logo\.svg\?v=\w+', 'logo.svg?w=1', ix), ratio)),
+       'and a pattern that stops matching the logos is a failure, not a pass')
+
+
+# ── 6b. The palette is readable ───────────────────────────────────────────────
+# WCAG 2.x, computed from site.css, so a later token edit that breaks a pair
+# fails here instead of on a visitor's screen.
+def lum(rgb):
+    f = [(v / 255 / 12.92 if v / 255 <= 0.03928 else ((v / 255 + 0.055) / 1.055) ** 2.4) for v in rgb]
+    return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2]
+
+
+def ratio_of(a, b):
+    x, y = sorted((lum(a), lum(b)), reverse=True)
+    return (x + 0.05) / (y + 0.05)
+
+
+# (text tokens, ground tokens, minimum)
+CONTRAST = [
+    ('ink ink-2 signal', 'alu alu-2 plate', 4.5),
+    ('signal-2', 'alu alu-2', 4.5),
+    ('on-ink on-ink-2 led', 'ink vent screw BANDCMD', 4.5),
+    ('ink', 'led', 4.5),
+    ('on-mint', 'mint mint-2', 4.5),
+    ('ok', 'plate ok-bg', 4.5),
+    ('warn', 'plate warn-bg', 4.5),
+    ('bad', 'plate bad-bg', 4.5),
+    ('ink ink-2', 'ok-bg warn-bg bad-bg', 4.5),
+    ('signal', 'alu', 3), ('led', 'ink', 3),          # focus rings
+    ('mint-edge', 'alu alu-2 plate', 3),              # the button's edge on light
+    ('mint mint-2', 'ink', 3),                        # the button's fill on the plate
+]
+
+
+def contrast_failures(css):
+    css = re.sub(r'/\*.*?\*/', '', css, flags=re.S)
+    root = re.search(r':root\s*\{([^}]*)\}', css).group(1)
+    tok = {k: tuple(int(v[i:i + 2], 16) for i in (0, 2, 4))
+           for k, v in re.findall(r'--([a-z0-9-]+):\s*#([0-9a-fA-F]{6})\b', root)}
+    shade = re.search(r'\.band \.cmd \{ background: rgba\(0, 0, 0, ([.\d]+)\)', css)
+    if shade:
+        tok['BANDCMD'] = tuple(round(v * (1 - float(shade.group(1)))) for v in tok['ink'])
+    bad, seen = [], 0
+    for texts, grounds, need in CONTRAST:
+        for a in texts.split():
+            for b in grounds.split():
+                seen += 1
+                if a not in tok or b not in tok:
+                    bad.append('%s on %s: no such token' % (a, b))
+                elif ratio_of(tok[a], tok[b]) < need:
+                    bad.append('%s on %s is %.2f, needs %s' % (a, b, ratio_of(tok[a], tok[b]), need))
+    return bad, seen
+
+
+cbad, cseen = contrast_failures(CSS)
+eq([], cbad, 'every text, focus and button-edge pair in the palette is readable')
+eq(45, cseen, 'and that was all 45 pairs')
+eq('15.93 6.87 4.79', '%.2f %.2f %.2f' % (
+    ratio_of((0x16, 0x10, 0x3f), (0xf2, 0xf1, 0xff)), ratio_of((3, 0x26, 0x1c), (0, 0xc0, 0x8b)),
+    ratio_of((0, 0x7a, 0x59), (0xf2, 0xf1, 0xff))), 'the arithmetic reproduces the published ratios')
+for token, value, says in (('ink-2', '#9a96b8', 'ink-2 on alu is'), ('signal', '#8f80e8', 'signal on alu is'),
+                           ('led', '#3a1fd1', 'led on BANDCMD is'), ('on-mint', '#ffffff', 'on-mint on mint is'),
+                           ('mint-edge', '#00c08b', 'mint-edge on alu is'), ('ok', '#5fae3a', 'ok on ok-bg is'),
+                           ('mint-2', '#0a3a2c', 'mint-2 on ink is'), ('warn-bg', '#8a5300', 'warn on warn-bg is')):
+    seedcss, n = re.subn(r'(--%s:\s*)#[0-9a-f]{6}' % token, r'\g<1>' + value, CSS, 1)
+    assert n == 1, token
+    ok(any(b.startswith(says) for b in contrast_failures(seedcss)[0]), '--%s: %s fails it' % (token, value))
+ok('on alu: no such token' in ' '.join(contrast_failures(CSS.replace('--signal:', '--sgnl:'))[0]),
+   'and a renamed token is a failure, not a skipped pair')
+for want in ('.btn-signal { background: var(--mint); color: var(--on-mint); border-color: var(--mint-edge); }',
+             '.btn-signal:hover { background: var(--mint-2); color: var(--on-mint); }',
+             '.plate .btn-signal { background: var(--mint-2); border-color: transparent; }',
+             '.plate .btn-signal:hover { background: var(--mint); }'):
+    ok(want in CSS, 'the button uses the checked pairs: ' + want)
 
 
 def png_info(path):

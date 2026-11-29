@@ -1,7 +1,7 @@
 # Website logo "Switch S" and its colour scheme
 
 **Asked for:** "the user likes the website's design (layout, type, structure stay) but wanted a new logo, and allowed a full colour scheme change. From 14 options they chose number 13 'Switch S' with its palette." (as relayed by the launching session)
-**Status:** ready-for-wasooli
+**Status:** built, ready-for-shakaal
 **Size:** Z (restyle of a shipped site). Website only: no version bump, no VERSION/manifest edits, no plugin release.
 
 ## What the user is actually trying to achieve
@@ -181,3 +181,12 @@ None blocking. For the owner to know, not to answer before the build:
 - Assumption: body text and headings use the dark navy `#16103f`; indigo is kept for wordmark, nav and links. The preview had no body text to settle it.
 - The wordmark is outlined from Segoe UI Variable, a Microsoft font. Whether its licence allows outlines in a logo was not checked, and it matters if the mark is ever registered.
 - On 2026-11-29 the live index, features, install and pricing pages were byte-identical to b6a86b9. If honest-claims is deployed first, deploy the merge of both, not this branch alone.
+
+## Build notes (Wasooli, 2026-11-29)
+
+Built as specified, with one requirement that could not be met as written.
+
+- **R5 contradicts itself between 560 and about 655px.** The bar already wraps to two rows there, so its height includes the logo's. Measured on all five pages: 560, 580, 600, 620px go from 116.2 to 124.2 (+8). At 640px the narrower logo lets the bar fit one row: 116.2 to 76.2. From 660px up it is 76.2 before and after; at 559px and below +6. Holding the height would need a second size or a wider breakpoint, which R5 and R8 exclude. For the lead to decide.
+- The exact-divisor icon sizes are box-averaged, not LANCZOS, so the two rows between the 16px bars stay fully clear. `icon-180` (132px mark) stays LANCZOS.
+- `check-site.py` versions every `assets/` file a page loads, not only the five named ones, so a later addition cannot escape.
+- Not covered: status.html was checked with its CDN and GitHub reads blocked, and its three states by forcing the classes.

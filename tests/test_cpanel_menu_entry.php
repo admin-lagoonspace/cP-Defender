@@ -173,7 +173,7 @@ t_ok(is_file($site . '/assets/img/logo.svg') && is_file($site . '/assets/img/mar
      'the new lockup and mark are SVG sources');
 
 $idx = (string) file_get_contents($site . '/index.html');
-t_contains($idx, 'src="/assets/img/logo.svg"',
+t_ok((bool) preg_match('~src="/assets/img/logo\.svg(\?v=[0-9a-f]{8})?"~', $idx),
      'the header uses the new lockup, drawn as paths so the wordmark is legible '
    . 'at header size, which the old raster lockup was not');
 
