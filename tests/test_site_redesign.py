@@ -259,6 +259,9 @@ ok(HT.startswith('# BEGIN ServerScrub site\n') and HT.endswith('# END ServerScru
 rules = re.findall(r'((?:^RewriteCond[^\n]*\n)+)^RewriteRule ([^\n]*)$', HT, re.M)
 ok(len(rules) == 2, 'two redirect rules: http->https and apex->www')
 for conds, rule in rules:
+    ok(conds.startswith('RewriteCond %{ENV:REDIRECT_STATUS} ^$\n'),
+       'EVERY redirect fires on the client\'s own request only; without this the 403/404 of an '
+       'exempt path leaves as a 301 to www/404.shtml (live until 2026-11-29): ' + rule)
     ok('RewriteCond %{REQUEST_URI} !^/(releases|serverscrub)(/|$) [NC]' in conds
        and 'RewriteCond %{REQUEST_URI} !^/\\.well-known/ [NC]' in conds,
        'EVERY redirect exempts /releases, /serverscrub and /.well-known: ' + rule)
@@ -277,6 +280,12 @@ ok('max-age=31536000' in hsts[0] and 'includeSubDomains' not in hsts[0] and 'pre
 ok("%{HTTPS} == 'on'" in hsts[0], 'and is sent only on HTTPS responses')
 ok(re.search(r'Header always set Access-Control-Allow-Origin "\*" "expr=%\{REQUEST_URI\} =~ m#\^/releases', HT),
    'CORS is opened on /releases/ only, so status.html on www can read the apex CDN')
+cors = [l for l in HT.splitlines() if 'Access-Control-Allow-Origin' in l and l.startswith('Header')]
+eq(1, len(cors), 'one CORS header line')
+ok('%{REQUEST_URI} =~ m#^/releases(/|$)#' in cors[0]
+   and '%{THE_REQUEST} =~ m#^[A-Z]+ /releases(/|[ ?])#' in cors[0],
+   'and it survives the ErrorDocument request, so status.html can read a /releases/ 403 '
+   'when 403.shtml exists')
 ok(HT.index('<IfModule mod_headers.c>') < HT.index('Header always set'), 'headers are wrapped in IfModule too')
 
 # ── 8. deploy-site.sh: manifest and ownership ─────────────────────────────────

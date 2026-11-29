@@ -2,7 +2,7 @@
 
 **Asked for:** "4xx/5xx under /releases/, /serverscrub/, /.well-known/ on serverscrub.com are 301ed to https://www.serverscrub.com/404.shtml (or 403.shtml)."
 (Quoted from the task handed to Dagdu by the main session.)
-**Status:** ready-for-wasooli
+**Status:** ready-for-shakaal
 **Size:** Z (fix)
 
 ## What the user is actually trying to achieve
@@ -161,3 +161,23 @@ or network work.
 ## Open questions
 
 None blocking.
+
+## Implementation notes (Wasooli, 2026-11-29)
+
+- `docker/site-apache-test.sh`: 160 passed / 0 failed with Docker networking
+  and with `--network none`; 120 / 40 with the old `htaccess.site` (all 24 runs
+  of 4c and "no manifest: 404 is a warning" among the 40). `--network none`
+  needs an image that already has mod_ssl and openssl (the script skips `dnf`
+  when both are installed); the script header shows how to make one.
+- Mutations: `!^[45]` fails 5 (the rewritten path), no THE_REQUEST fails 4
+  (ACAO with error pages), http rule without the condition fails 16, https rule
+  without it fails 31 (it also catches the http internal requests, because a
+  second redirect rule sees them).
+- `tests/test_site_redesign.py` 173 / 0 (170 / 3 on the old block). Docker
+  suite 5953 passed against a baseline of 5949.
+- Beyond the letter of requirement 4: the 4e checks run in both passes, the
+  spoof check also covers `Redirect-Status`, and two body checks prove that the
+  error page and the rewrite target were really served.
+- The script does not cover an ErrorDocument that is a directory, PHP, text or
+  remote; those were measured for D1 and are not regression-tested.
+- Look hardest at: live ea-nginx (acceptance 5), which no container covers.

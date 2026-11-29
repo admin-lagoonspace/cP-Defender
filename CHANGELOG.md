@@ -28,6 +28,16 @@ heading or touch VERSION mid-week._
 - **`deploy-site.sh` left `status.html` owned by root.** The ownership step
   named four pages by hand and missed the fifth. It now walks the deploy
   manifest itself, so every published file belongs to the account user.
+- **A 403 or 404 under `/releases/`, `/serverscrub/` or `/.well-known/` was
+  redirected.** Those paths are promised never to be, but Apache fetches the
+  error page (`/404.shtml`) with an internal request whose address is not
+  exempt, so the error left as a 301 to `www.serverscrub.com/404.shtml`. A
+  reader saw a redirect where there was a missing file, and a site deploy with
+  no manifest published would have rolled back a correct block. The redirects
+  now fire only on the client's own request. The CORS header on `/releases/`
+  also survives an error page, so `status.html` can read a 403 instead of
+  reporting that it could not tell. The Apache test now runs with
+  ErrorDocument set and with DNS off.
 - **The site's copy overclaimed.** "Fifteen modules" sat over sixteen cards,
   the home page said "15+", "installed in about a minute" had nothing behind
   it, and the WAF copy said "see what was blocked" about a WAF that can run in

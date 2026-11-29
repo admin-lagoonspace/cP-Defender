@@ -12,6 +12,14 @@
 # domain validation) are exempt for the same reason: something other than a
 # browser depends on the exact URL.
 #
+# The exemption covers their error responses too. For a 403 or 404 Apache makes
+# an internal request for the ErrorDocument (/404.shtml), and that request has
+# its own URI, which is not exempt: without the REDIRECT_STATUS condition the
+# error left as a 301 to www/404.shtml. Apache sets REDIRECT_STATUS only on
+# requests it makes itself, so "empty" means the client's own request. ^$ and
+# not "not 4xx/5xx": an internal rewrite of a /releases/ path carries 200 and
+# must not be redirected either.
+#
 # Only serverscrub.com and www.serverscrub.com are touched. Any other Host
 # (cPanel proxy subdomains, the bare IP) passes through as before.
 #
@@ -24,6 +32,7 @@ RewriteEngine On
 
 # Plain HTTP, either host -> https://www (the target host is switched to the
 # apex by deploy-site.sh when www has no DNS or certificate).
+RewriteCond %{ENV:REDIRECT_STATUS} ^$
 RewriteCond %{REQUEST_URI} !^/(releases|serverscrub)(/|$) [NC]
 RewriteCond %{REQUEST_URI} !^/\.well-known/ [NC]
 RewriteCond %{HTTP_HOST} ^(www\.)?serverscrub\.com\.?(:[0-9]+)?$ [NC]
@@ -33,6 +42,7 @@ RewriteRule ^ https://www.serverscrub.com%{REQUEST_URI} [R=301,L]
 
 # ss:www-begin -- removed by deploy-site.sh when www is not reachable
 # HTTPS on the apex -> https://www
+RewriteCond %{ENV:REDIRECT_STATUS} ^$
 RewriteCond %{REQUEST_URI} !^/(releases|serverscrub)(/|$) [NC]
 RewriteCond %{REQUEST_URI} !^/\.well-known/ [NC]
 RewriteCond %{HTTP_HOST} ^serverscrub\.com\.?(:[0-9]+)?$ [NC]
@@ -47,7 +57,10 @@ RewriteRule ^ https://www.serverscrub.com%{REQUEST_URI} [R=301,L]
 Header always set Strict-Transport-Security "max-age=31536000" "expr=(%{HTTPS} == 'on' || %{HTTP:X-Forwarded-Proto} =~ /^https$/i) && %{HTTP_HOST} =~ /^(www\.)?serverscrub\.com\.?(:[0-9]+)?$/i"
 
 # status.html, served from www, reads the CDN at the apex URL the servers use.
-# The files are public and no credentials are involved.
-Header always set Access-Control-Allow-Origin "*" "expr=%{REQUEST_URI} =~ m#^/releases(/|$)#"
+# The files are public and no credentials are involved. THE_REQUEST, the
+# client's original request line, is there for errors: when an error page file
+# exists, REQUEST_URI is /403.shtml by the time the header is set, and without
+# it status.html could not read the 403 at all.
+Header always set Access-Control-Allow-Origin "*" "expr=%{REQUEST_URI} =~ m#^/releases(/|$)# || %{THE_REQUEST} =~ m#^[A-Z]+ /releases(/|[ ?])#"
 </IfModule>
 # END ServerScrub site
