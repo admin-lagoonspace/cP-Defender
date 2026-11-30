@@ -7,6 +7,12 @@
 # Real Apache, real deploy-site.sh run as root against a cPanel-shaped docroot,
 # serverscrub.com + www resolved to 127.0.0.1 with a locally trusted CA so the
 # script's own probe and R20 checks run unmodified (no -k anywhere in deploy).
+#
+# DNS is switched off after setup: with www dropped from /etc/hosts, a live
+# resolver would send the "www NOT reachable" deploy to the production server.
+# Also runs under --network none, given an image that already has the packages:
+#   docker run --name m --entrypoint bash serverscrub-waf:live -c 'dnf -q -y install mod_ssl openssl'
+#   docker commit m serverscrub-waf:ssl && docker rm m
 set -uo pipefail
 PASS=0; FAILS=0
 ok()   { PASS=$((PASS+1)); echo "PASS $*"; }
@@ -15,7 +21,8 @@ chk()  { if eval "$2"; then ok "$1"; else bad "$1   [$2]"; fi; }
 sec()  { echo; echo "== $* =="; }
 
 sec setup
-dnf -q -y install mod_ssl openssl >/dev/null 2>&1 || { echo "cannot install mod_ssl"; exit 2; }
+rpm -q mod_ssl openssl >/dev/null 2>&1 || dnf -q -y install mod_ssl openssl >/dev/null 2>&1 || { echo "cannot install mod_ssl"; exit 2; }
+: > /etc/resolv.conf || { echo "cannot switch DNS off"; exit 2; }
 rm -f /etc/httpd/conf.d/ssl.conf /etc/httpd/conf.d/welcome.conf /etc/httpd/conf.d/mod_security.conf \
       /etc/httpd/conf.modules.d/10-mod_security.conf 2>/dev/null
 # the waf image includes /etc/apache2/conf.d; empty it so ModSecurity rules don't interfere
@@ -44,9 +51,14 @@ echo "127.0.0.1 serverscrub.com www.serverscrub.com cpanel.serverscrub.com" >> /
 cat > /etc/httpd/conf.d/zz-site.conf <<'EOF'
 Listen 443 https
 ServerName localhost
+ErrorDocument 403 /403.shtml
+ErrorDocument 404 /404.shtml
 Alias /serverscrub /usr/local/serverscrub/frontend
 <Directory /usr/local/serverscrub/frontend>
   Require all granted
+</Directory>
+<Directory /usr/local/serverscrub/frontend/ss-denied>
+  Require all denied
 </Directory>
 <Directory /home/serversc/public_html>
   AllowOverride All
@@ -164,8 +176,45 @@ chk "run 2 .htaccess byte-identical to run 1" "cmp -s $D/.htaccess /tmp/ht.run1"
 chk "run 2 reports unchanged" "grep -q 'unchanged:' /tmp/run2.log"
 chk "run 2 wrote no extra backup" "[ \$(ls $D/.htaccess.ss-bak-* | wc -l) -eq 1 ]"
 
+sec "errors under the exempt paths are never redirected (spec 2026-11-29)"
+A=serverscrub.com
+is() { chk "$1" "[ \"\$(code $3) [\$(loc $3)]\" = '$2' ]"; }           # label, 'status [location]', curl args
+acao1() { chk "$1" "[ \"\$(hdr Access-Control-Allow-Origin $2)\" = 'Access-Control-Allow-Origin: *' ]"; }  # exactly one
+acao0() { chk "$1" "[ -z \"\$(hdr Access-Control-Allow-Origin $2)\" ]"; }
+F=/usr/local/serverscrub/frontend
+mkdir -p $F/ss-denied $D/releases/ss-denied $D/.well-known/ss-denied $D/releases/ss-rw
+for d in $F/ss-denied $D/releases/ss-denied $D/.well-known/ss-denied; do echo secret > $d/f.txt; done
+for d in $D/releases/ss-denied $D/.well-known/ss-denied; do echo 'Require all denied' > $d/.htaccess; done
+printf 'RewriteEngine On\nRewriteRule ^page$ /ss-target.html [L]\n' > $D/releases/ss-rw/.htaccess
+echo rewritten-target > $D/ss-target.html
+for pass in without with; do
+  [ $pass = with ] && { echo 'page 403' > $D/403.shtml; echo 'page 404' > $D/404.shtml; }
+  for s in http https; do
+    for p in releases serverscrub .well-known; do
+      is "$pass error pages: $s /$p/ 403 stays 403, no Location" '403 []' $s://$A/$p/ss-denied/f.txt
+      is "$pass error pages: $s /$p/ 404 stays 404, no Location" '404 []' $s://$A/$p/nope
+    done
+    acao1 "$pass error pages: $s /releases/ 403 has exactly one ACAO *" $s://$A/releases/ss-denied/f.txt
+    acao1 "$pass error pages: $s /releases/ 404 has exactly one ACAO *" $s://$A/releases/nope
+    for p in serverscrub .well-known; do acao0 "$pass error pages: $s /$p/nope has no ACAO" $s://$A/$p/nope; done
+    is "$pass error pages: $s apex /nope still 301s to www" '301 [https://www.serverscrub.com/nope]' $s://$A/nope
+    is "$pass error pages: $s internally rewritten /releases/ path is 200" '200 []' $s://$A/releases/ss-rw/page
+    for h in REDIRECT_STATUS Redirect-Status; do
+      is "$pass error pages: $s spoofed $h header does not skip the redirect" '301 [https://www.serverscrub.com/]' "-H '$h: 404' $s://$A/"
+    done
+  done
+  is "$pass error pages: https www /nope is 404" '404 []' https://www.$A/nope
+  acao0 "$pass error pages: https www /nope has no ACAO" https://www.$A/nope
+done
+# The second pass really served the error pages, and the rewrite really reached its target.
+chk "error page file is what the 404 serves" "curl -sS https://$A/releases/nope | grep -qx 'page 404'"
+chk "rewritten path serves the target" "curl -sS https://$A/releases/ss-rw/page | grep -qx rewritten-target"
+rm -rf $F/ss-denied $D/releases/ss-denied $D/.well-known/ss-denied $D/releases/ss-rw $D/ss-target.html $D/403.shtml $D/404.shtml
+chk "fixtures removed, .htaccess untouched" "cmp -s $D/.htaccess /tmp/ht.run1 && ! find $F $D -name 'ss-*' -o -name '40?.shtml' | grep -q ."
+
 sec "R14j / D7: www NOT reachable (www removed from DNS)"
 sed 's/ www.serverscrub.com//' /etc/hosts > /tmp/hosts.new; cat /tmp/hosts.new > /etc/hosts
+chk "www does not resolve at all (no DNS, so nothing reaches production)" "! getent hosts www.serverscrub.com"
 sleep 1
 SG_SITE_SRC=/tmp/website bash "$DEP" > /tmp/run3.log 2>&1; rc=$?
 sed 's/\x1b\[[0-9;]*m//g' /tmp/run3.log | grep -E 'www|301|200|404|wrote|unchanged|x\]|Done' | head -30
@@ -175,6 +224,8 @@ chk "https apex / -> 200 (no www redirect)" "[ \"\$(code https://serverscrub.com
 chk "http apex / -> 301 https://serverscrub.com/" "[ \"\$(loc http://serverscrub.com/)\" = 'https://serverscrub.com/' ]"
 chk "no www anywhere in the live block" "! sed -n '/^# BEGIN ServerScrub/,/^# END ServerScrub/p' $D/.htaccess | grep -v '^#' | grep -q 'www\\.serverscrub\\.com/\\?%'"
 chk "releases still 200 no Location (www off)" "[ \"\$(code http://serverscrub.com/releases/latest.json)\" = 200 ] && [ -z \"\$(loc http://serverscrub.com/releases/latest.json)\" ]"
+chk "www off: http /releases/nope -> 404, no Location" "[ \"\$(code http://serverscrub.com/releases/nope) [\$(loc http://serverscrub.com/releases/nope)]\" = '404 []' ]"
+chk "www off: http /nope -> 301 https apex" "[ \"\$(code http://serverscrub.com/nope) \$(loc http://serverscrub.com/nope)\" = '301 https://serverscrub.com/nope' ]"
 chk "HSTS on https apex when www off" "hdr Strict-Transport-Security https://serverscrub.com/ | grep -q ."
 END=$(grep -n '^# END ServerScrub site$' $D/.htaccess | cut -d: -f1)
 tail -n +$((END+2)) $D/.htaccess > /tmp/cpanel.after
