@@ -18,6 +18,11 @@ way the old site went wrong or could:
     away on the CDN host and 404s, and the old site told customers to run it;
   - one <h1>, no skipped heading levels, no style="" and no page <style>;
   - hex colours only inside the :root token block of site.css;
+  - mint fills .btn-signal and nothing else (2.1:1 on the page: unreadable as
+    text, and as a light it would read as a status);
+  - the stylesheet, logo and icons are referenced with ?v=<hash of the file>:
+    Apache sends no Cache-Control, so without it a returning visitor gets the
+    new page with the old stylesheet for days;
   - every local file a page references is in deploy-site.sh's PAGES/ASSETS,
     or the deploy would publish a page whose images never arrive;
   - htaccess.site keeps its markers, and every redirect in it exempts
@@ -27,6 +32,7 @@ way the old site went wrong or could:
 SS_DEPLOY_SCRIPT overrides where deploy-site.sh is read from (tests use it).
 """
 
+import hashlib
 import os
 import re
 import sys
@@ -144,6 +150,37 @@ def local_path(url):
     return t.lstrip("/")
 
 
+def asset_version(lp):
+    """First 8 hex of the file's SHA-256, or None if it is missing. Text is
+    hashed with LF endings so a Windows checkout agrees with Linux."""
+    try:
+        with open(os.path.join(ROOT, lp), "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return None
+    if lp.endswith((".css", ".svg")):
+        data = data.replace(b"\r\n", b"\n")
+    return hashlib.sha256(data).hexdigest()[:8]
+
+
+def mint_problems(css):
+    """Uses of the action colour anywhere but the fill of .btn-signal.
+    `css` has its comments removed."""
+    probs = []
+    for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        sel = " ".join(sel.split())
+        button = all(re.match(r"^(.* )?\.btn-signal(:[a-z-]+)*$", s.strip())
+                     for s in sel.split(","))
+        for decl in body.split(";"):
+            if not re.search(r"var\(\s*--mint(-2)?\s*[,)]", decl):
+                continue
+            prop = decl.split(":", 1)[0].strip()
+            if not (button and prop in ("background", "background-color")):
+                probs.append("site.css: mint outside the .btn-signal fill: %s { %s }"
+                             % (sel, decl.strip()))
+    return probs
+
+
 def redesign_checks(page, src, c, manifest):
     probs = []
 
@@ -176,6 +213,19 @@ def redesign_checks(page, src, c, manifest):
             probs.append("line %d: <h%d> skips a level after <h%d>" % (line, lv, prev))
         prev = lv
 
+    for url in c.srcs:
+        lp = local_path(url)
+        if lp is None or not lp.startswith("assets/"):
+            continue
+        want = asset_version(lp)
+        got = re.search(r"\?v=([^&#]*)", url)
+        if want is None:
+            continue  # reported as an asset that does not exist
+        if got is None:
+            probs.append("%s has no version; reference it as /%s?v=%s" % (url, lp, want))
+        elif got.group(1) != want:
+            probs.append("%s has a stale version; the file is now ?v=%s" % (url, want))
+
     for url in c.links + c.srcs:
         lp = local_path(url)
         if lp is not None and lp not in manifest:
@@ -191,6 +241,7 @@ def site_wide_checks():
     outside = css.replace(root.group(0), "") if root else css
     for hx in sorted(set(re.findall(r"#[0-9a-fA-F]{3,8}\b", outside))):
         probs.append("site.css: hex colour %s outside the :root tokens" % hx)
+    probs.extend(mint_problems(css))
     if re.search(r"@import|url\(\s*['\"]?(https?:)?//", css, re.I):
         probs.append("site.css loads something from another host")
 

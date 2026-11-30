@@ -1,9 +1,11 @@
 /* ServerScrub marketing site.
  *
- * Direction: the front of a rack server. Brushed-aluminium page, graphite
+ * Direction: the front of a rack server. Pale lavender page, dark navy
  * faceplates with vent perforations and indicator lights, and headings set in
  * DIN-style condensed type, the face used on equipment labels. One faceplate
  * per page carries the weight; everything else stays quiet and engineered.
+ *
+ * Mint means "act", never "healthy": it fills .btn-signal and nothing else.
  *
  * Fonts are system stacks on purpose: no third-party host sees a visitor to a
  * security vendor's site, and nothing is fetched that the deploy cannot check.
@@ -12,25 +14,29 @@
 
 :root {
   /* colour */
-  --alu: #e8ebee;          /* page */
-  --alu-2: #dde1e6;        /* inset bands, code plates */
-  --plate: #f6f7f8;        /* raised light surfaces */
-  --ink: #1b2430;          /* text, and the graphite faceplate */
-  --ink-2: #4a5563;        /* secondary text, 6.3:1 on --alu */
-  --rule: #c3c9d1;
-  --signal: #2747d0;       /* links, primary action, 6.0:1 on --alu */
-  --signal-2: #1d37a6;     /* hover */
-  --on-ink: #e8ebee;
-  --on-ink-2: #a9b3bf;     /* 7.3:1 on --ink */
-  --led: #6e94ff;          /* signal on graphite, 5.4:1 */
-  --vent: #2c3644;
-  --screw: #3a4555;
-  --ok: #1d6b37;           /* status: >= 5.9:1 on --plate, >= 5.3:1 on their -bg */
+  --alu: #f2f1ff;          /* page */
+  --alu-2: #e4e1fa;        /* inset bands, footer, code plates */
+  --plate: #fbfaff;        /* raised light surfaces */
+  --ink: #16103f;          /* text, 15.93:1 on --alu; the navy faceplate and band */
+  --ink-2: #4c4673;        /* secondary text, 7.73:1 on --alu, 6.77:1 on --alu-2 */
+  --rule: #cbc6ea;         /* hairlines, decorative */
+  --signal: #3a1fd1;       /* links, nav, focus on light, 8.19:1 on --alu; never on --ink (1.95:1) */
+  --signal-2: #2a149e;     /* link hover, 11.11:1 on --alu */
+  --on-ink: #f2f1ff;       /* 15.93:1 on --ink */
+  --on-ink-2: #b9b3dd;     /* 8.94:1 on --ink */
+  --led: #b9adff;          /* links, lights, focus on navy, 8.88:1 on --ink */
+  --vent: #2c2463;
+  --screw: #3d3480;
+  --ok: #2e6614;           /* status: >= 6.09:1 on --plate, >= 5.31:1 on their -bg */
   --warn: #8a5300;
   --bad: #b3261e;
-  --ok-bg: #e3f1e7;
+  --ok-bg: #e6f2d9;
   --warn-bg: #f7ecd9;
   --bad-bg: #f8e3e1;
+  --mint: #00c08b;         /* .btn-signal fill on light; 2.11:1 on --alu, so never text there */
+  --mint-2: #1fdca6;       /* its hover; the fill on --ink, 10.04:1 */
+  --on-mint: #03261c;      /* 6.87:1 on --mint, 9.13:1 on --mint-2 */
+  --mint-edge: #007a59;    /* button border on light, 4.79:1 on --alu */
 
   /* type */
   --f-display: Bahnschrift, "DIN Alternate", "DIN Condensed", "Barlow Semi Condensed",
@@ -51,7 +57,7 @@
   --r-md: 8px;
   --r-plate: 14px;
   --edge: inset 0 1px 0 rgba(255, 255, 255, .06), inset 0 -1px 0 rgba(0, 0, 0, .35);
-  --lift: 0 1px 0 rgba(255, 255, 255, .8) inset, 0 1px 2px rgba(27, 36, 48, .08);
+  --lift: 0 1px 0 rgba(255, 255, 255, .8) inset, 0 1px 2px rgba(22, 16, 63, .08);
   --measure: 68ch;
   --wrap: 1160px;
 }
@@ -109,14 +115,14 @@ code, pre { font-family: var(--f-mono); font-size: .9em; }
   gap: var(--s3) var(--s5); padding-top: var(--s4); padding-bottom: var(--s4);
 }
 .brand { display: inline-flex; flex: none; }
-.brand img { width: 222px; height: 28px; }
-@media (max-width: 559px) { .brand img { width: 206px; height: 26px; } }
+.brand img { width: 205px; height: 36px; }
+@media (max-width: 559px) { .brand img { width: 183px; height: 32px; } }
 .bar nav { display: flex; align-items: center; gap: var(--s1) var(--s2); flex-wrap: wrap; }
 .bar nav a:not(.btn) {
-  color: var(--ink); text-decoration: none; font-weight: 500;
+  color: var(--signal); text-decoration: none; font-weight: 500;
   padding: var(--s2) var(--s3); border-radius: var(--r-sm);
 }
-.bar nav a:not(.btn):hover { background: var(--alu-2); color: var(--ink); }
+.bar nav a:not(.btn):hover { background: var(--alu-2); color: var(--signal); }
 .bar nav a[aria-current="page"] { box-shadow: inset 0 -2px 0 var(--signal); border-radius: 0; }
 @media (max-width: 559px) {
   .bar nav { width: 100%; justify-content: space-between; flex-wrap: nowrap; gap: 0; }
@@ -131,8 +137,8 @@ code, pre { font-family: var(--f-mono); font-size: .9em; }
   letter-spacing: .01em; text-decoration: none;
   padding: .8em 1.15em; border-radius: var(--r-md); border: 1px solid transparent;
 }
-.btn-signal { background: var(--signal); color: var(--plate); }
-.btn-signal:hover { background: var(--signal-2); color: var(--plate); }
+.btn-signal { background: var(--mint); color: var(--on-mint); border-color: var(--mint-edge); }
+.btn-signal:hover { background: var(--mint-2); color: var(--on-mint); }
 .btn-line { border-color: currentColor; color: var(--ink); }
 .btn-line:hover { background: var(--alu-2); color: var(--ink); }
 .btn-lg { font-size: var(--t-md); padding: .85em 1.3em; }
@@ -149,12 +155,14 @@ code, pre { font-family: var(--f-mono); font-size: .9em; }
     var(--ink);
   color: var(--on-ink);
   border-radius: var(--r-plate);
-  box-shadow: var(--edge), 0 18px 40px -24px rgba(27, 36, 48, .55);
+  box-shadow: var(--edge), 0 18px 40px -24px rgba(22, 16, 63, .55);
   padding: var(--s7) var(--s5);
 }
 @media (min-width: 768px) { .plate { padding: var(--s8) var(--s7); } }
 .plate a:not(.btn) { color: var(--led); }
 .plate p { color: var(--on-ink-2); }
+.plate .btn-signal { background: var(--mint-2); border-color: transparent; }
+.plate .btn-signal:hover { background: var(--mint); }
 .plate .btn-line { color: var(--on-ink); }
 .plate .btn-line:hover { background: var(--vent); color: var(--on-ink); }
 .plate :focus-visible { outline-color: var(--led); }
@@ -206,7 +214,7 @@ code, pre { font-family: var(--f-mono); font-size: .9em; }
 .led {
   flex: none; width: 12px; height: 12px; border-radius: 50%;
   background: radial-gradient(circle at 35% 35%, rgba(255, 255, 255, .85) 0 1.5px, var(--led) 3.5px);
-  box-shadow: 0 0 0 3px rgba(110, 148, 255, .2), 0 0 14px 2px rgba(110, 148, 255, .75);
+  box-shadow: 0 0 0 3px rgba(185, 173, 255, .2), 0 0 14px 2px rgba(185, 173, 255, .75);
 }
 /* The single moment of motion: the lights come on in order, once. */
 @media (prefers-reduced-motion: no-preference) {
@@ -351,7 +359,7 @@ li.row::before { margin-bottom: 0; }
 .foot { background: var(--alu-2); border-top: 1px solid var(--rule); padding: var(--s7) 0 var(--s5); font-size: var(--t-sm); }
 .foot-grid { display: grid; gap: var(--s6); }
 @media (min-width: 760px) { .foot-grid { grid-template-columns: 2fr 1fr 1fr; } }
-.foot-brand img { width: 254px; height: 32px; margin-bottom: var(--s4); }
+.foot-brand img { width: 228px; height: 40px; margin-bottom: var(--s4); }
 .foot-brand p { color: var(--ink-2); max-width: 34ch; }
 .foot-h { font: 600 var(--t-base)/1.2 var(--f-display); font-stretch: 87.5%; margin: 0 0 var(--s3); color: var(--ink); }
 .foot nav a { display: block; color: var(--ink-2); text-decoration: none; padding: var(--s1) 0; }
