@@ -64,6 +64,14 @@ heading or touch VERSION mid-week._
   count and any failure details disappeared; once decoded, echoing the
   suite's check mark aborted preflight. Suite output is now read and printed
   as UTF-8.
+- **A detection could take a site's `.htaccess` away.** The automatic policy
+  treated it like any other file, so one matched line could delete it,
+  quarantine it or make it unreadable, and with it the site's rewrites, PHP
+  handler and access rules. Such a finding is now left in place, kept active
+  and raised as a high-severity event once per path, signature and content.
+  The exception is a whole-file hash match on unchanged bytes, which may be
+  quarantined but is never deleted outright. Bulk quarantine and delete skip
+  `.htaccess` and say so; acting on one file works as before.
 - **Four update and CDN tests "flaked" depending on the shell.** They took
   the first `bash` on PATH, which from PowerShell is WSL's empty launcher, so
   every preflight started from PowerShell failed them and every one started

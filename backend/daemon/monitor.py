@@ -1189,6 +1189,10 @@ def apply_policy(conn, path, tid, sev):
     else:
         log.error('apply-policy unavailable (php=%s cli=%s)', php, os.path.isfile(cli))
 
+    if is_htaccess(path):
+        quarantine(conn, path, tid)     # declines, and says so
+        return 'flagged'
+
     # FALLBACK. The policy could not be consulted, so fall back to the
     # containment this code has always had rather than leave a known-malicious
     # file untouched. The operator's switch is still honoured -- quarantining
@@ -1204,7 +1208,20 @@ def apply_policy(conn, path, tid, sev):
     return 'none'
 
 
+def is_htaccess(path):
+    """True when the last path component is .htaccess, in any case.
+
+    The same test as HtaccessGuard::covers(). The fallback below never moves
+    such a file: taking it away breaks the site it configures.
+    """
+    return path.rsplit('/', 1)[-1].lower() == '.htaccess'
+
+
 def quarantine(conn, path, tid):
+    if is_htaccess(path):
+        log.warning('THREAT id=%s LEFT IN PLACE at %s: .htaccess is not moved '
+                    'automatically; review it and act on it individually', tid, path)
+        return
     day  = datetime.date.today().strftime('%Y-%m-%d')
     base = db_get(conn,'quarantine_dir') or os.path.join(SG_ROOT,'quarantine')
     qd   = os.path.join(base, day)

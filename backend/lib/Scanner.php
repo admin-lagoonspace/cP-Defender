@@ -23,6 +23,7 @@ require_once __DIR__ . '/Logger.php';
 // own dependencies in makes the file safe to include from anywhere.
 require_once __DIR__ . '/Verdicts.php';
 require_once __DIR__ . '/ThreatStore.php';
+require_once __DIR__ . '/HtaccessGuard.php';
 // The bound on destructive action at scale. Consulted before anything is
 // quarantined, disabled or deleted.
 require_once __DIR__ . '/MassDetection.php';
@@ -2114,11 +2115,24 @@ class Scanner {
 
         if ($threatId === null) { return null; }
 
-        Logger::event('malware_detected', $this->getSeverity($threatName), '',
-                      $filePath, "Malware detected: {$threatName}");
-
-        $this->applyThreatPolicy($filePath, $threatId, $this->getSeverity($threatName),
-                                 $threatName, $jobId);
+        // A flagged .htaccess raises its own event, once per content, so for
+        // that name this one waits for the result. finally: an error in the
+        // policy must not cost the alert.
+        $alerted = !HtaccessGuard::covers($filePath);
+        if ($alerted) {
+            Logger::event('malware_detected', $this->getSeverity($threatName), '',
+                          $filePath, "Malware detected: {$threatName}");
+        }
+        try {
+            $r = $this->applyThreatPolicy($filePath, $threatId, $this->getSeverity($threatName),
+                                          $threatName, $jobId);
+            $alerted = $alerted || !empty($r['alerted']);
+        } finally {
+            if (!$alerted) {
+                Logger::event('malware_detected', $this->getSeverity($threatName), '',
+                              $filePath, "Malware detected: {$threatName}");
+            }
+        }
 
         return ['id' => $threatId, 'file' => $filePath, 'name' => $threatName];
     }
@@ -2737,6 +2751,12 @@ This file was removed and not kept. Restore it from your backups
             return ['action' => 'none', 'reason' => 'auto-quarantine is off'];
         }
 
+        $htaccess = HtaccessGuard::covers($filePath);
+        if ($htaccess) {
+            $flagged = HtaccessGuard::decide($filePath, $threatId, $threatName);
+            if ($flagged !== null) { return $flagged; }
+        }
+
         // Disabling as an END state, not just a step on the way to deleting.
         //
         // Asked for directly, and it is the right default for anything short
@@ -2751,6 +2771,10 @@ This file was removed and not kept. Restore it from your backups
         }
 
         $days = self::policyDaysFor($severity);
+        // Quarantined with a copy whatever the severity, never deleted outright.
+        if ($htaccess && $days === 0) {
+            $days = max(1, self::policyClamp('policy_medium_days', 5));
+        }
 
         // Recorded while the file is still readable. For a delete this is the
         // only trace that will remain of it.
@@ -2935,6 +2959,11 @@ This file was removed and not kept. Restore it from your backups
         if (!file_exists($filePath)) {
             return ['success' => false,
                     'error' => 'The file is no longer on disk: ' . $filePath];
+        }
+        // chmod and a cross-filesystem move would act on the link's target.
+        if (is_link($filePath) && HtaccessGuard::covers($filePath)) {
+            return ['success' => false,
+                    'error' => 'Not quarantined: this .htaccess is a symbolic link: ' . $filePath];
         }
 
         $qDir = Database::storagePath('quarantine') . '/' . date('Y-m-d');
@@ -3943,7 +3972,12 @@ This file was removed and not kept. Restore it from your backups
         foreach (array_slice(array_unique(array_map('intval', $ids)), 0, 500) as $id) {
             if ($id <= 0) { continue; }
 
-            if ($action === 'delete') {
+            $at = Database::fetchOne('SELECT file_path FROM threats WHERE id = ?', [$id]);
+            if ($at && HtaccessGuard::covers((string) $at['file_path'])) {
+                $r = ['success' => false,
+                      'error' => 'Skipped: .htaccess controls the whole site. Act on it '
+                               . 'individually: ' . $at['file_path']];
+            } elseif ($action === 'delete') {
                 $r = $this->deleteThreat($id);
             } else {
                 $threat = Database::fetchOne("SELECT * FROM threats WHERE id = ?", [$id]);
