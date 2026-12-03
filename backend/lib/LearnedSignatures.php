@@ -37,6 +37,7 @@ class LearnedSignatures
     const MAX_ENTRIES   = 5000;
     const MIN_FILE      = 200;
     const MIN_SHAPE     = 80;
+    const MAX_SHAPE_INPUT = 524288;
     const MATCH_SEV     = 'medium';
 
     /** Hosts too common to be evidence of anything. */
@@ -48,6 +49,9 @@ class LearnedSignatures
     /** Extensions that look like a TLD in a string but are file names. */
     const NOT_TLD = '/\.(?:php\d?|phtml|js|css|html?|txt|json|xml|png|jpe?g|gif|svg|ico|ini|log|zip|gz|tar|sql|bak|md|lock)$/i';
 
+    /** Two-letter country codes, and the generic TLDs malware is actually hosted on. */
+    const REAL_TLD = '/\.(?:[a-z]{2}|com|net|org|info|biz|xyz|top|sbs|site|online|shop|club|live|store|tech|space|icu|cfd|click|link|pro|app|dev|cloud|fun|win|vip|monster|buzz|rest|bond|lol)$/i';
+
     private static ?array $cache = null;
     private static int $cacheMtime = -1;
 
@@ -57,17 +61,35 @@ class LearnedSignatures
     }
 
     /** The code's shape: what is left when the names an attacker randomises are blanked. */
+    /**
+     * The code's shape: what is left when the names an attacker randomises are
+     * blanked. Covers the WHOLE file, so malware appended to a legitimate file
+     * gives a shape that file alone never has; it stops at a "?>" only when what
+     * follows is a packed binary payload, which differs from copy to copy.
+     */
     public static function shape(string $data): string
     {
-        $d = substr($data, 0, 65536);
-        $i = strpos($d, '?>');
-        if ($i !== false) { $d = substr($d, 0, $i); }
-        $d = preg_replace("/'(?:[^'\\\\]|\\\\.)*'/s", 'S', $d) ?? '';
-        $d = preg_replace('/"(?:[^"\\\\]|\\\\.)*"/s', 'S', $d) ?? '';
-        $d = preg_replace('/\$[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*/', '$', $d) ?? '';
-        $d = preg_replace('/\b[0-9]+\b/', 'N', $d) ?? '';
-        $d = preg_replace('/\s+/', '', $d) ?? '';
-        return substr($d, 0, 4096);
+        if (strlen($data) > self::MAX_SHAPE_INPUT) { return ''; }
+        $d = $data;
+        for ($i = strpos($d, '?>'); $i !== false; $i = strpos($d, '?>', $i + 2)) {
+            if (self::binaryAfter($d, $i + 2)) { $d = substr($d, 0, $i); break; }
+        }
+        foreach ([["/'(?:[^'\\\\]++|\\\\.)*+'/s", 'S'], ['/"(?:[^"\\\\]++|\\\\.)*+"/s', 'S'],
+                  ['/\$[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*/', '$'],
+                  ['/\b[0-9]+\b/', 'N'], ['/\s+/', '']] as [$re, $to]) {
+            $d = preg_replace($re, $to, $d);
+            if ($d === null) { return ''; }
+        }
+        return $d;
+    }
+
+    /** Is what follows mostly bytes no source file contains? */
+    private static function binaryAfter(string $d, int $at): bool
+    {
+        $chunk = substr($d, $at, 512);
+        if ($chunk === '' || $chunk === false) { return false; }
+        $bad = preg_match_all('/[^\x09\x0a\x0d\x20-\x7e]/', $chunk);
+        return $bad * 10 >= strlen($chunk) * 3;
     }
 
     /** Hosts a loader-like file talks to. Empty unless it both fetches and evals. */
@@ -81,6 +103,7 @@ class LearnedSignatures
         foreach ($m[1] as $h) {
             $h = strtolower($h);
             if (preg_match(self::NOT_TLD, $h) || preg_match(self::BENIGN_HOSTS, $h)) { continue; }
+            if (!preg_match(self::REAL_TLD, $h)) { continue; }
             $out[$h] = true;
         }
         return array_keys($out);
@@ -120,14 +143,16 @@ class LearnedSignatures
         foreach (self::hosts($data) as $h) { $new[] = ['kind' => 'ioc', 'value' => $h]; }
 
         $source = hash('sha256', $data);
-        return self::update(function (array $rows) use ($new, $threatName, $path, $why, $source) {
+        $shapeHash = strlen($shape) >= self::MIN_SHAPE ? hash('sha256', $shape) : '';
+        return self::update(function (array $rows) use ($new, $threatName, $path, $why, $source, $shapeHash) {
             $have = [];
             foreach ($rows as $r) { $have[$r['kind'] . ':' . $r['value']] = true; }
             $added = [];
             foreach ($new as $n) {
                 if (isset($have[$n['kind'] . ':' . $n['value']])) { continue; }
                 $rows[] = $n + ['from' => $threatName, 'example' => $path, 'why' => $why,
-                                'source_sha256' => $source, 'learned_at' => gmdate('c')];
+                                'source_sha256' => $source, 'source_shape' => $shapeHash,
+                                'learned_at' => gmdate('c')];
                 $added[] = $n;
             }
             if (count($rows) > self::MAX_ENTRIES) { $rows = array_slice($rows, -self::MAX_ENTRIES); }
@@ -145,6 +170,45 @@ class LearnedSignatures
                 fn($r) => ($r['source_sha256'] ?? '') !== $sourceSha256));
             return [$keep, count($rows) - count($keep)];
         });
+    }
+
+    /**
+     * Forget whatever this content matches, and everything else taken from the
+     * same sources. Used when an operator says a file is not malware: the
+     * cleared file is often a renamed copy, whose own sha256 was never learned.
+     */
+    public static function forgetMatching(string $data): int
+    {
+        $sources = [];
+        $values  = [];
+        $sha   = hash('sha256', $data);
+        $shape = self::shape($data);
+        $var   = strlen($shape) >= self::MIN_SHAPE ? hash('sha256', $shape) : '';
+        foreach (self::all() as $r) {
+            $hit = ($r['kind'] === 'exact' && $r['value'] === $sha)
+                || ($r['kind'] === 'variant' && $var !== '' && $r['value'] === $var)
+                || ($r['kind'] === 'ioc' && self::mentions($data, (string) $r['value']));
+            if ($hit) {
+                $values[$r['kind'] . ':' . $r['value']] = true;
+                if (!empty($r['source_sha256'])) { $sources[$r['source_sha256']] = true; }
+            }
+        }
+        if (!$values && $var === '') { return 0; }
+        return (int) self::update(function (array $rows) use ($sources, $values, $var) {
+            // Also every copy learned with the same shape: the operator has
+            // said this code is not malware, whichever copy taught it.
+            $keep = array_values(array_filter($rows, fn($r) =>
+                !isset($values[$r['kind'] . ':' . $r['value']])
+                && !isset($sources[$r['source_sha256'] ?? ''])
+                && !($var !== '' && ($r['source_shape'] ?? '') === $var)));
+            return [$keep, count($rows) - count($keep)];
+        });
+    }
+
+    private static function mentions(string $data, string $host): bool
+    {
+        return $host !== '' && stripos($data, $host) !== false
+            && (bool) preg_match('/[\'"\/.]' . preg_quote($host, '/') . '[\'"\/:]/i', $data);
     }
 
     /**
@@ -168,8 +232,7 @@ class LearnedSignatures
             return self::hit('variant', $variant[$k]);
         }
         foreach ($ioc as $host => $r) {
-            if (stripos($data, (string) $host) !== false
-                && preg_match('/[\'"\/.]' . preg_quote((string) $host, '/') . '[\'"\/:]/i', $data)) {
+            if (self::mentions($data, (string) $host)) {
                 return self::hit('ioc', $r);
             }
         }

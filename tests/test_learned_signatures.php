@@ -127,3 +127,33 @@ $sha = hash('sha256', $loader);
 t_ok(LearnedSignatures::forget($sha) >= 2, 'forgetting a source removes every fingerprint taken from it');
 t_eq(null, LearnedSignatures::match($other), 'and the indicator no longer matches');
 t_ok(LearnedSignatures::match($b) !== null, 'other learned malware is unaffected');
+
+// ── Shakaal's blockers, 3 Dec ────────────────────────────────────────────────
+// 1. Malware appended to a real core file must not teach the core file's shape.
+$core = "<?php\n/** core */\n";
+for ($i = 0; $i < 300; $i++) {
+    $core .= "function wp_core_fn_$i(\$arg = null) { if (\$arg === 'x$i') { return array('k' => $i); } return null; }\n";
+}
+$infected = $core . "\n" . $loader;
+file_put_contents($work . '/load.php', $infected);
+LearnedSignatures::learn($work . '/load.php', 'SG.WP.remote_code_loader');
+t_eq(null, LearnedSignatures::match($core), 'a clean core file is not matched after learning from an infected copy of it');
+t_ok(LearnedSignatures::match($infected) !== null, 'the infected copy itself is still matched');
+
+// 2. "Not malware" on a renamed copy forgets the source it was learned from.
+$c1 = shell_sample('Aa1', 'Bb1', random_bytes(3000));
+$c2 = shell_sample('Cc2', 'Dd2', random_bytes(3000));
+file_put_contents($work . '/c1.php', $c1);
+LearnedSignatures::learn($work . '/c1.php', 'X.false.positive');
+t_ok(LearnedSignatures::match($c2) !== null, 'a renamed copy matches before the verdict');
+t_ok(LearnedSignatures::forgetMatching($c2) >= 2, 'clearing the renamed copy forgets what was learned from the original');
+t_eq(null, LearnedSignatures::match($c2), 'and the renamed copy no longer matches');
+t_eq(null, LearnedSignatures::match($c1), 'nor does the original');
+
+// 4. Strings that look like hosts but are not.
+$fake = "<?php \$a = 'php.cgi'; \$b = 'second.microsecond'; \$c = curl_exec(\$x); eval(\$c);";
+t_eq([], LearnedSignatures::hosts($fake), 'php.cgi and second.microsecond are not learned as servers');
+
+// 5. A huge string literal still has a shape.
+$big = "<?php\n\$p = \"" . str_repeat('A', 300000) . "\";\neval(gzinflate(\$p)); echo 1;\n";
+t_ok(LearnedSignatures::shape($big) !== '', 'a 300 KB string literal does not empty the shape');

@@ -178,7 +178,8 @@ class Verdicts
         // Not malware: whatever was learned from these bytes goes too, so a
         // mistake is not repeated on every other account.
         require_once __DIR__ . '/LearnedSignatures.php';
-        $forgot = LearnedSignatures::forget((string) @hash_file('sha256', $readAt));
+        $forgot = LearnedSignatures::forget((string) @hash_file('sha256', $readAt))
+                + LearnedSignatures::forgetMatching((string) @file_get_contents($readAt));
         if ($forgot) { Logger::info("Forgot $forgot learned fingerprint(s) from finding #$threatId"); }
 
         $hash = strtolower((string) (@hash_file('sha256', $readAt) ?: ''));

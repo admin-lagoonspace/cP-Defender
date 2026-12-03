@@ -1011,17 +1011,33 @@ _SH_NUM = re.compile(rb'\b[0-9]+\b')
 _SH_WS  = re.compile(rb'\s+')
 
 
+LEARNED_MAX_INPUT = 524288   # LearnedSignatures::MAX_SHAPE_INPUT
+_SH_BIN = re.compile(rb'[^\x09\x0a\x0d\x20-\x7e]')
+
+
+def _binary_after(d, at):
+    chunk = d[at:at + 512]
+    if not chunk:
+        return False
+    return len(_SH_BIN.findall(chunk)) * 10 >= len(chunk) * 3
+
+
 def learned_shape(data):
-    d = data[:65536]
+    if len(data) > LEARNED_MAX_INPUT:
+        return b''
+    d = data
     i = d.find(b'?>')
-    if i != -1:
-        d = d[:i]
+    while i != -1:
+        if _binary_after(d, i + 2):
+            d = d[:i]
+            break
+        i = d.find(b'?>', i + 2)
     d = _SH_SQ.sub(b'S', d)
     d = _SH_DQ.sub(b'S', d)
     d = _SH_VAR.sub(b'$', d)
     d = _SH_NUM.sub(b'N', d)
     d = _SH_WS.sub(b'', d)
-    return d[:4096]
+    return d
 
 
 def _load_learned():
@@ -1327,7 +1343,10 @@ def quarantine(conn, path, tid):
 # Looked for once a minute; reading a few small files and /proc links only.
 _last_sweep = 0
 _swept = set()
-SWEEP_EXE = re.compile(r'^(?:/dev/shm/|/tmp/|/var/tmp/|/usr/lib/\.|/home/[^/]+/\.local/)')
+SWEEP_EXE = re.compile(r'^(?:/dev/shm/|/tmp/|/var/tmp/|/usr/lib/\.)')
+# A customer's own ~/.local holds real programs, and upgrading one in place
+# leaves it running from a deleted file. Reported, never paused.
+SWEEP_LOCAL = re.compile(r'^/home/[^/]+/\.local/.* \(deleted\)$')
 SWEEP_CRON = re.compile(rb'base64\s+-d\s*\|\s*(?:ba)?sh|/dev/shm/', re.I)
 SWEEP_UNIT = re.compile(rb'mount\s+--bind\s+/proc/', re.I)
 
@@ -1358,6 +1377,8 @@ def system_sweep(conn, now=None, root=''):
             continue
         if SWEEP_EXE.match(exe):
             found.append(('proc_from_tmp', exe, int(d), exe.endswith(' (deleted)')))
+        elif SWEEP_LOCAL.match(exe):
+            found.append(('proc_from_home_local_deleted', exe, None, False))
     try:
         for n in os.listdir(root + '/etc/cron.d'):
             if n.startswith('.'):
