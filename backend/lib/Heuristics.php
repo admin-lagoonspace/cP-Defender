@@ -160,6 +160,55 @@ class Heuristics
 
         self::$rules = [
 
+            // ── December 2026 server compromise ─────────────────────────────
+            //
+            // Five shapes taken from files removed from a production server
+            // after a root compromise: 117 self-decompressing shells dropped
+            // into every account at once, a remote-code loader, goto-flattened
+            // droppers, an xNcrypt-packed shell and the escaped close-tag eval they share.
+            [
+                'name'     => 'shell_self_tail_decompress',
+                'severity' => 'critical',
+                'why'      => 'Reads the compressed tail of its own file and evals it - '
+                            . 'a packed web shell hiding its code after the PHP',
+                'all'      => [
+                    '/substr\s*\(\s*\$\w+\s*\(\s*__FILE__\s*\)\s*,\s*-\d+\s*\)/i',
+                    '/eval\s*\(/i',
+                ],
+            ],
+            [
+                'name'     => 'remote_code_loader',
+                'severity' => 'critical',
+                'why'      => 'Downloads PHP from a remote server and runs it - '
+                            . 'the attacker can change what this file does at any time',
+                'all'      => ['/eval\s*\(\s*[\'"]\?>[\'"]\s*\./i'],
+                'any'      => [
+                    '/curl_exec\s*\(/i',
+                    '/file_get_contents\s*\(\s*[\'"]?https?:/i',
+                    '/fopen\s*\(\s*[\'"]https?:/i',
+                ],
+            ],
+            [
+                'name'     => 'eval_encoded_close_tag',
+                'severity' => 'critical',
+                'why'      => 'Evals code behind an escaped "?>" - written so the eval '
+                            . 'and its payload never appear in plain text',
+                'all'      => ['/eval\s*\(\s*"(?:\\77\\x3e|\\x3f\\76|\\x3f\\x3e|\\77\\76)"/i'],
+            ],
+            [
+                'name'     => 'goto_flattened_dropper',
+                'severity' => 'critical',
+                'why'      => 'Opens with a chain of goto jumps between random labels - '
+                            . 'control flow scrambled to defeat reading and signatures',
+                'all'      => ['/\A\s*<\?php\s+goto\s+[A-Za-z0-9_]{4,8};\s*[A-Za-z0-9_]{4,8}:\s*\$/'],
+            ],
+            [
+                'name'     => 'xncrypt_packed',
+                'severity' => 'critical',
+                'why'      => 'Packed with xNcrypt, a tool used to hide web shells',
+                'all'      => ['/Protection by xNcrypt/i'],
+            ],
+
             // ── Upload backdoors ────────────────────────────────────────────
             //
             // The family that was live on eight accounts. A hex constant
@@ -522,6 +571,15 @@ class Heuristics
 
         $ext = strtolower(pathinfo($path, PATHINFO_EXTENSION));
         if (in_array($ext, ['php', 'php3', 'php4', 'php5', 'php7', 'phtml', 'phps'], true)) {
+            return true;
+        }
+
+        // Extensionless payloads in the random folders this attacker makes:
+        // wp-content/im<hex>/ (e.g. "b03", "027") and five-hex folders at a
+        // site root. Real sites keep nothing executable without an extension
+        // in either place.
+        if (preg_match('#/wp-content/im[0-9a-f]{6,}/[^/.]+$#', $path)
+            || preg_match('#/public_html/(?:[^/]+/)?[0-9a-f]{5}/[^/.]+$#', $path)) {
             return true;
         }
 

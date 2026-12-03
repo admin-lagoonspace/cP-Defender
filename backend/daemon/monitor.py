@@ -695,10 +695,10 @@ def db_threat(conn, path, name, sev='high'):
         log.warning('db_threat: %s', e)
         return 0
 
-def db_event(conn, etype, msg):
+def db_event(conn, etype, msg, sev='medium'):
     try:
         conn.execute("INSERT INTO security_events(type,severity,description) VALUES(?,?,?)",
-                     (etype,'medium',msg))
+                     (etype,sev,msg))
         conn.commit()
     except: pass
 
@@ -719,6 +719,7 @@ PATTERNS = [
 ]
 SEV = {'c99_shell':'critical','rev_shell':'critical','fsock_bd':'critical',
        'eval_base64':'high','sys_shell':'high','assert_b64':'high'}
+EXTLESS = re.compile(r'/wp-content/im[0-9a-f]{6,}/[^/.]+$|/public_html/(?:[^/]+/)?[0-9a-f]{5}/[^/.]+$')
 PHP_EXTS = {'.php','.php3','.php4','.php5','.php7','.phtml','.phps'}
 MAX_SZ   = 52_428_800
 
@@ -745,6 +746,21 @@ MAX_SZ   = 52_428_800
 # both. When a rule changes in one, change it in the other.
 HEUR = [
     # name, severity, all(), any(), none(), path or None
+    # December 2026 compromise; kept in step with Heuristics::rules().
+    ('shell_self_tail_decompress', 'critical',
+     [re.compile(rb'substr\s*\(\s*\$\w+\s*\(\s*__FILE__\s*\)\s*,\s*-\d+\s*\)', re.I),
+      re.compile(rb'eval\s*\(', re.I)], [], [], None),
+    ('remote_code_loader', 'critical',
+     [re.compile(rb'eval\s*\(\s*[\'"]\?>[\'"]\s*\.', re.I)],
+     [re.compile(rb'curl_exec\s*\(', re.I),
+      re.compile(rb'file_get_contents\s*\(\s*[\'"]?https?:', re.I),
+      re.compile(rb'fopen\s*\(\s*[\'"]https?:', re.I)], [], None),
+    ('eval_encoded_close_tag', 'critical',
+     [re.compile(rb'eval\s*\(\s*"(?:\\77\\x3e|\\x3f\\76|\\x3f\\x3e|\\77\\76)"', re.I)], [], [], None),
+    ('goto_flattened_dropper', 'critical',
+     [re.compile(rb'\A\s*<\?php\s+goto\s+[A-Za-z0-9_]{4,8};\s*[A-Za-z0-9_]{4,8}:\s*\$')], [], [], None),
+    ('xncrypt_packed', 'critical',
+     [re.compile(rb'Protection by xNcrypt', re.I)], [], [], None),
     ('upload_backdoor_hashkey', 'critical',
      [re.compile(rb'hash_equals\s*\(', re.I),
       re.compile(rb'[\'"][0-9a-fA-F]{32}[\'"]')],
@@ -939,6 +955,10 @@ def interesting(path):
     if os.path.splitext(low)[1].lower() in PHP_EXTS:
         return True
     if os.path.basename(low) in ('db.php', 'object-cache.php', 'advanced-cache.php'):
+        return True
+    # Extensionless payloads in this attacker's random folders; same rule as
+    # Heuristics::shouldInspect().
+    if EXTLESS.search(low):
         return True
     return bool(STASH.search(low))
 
@@ -1200,6 +1220,87 @@ def quarantine(conn, path, tid):
         log.info('Quarantined %s', path)
     except Exception as e:
         log.warning('Quarantine failed %s: %s', path, e)
+
+# -- System sweep ----------------------------------------------------------
+#
+# A file scanner never sees malware that has deleted its own program. The
+# December 2026 compromise ran miners from /dev/shm and ~/.local, deleted the
+# binaries, hid them behind a bind mount over /proc/<pid>, and restarted them
+# from a hidden /etc/cron.d dotfile, encoded crontab lines and a systemd unit.
+# Looked for once a minute; reading a few small files and /proc links only.
+_last_sweep = 0
+_swept = set()
+SWEEP_EXE = re.compile(r'^(?:/dev/shm/|/tmp/|/var/tmp/|/usr/lib/\.|/home/[^/]+/\.local/)')
+SWEEP_CRON = re.compile(rb'base64\s+-d\s*\|\s*(?:ba)?sh|/dev/shm/', re.I)
+SWEEP_UNIT = re.compile(rb'mount\s+--bind\s+/proc/', re.I)
+
+
+def system_sweep(conn, now=None, root=''):
+    """Report signs of a compromise no file scan can see. Returns findings."""
+    global _last_sweep
+    now = now if now is not None else time.time()
+    if now - _last_sweep < 60:
+        return []
+    _last_sweep = now
+    found = []
+    try:
+        for line in open(root + '/proc/self/mounts'):
+            mp = line.split()[1]
+            if re.match(r'^/proc/\d+$', mp):
+                found.append(('proc_hidden', mp, None, False))
+    except OSError:
+        pass
+    try:
+        pids = [d for d in os.listdir(root + '/proc') if d.isdigit()]
+    except OSError:
+        pids = []
+    for d in pids:
+        try:
+            exe = os.readlink(root + '/proc/%s/exe' % d)
+        except OSError:
+            continue
+        if SWEEP_EXE.match(exe):
+            found.append(('proc_from_tmp', exe, int(d), exe.endswith(' (deleted)')))
+    try:
+        for n in os.listdir(root + '/etc/cron.d'):
+            if n.startswith('.'):
+                found.append(('cron_hidden', '/etc/cron.d/' + n, None, False))
+    except OSError:
+        pass
+    for base in ('/var/spool/cron', '/etc/systemd/system', '/usr/lib/systemd/system'):
+        try:
+            names = os.listdir(root + base)
+        except OSError:
+            continue
+        unit = base != '/var/spool/cron'
+        for n in names:
+            if unit and not n.endswith('.service'):
+                continue
+            try:
+                with open(os.path.join(root + base, n), 'rb') as fh:
+                    data = fh.read(65536)
+            except OSError:
+                continue
+            if (SWEEP_UNIT if unit else SWEEP_CRON).search(data):
+                found.append(('unit_hides_process' if unit else 'cron_decode_run',
+                              base + '/' + n, None, False))
+    for kind, what, pid, deleted in found:
+        if (kind, what) in _swept:
+            continue
+        _swept.add((kind, what))
+        log.critical('SYSTEM SWEEP %s: %s', kind, what)
+        db_event(conn, 'system_compromise', '%s: %s' % (kind, what), 'critical')
+        # Paused, never killed: a program that deleted itself and runs from a
+        # temp folder is not something a real installer does, and SIGCONT
+        # undoes it. Only with auto-quarantine on, as for files.
+        if pid and deleted and db_get(conn, 'auto_quarantine') == '1':
+            try:
+                os.kill(pid, signal.SIGSTOP)
+                log.warning('paused pid %s (%s); resume with: kill -CONT %s', pid, what, pid)
+            except OSError:
+                pass
+    return found
+
 
 def flush(conn):
     global _running
@@ -1474,6 +1575,7 @@ def run_inotify(conn, paths, limits):
         # Settings must take effect without a restart: an administrator whose
         # server is under load should not have to restart the monitor to calm
         # it down.
+        system_sweep(conn)
         if time.time() - last_reload >= 60:
             fresh = load_profile(conn)
             if fresh != limits:
@@ -1624,6 +1726,7 @@ def run_polling(conn, paths, limits):
                 handle(conn, fp, limits, limiter, debouncer)
         prev = curr
         if time.time() - last_fl >= 30: flush(conn); last_fl = time.time()
+        system_sweep(conn)
 
 def main():
     global _SCAN_SLEEP
