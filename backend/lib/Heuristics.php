@@ -809,7 +809,10 @@ class Heuristics
         }
         if (!$hits) return null;
 
-        usort($hits, fn($a, $b) => $order[$b['severity']] <=> $order[$a['severity']]);
+        // Highest severity first; at equal severity a rule that acts beats one
+        // that only reports, so a report-only match never hides an actionable one.
+        usort($hits, fn($a, $b) => [$order[$b['severity']], empty($b['report_only'])]
+                                   <=> [$order[$a['severity']], empty($a['report_only'])]);
         $best = $hits[0];
 
         return [

@@ -2352,10 +2352,13 @@ class Scanner {
                                     ['flagged: report only', $threatId]);
                     Logger::event('malware_detected', $h['severity'], '', $file,
                                   'Suspected ' . $h['name'] . ' - left in place for review: ' . $h['why']);
+                    // NOT the end of this file: a backdoor appended to a gambling
+                    // page must still be caught by the learned fingerprints and
+                    // the patterns below, or a gambling title becomes a shield.
                 } else {
                     $this->applyThreatPolicy($file, $threatId, $h['severity']);
+                    continue;
                 }
-                continue;
             }
 
             // Fingerprints of malware this server confirmed before. After the

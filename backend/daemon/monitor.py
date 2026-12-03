@@ -1008,7 +1008,8 @@ def heuristic(path, data):
         if any(r.search(low if isinstance(r.pattern, str) else data)
                for r in nones):
             continue
-        if best is None or order[sev] > order[best[1]]:
+        if (best is None or order[sev] > order[best[1]]
+                or (order[sev] == order[best[1]] and best[0] in REPORT_ONLY and name not in REPORT_ONLY)):
             best = (name, sev)
     return best
 
@@ -1158,11 +1159,16 @@ def scan(path, max_size=None):
         # something the operator can act on ("an authenticated upload shell")
         # where the flat pattern says "long_b64".
         h = heuristic(path, data)
-        if h: return ('SG.WP.' + h[0], h[1])
+        if h and h[0] not in REPORT_ONLY:
+            return ('SG.WP.' + h[0], h[1])
+        # A report-only match (injected SEO) must not hide a backdoor in the
+        # same file: check the fingerprints and patterns first, and report
+        # the SEO match only if nothing actionable is found.
         lm = learned_match(data)
         if lm: return lm
         for n, p in PATTERNS:
             if p.search(data): return ('SG.RT.' + n, SEV.get(n, 'medium'))
+        if h: return ('SG.WP.' + h[0], h[1])
     except (PermissionError, OSError): pass
     return None
 

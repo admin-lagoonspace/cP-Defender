@@ -133,3 +133,18 @@ $row = Database::fetchOne("SELECT threat_name, action_taken FROM threats WHERE f
                           [$site . '/events.html']);
 t_eq('SG.WP.seo_gambling_doorway', $row['threat_name'] ?? null, 'and records the finding');
 t_eq('flagged: report only', $row['action_taken'] ?? null, 'marked as report only, for a person to decide');
+
+// ── A gambling title must not shield a backdoor (Shakaal, 3 Dec) ───────────
+$bd = $OPN . $fn('ev', 'al') . '(' . $fn('base64', '_decode') . '(' . '$' . '_PO' . 'ST["x"]));';
+file_put_contents($site . '/shielded.php', $spam . "\n" . $bd);
+(new Scanner())->runPatternScan($site, $job);
+clearstatcache();
+$rows = Database::fetchAll("SELECT threat_name, action_taken FROM threats WHERE file_path=? ORDER BY id",
+                           [$site . '/shielded.php']);
+$names = array_column($rows, 'threat_name');
+t_ok(in_array('SG.WP.seo_gambling_doorway', $names, true), 'the gambling page is still reported');
+t_ok(count(array_filter($names, fn($n) => $n !== 'SG.WP.seo_gambling_doorway')) >= 1,
+     'and the appended backdoor is found as well, not hidden behind it');
+t_ok(!is_file($site . '/shielded.php'), 'and is acted on: the file does not stay live');
+t_eq('seo_cloaking', Heuristics::evaluate($P . 'x.php', $spam . "\n" . $cloak)['name'] ?? null,
+     'at equal severity, a rule that acts beats one that only reports');

@@ -49,5 +49,12 @@ ok(mon.REPORT_ONLY == {'seo_gambling_doorway', 'seo_gambling_stuffed'}, 'monitor
 src = open(DAEMON).read()
 ok("if t.split('.')[-1] in REPORT_ONLY:" in src and src.index("if t.split('.')[-1] in REPORT_ONLY:") < src.index('    apply_policy(conn, path, tid, sev)'),
    'monitor: report-only findings return before the policy is applied')
+bd = OPN + b'ev' + b'al(' + b'base64' + b'_decode($' + b'_PO' + b'ST["x"]));'
+import tempfile as _t
+fpath = os.path.join(_t.mkdtemp(), 'shielded.php')
+open(fpath, 'wb').write(spam + b'\n' + bd)
+r = mon.scan(fpath)
+ok(r is not None and r[0] != 'SG.WP.seo_gambling_doorway', 'monitor: a backdoor appended to a gambling page is not hidden by it (%r)' % (r,))
+ok(mon.heuristic(P + 'x.php', spam + b'\n' + cloak) == ('seo_cloaking', 'medium'), 'monitor: at equal severity the acting rule wins')
 print('%d failure(s)' % fails)
 sys.exit(1 if fails else 0)
