@@ -719,6 +719,8 @@ PATTERNS = [
 ]
 SEV = {'c99_shell':'critical','rev_shell':'critical','fsock_bd':'critical',
        'eval_base64':'high','sys_shell':'high','assert_b64':'high'}
+# Heuristics with 'report_only' => true in Heuristics::rules().
+REPORT_ONLY = {'seo_gambling_doorway', 'seo_gambling_stuffed'}
 PAGE_CACHE = re.compile(r'/wp-content/(?:cache|litespeed|wpo-cache|et-cache|w3tc-cache)/|/cache/page_enhanced/')
 EXTLESS = re.compile(r'/wp-content/im[0-9a-f]{6,}/[^/.]+$|/public_html/(?:[^/]+/)?[0-9a-f]{5}/[^/.]+$')
 PHP_EXTS = {'.php','.php3','.php4','.php5','.php7','.phtml','.phps'}
@@ -1225,6 +1227,10 @@ def handle(conn, path, limits=None, limiter=None, debouncer=None):
 
     log.warning('THREAT %s -> %s (id=%s sev=%s)', path, t, tid, sev)
     db_event(conn, 'realtime_threat', '%s in %s' % (t, path))
+    if t.split('.')[-1] in REPORT_ONLY:
+        # Content rules (injected SEO): alert only, same as the scanner.
+        log.warning('THREAT id=%s LEFT IN PLACE at %s: report-only rule, review it', tid, path)
+        return
     apply_policy(conn, path, tid, sev)
 
 

@@ -185,6 +185,7 @@ class Heuristics
             [
                 'name'     => 'seo_gambling_doorway',
                 'severity' => 'medium',
+                'report_only' => true,
                 'why'      => 'A page titled as an online-gambling doorway - injected SEO spam '
                             . 'that ranks the attacker\'s gambling site on this domain',
                 'all'      => ['/<title>[^<]{0,300}(?:gacor|slot\s*online|situs\s*slot|togel|judi\s*online|maxwin|rtp\s*slot|scatter\s*hitam|sbobet|bandar\s*(?:togel|judi|slot)|slot88|casino\s*online)/i', '/daftar/i', '/login|masuk/i'],
@@ -193,6 +194,7 @@ class Heuristics
             [
                 'name'     => 'seo_gambling_stuffed',
                 'severity' => 'medium',
+                'report_only' => true,
                 'why'      => 'Three or more commercial online-gambling terms (gacor, maxwin, RTP slot...) in one page - '
                             . 'keyword stuffing typical of injected SEO spam',
                 'any'      => ['/gacor/i', '/maxwin/i', '/scatter\s*hitam/i', '/rtp\s*slot/i', '/slot88/i', '/situs\s*slot/i', '/sbobet/i', '/bocoran\s*(?:rtp|slot)/i'],
@@ -815,6 +817,8 @@ class Heuristics
             'severity' => $best['severity'],
             'why'      => $best['why'],
             'also'     => array_column(array_slice($hits, 1), 'name'),
+            // Alert only: the finding is recorded and raised, nothing is moved.
+            'report_only' => !empty($best['report_only']),
         ];
     }
 

@@ -32,8 +32,9 @@ heading or touch VERSION mid-week._
   pages, which no PHP rule could see. HTML pages are now read (page caches are
   not), and two rules flag a doorway page, whose title is a gambling term and
   which carries the spam's sign-up and login calls to action, or a page stuffed
-  with three or more commercial gambling terms (gacor, maxwin, RTP slot...). Both are medium, so policy quarantines with a copy and
-  never deletes a customer page outright; legitimate on-topic SEO, a page about
+  with three or more commercial gambling terms (gacor, maxwin, RTP slot...). Both only report: the page is recorded and an alert
+  raised, and nothing is moved, because a news page about a gambling crackdown
+  reads the same to a pattern; legitimate on-topic SEO, a page about
   Bandar Seri Begawan and booking "time slots" are left alone.
 - **SEO cloaking is detected**: code that checks for Googlebot and serves
   content fetched from another server. It is medium, so it is quarantined with a

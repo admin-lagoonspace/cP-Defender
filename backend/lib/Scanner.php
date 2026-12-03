@@ -2344,7 +2344,17 @@ class Scanner {
                 ];
                 Logger::warn(sprintf('Heuristic %s (%s) on %s -- %s',
                     $h['name'], $h['severity'], $file, $h['why']));
-                $this->applyThreatPolicy($file, $threatId, $h['severity']);
+                if (!empty($h['report_only'])) {
+                    // Content rules (injected SEO): an alert, never an automatic
+                    // removal. A page about a gambling crackdown reads the same
+                    // as a doorway page to a regex; a person decides.
+                    Database::query('UPDATE threats SET action_taken=? WHERE id=?',
+                                    ['flagged: report only', $threatId]);
+                    Logger::event('malware_detected', $h['severity'], '', $file,
+                                  'Suspected ' . $h['name'] . ' - left in place for review: ' . $h['why']);
+                } else {
+                    $this->applyThreatPolicy($file, $threatId, $h['severity']);
+                }
                 continue;
             }
 

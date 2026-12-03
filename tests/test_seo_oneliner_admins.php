@@ -114,3 +114,22 @@ t_eq('medium', Heuristics::evaluate($P . 'index.php', $cloak)['severity'] ?? nul
 t_ok(!Heuristics::shouldInspect($P . 'wp-content/cache/page_enhanced/x/_index.html', 50000),
      'page-cache copies of the site are not read');
 t_ok(!Heuristics::shouldInspect($P . 'wp-content/litespeed/x.html', 50000), 'nor LiteSpeed cache');
+
+// ── Report only (operator's choice, 3 Dec) ──────────────────────────────────
+// The SEO content rules alert and leave the page; code rules still act.
+t_ok(!empty(Heuristics::evaluate($P . 'events.php', $spam)['report_only']), 'a doorway page is report-only');
+t_ok(!empty(Heuristics::evaluate($P . 'a.html', $stuffed)['report_only']), 'so is keyword stuffing');
+t_ok(empty(Heuristics::evaluate($P . 'index.php', $cloak)['report_only']), 'cloaking code is still acted on');
+Database::setSetting('auto_quarantine', '1');
+$site = sys_get_temp_dir() . '/sg-ro-' . getmypid() . '/public_html';
+@mkdir($site, 0777, true);
+file_put_contents($site . '/events.html', $spam);
+$job = (int) Database::insert('scan_jobs', ['scan_type' => 'full', 'scan_path' => $site,
+                                            'status' => 'running', 'started_at' => time()]);
+(new Scanner())->runPatternScan($site, $job);
+clearstatcache();
+t_ok(is_file($site . '/events.html'), 'a scan with auto-quarantine on leaves the doorway page in place');
+$row = Database::fetchOne("SELECT threat_name, action_taken FROM threats WHERE file_path=? ORDER BY id DESC",
+                          [$site . '/events.html']);
+t_eq('SG.WP.seo_gambling_doorway', $row['threat_name'] ?? null, 'and records the finding');
+t_eq('flagged: report only', $row['action_taken'] ?? null, 'marked as report only, for a person to decide');
