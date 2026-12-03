@@ -94,3 +94,23 @@ foreach ($admins as $f) { foreach (['wp2_8b76a1b3acf9', 'wp_admin_d0ece8'] as $l
     if (strpos($f['what'], $l) !== false) { $sev[$l] = $f['severity']; } } }
 t_eq('critical', $sev['wp2_8b76a1b3acf9'] ?? null, 'a shell-tool address is conclusive on its own');
 t_eq('critical', $sev['wp_admin_d0ece8'] ?? null, 'and so is the generated wp_admin_<hex> login, even after a login');
+
+// ── Shakaal's false positives, 3 Dec ────────────────────────────────────────
+$fp = [
+    'Indonesian shop register page' => '<html><head><title>Daftar Akun - Toko Batik Sari</title></head><body>'
+        . '<a href="/masuk">Masuk</a> <form>Daftar sekarang</form></body></html>',
+    'news report of a gambling arrest' => '<html><head><title>Polisi Tangkap Bandar Togel dan Judi Online di Bekasi</title>'
+        . '</head><body><nav>Masuk | Daftar</nav><p>Polisi menangkap bandar togel. Kasus judi online meningkat; '
+        . 'bandar judi ditahan.</p></body></html>',
+];
+foreach ($fp as $what => $src) {
+    t_eq(null, Heuristics::evaluate($P . 'berita.html', $src), "no SEO rule fires on a $what");
+}
+$prerender = $OPN . "if (preg_match('/google" . "bot|bing" . "bot/i', " . $SRV . "['HTTP_USER_AGENT'])) {"
+           . ' echo ' . $fn('file_get', '_contents') . "('https://service.prerender.io/https://example.com/'); }";
+t_eq(null, Heuristics::evaluate($P . 'index.php', $prerender), 'a prerender service integration is not cloaking');
+t_eq('medium', Heuristics::evaluate($P . 'index.php', $cloak)['severity'] ?? null,
+     'cloaking is medium: quarantined with a copy, never deleted outright');
+t_ok(!Heuristics::shouldInspect($P . 'wp-content/cache/page_enhanced/x/_index.html', 50000),
+     'page-cache copies of the site are not read');
+t_ok(!Heuristics::shouldInspect($P . 'wp-content/litespeed/x.html', 50000), 'nor LiteSpeed cache');

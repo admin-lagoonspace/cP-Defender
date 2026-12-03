@@ -187,24 +187,26 @@ class Heuristics
                 'severity' => 'medium',
                 'why'      => 'A page titled as an online-gambling doorway - injected SEO spam '
                             . 'that ranks the attacker\'s gambling site on this domain',
-                'all'      => ['/<title>[^<]{0,300}(?:gacor|slot\s*online|situs\s*slot|togel|judi\s*online|maxwin|rtp\s*slot|scatter\s*hitam|sbobet|bandar\s*(?:togel|judi|slot)|link\s*alternatif|slot88|daftar\s*akun|casino\s*online)/i'],
+                'all'      => ['/<title>[^<]{0,300}(?:gacor|slot\s*online|situs\s*slot|togel|judi\s*online|maxwin|rtp\s*slot|scatter\s*hitam|sbobet|bandar\s*(?:togel|judi|slot)|slot88|casino\s*online)/i', '/daftar/i', '/login|masuk/i'],
+                'any'      => ['/(?:gacor|maxwin|rtp|slot88|scatter|bonus\s*new\s*member)/i'],
             ],
             [
                 'name'     => 'seo_gambling_stuffed',
                 'severity' => 'medium',
-                'why'      => 'Three or more distinct online-gambling terms in one page - '
+                'why'      => 'Three or more commercial online-gambling terms (gacor, maxwin, RTP slot...) in one page - '
                             . 'keyword stuffing typical of injected SEO spam',
-                'any'      => ['/gacor/i', '/situs\s*slot/i', '/togel/i', '/judi\s*online/i', '/maxwin/i', '/rtp\s*slot/i', '/scatter\s*hitam/i', '/sbobet/i', '/bandar\s*(?:togel|judi|slot)/i', '/link\s*alternatif/i', '/slot88/i', '/daftar\s*akun/i'],
+                'any'      => ['/gacor/i', '/maxwin/i', '/scatter\s*hitam/i', '/rtp\s*slot/i', '/slot88/i', '/situs\s*slot/i', '/sbobet/i', '/bocoran\s*(?:rtp|slot)/i'],
                 'min_hits' => 3,
             ],
             [
                 'name'     => 'seo_cloaking',
-                'severity' => 'high',
+                'severity' => 'medium',
                 'why'      => 'Shows search engines different content from visitors, fetched from '
                             . 'another server - SEO cloaking, which legitimate code never does',
                 'all'      => ['/HTTP_USER_AGENT/', '/googlebot|bingbot|google\.com\/bot/i'],
                 'any'      => ['/file_get_contents\s*\(\s*[\'"]https?:/i', '/curl_exec\s*\(/i',
                                '/readfile\s*\(\s*[\'"]https?:/i'],
+                'none'     => ['/prerender|rendertron|seo4ajax|ostr\.io/i'],
             ],
 
             // ── December 2026 server compromise ─────────────────────────────
@@ -624,7 +626,8 @@ class Heuristics
         // HTML, for injected SEO doorway pages: whole static sites were
         // overwritten with 430 KB gambling pages no PHP rule could see.
         if (in_array($ext, ['html', 'htm'], true)) {
-            return true;
+            // Not page caches: thousands of copies of the site's own pages.
+            return !preg_match('#/wp-content/(?:cache|litespeed|wpo-cache|et-cache|w3tc-cache)/|/cache/page_enhanced/#', $path);
         }
 
         // Extensionless payloads in the random folders this attacker makes:

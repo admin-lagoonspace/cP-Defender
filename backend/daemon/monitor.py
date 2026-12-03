@@ -719,6 +719,7 @@ PATTERNS = [
 ]
 SEV = {'c99_shell':'critical','rev_shell':'critical','fsock_bd':'critical',
        'eval_base64':'high','sys_shell':'high','assert_b64':'high'}
+PAGE_CACHE = re.compile(r'/wp-content/(?:cache|litespeed|wpo-cache|et-cache|w3tc-cache)/|/cache/page_enhanced/')
 EXTLESS = re.compile(r'/wp-content/im[0-9a-f]{6,}/[^/.]+$|/public_html/(?:[^/]+/)?[0-9a-f]{5}/[^/.]+$')
 PHP_EXTS = {'.php','.php3','.php4','.php5','.php7','.phtml','.phps'}
 MAX_SZ   = 52_428_800
@@ -751,11 +752,13 @@ HEUR = [
     ('request_to_exec_oneliner', 'critical',
      [re.compile(rb'(?:system|exec|passthru|shell_exec|popen|proc_open|pcntl_exec)\s*\(\s*\$_(?:GET|POST|REQUEST|COOKIE|SERVER)\s*\[', re.I)], [], [], None),
     ('seo_gambling_doorway', 'medium',
-     [re.compile(rb'<title>[^<]{0,300}(?:gacor|slot\s*online|situs\s*slot|togel|judi\s*online|maxwin|rtp\s*slot|scatter\s*hitam|sbobet|bandar\s*(?:togel|judi|slot)|link\s*alternatif|slot88|daftar\s*akun|casino\s*online)', re.I)], [], [], None),
-    ('seo_cloaking', 'high',
+     [re.compile(rb'<title>[^<]{0,300}(?:gacor|slot\s*online|situs\s*slot|togel|judi\s*online|maxwin|rtp\s*slot|scatter\s*hitam|sbobet|bandar\s*(?:togel|judi|slot)|slot88|casino\s*online)', re.I),
+      re.compile(rb'daftar', re.I), re.compile(rb'login|masuk', re.I)],
+     [re.compile(rb'(?:gacor|maxwin|rtp|slot88|scatter|bonus\s*new\s*member)', re.I)], [], None),
+    ('seo_cloaking', 'medium',
      [re.compile(rb'HTTP_USER_AGENT'), re.compile(rb'googlebot|bingbot|google\.com/bot', re.I)],
      [re.compile(rb'file_get_contents\s*\(\s*[\'"]https?:', re.I), re.compile(rb'curl_exec\s*\(', re.I),
-      re.compile(rb'readfile\s*\(\s*[\'"]https?:', re.I)], [], None),
+      re.compile(rb'readfile\s*\(\s*[\'"]https?:', re.I)], [re.compile(rb'prerender|rendertron|seo4ajax|ostr\.io', re.I)], None),
     # December 2026 compromise; kept in step with Heuristics::rules().
     ('shell_self_tail_decompress', 'critical',
      [re.compile(rb'\(\s*\$\w+\s*\(\s*__FILE__\s*\)\s*,\s*-\d+\s*\)', re.I),
@@ -980,7 +983,7 @@ def interesting(path):
         return True
     # HTML, for injected SEO doorway pages; same rule as Heuristics::shouldInspect().
     if os.path.splitext(low)[1].lower() in ('.html', '.htm'):
-        return True
+        return not PAGE_CACHE.search(low)
     return bool(STASH.search(low))
 
 
@@ -1061,24 +1064,55 @@ def learned_shape(data):
     return d
 
 
-def _load_learned():
+LEARNED_SEED = os.environ.get('SG_LEARNED_SEED', os.path.join(SG_ROOT, 'backend', 'data', 'learned-seed.json'))
+
+
+def _read_json_list(path):
     try:
-        mt = os.path.getmtime(LEARNED_FILE)
-    except OSError:
-        mt = 0
-    if mt == _learned['mtime']:
-        return
-    rows = []
-    if mt:
+        rows = json.load(open(path))
+        return rows if isinstance(rows, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _load_learned():
+    """This server's learned file plus the shipped seed, minus anything an
+    operator marked not-malware. Same rules as LearnedSignatures::all()."""
+    def mt(p):
         try:
-            rows = json.load(open(LEARNED_FILE))
-        except (OSError, ValueError):
-            rows = []
-    new = {'mtime': mt, 'exact': {}, 'variant': {}, 'ioc': {}}
-    for r in rows if isinstance(rows, list) else []:
+            return os.path.getmtime(p)
+        except OSError:
+            return 0
+    key = (mt(LEARNED_FILE), mt(LEARNED_SEED))
+    if key == _learned['mtime']:
+        return
+    dead_src, dead_val, dead_shape, have = set(), set(), set(), set()
+    new = {'mtime': key, 'exact': {}, 'variant': {}, 'ioc': {}}
+
+    def add(r):
         k = r.get('kind')
-        if k in ('exact', 'variant', 'ioc'):
-            new[k][str(r.get('value', '')).lower() if k == 'ioc' else r.get('value', '')] = r
+        v = str(r.get('value', ''))
+        new[k][v.lower() if k == 'ioc' else v] = r
+        have.add('%s:%s' % (k, v))
+
+    for r in _read_json_list(LEARNED_FILE):
+        if r.get('kind') == 'forgotten':
+            if r.get('source_sha256'):
+                dead_src.add(r['source_sha256'])
+            if r.get('value'):
+                dead_val.add(r['value'])
+            if r.get('source_shape'):
+                dead_shape.add(r['source_shape'])
+        elif r.get('kind') in ('exact', 'variant', 'ioc'):
+            add(r)
+    for r in _read_json_list(LEARNED_SEED):
+        if r.get('kind') not in ('exact', 'variant', 'ioc'):
+            continue
+        k = '%s:%s' % (r['kind'], r.get('value', ''))
+        if (k in have or k in dead_val or r.get('source_sha256', '') in dead_src
+                or (r.get('source_shape') and r['source_shape'] in dead_shape)):
+            continue
+        add(r)
     _learned.update(new)
 
 

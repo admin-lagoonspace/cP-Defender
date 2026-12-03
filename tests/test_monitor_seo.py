@@ -32,7 +32,7 @@ P = '/home/acct/public_html/'
 ok(mon.heuristic(P + 'a.php', OPN + b'@' + b'sys' + b'tem(' + REQ + b'[c]);') == ('request_to_exec_oneliner', 'critical'),
    'one-line command shell is caught in real time')
 spam = (b'<html><head><title>DEWI11 - Rekomendasi Hiburan Slot Online Gacor Pilihan Terbaik 2026</title>'
-        b'</head><body>DAFTAR AKUN</body></html>')
+        b'</head><body>DAFTAR AKUN LOGIN</body></html>')
 ok(mon.heuristic(P + 'events.php', spam) == ('seo_gambling_doorway', 'medium'), 'gambling doorway page is caught')
 ok(mon.heuristic(P + 'p.html', b'<html><head><title>Freight Forwarding | AJN Logistics</title></head></html>') is None,
    'legitimate SEO title is left alone')
@@ -40,8 +40,9 @@ ok(mon.heuristic(P + 'p.html', b'<html><head><title>Visiting Bandar Seri Begawan
    'a page about Brunei is left alone')
 cloak = (OPN + b"if (preg_match('/google" + b"bot/i', $" + b"_SERVER['HTTP_USER_AGENT'])) { echo "
          + b'file_get' + b"_contents('https://spam.example/x'); }")
-ok(mon.heuristic(P + 'index.php', cloak) == ('seo_cloaking', 'high'), 'cloaking is caught')
+ok(mon.heuristic(P + 'index.php', cloak) == ('seo_cloaking', 'medium'), 'cloaking is caught')
 ok(mon.interesting(P + 'service/x/index.html'), 'HTML pages are opened')
+ok(not mon.interesting(P + 'wp-content/cache/page_enhanced/x/_index.html'), 'page caches are not')
 ok(bool(mon.sentinel(P + 'google9f36808e9fb31ed2.html')), 'a new Google verification file is reported')
 ok(not mon.sentinel(P + 'google-analytics.html'), 'an ordinary page with google in its name is not')
 print('%d failure(s)' % fails)

@@ -91,6 +91,21 @@ ok(mon.heuristic('/home/a/public_html/x.php', loader) == ('remote_code_loader', 
 ok(mon.interesting('/home/a/public_html/s.com/wp-content/im789b2a/b03'),
    'monitor: extensionless files in the random folders are opened')
 
+# Shipped seed: read alongside this server's file; a "forgotten" row suppresses it.
+seed = os.path.join(tmp, 'seed.json')
+with open(seed, 'w') as fh:
+    json.dump([{'kind': 'ioc', 'value': 'shipped-c2.example', 'from': 'operator-confirmed',
+                'source_sha256': 'b' * 64, 'source_shape': ''}], fh)
+mon.LEARNED_SEED = seed
+mon._learned['mtime'] = None
+ok((mon.learned_match(b"<?php $u='https://shipped-c2.example/a.php';") or ('',))[0].startswith('SG.Learned.ioc.'),
+   'monitor: a shipped indicator matches')
+with open(os.environ['SG_LEARNED_FILE'], 'w') as fh:
+    json.dump(rows + [{'kind': 'forgotten', 'source_sha256': 'b' * 64}], fh)
+mon._learned['mtime'] = None
+ok(mon.learned_match(b"<?php $u='https://shipped-c2.example/a.php';") is None,
+   'monitor: a shipped fingerprint the operator forgot stays forgotten')
+
 # The sweep never pauses a customer's own ~/.local program, and does pause a
 # self-deleted one in /dev/shm. Linux only: it reads /proc and makes symlinks.
 if os.name != 'nt':

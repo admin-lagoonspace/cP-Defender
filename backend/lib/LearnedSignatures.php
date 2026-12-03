@@ -53,7 +53,7 @@ class LearnedSignatures
     const REAL_TLD = '/\.(?:[a-z]{2}|com|net|org|info|biz|xyz|top|sbs|site|online|shop|club|live|store|tech|space|icu|cfd|click|link|pro|app|dev|cloud|fun|win|vip|monster|buzz|rest|bond|lol)$/i';
 
     private static ?array $cache = null;
-    private static int $cacheMtime = -1;
+    private static string $cacheKey = '';
 
     public static function file(): string
     {
@@ -110,16 +110,56 @@ class LearnedSignatures
     }
 
     /** @return array<int,array> */
+    /** Fingerprints shipped with the release, learned from earlier incidents. */
+    public static function seedFile(): string
+    {
+        return defined('SG_LEARNED_SEED') ? SG_LEARNED_SEED : SG_ROOT . '/backend/data/learned-seed.json';
+    }
+
+    private static function readJson(string $f): array
+    {
+        if (!is_file($f)) { return []; }
+        $rows = json_decode((string) @file_get_contents($f), true);
+        return is_array($rows) ? $rows : [];
+    }
+
+    /**
+     * Everything this server knows: what it learned itself, plus what shipped
+     * with the release, minus anything an operator said is not malware. Those
+     * verdicts are kept here as "forgotten" rows, so a fingerprint the release
+     * ships again next time stays forgotten on this server.
+     */
     public static function all(): array
     {
         $f = self::file();
+        $sf = self::seedFile();
         clearstatcache(true, $f);
-        $mt = is_file($f) ? (int) filemtime($f) : 0;
-        if (self::$cache !== null && $mt === self::$cacheMtime) { return self::$cache; }
-        $rows = $mt ? json_decode((string) @file_get_contents($f), true) : [];
-        self::$cache = is_array($rows) ? $rows : [];
-        self::$cacheMtime = $mt;
-        return self::$cache;
+        clearstatcache(true, $sf);
+        $key = (is_file($f) ? filemtime($f) : 0) . ':' . (is_file($sf) ? filemtime($sf) : 0);
+        if (self::$cache !== null && $key === self::$cacheKey) { return self::$cache; }
+
+        $deadSrc = $deadVal = $deadShape = $have = $out = [];
+        foreach (self::readJson($f) as $r) {
+            if (($r['kind'] ?? '') === 'forgotten') {
+                if (!empty($r['source_sha256'])) { $deadSrc[$r['source_sha256']] = true; }
+                if (!empty($r['value']))         { $deadVal[$r['value']] = true; }
+                if (!empty($r['source_shape']))  { $deadShape[$r['source_shape']] = true; }
+                continue;
+            }
+            $out[] = $r;
+            $have[($r['kind'] ?? '') . ':' . ($r['value'] ?? '')] = true;
+        }
+        foreach (self::readJson($sf) as $r) {
+            if (!in_array($r['kind'] ?? '', ['exact', 'variant', 'ioc'], true)) { continue; }
+            $k = $r['kind'] . ':' . ($r['value'] ?? '');
+            if (isset($have[$k]) || isset($deadVal[$k])
+                || isset($deadSrc[$r['source_sha256'] ?? ''])
+                || isset($deadShape[$r['source_shape'] ?? ''])) { continue; }
+            $out[] = $r + ['seed' => true];
+            $have[$k] = true;
+        }
+        self::$cacheKey = $key;
+        return self::$cache = $out;
     }
 
     /**
@@ -146,7 +186,7 @@ class LearnedSignatures
         $shapeHash = strlen($shape) >= self::MIN_SHAPE ? hash('sha256', $shape) : '';
         return self::update(function (array $rows) use ($new, $threatName, $path, $why, $source, $shapeHash) {
             $have = [];
-            foreach ($rows as $r) { $have[$r['kind'] . ':' . $r['value']] = true; }
+            foreach ($rows as $r) { $have[($r['kind'] ?? '') . ':' . ($r['value'] ?? '')] = true; }
             $added = [];
             foreach ($new as $n) {
                 if (isset($have[$n['kind'] . ':' . $n['value']])) { continue; }
@@ -165,10 +205,14 @@ class LearnedSignatures
     {
         $sourceSha256 = strtolower(trim($sourceSha256));
         if ($sourceSha256 === '') { return 0; }
-        return (int) self::update(function (array $rows) use ($sourceSha256) {
+        $shipped = count(array_filter(self::all(),
+            fn($r) => !empty($r['seed']) && ($r['source_sha256'] ?? '') === $sourceSha256));
+        return $shipped + (int) self::update(function (array $rows) use ($sourceSha256) {
             $keep = array_values(array_filter($rows,
                 fn($r) => ($r['source_sha256'] ?? '') !== $sourceSha256));
-            return [$keep, count($rows) - count($keep)];
+            $n = count($rows) - count($keep);
+            $keep[] = ['kind' => 'forgotten', 'source_sha256' => $sourceSha256, 'at' => gmdate('c')];
+            return [$keep, $n];
         });
     }
 
@@ -181,6 +225,7 @@ class LearnedSignatures
     {
         $sources = [];
         $values  = [];
+        $shipped = 0;
         $sha   = hash('sha256', $data);
         $shape = self::shape($data);
         $var   = strlen($shape) >= self::MIN_SHAPE ? hash('sha256', $shape) : '';
@@ -189,19 +234,29 @@ class LearnedSignatures
                 || ($r['kind'] === 'variant' && $var !== '' && $r['value'] === $var)
                 || ($r['kind'] === 'ioc' && self::mentions($data, (string) $r['value']));
             if ($hit) {
-                $values[$r['kind'] . ':' . $r['value']] = true;
+                if (!empty($r['seed'])) { $shipped++; }
+                $values[($r['kind'] ?? '') . ':' . ($r['value'] ?? '')] = true;
                 if (!empty($r['source_sha256'])) { $sources[$r['source_sha256']] = true; }
             }
         }
         if (!$values && $var === '') { return 0; }
-        return (int) self::update(function (array $rows) use ($sources, $values, $var) {
+        return $shipped + (int) self::update(function (array $rows) use ($sources, $values, $var) {
             // Also every copy learned with the same shape: the operator has
             // said this code is not malware, whichever copy taught it.
             $keep = array_values(array_filter($rows, fn($r) =>
-                !isset($values[$r['kind'] . ':' . $r['value']])
+                !isset($values[($r['kind'] ?? '') . ':' . ($r['value'] ?? '')])
                 && !isset($sources[$r['source_sha256'] ?? ''])
                 && !($var !== '' && ($r['source_shape'] ?? '') === $var)));
-            return [$keep, count($rows) - count($keep)];
+            $n = count($rows) - count($keep);
+            $at = gmdate('c');
+            foreach (array_keys($sources) as $src) {
+                $keep[] = ['kind' => 'forgotten', 'source_sha256' => $src, 'at' => $at];
+            }
+            foreach (array_keys($values) as $v) {
+                $keep[] = ['kind' => 'forgotten', 'value' => $v, 'at' => $at];
+            }
+            if ($var !== '') { $keep[] = ['kind' => 'forgotten', 'source_shape' => $var, 'at' => $at]; }
+            return [$keep, $n];
         });
     }
 

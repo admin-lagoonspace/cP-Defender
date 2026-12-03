@@ -157,3 +157,38 @@ t_eq([], LearnedSignatures::hosts($fake), 'php.cgi and second.microsecond are no
 // 5. A huge string literal still has a shape.
 $big = "<?php\n\$p = \"" . str_repeat('A', 300000) . "\";\neval(gzinflate(\$p)); echo 1;\n";
 t_ok(LearnedSignatures::shape($big) !== '', 'a 300 KB string literal does not empty the shape');
+
+// ── Fingerprints shipped with the release ───────────────────────────────────
+// A server that never saw an attack still knows it; an operator's "not
+// malware" on that server suppresses the shipped fingerprint for good.
+define('SG_LEARNED_SEED', $ctx['sandbox'] . '/learned/seed.json');
+$dropper = fn(string $a, string $b): string => "<?php class _qjt { private static \$" . $a . "; "
+    . "public static function _lh(\$" . $b . ") { if (!self::\$" . $a . ") self::_fa(); "
+    . "return hex2bin(self::\$" . $a . "[\$" . $b . "]); } private static function _fa() { self::\$" . $a
+    . " = ['a1' => '6576616c', 'b2' => '6261736536345f6465636f6465', 'c3' => '__TARGET__']; } }";
+$shipped = $dropper('atq', 'yse');
+$shipShape = hash('sha256', LearnedSignatures::shape($shipped));
+file_put_contents(SG_LEARNED_SEED, json_encode([
+    ['kind' => 'variant', 'value' => $shipShape, 'from' => 'operator-confirmed',
+     'source_sha256' => str_repeat('a', 64), 'source_shape' => $shipShape],
+    ['kind' => 'ioc', 'value' => 'shipped-c2.example', 'from' => 'operator-confirmed',
+     'source_sha256' => str_repeat('b', 64), 'source_shape' => ''],
+]));
+LearnedSignatures::forgetMatching($b);   // clear the locally learned copy of this family first
+t_eq('variant', explode('.', LearnedSignatures::match($dropper('zzk', 'qqp'))['name'] ?? '')[2] ?? null,
+     'a shipped fingerprint matches on a server that never learned it');
+t_ok(LearnedSignatures::match("<?php \$u = 'https://shipped-c2.example/x.php';") !== null,
+     'and so does a shipped indicator host');
+t_ok(LearnedSignatures::forget(str_repeat('b', 64)) >= 1, 'forgetting a shipped source reports it');
+t_eq(null, LearnedSignatures::match("<?php \$u = 'https://shipped-c2.example/x.php';"),
+     'and the shipped host no longer matches');
+touch(SG_LEARNED_SEED, time() + 5); clearstatcache();
+t_eq(null, LearnedSignatures::match("<?php \$u = 'https://shipped-c2.example/x.php';"),
+     'even after the release ships the seed file again');
+$fresh = $dropper('mmm', 'nnn');
+t_ok(LearnedSignatures::forgetMatching($fresh) >= 1, 'not-malware on a shipped variant forgets it');
+t_eq(null, LearnedSignatures::match($dropper('rrr', 'ttt')),
+     'and other copies of that shape stop matching on this server');
+$local = json_decode((string) file_get_contents(SG_LEARNED_FILE), true);
+t_ok(count(array_filter($local, fn($r) => ($r['kind'] ?? '') === 'forgotten')) >= 2,
+     'the verdicts are kept in this server\'s own file, not in the shipped one');
