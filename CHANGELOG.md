@@ -19,6 +19,17 @@ _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
+### Fixed
+
+- **The real-time monitor quarantined system files through cPanel's
+  `/home/virtfs` jail mirrors.** Those folders are bind mounts of system
+  directories, one per jailed user, so quarantining
+  `/home/virtfs/<user>/usr/local/backuply/license.php` moved the real file and
+  broke Backuply's and Softaculous's licences until their own jobs re-downloaded
+  them, after which it happened again. The scheduled scanner already pruned
+  `/home/virtfs`; the monitor now skips it in every directory walk and before a
+  file is opened, and the scanner's skip list names it too.
+
 ### Added
 
 - **ServerScrub learns from malware it confirms.** Every critical finding is

@@ -890,7 +890,11 @@ STASH = re.compile(r'/wp-content/(?:uploads|upgrade|cache)/'
 # the same trees, or a file is quarantined in real time and then declared clean
 # by the next scheduled scan.
 BUILTIN_SKIP = re.compile(
-    r'(?:^|/)ai-bolit(?:/|$)'
+    # cPanel's per-user jail mirrors of system folders. Watching them meant a
+    # quarantine through /home/virtfs/<user>/usr/local/... moved the REAL
+    # system file -- Softaculous's and Backuply's licences, 33 times.
+    r'^/home\d*/virtfs(?:/|$)'
+    r'|(?:^|/)ai-bolit(?:/|$)'
     r'|^/opt/alt/'
     r'|^/(?:usr/share|var|opt)/imunify360(?:/|$)'
     r'|^/usr/share/av-defender(?:/|$)'
@@ -1493,11 +1497,14 @@ def add_watch_tree(conn, ino, wds, root, fl, limits, limiter, debouncer):
         return 0
     if os.path.basename(root) in limits['excludes']:
         return 0
+    if BUILTIN_SKIP.search(root):
+        return 0
 
     added = 0
     for r, ds, fs in os.walk(root, followlinks=False):
         ds[:] = [d for d in ds
-                 if d not in limits['excludes'] and not d.startswith('.')]
+                 if d not in limits['excludes'] and not d.startswith('.')
+                 and not BUILTIN_SKIP.search(os.path.join(r, d))]
         if len(wds) >= limits['max_watches']:
             log.warning('inotify: watch cap (%d) reached; not watching %s',
                         limits['max_watches'], r)
@@ -1592,7 +1599,8 @@ def rewatch_to_cap(conn, ino, wds, paths, fl, limits):
     for base in paths:
         for root, dirs, _ in os.walk(base, followlinks=False):
             dirs[:] = [d for d in dirs
-                       if d not in limits['excludes'] and not d.startswith('.')]
+                       if d not in limits['excludes'] and not d.startswith('.')
+                       and not BUILTIN_SKIP.search(os.path.join(root, d))]
             if len(wds) >= limits['max_watches']:
                 capped = True
                 reason = 'ceiling'
@@ -1637,7 +1645,8 @@ def run_inotify(conn, paths, limits):
     for base in paths:
         for root, dirs, _ in os.walk(base, followlinks=False):
             dirs[:] = [d for d in dirs
-                       if d not in limits['excludes'] and not d.startswith('.')]
+                       if d not in limits['excludes'] and not d.startswith('.')
+                       and not BUILTIN_SKIP.search(os.path.join(root, d))]
             if len(wds) >= limits['max_watches']:
                 capped = True
                 cap_reason = 'ceiling'
@@ -1774,7 +1783,8 @@ def run_polling(conn, paths, limits):
         for b in paths:
             for r, ds, fs in os.walk(b, followlinks=False):
                 ds[:] = [d for d in ds
-                         if d not in lim['excludes'] and not d.startswith('.')]
+                         if d not in lim['excludes'] and not d.startswith('.')
+                         and not BUILTIN_SKIP.search(os.path.join(r, d))]
                 for f in fs:
                     # Filter BEFORE stat(): the extension check is a string
                     # comparison, the stat is a syscall. The old order paid the

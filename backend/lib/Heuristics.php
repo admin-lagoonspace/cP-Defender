@@ -93,6 +93,10 @@ class Heuristics
      * is what the operator's own exclusions are for.
      */
     private const BUILTIN_SKIP = [
+        // cPanel's per-user jail mirrors of system folders. Kept in step with
+        // monitor.py: a quarantine through a mirror moves the real file.
+        '#^/home\d*/virtfs(?:/|$)#',
+
         // Our own evidence. Re-judging quarantined malware finds it again.
         '#/(?:malscan_quarantine|malscan_backup)/#',
         '#/serverscrub[_-]?quarantine/#',
