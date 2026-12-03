@@ -90,29 +90,30 @@ ok(mon.interesting('/home/a/public_html/s.com/wp-content/im789b2a/b03'),
    'monitor: extensionless files in the random folders are opened')
 
 # The sweep never pauses a customer's own ~/.local program, and does pause a
-# self-deleted one in /dev/shm.
-import sqlite3
-conn = sqlite3.connect(':memory:')
-conn.row_factory = sqlite3.Row
-conn.execute('CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER)')
-conn.execute('CREATE TABLE security_events(type TEXT, severity TEXT, description TEXT)')
-conn.execute("INSERT INTO settings(key,value) VALUES('auto_quarantine','1')")
-root = tempfile.mkdtemp()
-for pid, target in (('101', '/home/alice/.local/bin/tool (deleted)'), ('102', '/dev/shm/ibus-daemon (deleted)'),
-                    ('103', '/usr/bin/php')):
-    os.makedirs(os.path.join(root, 'proc', pid))
-    os.symlink(target, os.path.join(root, 'proc', pid, 'exe'))
-os.makedirs(os.path.join(root, 'proc', 'self'))
-open(os.path.join(root, 'proc', 'self', 'mounts'), 'w').write('proc /proc proc rw 0 0\n')
-paused = []
-mon.os.kill = lambda pid, sig: paused.append(pid)
-mon._last_sweep = 0
-found = {(k, w): (p, d) for k, w, p, d in mon.system_sweep(conn, now=10**9, root=root)}
-ok(found.get(('proc_from_home_local_deleted', '/home/alice/.local/bin/tool (deleted)')) == (None, False),
-   'sweep: a deleted program in ~/.local is reported, not paused')
-ok(found.get(('proc_from_tmp', '/dev/shm/ibus-daemon (deleted)')) == (102, True), 'sweep: a deleted program in /dev/shm is found')
-ok(paused == [102], 'sweep: only the /dev/shm one is paused')
-ok(not any(w == '/usr/bin/php' for _, w in found), 'sweep: an ordinary program is left alone')
+# self-deleted one in /dev/shm. Linux only: it reads /proc and makes symlinks.
+if os.name != 'nt':
+    import sqlite3
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    conn.execute('CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER)')
+    conn.execute('CREATE TABLE security_events(type TEXT, severity TEXT, description TEXT)')
+    conn.execute("INSERT INTO settings(key,value) VALUES('auto_quarantine','1')")
+    root = tempfile.mkdtemp()
+    for pid, target in (('101', '/home/alice/.local/bin/tool (deleted)'), ('102', '/dev/shm/ibus-daemon (deleted)'),
+                        ('103', '/usr/bin/php')):
+        os.makedirs(os.path.join(root, 'proc', pid))
+        os.symlink(target, os.path.join(root, 'proc', pid, 'exe'))
+    os.makedirs(os.path.join(root, 'proc', 'self'))
+    open(os.path.join(root, 'proc', 'self', 'mounts'), 'w').write('proc /proc proc rw 0 0\n')
+    paused = []
+    mon.os.kill = lambda pid, sig: paused.append(pid)
+    mon._last_sweep = 0
+    found = {(k, w): (p, d) for k, w, p, d in mon.system_sweep(conn, now=10**9, root=root)}
+    ok(found.get(('proc_from_home_local_deleted', '/home/alice/.local/bin/tool (deleted)')) == (None, False),
+       'sweep: a deleted program in ~/.local is reported, not paused')
+    ok(found.get(('proc_from_tmp', '/dev/shm/ibus-daemon (deleted)')) == (102, True), 'sweep: a deleted program in /dev/shm is found')
+    ok(paused == [102], 'sweep: only the /dev/shm one is paused')
+    ok(not any(w == '/usr/bin/php' for _, w in found), 'sweep: an ordinary program is left alone')
 
 shutil.rmtree(tmp, ignore_errors=True)
 print('%d failure(s)' % fails)

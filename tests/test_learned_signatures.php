@@ -119,7 +119,7 @@ t_eq('ioc', explode('.', LearnedSignatures::match($other)['name'] ?? '')[2] ?? n
 $json = json_decode((string) file_get_contents(SG_LEARNED_FILE), true);
 t_ok(is_array($json) && count($json) >= 3 && isset($json[0]['example'], $json[0]['learned_at']),
      'the learned file records what was learned, from where and when');
-t_eq('600', substr(sprintf('%o', fileperms(SG_LEARNED_FILE)), -3), 'and only root can read it')
+if (DIRECTORY_SEPARATOR === '/') t_eq('600', substr(sprintf('%o', fileperms(SG_LEARNED_FILE)), -3), 'and only root can read it')
     ;
 
 // "Not malware" forgets.
