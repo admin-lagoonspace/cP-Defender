@@ -164,6 +164,49 @@ class Heuristics
 
         self::$rules = [
 
+            // -- One-line command shells --------------------------------------
+            // `@system($_REQUEST[c])` was dropped into the server's default web
+            // root in the December 2026 compromise: 30 bytes, too small to learn
+            // a fingerprint from, and missed by every existing rule.
+            [
+                'name'     => 'request_to_exec_oneliner',
+                'severity' => 'critical',
+                'why'      => 'Passes a value from the web request straight to a system command - '
+                            . 'anyone who knows the URL can run commands on the server',
+                'all'      => ['/(?:system|exec|passthru|shell_exec|popen|proc_open|pcntl_exec)\s*\(\s*\$_(?:GET|POST|REQUEST|COOKIE|SERVER)\s*\[/i'],
+            ],
+
+            // -- Injected gambling SEO -----------------------------------------
+            // Legitimate SEO stays on the site's own topic, in its own language,
+            // written through its CMS. Injected spam is a gambling doorway page
+            // titled with slot/togel terms, usually Indonesian, on a site that has
+            // nothing to do with gambling. Medium: quarantined with a copy, never
+            // deleted, because the file is a customer's page.
+            [
+                'name'     => 'seo_gambling_doorway',
+                'severity' => 'medium',
+                'why'      => 'A page titled as an online-gambling doorway - injected SEO spam '
+                            . 'that ranks the attacker\'s gambling site on this domain',
+                'all'      => ['/<title>[^<]{0,300}(?:gacor|slot\s*online|situs\s*slot|togel|judi\s*online|maxwin|rtp\s*slot|scatter\s*hitam|sbobet|bandar\s*(?:togel|judi|slot)|link\s*alternatif|slot88|daftar\s*akun|casino\s*online)/i'],
+            ],
+            [
+                'name'     => 'seo_gambling_stuffed',
+                'severity' => 'medium',
+                'why'      => 'Three or more distinct online-gambling terms in one page - '
+                            . 'keyword stuffing typical of injected SEO spam',
+                'any'      => ['/gacor/i', '/situs\s*slot/i', '/togel/i', '/judi\s*online/i', '/maxwin/i', '/rtp\s*slot/i', '/scatter\s*hitam/i', '/sbobet/i', '/bandar\s*(?:togel|judi|slot)/i', '/link\s*alternatif/i', '/slot88/i', '/daftar\s*akun/i'],
+                'min_hits' => 3,
+            ],
+            [
+                'name'     => 'seo_cloaking',
+                'severity' => 'high',
+                'why'      => 'Shows search engines different content from visitors, fetched from '
+                            . 'another server - SEO cloaking, which legitimate code never does',
+                'all'      => ['/HTTP_USER_AGENT/', '/googlebot|bingbot|google\.com\/bot/i'],
+                'any'      => ['/file_get_contents\s*\(\s*[\'"]https?:/i', '/curl_exec\s*\(/i',
+                               '/readfile\s*\(\s*[\'"]https?:/i'],
+            ],
+
             // ── December 2026 server compromise ─────────────────────────────
             //
             // Five shapes taken from files removed from a production server
@@ -575,6 +618,12 @@ class Heuristics
 
         $ext = strtolower(pathinfo($path, PATHINFO_EXTENSION));
         if (in_array($ext, ['php', 'php3', 'php4', 'php5', 'php7', 'phtml', 'phps'], true)) {
+            return true;
+        }
+
+        // HTML, for injected SEO doorway pages: whole static sites were
+        // overwritten with 430 KB gambling pages no PHP rule could see.
+        if (in_array($ext, ['html', 'htm'], true)) {
             return true;
         }
 

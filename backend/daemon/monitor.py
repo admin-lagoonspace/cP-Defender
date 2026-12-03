@@ -746,6 +746,16 @@ MAX_SZ   = 52_428_800
 # both. When a rule changes in one, change it in the other.
 HEUR = [
     # name, severity, all(), any(), none(), path or None
+    # Kept in step with Heuristics::rules(). seo_gambling_stuffed (3+ terms)
+    # is scanner-only: this table has no minimum-hits field.
+    ('request_to_exec_oneliner', 'critical',
+     [re.compile(rb'(?:system|exec|passthru|shell_exec|popen|proc_open|pcntl_exec)\s*\(\s*\$_(?:GET|POST|REQUEST|COOKIE|SERVER)\s*\[', re.I)], [], [], None),
+    ('seo_gambling_doorway', 'medium',
+     [re.compile(rb'<title>[^<]{0,300}(?:gacor|slot\s*online|situs\s*slot|togel|judi\s*online|maxwin|rtp\s*slot|scatter\s*hitam|sbobet|bandar\s*(?:togel|judi|slot)|link\s*alternatif|slot88|daftar\s*akun|casino\s*online)', re.I)], [], [], None),
+    ('seo_cloaking', 'high',
+     [re.compile(rb'HTTP_USER_AGENT'), re.compile(rb'googlebot|bingbot|google\.com/bot', re.I)],
+     [re.compile(rb'file_get_contents\s*\(\s*[\'"]https?:', re.I), re.compile(rb'curl_exec\s*\(', re.I),
+      re.compile(rb'readfile\s*\(\s*[\'"]https?:', re.I)], [], None),
     # December 2026 compromise; kept in step with Heuristics::rules().
     ('shell_self_tail_decompress', 'critical',
      [re.compile(rb'\(\s*\$\w+\s*\(\s*__FILE__\s*\)\s*,\s*-\d+\s*\)', re.I),
@@ -853,6 +863,10 @@ HEUR = [
 # acted on. "A drop-in appeared on this site twenty minutes ago" is something
 # the operator can check in one look.
 SENTINELS = [
+    (re.compile(r'/google[0-9a-f]{16}\.html$'),
+     'A Google Search Console verification file appeared. If the site owner did '
+     'not just verify the site with Google, someone else is claiming it -- the '
+     'December 2026 spam campaign planted 68 of these to push gambling pages.'),
     (re.compile(r'/wp-content/(?:db|object-cache|advanced-cache)\.php$'),
      'A WordPress drop-in appeared or changed. These load before every plugin '
      'on every request. If you did not install a Redis/Memcached cache or '
@@ -963,6 +977,9 @@ def interesting(path):
     # Extensionless payloads in this attacker's random folders; same rule as
     # Heuristics::shouldInspect().
     if EXTLESS.search(low):
+        return True
+    # HTML, for injected SEO doorway pages; same rule as Heuristics::shouldInspect().
+    if os.path.splitext(low)[1].lower() in ('.html', '.htm'):
         return True
     return bool(STASH.search(low))
 

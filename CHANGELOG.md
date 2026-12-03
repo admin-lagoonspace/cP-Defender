@@ -17,6 +17,30 @@ _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
+### Added
+
+- **Injected gambling SEO is detected.** Static sites on a production server
+  were overwritten wholesale with 300-600 KB Indonesian slot-gambling doorway
+  pages, which no PHP rule could see. HTML pages are now read, and two rules
+  flag a page whose title is a gambling doorway or that is stuffed with three
+  or more gambling terms. Both are medium, so policy quarantines with a copy and
+  never deletes a customer page outright; legitimate on-topic SEO, a page about
+  Bandar Seri Begawan and booking "time slots" are left alone.
+- **SEO cloaking is detected**: code that checks for Googlebot and serves
+  content fetched from another server. A caching plugin's user-agent rules,
+  which fetch nothing, are not flagged.
+- **One-line command shells are caught.** A request value passed straight to
+  `system()`, `exec()`, `passthru()` and the like is critical. The 30-byte
+  backdoor dropped into the server's default web root was too small to learn a
+  fingerprint from and matched no existing rule.
+- **Administrators made by a shell tool are reported as critical** in the
+  WordPress database check: logins shaped `wp2_<hex>`, `w2s_<hex>` and
+  `wp_admin_<hex>`, and email addresses at `wp2shell`, `local.host` and reserved
+  domains such as `.invalid` and `.local`.
+- **A new Google Search Console verification file raises an alert** in the
+  real-time monitor. A spam campaign planted 68 of them to claim customer sites
+  in Search Console; an owner verifying their own site will see the alert too.
+
 ## [4.38.1] - 2026-12-03
 
 ### Fixed

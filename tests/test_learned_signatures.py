@@ -82,8 +82,10 @@ ok(mon.learned_match(b"<?php echo 'hello world'; // nothing learned looks like t
 ok(mon.learned_match(b"<?php $u = 'not-www-data.sbs.example';") is None,
    'monitor: a host that merely contains the learned one is not matched')
 
-for name, sev, *_ in mon.HEUR[:5]:
-    ok(sev == 'critical', 'monitor carries %s as critical' % name)
+sev_of = {r[0]: r[1] for r in mon.HEUR}
+for name in ('shell_self_tail_decompress', 'remote_code_loader', 'eval_encoded_close_tag',
+             'goto_flattened_dropper', 'xncrypt_packed'):
+    ok(sev_of.get(name) == 'critical', 'monitor carries %s as critical' % name)
 ok(mon.heuristic('/home/a/public_html/x.php', loader) == ('remote_code_loader', 'critical'),
    'monitor: the remote loader rule fires')
 ok(mon.interesting('/home/a/public_html/s.com/wp-content/im789b2a/b03'),

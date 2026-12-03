@@ -323,7 +323,12 @@ class WPDatabaseScanner
             if (preg_match('/^[a-z]{3,12}_[a-z]{3,12}[0-9]{3,4}$/', $login)) {
                 $signals[] = 'login follows a generated name_name#### pattern';
             }
-            if (preg_match('/@(?:wordpress\.org|wp\.com|example\.com)$/i', $email)) {
+            // Login shapes a shell tool on the December 2026 server generated:
+            // wp2_<hex>, w2s_<hex>, wp_admin_<hex>. Conclusive on their own.
+            if (preg_match('/^(?:wp2|w2s|wp_admin)_[0-9a-f]{6,12}$/i', $login)) {
+                $signals[] = 'login is a shell tool\'s generated name (wp2_/w2s_/wp_admin_ + hex)';
+            }
+            if (preg_match('/@(?:wordpress\.org|wp\.com|example\.(?:com|net|org)|local\.host|localhost|wp2shell\.[a-z]+)$|\.(?:local|invalid|test|example|localhost|wolf)$/i', $email)) {
                 $signals[] = 'email is at a domain nobody receives mail on';
             }
             // Administrator, never wrote anything, never logged in. On its own
@@ -340,7 +345,9 @@ class WPDatabaseScanner
 
             // One weak signal is noise. Two together is worth a look. The raw
             // MD5 is conclusive by itself.
-            $strong = (bool)preg_match('/^[0-9a-f]{32}$/i', $hash);
+            $strong = (bool)preg_match('/^[0-9a-f]{32}$/i', $hash)
+                   || (bool)preg_match('/^(?:wp2|w2s|wp_admin)_[0-9a-f]{6,12}$/i', $login)
+                   || (bool)preg_match('/@wp2shell\./i', $email);
             if (!$strong && count($signals) < 2) continue;
 
             $this->add('rogue_admin', $strong ? 'critical' : 'high', $root,
