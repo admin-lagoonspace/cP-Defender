@@ -13,6 +13,8 @@ release where the bump and the commits disagree.
 
 ## [Unreleased]
 
+## [4.38.0] - 2026-12-03
+
 _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
@@ -123,6 +125,17 @@ heading or touch VERSION mid-week._
   is only enabled when `https://www` answers with a valid certificate, and
   after writing the block the deploy checks `/releases/latest.json` live and
   restores the backup if it is redirected, fails, or anything loops or 5xxs.
+
+### Known limitations in this release
+
+- **The tested build was not byte-identical to this one.** Shakaal's retest
+  ran on 4.37.12-labelled code; only the version bump differs.
+- **Learned variants miss some re-drops.** A copy of a learned shell with one
+  extra comment line, or with a printable-text tail such as base64, does not
+  match the learned signature. The `shell_self_tail_decompress` heuristic
+  still catches those copies.
+- **Not tested:** upgrade from 4.37.12, the UI, the monitor as a live daemon,
+  cPanel mode, real ModSecurity, Exim and ClamAV, and 132-account scale.
 
 ## [4.37.12] - 2026-11-27
 
