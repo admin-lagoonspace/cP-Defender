@@ -13,11 +13,11 @@ release where the bump and the commits disagree.
 
 ## [Unreleased]
 
-## [4.38.0] - 2026-12-03
-
 _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
+
+## [4.38.1] - 2026-12-03
 
 ### Fixed
 
@@ -29,6 +29,16 @@ heading or touch VERSION mid-week._
   them, after which it happened again. The scheduled scanner already pruned
   `/home/virtfs`; the monitor now skips it in every directory walk and before a
   file is opened, and the scanner's skip list names it too.
+
+### Known limitations in this release
+
+- The fix was proved with plain directories standing in for `/home/virtfs`;
+  the test container refused a real bind mount.
+- It was checked against the monitor's watch walk, not live inotify events.
+- Not yet tested against real cPanel jails, a live daemon, or 132-account
+  scale.
+
+## [4.38.0] - 2026-12-03
 
 ### Added
 
