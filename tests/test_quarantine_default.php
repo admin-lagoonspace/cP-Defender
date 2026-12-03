@@ -52,9 +52,9 @@ $scanner = t_code($repo . '/backend/lib/Scanner.php');
 // -- so the gate is asserted in one place and the three call sites separately.
 t_eq(1, substr_count($scanner, "Database::setting('auto_quarantine', '0')"),
     'the setting is checked once, in the policy');
-t_eq(4, substr_count($scanner, '$this->applyThreatPolicy('),
-    'and every detection path goes through it -- four since the heuristic '
-  . 'engine was added in 4.6.0');
+t_eq(5, substr_count($scanner, '$this->applyThreatPolicy('),
+    'and every detection path goes through it -- five, with the heuristic engine (4.6.0) '
+  . 'and learned fingerprints');
 
 $daemon = file_get_contents($repo . '/backend/daemon/monitor.py');
 

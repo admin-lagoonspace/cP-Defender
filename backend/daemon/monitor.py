@@ -748,7 +748,7 @@ HEUR = [
     # name, severity, all(), any(), none(), path or None
     # December 2026 compromise; kept in step with Heuristics::rules().
     ('shell_self_tail_decompress', 'critical',
-     [re.compile(rb'substr\s*\(\s*\$\w+\s*\(\s*__FILE__\s*\)\s*,\s*-\d+\s*\)', re.I),
+     [re.compile(rb'\(\s*\$\w+\s*\(\s*__FILE__\s*\)\s*,\s*-\d+\s*\)', re.I),
       re.compile(rb'eval\s*\(', re.I)], [], [], None),
     ('remote_code_loader', 'critical',
      [re.compile(rb'eval\s*\(\s*[\'"]\?>[\'"]\s*\.', re.I)],
@@ -995,6 +995,84 @@ def sentinel(path):
             return why
     return None
 
+# -- Learned fingerprints ---------------------------------------------------
+#
+# Read from the file LearnedSignatures.php writes. The shape function must stay
+# equivalent to LearnedSignatures::shape(); tests/test_learned_signatures.py
+# checks the two agree. The monitor only matches: learning happens in PHP,
+# through apply-policy, when a finding is confirmed critical.
+LEARNED_FILE = os.environ.get('SG_LEARNED_FILE', os.path.join(SG_ROOT, 'database', 'learned-signatures.json'))
+LEARNED_MIN_SHAPE = 80   # LearnedSignatures::MIN_SHAPE
+_learned = {'mtime': -1, 'exact': {}, 'variant': {}, 'ioc': {}}
+_SH_SQ  = re.compile(rb"'(?:[^'\\]|\\.)*'", re.S)
+_SH_DQ  = re.compile(rb'"(?:[^"\\]|\\.)*"', re.S)
+_SH_VAR = re.compile(rb'\$[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*')
+_SH_NUM = re.compile(rb'\b[0-9]+\b')
+_SH_WS  = re.compile(rb'\s+')
+
+
+def learned_shape(data):
+    d = data[:65536]
+    i = d.find(b'?>')
+    if i != -1:
+        d = d[:i]
+    d = _SH_SQ.sub(b'S', d)
+    d = _SH_DQ.sub(b'S', d)
+    d = _SH_VAR.sub(b'$', d)
+    d = _SH_NUM.sub(b'N', d)
+    d = _SH_WS.sub(b'', d)
+    return d[:4096]
+
+
+def _load_learned():
+    try:
+        mt = os.path.getmtime(LEARNED_FILE)
+    except OSError:
+        mt = 0
+    if mt == _learned['mtime']:
+        return
+    rows = []
+    if mt:
+        try:
+            rows = json.load(open(LEARNED_FILE))
+        except (OSError, ValueError):
+            rows = []
+    new = {'mtime': mt, 'exact': {}, 'variant': {}, 'ioc': {}}
+    for r in rows if isinstance(rows, list) else []:
+        k = r.get('kind')
+        if k in ('exact', 'variant', 'ioc'):
+            new[k][str(r.get('value', '')).lower() if k == 'ioc' else r.get('value', '')] = r
+    _learned.update(new)
+
+
+def learned_match(data):
+    """('SG.Learned.<kind>.<from>', 'medium') or None."""
+    _load_learned()
+    if not (_learned['exact'] or _learned['variant'] or _learned['ioc']):
+        return None
+    hit = None
+    sha = hashlib.sha256(data).hexdigest()
+    if sha in _learned['exact']:
+        hit = ('exact', _learned['exact'][sha])
+    else:
+        shp = learned_shape(data)
+        if len(shp) >= LEARNED_MIN_SHAPE:
+            k = hashlib.sha256(shp).hexdigest()
+            if k in _learned['variant']:
+                hit = ('variant', _learned['variant'][k])
+        if hit is None:
+            low = data.lower()
+            for host, r in _learned['ioc'].items():
+                hb = host.encode()
+                if hb in low and re.search(rb'[\'"/.]' + re.escape(hb) + rb'[\'"/:]', low):
+                    hit = ('ioc', r)
+                    break
+    if hit is None:
+        return None
+    base = re.sub(r'[^A-Za-z0-9_.-]', '_', str(hit[1].get('from', 'unknown')))
+    return ('SG.Learned.%s.%s' % (hit[0], base), 'medium')
+
+
 def scan(path, max_size=None):
     try:
         sz = os.path.getsize(path)
@@ -1008,6 +1086,8 @@ def scan(path, max_size=None):
         # where the flat pattern says "long_b64".
         h = heuristic(path, data)
         if h: return ('SG.WP.' + h[0], h[1])
+        lm = learned_match(data)
+        if lm: return lm
         for n, p in PATTERNS:
             if p.search(data): return ('SG.RT.' + n, SEV.get(n, 'medium'))
     except (PermissionError, OSError): pass

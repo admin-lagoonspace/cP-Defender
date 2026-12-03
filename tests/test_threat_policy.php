@@ -202,8 +202,8 @@ Database::setSetting('policy_high_action', 'delete');
 // all -- so it is also the one most able to delete a customer's file without a
 // copy if it bypassed the policy.
 $sc = t_code($repo . '/backend/lib/Scanner.php');
-t_eq(4, substr_count($sc, '$this->applyThreatPolicy('),
-    'every detection path applies the policy, the heuristic one included');
+t_eq(5, substr_count($sc, '$this->applyThreatPolicy('),
+    'every detection path applies the policy, the heuristic and learned ones included');
 t_ok(strpos($sc, "Database::setting('auto_quarantine') === '1'") === false,
     'and none of them still quarantines regardless of severity');
 

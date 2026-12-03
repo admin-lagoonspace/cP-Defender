@@ -172,7 +172,7 @@ class Heuristics
                 'why'      => 'Reads the compressed tail of its own file and evals it - '
                             . 'a packed web shell hiding its code after the PHP',
                 'all'      => [
-                    '/substr\s*\(\s*\$\w+\s*\(\s*__FILE__\s*\)\s*,\s*-\d+\s*\)/i',
+                    '/\(\s*\$\w+\s*\(\s*__FILE__\s*\)\s*,\s*-\d+\s*\)/i',
                     '/eval\s*\(/i',
                 ],
             ],
@@ -193,7 +193,7 @@ class Heuristics
                 'severity' => 'critical',
                 'why'      => 'Evals code behind an escaped "?>" - written so the eval '
                             . 'and its payload never appear in plain text',
-                'all'      => ['/eval\s*\(\s*"(?:\\77\\x3e|\\x3f\\76|\\x3f\\x3e|\\77\\76)"/i'],
+                'all'      => ['/eval\s*\(\s*"(?:\\\\77\\\\x3e|\\\\x3f\\\\76|\\\\x3f\\\\x3e|\\\\77\\\\76)"/i'],
             ],
             [
                 'name'     => 'goto_flattened_dropper',

@@ -175,6 +175,12 @@ class Verdicts
                     'error'   => 'Cannot read the file to hash it: ' . $path];
         }
 
+        // Not malware: whatever was learned from these bytes goes too, so a
+        // mistake is not repeated on every other account.
+        require_once __DIR__ . '/LearnedSignatures.php';
+        $forgot = LearnedSignatures::forget((string) @hash_file('sha256', $readAt));
+        if ($forgot) { Logger::info("Forgot $forgot learned fingerprint(s) from finding #$threatId"); }
+
         $hash = strtolower((string) (@hash_file('sha256', $readAt) ?: ''));
         if (!preg_match(self::SHA256_RE, $hash)) {
             return ['success' => false, 'error' => 'Could not hash the file: ' . $path];

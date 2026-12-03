@@ -24,6 +24,7 @@ require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/Verdicts.php';
 require_once __DIR__ . '/ThreatStore.php';
 require_once __DIR__ . '/HtaccessGuard.php';
+require_once __DIR__ . '/LearnedSignatures.php';
 // The bound on destructive action at scale. Consulted before anything is
 // quarantined, disabled or deleted.
 require_once __DIR__ . '/MassDetection.php';
@@ -2347,6 +2348,30 @@ class Scanner {
                 continue;
             }
 
+            // Fingerprints of malware this server confirmed before. After the
+            // heuristics, which name what a file does; before the flat
+            // patterns, which only name a regex.
+            $l = LearnedSignatures::match($content);
+            if ($l !== null) {
+                $threatId = ThreatStore::record([
+                    'scan_job_id' => $jobId,
+                    'file_path'   => $file,
+                    'threat_name' => $l['name'],
+                    'threat_type' => 'malware',
+                    'severity'    => $l['severity'],
+                    'hash'        => hash_file('sha256', $file),
+                    'size'        => filesize($file),
+                    'status'      => 'active',
+                    'cpanel_user' => self::getCpanelUser($file),
+                    'detail'      => $l['why'],
+                ]);
+                if ($threatId === null) { continue; }
+                $threats[] = ['id' => $threatId, 'file' => $file, 'name' => $l['name'], 'why' => $l['why']];
+                Logger::warn(sprintf('Learned match %s on %s -- %s', $l['name'], $file, $l['why']));
+                $this->applyThreatPolicy($file, $threatId, $l['severity'], $l['name'], $jobId);
+                continue;
+            }
+
             foreach ($this->phpPatterns as $sigName => $pattern) {
                 if (preg_match($pattern, $content)) {
                     $threatId = ThreatStore::record([
@@ -2706,6 +2731,25 @@ This file was removed and not kept. Restore it from your backups
     public function applyThreatPolicy(string $filePath, int $threatId, string $severity,
                                       string $threatName = '', int $jobId = 0): array
     {
+        // Learn first, while the file can still be read: a critical finding is
+        // fingerprinted so the next copy, or a renamed variant of it, is found
+        // without anyone writing a rule. See LearnedSignatures for the brakes.
+        if (strtolower($severity) === 'critical') {
+            if ($threatName === '') {
+                $threatName = (string) (Database::fetchOne('SELECT threat_name FROM threats WHERE id=?',
+                                                           [$threatId])['threat_name'] ?? '');
+            }
+            try {
+                $added = LearnedSignatures::learn($filePath, $threatName);
+                if ($added) {
+                    Logger::info('Learned ' . count($added) . ' fingerprint(s) from ' . $threatName
+                               . ' at ' . $filePath);
+                }
+            } catch (\Throwable $e) {
+                Logger::error('Learning from ' . $filePath . ' failed: ' . $e->getMessage());
+            }
+        }
+
         /* THE BOUND ON DESTRUCTIVE ACTION AT SCALE.
          *
          * Before anything is moved, disabled or deleted. On 10 Nov one

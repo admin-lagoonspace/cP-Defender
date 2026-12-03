@@ -36,7 +36,7 @@ class LearnedSignatures
 {
     const MAX_ENTRIES   = 5000;
     const MIN_FILE      = 200;
-    const MIN_SHAPE     = 120;
+    const MIN_SHAPE     = 80;
     const MATCH_SEV     = 'medium';
 
     /** Hosts too common to be evidence of anything. */

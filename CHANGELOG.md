@@ -17,6 +17,32 @@ _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
+### Added
+
+- **ServerScrub learns from malware it confirms.** Every critical finding is
+  fingerprinted before it is removed, and the fingerprint is kept in
+  `database/learned-signatures.json`, which the scanner and the real-time
+  monitor both read. The next identical copy, or the same code re-dropped with
+  fresh random names, is found without anyone writing a rule; so is a file that
+  fetches code from a server a confirmed loader used. A learned match is
+  reported as medium severity, so policy quarantines it with a copy kept and
+  never deletes on a fingerprint alone. Marking a finding "not malware" forgets
+  everything learned from it. `serverscrub learn <file...>` teaches it from
+  samples an operator removed by hand; `serverscrub learned` lists what it knows.
+- **Detection for a December 2026 server compromise.** Five rules, in the
+  scanner and the real-time monitor: a shell that evals the compressed tail of
+  its own file (dropped into 117 accounts at once), a loader that downloads and
+  runs PHP from a remote server, an eval hidden behind an escaped close tag,
+  goto-scrambled droppers, and xNcrypt-packed shells. Extensionless payloads in
+  the random `wp-content/im<hex>/` and five-hex folders are now read.
+- **The real-time monitor looks for a compromise no file scan can see**, once a
+  minute: programs running from a deleted file in `/dev/shm`, `/tmp` or
+  `~/.local`, a process hidden behind a bind mount over `/proc/<pid>`, hidden
+  files in `/etc/cron.d`, crontabs that decode and run a payload, and systemd
+  units that hide their own process. Each is raised as a critical event; with
+  auto-quarantine on, a self-deleted program running from a temp folder is
+  paused, not killed (`kill -CONT <pid>` resumes it).
+
 ### Fixed
 
 - **serverscrub.com told customers to run an installer that 404s.** The

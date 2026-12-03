@@ -44,6 +44,7 @@ require_once $BASE . '/lib/Signatures.php';
 require_once $BASE . '/lib/QuarantineRestore.php';
 require_once $BASE . '/lib/SignatureSuppressions.php';
 require_once $BASE . '/lib/MassDetection.php';
+require_once $BASE . '/lib/LearnedSignatures.php';
 
 // ── Arg parsing ───────────────────────────────────────────────────────────────
 $argv0 = 'serverscrub';
@@ -998,6 +999,42 @@ try {
         exit(0);
     }
 
+    // Teach ServerScrub from confirmed samples, e.g. files an operator
+    // removed by hand during an incident:  serverscrub learn /root/ir/shells/*
+    case 'learn': {
+        need_root();
+        if (!$rest) { fail('usage: serverscrub learn <file> [file ...]'); }
+        $total = 0;
+        foreach ($rest as $f) {
+            $added = LearnedSignatures::learn($f, 'operator:' . basename($f), 'taught by an operator');
+            $total += count($added);
+            echo str_pad((string) count($added), 3, ' ', STR_PAD_LEFT) . '  ' . $f . PHP_EOL;
+        }
+        echo "Learned $total new fingerprint(s). File: " . LearnedSignatures::file() . PHP_EOL;
+        break;
+    }
+
+    case 'learned': {
+        $sub = $rest[0] ?? 'list';
+        if ($sub === 'forget') {
+            need_root();
+            $sha = (string) ($rest[1] ?? '');
+            if ($sha === '') { fail('usage: serverscrub learned forget <source_sha256>'); }
+            echo 'Forgot ' . LearnedSignatures::forget($sha) . ' fingerprint(s).' . PHP_EOL;
+            break;
+        }
+        $rows = LearnedSignatures::all();
+        $by = [];
+        foreach ($rows as $r) { $by[$r['kind']] = ($by[$r['kind']] ?? 0) + 1; }
+        echo count($rows) . ' learned fingerprint(s): ' . json_encode($by) . PHP_EOL;
+        foreach (array_slice($rows, -20) as $r) {
+            printf("%-8s %-20s %-40s %s\n", $r['kind'], substr((string) $r['learned_at'], 0, 19),
+                   substr((string) $r['from'], 0, 40), $r['kind'] === 'ioc' ? $r['value'] : substr((string) $r['source_sha256'], 0, 16));
+        }
+        echo 'File: ' . LearnedSignatures::file() . PHP_EOL;
+        break;
+    }
+
     case 'quarantine': {
         $sub = $rest[0] ?? 'status';
         switch ($sub) {
@@ -1428,6 +1465,8 @@ Usage: serverscrub <command> [args] [--json]
   install-rootkit-tools        Install rkhunter and chkrootkit (retry of the installer step)
   waf-parse-test [n]           Show what the parser reads from the ModSecurity log
   waf-reingest [--clear]       Re-read the audit log from the beginning
+  learn <file...>              Learn fingerprints from confirmed malware samples
+  learned [list|forget <sha>]  What ServerScrub has learned, or forget one source
   quarantine status            Show where quarantine is and how big
   quarantine sweep             Apply retention now: expire, reconcile and retire records\n  quarantine prune [days]      Delete quarantined files older than N days\n  quarantine move <dir>        Relocate quarantine to another volume\n  quarantine restore <scope>   Put quarantined files back. DRY RUN unless --apply.\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n                               Scope: --job=N --signature=NAME --account=USER\n                               --ext=tar,gz,zip --path=/abs/file --id=N[,N...]\n                               Also: --limit=N --batch=N --mode=0644 --clear-verdict\n  license status               Show license state
   license activate <key>       Store and verify a license key
