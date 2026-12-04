@@ -173,16 +173,30 @@ ob_start();
    * sits on whatever cPanel is using rather than painting a rectangle of a
    * different shade in the middle of it. */
   .sscrub {
-    /* cPanel's palette, not ours. These values are taken from Jupiter's own
-     * panels and buttons so the page reads as part of the control panel
-     * rather than as something embedded in it. */
-    /* Sampled from the product logo (frontend/images/logo.png), not chosen:
-     * navy #001a3d is the shield body, #0090f0 its highlight, and #00b03c the
-     * green of the word "Scrub". An earlier version used #1976b6 and #1d7a46,
-     * which appear nowhere in the artwork. */
-    --dim:#687079; --line:#dfe3e8; --chip:#f6f7f9;
-    --navy:#001a3d;
-    --blue:#0090f0; --red:#d93a2b; --amber:#b9770e; --green:#00b03c;
+    /* The brand, from serverscrub.com (website/assets/css/site.css), where a
+     * plugin can legitimately carry it: the mark, the accent, the action
+     * colour, the status colours, button shapes and radii. NOT the site's
+     * display face or page colour -- inside cPanel's chrome those make the
+     * page look embedded rather than native, which is what 4.22.x fixed.
+     * Until 4.39.2 these were sampled from the old shield logo.
+     *
+     * Ratios are on Jupiter's white panel (--paper) and on --chip. Mint is the
+     * action fill and is never text (2.36:1 on white). */
+    --paper:#ffffff;                     /* card and tile ground */
+    --dim:#4c4673;                       /* --ink-2, 8.64:1 on --paper, 7.73:1 on --chip */
+    --line:#cbc6ea;                      /* --rule, hairlines, decorative */
+    --chip:#f2f1ff;                      /* --alu, card headings */
+    --navy:#16103f;                      /* --ink, 17.8:1 on --paper */
+    --blue:#3a1fd1;                      /* --signal, 9.14:1 on --paper, 8.19:1 on --chip */
+    --red:#b3261e;                       /* --bad, 6.54:1 on --paper */
+    --amber:#8a5300;                     /* --warn, 6.33:1 on --paper */
+    --green:#2e6614;                     /* --ok, 6.94:1 on --paper */
+    --mint:#00c08b;                      /* .btn fill only */
+    --mint-2:#1fdca6;                    /* its hover */
+    --on-mint:#03261c;                   /* 6.87:1 on --mint */
+    --mint-edge:#007a59;                 /* button edge, 5.35:1 on --paper */
+    --scrim:rgba(22,16,63,.5);
+    --lift:0 6px 20px rgba(22,16,63,.14);
     background:transparent; color:inherit;
     /* No font stack. cPanel sets one on its own body and inheriting it is the
      * single biggest thing that makes an embedded page look native. */
@@ -200,15 +214,15 @@ ob_start();
   .sscrub h1 { font-size:1.35rem; margin:0 0 2px; font-weight:600; }
   .sscrub .sub { color:var(--dim); font-size:.82rem; margin-bottom:18px; }
   .sscrub .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:22px; }
-  .sscrub .tile { border:1px solid var(--line); border-radius:4px; padding:12px 14px; background:#fff; }
+  .sscrub .tile { border:1px solid var(--line); border-radius:8px; padding:12px 14px; background:var(--paper); }
   .sscrub .tile .n { font-size:1.6rem; font-weight:600; line-height:1.15; }
   .sscrub .tile .l { color:var(--dim); font-size:.75rem; text-transform:uppercase; letter-spacing:.03em; }
-  .sscrub .card { border:1px solid var(--line); border-radius:4px; margin-bottom:18px;
-                  overflow:hidden; background:#fff; }
+  .sscrub .card { border:1px solid var(--line); border-radius:8px; margin-bottom:18px;
+                  overflow:hidden; background:var(--paper); }
   .sscrub .card > h2 { font-size:.92rem; margin:0; padding:11px 14px; border-bottom:1px solid var(--line);
                font-weight:600; background:var(--chip); }
   .sscrub table { width:100%; border-collapse:collapse; }
-  .sscrub th, td { text-align:left; padding:9px 14px; border-bottom:1px solid var(--line); font-size:.82rem;
+  .sscrub th, .sscrub td { text-align:left; padding:9px 14px; border-bottom:1px solid var(--line); font-size:.82rem;
            vertical-align:top; }
   .sscrub th { color:var(--dim); font-weight:600; font-size:.74rem; text-transform:uppercase; letter-spacing:.03em; }
   .sscrub tr:last-child td { border-bottom:0; }
@@ -220,13 +234,15 @@ ob_start();
   .sscrub .ok { padding:22px 14px; color:var(--dim); text-align:center; }
   .sscrub .note { border:1px solid var(--line); border-radius:8px; padding:16px; color:var(--dim); }
   .sscrub .foot { color:var(--dim); font-size:.74rem; margin-top:8px; }
-  .sscrub .btn { font:inherit; font-weight:400; font-size:.9rem; padding:6px 14px; border-radius:3px;
-         border:1px solid var(--blue); background:var(--blue); color:#fff; cursor:pointer; }
-  .sscrub .btn:hover:not(:disabled) { filter:brightness(1.08); }
+  .sscrub .btn { font:inherit; font-weight:600; font-size:.9rem; padding:6px 14px; border-radius:8px;
+         border:1px solid var(--mint-edge); background:var(--mint); color:var(--on-mint); cursor:pointer; }
+  .sscrub .btn:hover:not(:disabled) { background:var(--mint-2); }
+  .sscrub .btn:focus-visible { outline:3px solid var(--blue); outline-offset:2px; }
   .sscrub .btn:disabled { background:var(--chip); color:var(--dim); border-color:var(--line); cursor:default; }
   /* Cancel is not the action we want someone to take by accident, so it does
    * not get the filled primary treatment the Scan button has. */
-  .sscrub .btn-stop { background:#fff; color:var(--red); border-color:var(--red); }
+  .sscrub .btn-stop { background:var(--paper); color:var(--red); border-color:var(--red); }
+  .sscrub .btn-stop:hover:not(:disabled) { background:var(--paper); }
   @media (max-width:560px) { .sscrub .hide-sm{display:none} }
 
   /* ── Branded header and tabs ──────────────────────────────────────────
@@ -238,9 +254,9 @@ ob_start();
     padding:0 0 14px; border-bottom:2px solid var(--line); margin-bottom:18px;
   }
   .sscrub .ss-brand { display:flex; align-items:center; gap:9px;
-                      font-size:1.22rem; letter-spacing:-.02em; color:var(--navy); }
+                      font-size:1.22rem; letter-spacing:-.02em; color:var(--blue); }
   .sscrub .ss-brand img { width:30px; height:30px; flex:none; display:block; }
-  .sscrub .ss-brand strong { font-weight:700; color:var(--green); }
+  .sscrub .ss-brand strong { font-weight:700; color:var(--blue); }
 
   .sscrub .ss-tabs { display:flex; align-items:center; gap:4px;
                      margin-left:auto; flex-wrap:wrap; }
@@ -262,8 +278,8 @@ ob_start();
   .sscrub .ss-drop i { font-style:normal; font-size:.8em; opacity:.7; }
   .sscrub .ss-menu {
     display:none; position:absolute; top:100%; left:0; z-index:30;
-    min-width:190px; background:#fff; border:1px solid var(--line);
-    border-radius:4px; box-shadow:0 6px 20px rgba(15,23,32,.14); padding:5px 0;
+    min-width:190px; background:var(--paper); border:1px solid var(--line);
+    border-radius:8px; box-shadow:var(--lift); padding:5px 0;
   }
   .sscrub .ss-drop:hover .ss-menu, .sscrub .ss-drop:focus-within .ss-menu { display:block; }
   .sscrub .ss-menu a {
@@ -289,13 +305,13 @@ ob_start();
   .sscrub .ss-dlg {
     display:none; position:fixed; inset:0; z-index:9000;
     align-items:center; justify-content:center;
-    background:rgba(15,23,42,.55); padding:18px;
+    background:var(--scrim); padding:18px;
   }
   .sscrub .ss-dlg:target { display:flex; }
   .sscrub .ss-dlg-box {
-    background:#fff; border:1px solid var(--line); border-radius:12px;
+    background:var(--paper); border:1px solid var(--line); border-radius:14px;
     width:100%; max-width:720px; max-height:84vh;
-    display:flex; flex-direction:column; box-shadow:0 18px 60px rgba(0,0,0,.28);
+    display:flex; flex-direction:column; box-shadow:var(--lift);
   }
   .sscrub .ss-dlg-head {
     display:flex; align-items:center; gap:10px;

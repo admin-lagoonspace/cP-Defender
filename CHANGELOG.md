@@ -17,6 +17,33 @@ _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
+### Changed
+
+- **The panel now looks like serverscrub.com.** The site and the app looked
+  like two companies' products. The app still showed the old shield logo, used
+  a dark-only purple-on-charcoal palette and loaded Inter from Google Fonts on
+  every open. The cPanel page used colours sampled from the shield. There were
+  171 hard-coded colours in the WHM app's markup and scripts, and none of them
+  had been checked for contrast.
+
+  The WHM app, the cPanel page, both menu icons and the panel's own login,
+  loading and activation screens now show the "Switch S" mark. The app uses
+  the site's lavender, navy and mint palette, its system fonts, spacing and
+  button shapes. The app is **light by default and dark when the operating
+  system is dark**, with a lavender logo in dark mode. There is no manual
+  switch. If an admin's OS is set to light, the app that was always dark
+  turns light. Mint is used only on action buttons, never to mean "healthy".
+  The status colours mean healthy. Colours now come from named tokens, each
+  with its contrast ratio, and a test recomputes every pair in both modes.
+  The app makes no request to Google Fonts or any other third party.
+
+  The cPanel page keeps its 4.22.x rules: no dark mode of its own, cPanel's
+  font and background. It takes the brand colours and the mark. One of its
+  table rules was unscoped (`td`) and padded every table in the control panel.
+  It is now scoped to the plugin. cPanel's and WHM's own login pages are not
+  touched. The icons are rendered from the site's SVGs by
+  `scripts/render-app-icons.py`, and the cPanel icon is still 48x48.
+
 ## [4.39.1] - 2026-12-03
 
 ### Security

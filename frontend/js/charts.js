@@ -1,7 +1,21 @@
 /**
  * ServerScrub — SVG Chart Library
  * Pure SVG, no dependencies
+ *
+ * Colours are design tokens, never literals: callers pass 'var(--c-waf)' and
+ * the like, and the chart's own lines and labels use the .ch-* classes in
+ * app.css. Both resolve through CSS, so a chart follows the OS light/dark
+ * switch without being redrawn.
+ *
+ * chartPaint() gives every series colour a currentColor fallback. If the token is
+ * empty -- the stylesheet not loaded yet, or a name that does not exist -- the
+ * stroke takes the text colour instead of falling back to black, which on the
+ * dark scheme would be an invisible line on navy.
  */
+const chartPaint = c => {
+  const m = /^var\((--[\w-]+)\)$/.exec(String(c || '').trim());
+  return m ? 'var(' + m[1] + ', currentColor)' : 'currentColor';
+};
 
 const Charts = {
 
@@ -37,7 +51,7 @@ const Charts = {
       <polyline
         points="${pts.join(' ')}"
         fill="none"
-        stroke="${color}"
+        style="stroke:${chartPaint(color)}"
         stroke-width="2"
         stroke-linecap="round"
         stroke-linejoin="round"
@@ -84,14 +98,14 @@ const Charts = {
       const y = PAD.top + (i / 4) * cH;
       const val = Math.round(mx * (1 - i / 4) * 0.9);
       svg += `<line x1="${PAD.left}" y1="${y}" x2="${W - PAD.right}" y2="${y}"
-                stroke="#1e293b" stroke-width="1"/>`;
+                class="ch-grid" stroke-width="1"/>`;
       svg += `<text x="${PAD.left - 6}" y="${y + 4}" text-anchor="end"
-                font-size="10" fill="#475569" font-family="monospace">${fmt(val)}</text>`;
+                font-size="10" class="ch-label">${fmt(val)}</text>`;
     }
 
     // Y axis
     svg += `<line x1="${PAD.left}" y1="${PAD.top}" x2="${PAD.left}" y2="${PAD.top+cH}"
-              stroke="#1e2d4e" stroke-width="1"/>`;
+              class="ch-axis" stroke-width="1"/>`;
 
     // X labels (every 5th day)
     data.forEach((d, i) => {
@@ -99,7 +113,7 @@ const Charts = {
         const x = ptX(i);
         const label = String(d).slice(5); // MM-DD
         svg += `<text x="${x}" y="${H - 4}" text-anchor="middle"
-                  font-size="10" fill="#475569" font-family="monospace">${label}</text>`;
+                  font-size="10" class="ch-label">${label}</text>`;
       }
     });
 
@@ -123,7 +137,7 @@ const Charts = {
     // Dataset lines
     datasets.forEach(({ values, color }, di) => {
       const points = values.map((v, i) => `${ptX(i)},${ptY(v)}`).join(' ');
-      svg += `<polyline points="${points}" fill="none" stroke="${color}"
+      svg += `<polyline points="${points}" fill="none" style="stroke:${chartPaint(color)}"
                 stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"
                 vector-effect="non-scaling-stroke"/>`;
 
@@ -131,7 +145,7 @@ const Charts = {
         const isDot = i % 5 === 0 || i === values.length - 1 || labelled[di].has(i);
         if (!isDot) return;
         svg += `<circle cx="${ptX(i)}" cy="${ptY(v)}" r="3.5"
-                  fill="${color}" stroke="#0f172a" stroke-width="1.5"/>`;
+                  class="ch-halo" style="fill:${chartPaint(color)}" stroke-width="1.5"/>`;
       });
     });
 
@@ -173,12 +187,12 @@ const Charts = {
         const anchor = i === 0 ? 'start'
                      : (i === values.length - 1 ? 'end' : 'middle');
 
-        // paint-order puts the dark stroke behind the glyphs, so a number
+        // paint-order puts the card-coloured stroke behind the glyphs, so a number
         // sitting on a grid line or another series stays legible.
         svg += `<text x="${x}" y="${y}" text-anchor="${anchor}"
-                  font-size="10.5" font-weight="700" font-family="monospace"
-                  fill="${color}" stroke="#0b1220" stroke-width="3"
-                  paint-order="stroke" style="pointer-events:none">${fmt(v)}</text>`;
+                  font-size="10.5" font-weight="700" class="ch-halo ch-mono"
+                  stroke-width="3" paint-order="stroke"
+                  style="fill:${chartPaint(color)};pointer-events:none">${fmt(v)}</text>`;
       });
     });
 
@@ -231,7 +245,7 @@ const Charts = {
     if (total <= 0) {
       // A donut of nothing is a circle, which reads as "all of one thing".
       out += `<circle cx="${C}" cy="${C}" r="${R}" fill="none"
-                stroke="#1e293b" stroke-width="${TH}"/>`;
+                class="ch-grid" stroke-width="${TH}"/>`;
     } else {
       let a0 = -Math.PI / 2;                     // start at twelve o'clock
       slices.forEach(sl => {
@@ -242,7 +256,7 @@ const Charts = {
         const x0 = C + R * Math.cos(a0), y0 = C + R * Math.sin(a0);
         const x1 = C + R * Math.cos(a1), y1 = C + R * Math.sin(a1);
         out += `<path d="M ${x0} ${y0} A ${R} ${R} 0 ${big} 1 ${x1} ${y1}"
-                  fill="none" stroke="${sl.color}" stroke-width="${TH}"
+                  fill="none" style="stroke:${chartPaint(sl.color)}" stroke-width="${TH}"
                   stroke-linecap="butt"><title>${sl.label}: ${Number(v).toLocaleString()}</title></path>`;
         a0 = a1;
       });
@@ -250,10 +264,10 @@ const Charts = {
 
     const big = centre && centre.value !== undefined ? String(centre.value) : '';
     out += `<text x="${C}" y="${C + 2}" text-anchor="middle" dominant-baseline="middle"
-              font-size="30" font-weight="800" fill="var(--txt, #e6e9ec)">${big}</text>`;
+              font-size="30" font-weight="600" class="ch-total">${big}</text>`;
     if (centre && centre.caption) {
       out += `<text x="${C}" y="${C + 26}" text-anchor="middle"
-                font-size="11" fill="var(--txt3, #98a2ad)">${centre.caption}</text>`;
+                font-size="11" class="ch-cap">${centre.caption}</text>`;
     }
 
     svgEl.setAttribute('viewBox', `0 0 ${S} ${S}`);
@@ -288,9 +302,9 @@ const Charts = {
     for (let i = 0; i <= 4; i++) {
       const y = PAD.top + (i / 4) * cH;
       out += `<line x1="${PAD.left}" y1="${y}" x2="${W - PAD.right}" y2="${y}"
-                stroke="#1e293b" stroke-width="1"/>`;
+                class="ch-grid" stroke-width="1"/>`;
       out += `<text x="${PAD.left - 7}" y="${y + 4}" text-anchor="end" font-size="10"
-                fill="#475569" font-family="monospace">${fmt(mx * (1 - i / 4))}</text>`;
+                class="ch-label">${fmt(mx * (1 - i / 4))}</text>`;
     }
 
     const slot = cW / labels.length;
@@ -303,12 +317,12 @@ const Charts = {
         const x = PAD.left + i * slot + (slot - bw * series.length) / 2 + si * bw;
         const y = PAD.top + cH - h;
         out += `<rect x="${x}" y="${y}" width="${Math.max(1, bw - 1)}" height="${h}"
-                  fill="${sr.color}" rx="1"><title>${lb}\n${sr.label || ''}: ${Number(v).toLocaleString()}</title></rect>`;
+                  style="fill:${chartPaint(sr.color)}" rx="1"><title>${lb}\n${sr.label || ''}: ${Number(v).toLocaleString()}</title></rect>`;
       });
       // Every fourth label, or they collide on a 30-day chart.
       if (i % 4 === 0 || i === labels.length - 1) {
         out += `<text x="${PAD.left + i * slot + slot / 2}" y="${H - 6}" text-anchor="middle"
-                  font-size="10" fill="#475569" font-family="monospace">${String(lb).slice(5)}</text>`;
+                  font-size="10" class="ch-label">${String(lb).slice(5)}</text>`;
       }
     });
 
@@ -335,20 +349,20 @@ const Charts = {
     }
     const total = data.reduce((s, d) => s + d.count, 0) || 1;
     const colors = {
-      webshell:    '#ef4444',
-      obfuscated:  '#3b82f6',
-      malware:     '#f59e0b',
-      backdoor:    '#ef4444',
-      cryptominer: '#22d3ee',
-      phishing:    '#a855f7',
-      spam:        '#6b7280',
-      trojan:      '#f87171',
-      suspicious:  '#60a5fa',
+      webshell:    'var(--bad)',
+      obfuscated:  'var(--signal)',
+      malware:     'var(--warn)',
+      backdoor:    'var(--bad)',
+      cryptominer: 'var(--warn)',
+      phishing:    'var(--signal-2)',
+      spam:        'var(--ink-3)',
+      trojan:      'var(--bad)',
+      suspicious:  'var(--signal)',
     };
 
     container.innerHTML = data.map(({ threat_type, count }) => {
       const pct  = Math.round((count / total) * 100);
-      const col  = colors[threat_type] || '#60a5fa';
+      const col  = colors[threat_type] || 'var(--signal)';
       const name = threat_type.replace(/_/g, ' ');
       return `
         <div style="margin-bottom:12px">
@@ -368,12 +382,12 @@ const Charts = {
    */
   wafSeverityBars(container, data) {
     if (!container) return;
-    const colors = { critical:'#ef4444', error:'#f87171', warning:'#f59e0b', notice:'#60a5fa', unknown:'#6b7280' };
+    const colors = { critical:'var(--bad)', error:'var(--bad)', warning:'var(--warn)', notice:'var(--signal)', unknown:'var(--ink-3)' };
     const total = data.reduce((s, d) => s + d.count, 0) || 1;
 
     container.innerHTML = data.map(({ severity, count }) => {
       const pct = Math.round((count / total) * 100);
-      const col = colors[severity] || '#60a5fa';
+      const col = colors[severity] || 'var(--signal)';
       return `
         <div style="margin-bottom:10px">
           <div style="display:flex;justify-content:space-between;margin-bottom:3px">
@@ -391,7 +405,7 @@ const Charts = {
    * IP risk score gauge (simple colored bar)
    */
   ipRiskGauge(score) {
-    const col  = score >= 75 ? '#ef4444' : score >= 50 ? '#f59e0b' : score >= 25 ? '#60a5fa' : '#22c55e';
+    const col  = score >= 75 ? 'var(--bad)' : score >= 50 ? 'var(--warn)' : score >= 25 ? 'var(--signal)' : 'var(--ok)';
     const label = score >= 75 ? 'Critical' : score >= 50 ? 'High' : score >= 25 ? 'Medium' : 'Low';
     return `
       <div style="margin-bottom:8px;display:flex;justify-content:space-between">

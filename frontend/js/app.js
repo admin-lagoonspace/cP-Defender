@@ -45,8 +45,8 @@ function applyModeUI(mode) {
     ? 'Local admin credentials set during installation'
     : 'Uses your existing cPanel / WHM credentials  ·  Demo: demo / demo';
   if (badge) badge.innerHTML = isStandalone
-    ? '<span style="font-size:.68rem;padding:3px 10px;border-radius:20px;background:rgba(16,185,129,.15);color:var(--green);border:1px solid rgba(16,185,129,.3);letter-spacing:.05em">⚡ STANDALONE LINUX</span>'
-    : '<span style="font-size:.68rem;padding:3px 10px;border-radius:20px;background:rgba(59,130,246,.15);color:var(--blue);border:1px solid rgba(59,130,246,.3);letter-spacing:.05em">🖥 cPANEL / WHM</span>';
+    ? '<span style="font-size:.68rem;padding:3px 10px;border-radius:20px;background:var(--ok-bg);color:var(--ok);border:1px solid var(--ok);letter-spacing:.05em">⚡ STANDALONE LINUX</span>'
+    : '<span style="font-size:.68rem;padding:3px 10px;border-radius:20px;background:var(--signal-bg);color:var(--signal);border:1px solid var(--rule);letter-spacing:.05em">🖥 cPANEL / WHM</span>';
 
   // Sidebar version / mode label
   const sideLabel = document.getElementById('sidebar-mode-label');
@@ -144,7 +144,8 @@ function assetUrl(path) {
 
 function loadingMark(caption) {
   return '<div class="ss-load" style="padding:28px 0">'
-       + '<img src="' + assetUrl('images/icon.png') + '" alt="">'
+       + '<img class="on-light" src="' + assetUrl('images/icon.png') + '" alt="">'
+       + '<img class="on-dark" src="' + assetUrl('images/icon-dark.png') + '" alt="">'
        + '<span class="ss-cap">' + esc(caption || 'Loading…') + '</span>'
        + '</div>';
 }
@@ -973,9 +974,9 @@ async function refreshDashboard() {
     const svgEl = document.getElementById('timeline-chart');
     if (svgEl) {
       Charts.timeline(svgEl, dates, [
-        { values: data.timeline.map(d => d.waf_blocks),  color: '#3b82f6', label: 'WAF Blocks' },
-        { values: data.timeline.map(d => d.brute_force), color: '#f59e0b', label: 'Brute Force' },
-        { values: data.timeline.map(d => d.malware),     color: '#ef4444', label: 'Malware' },
+        { values: data.timeline.map(d => d.waf_blocks),  color: 'var(--c-waf)', label: 'WAF Blocks' },
+        { values: data.timeline.map(d => d.brute_force), color: 'var(--c-brute)', label: 'Brute Force' },
+        { values: data.timeline.map(d => d.malware),     color: 'var(--c-malware)', label: 'Malware' },
       ]);
     }
   }
@@ -986,10 +987,10 @@ async function refreshDashboard() {
   document.getElementById('dash-events-badge').textContent = `${unresolved} unresolved`;
 
   // Sparklines (fake trend data for now)
-  Charts.sparkline(document.getElementById('spark-files'),   [45,52,48,61,58,64,70,68,72,80,76,84], '#3b82f6');
-  Charts.sparkline(document.getElementById('spark-threats'), [2,5,3,8,4,12,7,15,9,11,6,8],          '#ef4444');
-  Charts.sparkline(document.getElementById('spark-fw'),      [30,45,38,55,42,60,52,48,65,58,72,61], '#f59e0b');
-  Charts.sparkline(document.getElementById('spark-waf'),     [92,94,91,95,93,97,95,98,96,99,98,99], '#22c55e');
+  Charts.sparkline(document.getElementById('spark-files'),   [45,52,48,61,58,64,70,68,72,80,76,84], 'var(--c-waf)');
+  Charts.sparkline(document.getElementById('spark-threats'), [2,5,3,8,4,12,7,15,9,11,6,8],          'var(--c-malware)');
+  Charts.sparkline(document.getElementById('spark-fw'),      [30,45,38,55,42,60,52,48,65,58,72,61], 'var(--c-brute)');
+  Charts.sparkline(document.getElementById('spark-waf'),     [92,94,91,95,93,97,95,98,96,99,98,99], 'var(--c-ok)');
 }
 
 function renderEventsTable(events, tbodyId) {
@@ -1595,7 +1596,7 @@ async function loadScannerQuarantineState() {
 
   const on = (res.data?.auto_quarantine ?? '0') === '1';
   el.textContent = on ? 'auto-quarantine on' : 'auto-quarantine off';
-  el.style.color = on ? 'var(--ok, #22c55e)' : 'var(--txt3)';
+  el.style.color = on ? 'var(--ok)' : 'var(--txt3)';
   el.title = on
     ? 'Detected files are moved to the quarantine directory automatically.'
     : 'Threats are recorded but files are left in place. Turn this on in Settings.';
@@ -2807,7 +2808,9 @@ async function loadOverview() {
     cards.innerHTML = d.cards.map(c => `
       <div class="card" style="position:relative;overflow:hidden">
         <div class="card-body" style="display:flex;align-items:center;gap:14px">
-          <img src="${assetUrl('images/icon.png')}" alt="" aria-hidden="true"
+          <img class="on-light" src="${assetUrl('images/icon.png')}" alt="" aria-hidden="true"
+               style="width:62px;height:62px;object-fit:contain;opacity:.13;flex:none">
+          <img class="on-dark" src="${assetUrl('images/icon-dark.png')}" alt="" aria-hidden="true"
                style="width:62px;height:62px;object-fit:contain;opacity:.13;flex:none">
           <div style="flex:1;min-width:0">
             <div style="display:flex;align-items:baseline;gap:9px;flex-wrap:wrap">
@@ -2826,9 +2829,9 @@ async function loadOverview() {
 
   // ── Donut: what the period was made of ──────────────────────────────────
   const slices = [
-    { label: 'Web attacks',   value: d.cards[1].value, color: '#3b82f6' },
-    { label: 'Threats',       value: d.cards[0].value, color: '#ef4444' },
-    { label: 'Blocked IPs',   value: d.cards[2].value, color: '#22c55e' },
+    { label: 'Web attacks',   value: d.cards[1].value, color: 'var(--c-waf)' },
+    { label: 'Threats',       value: d.cards[0].value, color: 'var(--c-malware)' },
+    { label: 'Blocked IPs',   value: d.cards[2].value, color: 'var(--c-ok)' },
   ];
   const total = slices.reduce((a, s) => a + s.value, 0);
   const donut = document.getElementById('ov-donut');
@@ -2855,23 +2858,23 @@ async function loadOverview() {
           <span>${esc(c.label)}</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:3px">
-          <div style="flex:1;height:9px;border-radius:5px;background:var(--card2,#1b2029);overflow:hidden">
-            <div style="width:${(c.value / mx) * 100}%;height:100%;background:#3b82f6"></div>
+          <div style="flex:1;height:9px;border-radius:5px;background:var(--alu-2);overflow:hidden">
+            <div style="width:${(c.value / mx) * 100}%;height:100%;background:var(--c-waf)"></div>
           </div>
           <span style="font-size:.74rem;min-width:62px;text-align:right">${fmtNum(c.value)}</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px">
-          <div style="flex:1;height:9px;border-radius:5px;background:var(--card2,#1b2029);overflow:hidden">
-            <div style="width:${(c.prev / mx) * 100}%;height:100%;background:#64748b"></div>
+          <div style="flex:1;height:9px;border-radius:5px;background:var(--alu-2);overflow:hidden">
+            <div style="width:${(c.prev / mx) * 100}%;height:100%;background:var(--c-prev)"></div>
           </div>
           <span class="dim" style="font-size:.74rem;min-width:62px;text-align:right">${fmtNum(c.prev)}</span>
         </div>
       </div>`).join('')
       + `<div style="display:flex;gap:16px;font-size:.72rem;margin-top:4px">
            <span style="display:flex;align-items:center;gap:6px">
-             <span style="width:9px;height:9px;border-radius:2px;background:#3b82f6"></span>This period</span>
+             <span style="width:9px;height:9px;border-radius:2px;background:var(--c-waf)"></span>This period</span>
            <span style="display:flex;align-items:center;gap:6px">
-             <span style="width:9px;height:9px;border-radius:2px;background:#64748b"></span>Previous</span>
+             <span style="width:9px;height:9px;border-radius:2px;background:var(--c-prev)"></span>Previous</span>
          </div>`;
   }
 
@@ -2882,13 +2885,13 @@ async function loadOverview() {
   const wafChart = document.getElementById('ov-waf-chart');
   if (wafChart && typeof Charts !== 'undefined' && Charts.bars) {
     Charts.bars(wafChart, d.series.labels,
-      [{ values: d.series.waf, color: '#3b82f6', label: 'Web attacks' }]);
+      [{ values: d.series.waf, color: 'var(--c-waf)', label: 'Web attacks' }]);
   }
   const thChart = document.getElementById('ov-threat-chart');
   if (thChart && typeof Charts !== 'undefined' && Charts.bars) {
     Charts.bars(thChart, d.series.labels, [
-      { values: d.series.threats, color: '#ef4444', label: 'Malware' },
-      { values: d.series.brute,   color: '#f59e0b', label: 'Failed logins' },
+      { values: d.series.threats, color: 'var(--c-malware)', label: 'Malware' },
+      { values: d.series.brute,   color: 'var(--c-brute)', label: 'Failed logins' },
     ]);
   }
 
@@ -2898,11 +2901,11 @@ async function loadOverview() {
     sum.innerHTML = d.summary.map(r => `
       <div onclick="openPage('${esc(r.page)}')"
            style="display:flex;align-items:center;justify-content:space-between;
-                  padding:13px 18px;border-bottom:1px solid var(--line,#2d333a);
+                  padding:13px 18px;border-bottom:1px solid var(--line);
                   cursor:pointer;font-size:.84rem">
         <span>${esc(r.label)}</span>
         <span style="font-weight:800;font-size:1.05rem;
-                     color:${r.value > 0 ? 'var(--amber,#f59e0b)' : 'var(--txt2)'}">${fmtNum(r.value)}</span>
+                     color:${r.value > 0 ? 'var(--amber)' : 'var(--txt2)'}">${fmtNum(r.value)}</span>
       </div>`).join('');
   }
 
@@ -2941,8 +2944,8 @@ function renderOverviewAlerts() {
         <div onclick="openPage('${esc(i.page)}')"
              style="display:flex;align-items:center;gap:11px;padding:12px 14px;border-radius:9px;
                     cursor:pointer;font-size:.82rem;
-                    background:${i.tone === 'red' ? 'rgba(239,68,68,.12)' : 'rgba(245,158,11,.12)'};
-                    border:1px solid ${i.tone === 'red' ? 'rgba(239,68,68,.32)' : 'rgba(245,158,11,.32)'}">
+                    background:${i.tone === 'red' ? 'var(--bad-bg)' : 'var(--warn-bg)'};
+                    border:1px solid ${i.tone === 'red' ? 'var(--bad)' : 'var(--warn)'}">
           <span style="font-size:1rem">${i.tone === 'red' ? '\u26d4' : '\u26a0\ufe0f'}</span>
           <span style="flex:1">${esc(i.text)}</span>
         </div>`).join('')
@@ -2975,7 +2978,7 @@ async function loadBruteForce() {
       state.textContent = d.enabled
         ? (d.auto_block ? 'detecting and blocking automatically' : 'detecting only')
         : 'detection is switched off';
-      state.style.color = d.enabled ? 'var(--ok, #22c55e)' : 'var(--amber, #f59e0b)';
+      state.style.color = d.enabled ? 'var(--ok)' : 'var(--amber)';
     }
 
     // Settings, filled from what the server actually has rather than from
@@ -3050,7 +3053,7 @@ async function loadBruteForce() {
     if (src) {
       src.innerHTML = Object.entries(d.sources || {}).map(([k, v]) => `
         <div style="display:flex;gap:10px;align-items:center;font-size:.78rem">
-          <span style="width:16px;color:${v.log_found ? 'var(--ok,#22c55e)' : 'var(--amber,#f59e0b)'}">
+          <span style="width:16px;color:${v.log_found ? 'var(--ok)' : 'var(--amber)'}">
             ${v.log_found ? '\u2713' : '\u2717'}</span>
           <span style="min-width:150px">${esc(v.label)}</span>
           <span class="mono dim" style="flex:1">${esc(v.log_path || 'no readable log found')}</span>
@@ -3063,8 +3066,8 @@ async function loadBruteForce() {
   const svg = document.getElementById('bf-chart');
   if (svg && tl.length && typeof Charts !== 'undefined' && Charts.timeline) {
     Charts.timeline(svg, tl.map(x => x.date), [
-      { values: tl.map(x => x.attempts), color: '#f59e0b', label: 'Failed logins' },
-      { values: tl.map(x => x.blocked),  color: '#ef4444', label: 'Blocked' },
+      { values: tl.map(x => x.attempts), color: 'var(--c-brute)', label: 'Failed logins' },
+      { values: tl.map(x => x.blocked),  color: 'var(--c-malware)', label: 'Blocked' },
     ]);
   }
 
@@ -4309,7 +4312,7 @@ async function bfSave() {
   const res = await API.saveSettings(payload);
   if (status) {
     status.textContent = res?.success ? 'Saved' : (res?.error || 'Could not save');
-    status.style.color = res?.success ? 'var(--ok, #22c55e)' : 'var(--red)';
+    status.style.color = res?.success ? 'var(--ok)' : 'var(--red)';
     setTimeout(() => { status.textContent = ''; }, 4000);
   }
   if (res?.success) loadBruteForce();
@@ -4538,10 +4541,10 @@ function updateCpuSliderLabel(val) {
     const sleepMs = Math.round(Math.max(0, (1 - val / 100) * 550));
 
     let label, color;
-    if (val <= 25)      { label = 'Minimal — maximum headroom for web traffic'; color = '#10b981'; }
-    else if (val <= 50) { label = 'Balanced — recommended for most servers';   color = '#3b82f6'; }
-    else if (val <= 75) { label = 'Performance — faster scans, higher CPU';    color = '#f59e0b'; }
-    else                { label = 'Maximum — fastest scans, unrestricted CPU';  color = '#ef4444'; }
+    if (val <= 25)      { label = 'Minimal — maximum headroom for web traffic'; color = 'var(--ok)'; }
+    else if (val <= 50) { label = 'Balanced — recommended for most servers';   color = 'var(--signal)'; }
+    else if (val <= 75) { label = 'Performance — faster scans, higher CPU';    color = 'var(--warn)'; }
+    else                { label = 'Maximum — fastest scans, unrestricted CPU';  color = 'var(--bad)'; }
 
     descEl.innerHTML =
       '<span style="color:' + color + ';font-weight:600">' + label + '</span><br>' +
@@ -4557,7 +4560,7 @@ function selectPollInterval(seconds) {
     if (!el) return;
     const active = v === seconds;
     el.style.borderColor    = active ? 'var(--primary)' : 'var(--border)';
-    el.style.background     = active ? 'rgba(59,130,246,.08)' : '';
+    el.style.background     = active ? 'var(--signal-bg)' : '';
     const radio = el.querySelector('input[type=radio]');
     if (radio) radio.checked = active;
   });
@@ -4733,13 +4736,13 @@ async function saveScannerSettings() {
     await loadSettings();
     if (status) {
       status.textContent = 'Saved · scan runs ' + describeSchedule(data);
-      status.style.color = 'var(--ok, #22c55e)';
+      status.style.color = 'var(--ok)';
     }
     toast('Scanner settings saved', 'success');
   } else {
     if (status) {
       status.textContent = res?.error || 'Save failed';
-      status.style.color = 'var(--danger, #ef4444)';
+      status.style.color = 'var(--danger)';
     }
     toast(res?.error || 'Could not save scanner settings', 'error');
   }
@@ -4806,7 +4809,7 @@ async function loadQuarantineInfo() {
   if (usage) {
     usage.textContent = (d.files ?? 0) + ' file(s) · ' + (d.human ?? '0 B')
                       + (d.on_root ? ' · on the root partition' : '');
-    usage.style.color = d.on_root ? 'var(--danger, #ef4444)' : 'var(--txt3)';
+    usage.style.color = d.on_root ? 'var(--danger)' : 'var(--txt3)';
   }
 
   const badge = document.getElementById('quar-writable');
@@ -4938,7 +4941,7 @@ async function loadMonitorStats() {
 
   if (card) {
     card.style.borderLeftColor = !d.running ? 'var(--red)'
-                               : ((d.suspended || d.stale) ? 'var(--amber, #f59e0b)' : 'var(--green)');
+                               : ((d.suspended || d.stale) ? 'var(--amber)' : 'var(--green)');
   }
 
   // Say why, and for how long. A paused badge with no explanation is the kind
@@ -5292,7 +5295,7 @@ function selectMonResProfile(name, quiet) {
   document.querySelectorAll('.mon-res-opt').forEach(el => {
     const on = el.getAttribute('data-profile') === name;
     el.style.borderColor = on ? 'var(--primary)' : 'var(--border)';
-    el.style.background  = on ? 'rgba(124,92,255,.08)' : 'transparent';
+    el.style.background  = on ? 'var(--signal-bg)' : 'transparent';
   });
 
   const preset = MON_RES_PRESETS[name];
@@ -6282,7 +6285,7 @@ async function loadPHPHardening() {
         '<div style="flex:1">' +
           '<div style="font-weight:700;font-size:.82rem;font-family:var(--font-mono)">' + r.setting + '</div>' +
           '<div style="font-size:.75rem;color:var(--txt2);margin-top:2px">' + r.description + '</div>' +
-          '<div style="font-size:.72rem;color:var(--txt3);margin-top:4px">Current: <code style="background:rgba(239,68,68,.1);color:var(--red);padding:1px 4px;border-radius:3px">' + r.current_value + '</code> &rarr; Recommended: <code style="background:rgba(34,197,94,.1);color:var(--green);padding:1px 4px;border-radius:3px">' + r.recommended_value + '</code></div>' +
+          '<div style="font-size:.72rem;color:var(--txt3);margin-top:4px">Current: <code style="background:var(--bad-bg);color:var(--red);padding:1px 4px;border-radius:3px">' + r.current_value + '</code> &rarr; Recommended: <code style="background:var(--ok-bg);color:var(--green);padding:1px 4px;border-radius:3px">' + r.recommended_value + '</code></div>' +
         '</div>' +
         (r.can_apply ? '<button class="btn btn-primary btn-xs" onclick="applyPHPSetting(\'' + r.setting + '\',\'' + r.recommended_value + '\')">Apply</button>' : '') +
         '</div>').join('');
@@ -7162,7 +7165,7 @@ function selectRtProfile(name) {
   document.querySelectorAll('.rt-profile-opt').forEach(el => {
     const on = el.getAttribute('data-profile') === name;
     el.style.borderColor = on ? 'var(--primary)' : 'var(--border)';
-    el.style.background  = on ? 'rgba(124,92,255,.08)' : 'transparent';
+    el.style.background  = on ? 'var(--signal-bg)' : 'transparent';
   });
 
   // The limit fields stay visible for every profile: they show what the chosen

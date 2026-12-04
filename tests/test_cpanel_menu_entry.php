@@ -129,9 +129,14 @@ t_ok(($whm[0] ?? 0) > 48,
 // measured.
 $plugin = (string) file_get_contents($repo . '/cpanel/serverscrub/index.live.php');
 
-t_contains($plugin, '--green:#00b03c', 'the plugin page uses the logo green');
-t_contains($plugin, '--navy:#001a3d', 'and the logo navy');
-t_contains($plugin, '--blue:#0090f0', 'and the logo blue');
+// Superseded in 4.39.2 (docs/specs/2026-12-03-app-design-matches-website.md):
+// the shield logo those three colours were measured from is gone, and the
+// plugin now takes the serverscrub.com palette -- the same rule, applied to
+// the current artwork. The values are the site's --ok, --ink and --signal;
+// tests/test_design_tokens.php checks they are readable on Jupiter's white.
+t_contains($plugin, '--green:#2e6614', 'the plugin page uses the site status green');
+t_contains($plugin, '--navy:#16103f', 'and the site navy ink');
+t_contains($plugin, '--blue:#3a1fd1', 'and the site signal indigo, the colour of the mark');
 
 // Strip comments before judging: the comment explaining the change names the
 // colours it replaced, and a plain search would flag that explanation as the

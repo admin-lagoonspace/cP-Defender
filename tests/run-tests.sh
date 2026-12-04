@@ -669,11 +669,19 @@ run_integrity_suite() {
     local LOGO="${INSTALL_DIR}/frontend/images/logo.png"
     local LOGO_SIZE
     LOGO_SIZE="$(wc -c < "$LOGO" 2>/dev/null || echo 0)"
-    if [[ "$LOGO_SIZE" -gt 50000 ]]; then
-        log_ok "logo.png size: ${LOGO_SIZE} bytes (valid)"
+    # 4.39.2: the threshold was 50000 bytes, which measured the old raster
+    # shield (188 KB). The "Switch S" lockup is flat colour rendered from SVG
+    # by scripts/render-app-icons.py and is ~16 KB, under the spec's 64 KB
+    # cap. So: not a stub, not oversized, and the lockup's 731x128 from the
+    # PNG header -- a stronger check than size alone.
+    local LOGO_W LOGO_H
+    LOGO_W=$((16#$(od -An -tx1 -j16 -N4 "$LOGO" 2>/dev/null | tr -d ' \n')))
+    LOGO_H=$((16#$(od -An -tx1 -j20 -N4 "$LOGO" 2>/dev/null | tr -d ' \n')))
+    if [[ "$LOGO_SIZE" -gt 2000 && "$LOGO_SIZE" -le 65536 && "$LOGO_W" -eq 731 && "$LOGO_H" -eq 128 ]]; then
+        log_ok "logo.png: ${LOGO_SIZE} bytes, ${LOGO_W}x${LOGO_H} (valid)"
         PASS=$((PASS+1))
     else
-        log_fail "logo.png too small (${LOGO_SIZE} bytes) — may be corrupted"
+        log_fail "logo.png is ${LOGO_SIZE} bytes, ${LOGO_W}x${LOGO_H} — expected the 731x128 lockup, 2-64 KB"
         FAIL=$((FAIL+1))
     fi
 
