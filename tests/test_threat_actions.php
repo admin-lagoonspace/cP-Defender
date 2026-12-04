@@ -57,7 +57,7 @@ t_ok(isset($r['dest']) && is_file($r['dest']), 'the file is present in quarantin
 
 $row = Database::fetchOne("SELECT * FROM threats WHERE id = ?", [$id1]);
 t_eq('quarantined', $row['status'], 'the threat row is marked quarantined');
-t_ok(is_file($p1 . '.serverscrub_removed'), 'a placeholder is left where the file was');
+t_ok(!file_exists($p1 . '.serverscrub_removed'), 'nothing is left in the account\'s directory (changed 2026-11-30)');
 
 // A missing file must say so rather than failing anonymously.
 $missing = $scanner->quarantine($work . '/not-there.php', $id1);
@@ -97,8 +97,7 @@ t_eq(false, $nope['success'], 'deleting an unknown threat fails');
 t_contains($nope['error'], 'not found', 'and says it was not found');
 
 // The regression itself: the status update must be reachable only after unlink.
-$deletePos = strpos($src, 'public function deleteThreat');
-$body      = substr($src, $deletePos, 2200);
+$body      = t_fn_body($src, 'deleteThreat', 'php');
 $unlinkPos = strpos($body, 'if (!@unlink($path))');
 $updatePos = strrpos($body, "status='deleted'");
 t_ok($unlinkPos !== false && $updatePos !== false && $unlinkPos < $updatePos,

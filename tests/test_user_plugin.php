@@ -127,35 +127,17 @@ t_contains($install, 'UserReport::writeAll',
 $cli = t_code($repo . '/backend/cli/serverscrub.php');
 t_contains($cli, "case 'user-reports'", 'an operator can rebuild them on demand');
 
-// -- Root writing into a directory the user controls -------------------------
-// This is the sharp edge of the whole design. Everything under ~ belongs to a
-// hostile party for the purposes of this class: a symlink at ~/.serverscrub,
-// or at report.json, would have root write through it to whatever it points
-// at. The runtime behaviour cannot be exercised here -- creating a symlink on
-// this Windows host requires a privilege the build does not have -- so these
-// assert the guards are present in the source. They are stated as code
-// assertions deliberately rather than dressed up as behavioural ones.
+// -- Reports are written as the account ---------------------
+// Changed 2026-11-30: these asserted the checks made before a write that is now
+// made as the account; test_account_files.php runs it with a real account.
 $ur = t_code($repo . '/backend/lib/UserReport.php');
-
-t_contains($ur, 'is_link($dir)',
-    'a symlinked .serverscrub directory is detected');
-t_contains($ur, 'refusing to write through it',
-    'and refused rather than followed');
-t_contains($ur, 'is_link($home)',
-    'a symlinked home directory is detected too');
-t_contains($ur, '@rename($tmp, $path)',
-    'the report is renamed into place, so a planted report.json is replaced '
-  . 'rather than opened and written through');
-
-// The ownership check: a home owned by someone other than the named user is a
-// sign the account has been tampered with, and writing there as root would
-// compound it.
+$wr = t_fn_body($ur, 'writeInHome', 'php');
+t_contains($wr, 'AccountFiles::put(', 'reports are written as the account');
+t_ok(!preg_match('/\b(file_put_contents|fopen|mkdir|chown|chgrp|chmod|rename|unlink)\s*\(/', $wr),
+    'and writeInHome() makes no path-changing call of its own');
+t_contains($ur, 'is_link($home)', 'an unusable home directory is refused');
 t_contains($ur, 'fileowner($home)', 'the home directory owner is checked');
 t_contains($ur, 'posix_getpwnam', 'against the account database, not a guess');
-
-// mkdir must not create parents: /home/<user> itself is never created here.
-t_contains($ur, '@mkdir($dir, 0700, false)',
-    'the report directory is created without creating parents');
 
 // A missing module table must not abort the hourly task for every account.
 t_contains($ur, 'no such table', 'a table a module has not created yet is tolerated');

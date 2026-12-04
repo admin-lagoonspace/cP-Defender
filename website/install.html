@@ -51,7 +51,7 @@
     <ul class="rows">
       <li class="row">cPanel or WHM on a RHEL-family system: AlmaLinux, Rocky, CloudLinux or CentOS</li>
       <li class="row">Root shell access</li>
-      <li class="row">A licence key from your order</li>
+      <li class="row">No licence key needed to start: a first install runs for 3 days without one</li>
     </ul>
   </div>
 </section>
@@ -70,9 +70,12 @@ bash &lt;(wget -qO- https://serverscrub.com/releases/get.sh)</code></pre>
           keeps your terminal attached, so the installer can ask its questions.</p>
       </li>
       <li>
-        <h3>Enter your licence key in WHM</h3>
-        <p>When it finishes, open WHM, then Plugins, then ServerScrub, and enter your
-           licence key.</p>
+        <h3>Open it in WHM, and add a licence key within 3 days</h3>
+        <p>When it finishes, open WHM, then Plugins, then ServerScrub. No feature needs a
+           key for 3 days from installation. To keep it running, order a licence and enter
+           the key in Settings, or run
+           <code>serverscrub license activate &lt;your-key&gt;</code>. Entering a key, even a
+           wrong one, ends the trial, so wait until you have the one from your order.</p>
       </li>
       <li>
         <h3>Your customers get their own page</h3>
@@ -108,11 +111,19 @@ php /usr/local/serverscrub/backend/cron/scheduler.php --status</code></pre>
       <div class="row">
         <h3>Remove</h3>
 <pre class="cmd"><code>bash /usr/local/serverscrub/uninstall.sh</code></pre>
-        <p>This removes the application, its cron entries and its WHM and cPanel
-           registrations. The quarantine is deliberately left behind: deleting the evidence
-           of a compromise on the way out is not a decision an uninstaller should make for
-           you. Remove <code>/home/malscan_quarantine</code> yourself once you are satisfied
-           you no longer need it.</p>
+        <p>This removes the application, its database, its cron entries and its WHM and
+           cPanel registrations. The quarantine is left on disk when it is outside
+           <code>/usr/local/serverscrub</code>, which is the default
+           (<code>/home/.serverscrub/quarantine</code>): deleting the evidence of a
+           compromise on the way out is not a decision an uninstaller should make for you.
+           With the database gone, ServerScrub can no longer restore those files, and their
+           original locations cannot be worked out from the file names. To keep any
+           chance of restoring them, run <code>serverscrub quarantine status</code> to see where your
+           quarantine is, and copy it and <code>/usr/local/serverscrub/database</code>
+           before you uninstall. With CSF, ServerScrub's <code>csf.deny</code> entries also
+           stay: <code>grep ServerScrub /etc/csf/csf.deny</code> lists them and
+           <code>csf -dr &lt;ip&gt;</code> removes one. Remove the quarantine yourself once
+           you are satisfied you no longer need it.</p>
       </div>
       <div class="row">
         <h3>If the install cannot reach us</h3>
@@ -130,8 +141,8 @@ php /usr/local/serverscrub/backend/cron/scheduler.php --status</code></pre>
 <section class="closer">
   <div class="wrap closer-in">
     <div>
-      <h2>$10 a month, per server</h2>
-      <p>Every account on the server is covered, however many there are.</p>
+      <h2>$10 CAD a month, per server</h2>
+      <p>One licence per server, however many accounts it has.</p>
     </div>
     <a class="btn btn-signal btn-lg" href="https://clientarea.lagoonspace.net/cart.php?a=add&amp;pid=29">Order now</a>
   </div>
@@ -142,13 +153,14 @@ php /usr/local/serverscrub/backend/cron/scheduler.php --status</code></pre>
     <div class="foot-grid">
       <div class="foot-brand">
         <img src="/assets/img/logo.svg?v=f397e2a1" alt="ServerScrub" width="228" height="40">
-        <p>Server security for cPanel and WHM. One agent, every account.</p>
+        <p>Server security for cPanel and WHM. One agent, one licence per server.</p>
       </div>
       <nav aria-label="Product">
         <p class="foot-h">Product</p>
         <a href="/features.html">Features</a>
         <a href="/pricing.html">Pricing</a>
         <a href="/install.html">Installation</a>
+        <a href="/replacing-cxs-and-osm.html">Replacing cxs and OSM</a>
         <a href="/status.html">Release status</a>
       </nav>
       <nav aria-label="Account">

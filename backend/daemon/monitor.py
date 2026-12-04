@@ -1390,14 +1390,28 @@ def quarantine(conn, path, tid):
     qd   = os.path.join(base, day)
     try:
         os.makedirs(qd, 0o700, exist_ok=True)
-        dest = os.path.join(qd, os.path.basename(path) + f'_{tid}.quarantine')
+        name = os.path.basename(path) + f'_{tid}.quarantine'
+        dest = os.path.join(qd, name)
+        # A move overwrites. The same finding quarantined twice in a day would
+        # destroy the first copy.
+        if os.path.lexists(dest):
+            os.rename(dest, os.path.join(
+                qd, '%s_%s.earlier-%s.quarantine' % (os.path.basename(path), tid, os.urandom(4).hex())))
         shutil.move(path, dest)
-        open(path+'.serverscrub_removed','w').write(
-            f'Quarantined by ServerScrub at {datetime.datetime.now()}\nID:{tid}\nOrig:{path}\n')
-        conn.execute("UPDATE threats SET status='quarantined',action_taken='quarantine',"
-                     "resolved_at=strftime('%s','now') WHERE id=?", (tid,))
+        # The deadline is not set here; Quarantine::reconcile() sets it from
+        # this time with the PHP policy.
+        try:
+            conn.execute("UPDATE threats SET status='quarantined',action_taken='quarantine',"
+                         "resolved_at=strftime('%s','now'),"
+                         "quarantined_at=CAST(strftime('%s','now') AS INTEGER),"
+                         "quarantine_path=?,quarantine_expires_at=NULL,"
+                         "quarantine_state=NULL,quarantine_note=NULL WHERE id=?", (dest, tid))
+        except sqlite3.OperationalError:
+            # A database no newer PHP has opened yet has no such columns.
+            conn.execute("UPDATE threats SET status='quarantined',action_taken='quarantine',"
+                         "resolved_at=strftime('%s','now') WHERE id=?", (tid,))
         conn.commit()
-        log.info('Quarantined %s', path)
+        log.info('Quarantined %s (id=%s) to %s', path, tid, dest)
     except Exception as e:
         log.warning('Quarantine failed %s: %s', path, e)
 

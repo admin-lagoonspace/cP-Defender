@@ -104,7 +104,7 @@ chk "deploy run 1 exits 0" "[ $rc -eq 0 ]"
 chk "no 'missing from source'" "! grep -q 'missing from source' /tmp/run1.log"
 chk "probe found www usable" "grep -q 'answers over HTTPS with a valid certificate' /tmp/run1.log"
 chk "htaccess.site NOT published into the docroot" "[ ! -e $D/htaccess.site ]"
-for f in index.html features.html pricing.html install.html status.html assets/css/site.css \
+for f in index.html features.html pricing.html install.html status.html replacing-cxs-and-osm.html assets/css/site.css \
          assets/img/logo.svg assets/img/mark.svg assets/img/favicon.svg assets/img/favicon.png \
          assets/img/icon-180.png assets/img/mark-64.png favicon.ico robots.txt sitemap.xml; do
   chk "owner serversc: $f" "[ \"\$(stat -c %U:%G $D/$f)\" = serversc:serversc ]"

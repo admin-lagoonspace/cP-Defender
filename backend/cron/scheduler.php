@@ -819,12 +819,14 @@ $tasks = [
         'time'     => setting('quarantine_clean_time', '04:30'),
         'day'      => (int)setting('quarantine_clean_day', '0'),
         'run'      => function () {
-            // sweepQuarantine() applies the per-severity deadlines first and
-            // then falls back to pruneQuarantine() for the age-based backstop,
-            // which is what clears files quarantined before deadlines existed.
+            // Deletes only what a finding records as quarantined and due.
             $r = Scanner::sweepQuarantine();
-            slog('  quarantine: ' . (int)$r['expired'] . ' expired by policy, '
-                 . (int)$r['aged_out'] . ' by age, ' . (int)$r['kept'] . ' kept');
+            slog('  quarantine: ' . (int)$r['expired'] . ' deleted at their deadline, '
+                 . (int)$r['kept'] . ' kept'
+                 . ((int)$r['failed'] > 0 ? ', ' . (int)$r['failed'] . ' COULD NOT BE DELETED' : '')
+                 . ($r['stopped'] !== '' ? ', stopped at its ' . $r['stopped'] . ' limit, '
+                    . (int)$r['left'] . ' left' : '')
+                 . ($r['error'] !== '' ? ', ' . $r['error'] : ''));
 
             // Per-scan logs are one file per scan and were never pruned either.
             $logs = defined('SG_LOGS') ? SG_LOGS : null;

@@ -19,6 +19,7 @@
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/UserScanRequest.php';
+require_once __DIR__ . '/AccountFiles.php';
 
 /**
  * Per-user security reports for the cPanel-side plugin.
@@ -41,17 +42,16 @@ require_once __DIR__ . '/UserScanRequest.php';
  *
  * WRITING INTO A DIRECTORY THE USER CONTROLS
  *
- * Every write here is root writing into a path a hostile user can rearrange
- * between one call and the next. A symlink at ~/.serverscrub, or at
- * report.json, would make root overwrite whatever it points at -- /etc/shadow,
- * an authorized_keys file, anything. Each step below therefore verifies what
- * it is about to touch and refuses rather than following a link.
+ * Reports and scan status are written through AccountFiles, as the account.
  */
 
 class UserReport
 {
     /** Directory created inside each user's home. */
     private const DIR = '.serverscrub';
+
+    /** A whole pass over every account. */
+    private const PASS_SECS = 600;
 
     /** How many rows of each kind a report carries. */
     private const LIMIT = 200;
@@ -532,72 +532,26 @@ class UserReport
      * Put a file in an account's ~/.serverscrub, safely.
      *
      * Split out of writeFor() so the live scan status can use the same path.
-     * It is the only part of this class that is genuinely dangerous -- root
-     * writing into a directory a hostile user can rearrange between one call
-     * and the next -- and having two copies of it would mean the second one
-     * eventually drifting from the first.
+     * Done as the account: see AccountFiles.
      *
-     * Returns the path written, or null if anything looked wrong. Refuses
-     * rather than deleting: removing something in a customer's home because it
-     * is in our way is not a decision this class should make on its own.
+     * Returns the path written, or null; AccountFiles::lastError() says why.
      *
      * @param string      $name A bare filename. Never from user input.
      * @param string|null $home Passed in when the caller already resolved it.
      */
     public static function writeInHome(string $user, string $name, string $data,
-                                       ?string $home = null): ?string
+                                       ?string $home = null,
+                                       int $timeout = AccountFiles::TIMEOUT): ?string
     {
         if (!self::validUsername($user)) { return null; }
         if ($name === '' || strpbrk($name, "/\\\0") !== false || $name[0] === '.') {
-            // A name with a separator in it would escape the directory every
-            // check below is about.
             Logger::warn("UserReport: refusing to write unsafe filename '{$name}'");
             return null;
         }
-
         $home = $home ?? self::homeDir($user);
         if ($home === null) { return null; }
-
-        $dir = $home . '/' . self::DIR;
-
-        // A symlink here would redirect every write below. Refuse rather than
-        // delete: removing something in a user's home because it is in our way
-        // is not a decision this class should be making on its own.
-        if (is_link($dir)) {
-            Logger::warn("UserReport: {$dir} is a symlink — refusing to write through it");
-            return null;
-        }
-        if (!is_dir($dir) && !@mkdir($dir, 0700, false)) {
-            return null;
-        }
-        if (is_link($dir) || !is_dir($dir)) {
-            return null;
-        }
-
-        $uid = @fileowner($home);
-        $gid = @filegroup($home);
-        if ($uid !== false) { @chown($dir, $uid); }
-        if ($gid !== false) { @chgrp($dir, $gid); }
-        @chmod($dir, 0700);
-
-        $path = $dir . '/' . $name;
-        $tmp  = $dir . '/.' . $name . '.' . getmypid();
-
-        // Written to a temp file and renamed: a reader never sees a half-built
-        // file, and the rename replaces whatever was there -- including a
-        // symlink the user planted -- without ever opening it.
-        if (@file_put_contents($tmp, $data) === false) {
-            return null;
-        }
-        if ($uid !== false) { @chown($tmp, $uid); }
-        if ($gid !== false) { @chgrp($tmp, $gid); }
-        @chmod($tmp, 0600);
-
-        if (!@rename($tmp, $path)) {
-            @unlink($tmp);
-            return null;
-        }
-        return $path;
+        return AccountFiles::put($user, $name, $data, $timeout)
+            ? $home . '/' . self::DIR . '/' . $name : null;
     }
 
     /**
@@ -622,7 +576,15 @@ class UserReport
         $note = static function (string $user, string $why) use (&$reasons): void {
             if (count($reasons) < 50) { $reasons[] = $user . ': ' . $why; }
         };
+        $start = time();
         foreach (self::listUsers() as $user) {
+            // Each account has its own limit; this bounds the whole pass when
+            // the trouble is not one account's but the filesystem's.
+            if (time() - $start > self::PASS_SECS) {
+                $skipped++;
+                $note($user, 'not reached: this pass ran out of time');
+                continue;
+            }
             // One unusable home must not stop the rest of the server.
             try {
                 if (self::writeFor($user) !== null) {
@@ -631,7 +593,8 @@ class UserReport
                     $skipped++;
                     $note($user, self::homeDir($user) === null
                         ? 'no usable home directory (missing, a symlink, or owned by another user)'
-                        : 'home is fine; the write into ~/.serverscrub was refused');
+                        : 'home is fine; the write into ~/.serverscrub was refused'
+                          . ': ' . (AccountFiles::lastError() ?: 'no reason given'));
                 }
             } catch (Throwable $e) {
                 $skipped++;

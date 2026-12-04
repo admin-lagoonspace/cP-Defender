@@ -1042,25 +1042,51 @@ try {
             out(Scanner::quarantineUsage());
             break;
 
-        // The full sweep: expiries, reconciliation and record retirement.
-        // 'prune' only deletes files by age and leaves the log untouched,
-        // which is why a backlog could survive it.
-        case 'sweep': {
-            $r = Scanner::sweepQuarantine();
-            echo 'Expired by policy:        ' . (int)$r['expired'] . PHP_EOL;
-            echo 'Removed by age:           ' . (int)$r['aged_out'] . PHP_EOL;
-            if ((int)($r['legacy_removed'] ?? 0) > 0) {
-                echo '  from a previous location: ' . (int)$r['legacy_removed'] . PHP_EOL;
+        // Date files quarantined by older versions. Deletes nothing.
+        case 'reconcile': {
+            need_root();
+            $r = Quarantine::reconcile();
+            echo 'Dated:                    ' . (int)$r['known'] . PHP_EOL;
+            echo 'Kept, date unknown:       ' . (int)($r['unknown'] + $r['mismatch']) . PHP_EOL;
+            echo 'Findings listed again:    ' . (int)$r['returned'] . PHP_EOL;
+            if ($r['stopped'] !== '') {
+                echo 'Not finished (' . $r['stopped'] . '); it continues at the next clean-up.' . PHP_EOL;
+            } elseif (!$r['complete']) {
+                echo 'Not finished (a quarantine directory could not be read); it continues at the next clean-up.' . PHP_EOL;
             }
-            echo 'Records reconciled:       ' . (int)($r['reconciled'] ?? 0) . PHP_EOL;
-            echo 'Resolved records retired: ' . (int)($r['records_retired'] ?? 0) . PHP_EOL;
-            echo 'Still quarantined:        ' . (int)$r['kept'] . PHP_EOL;
+            // The installer prints [OK] only for a pass that reached the end.
+            if (!$r['complete']) { exit(3); }
             break;
         }
 
+        // The full sweep: deadlines, dating older files, record retirement.
+        case 'sweep': {
+            $r = Scanner::sweepQuarantine();
+            if ($r['error'] !== '') { echo 'Nothing more was done: ' . $r['error'] . PHP_EOL; }
+            if ($r['retention_invalid']) {
+                echo 'quarantine_retention_days is not a whole number; nothing is deleted.' . PHP_EOL;
+            }
+            echo 'Deleted at their deadline: ' . (int)$r['expired'] . PHP_EOL;
+            echo 'Could not be deleted:      ' . (int)$r['failed'] . PHP_EOL;
+            echo 'Resolved records retired:  ' . (int)$r['records_retired'] . PHP_EOL;
+            echo 'Still quarantined:         ' . (int)$r['kept'] . PHP_EOL;
+            if ($r['stopped'] !== '') {
+                echo 'Stopped at its ' . $r['stopped'] . ' limit; ' . (int)$r['left']
+                   . ' left for the next run.' . PHP_EOL;
+            }
+            break;
+        }
+
+        // By recorded quarantine time. With no number, the normal deadlines.
         case 'prune': {
             need_root();
-            $days = isset($rest[1]) ? (int)$rest[1] : null;
+            $days = null;
+            if (isset($rest[1])) {
+                if (!Quarantine::validDays((string) $rest[1])) {
+                    fail('usage: serverscrub quarantine prune [days], a whole number; 0 deletes nothing');
+                }
+                $days = (int) $rest[1];
+            }
             $r = Scanner::pruneQuarantine($days);
             out($r + ['freed' => $r['bytes']]);
             break;

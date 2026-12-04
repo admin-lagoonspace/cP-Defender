@@ -6,6 +6,7 @@
  * idempotent and safe across the cycles these classes form. */
 require_once __DIR__ . '/Scanner.php';
 require_once __DIR__ . '/UserReport.php';
+require_once __DIR__ . '/AccountFiles.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 
@@ -132,8 +133,7 @@ class UserScanRequest
     /** Remove a cancel request once it has been acted on. */
     public static function clearCancel(string $user): void
     {
-        $path = self::cancelPath($user);
-        if ($path !== null && !is_link($path) && is_file($path)) { @unlink($path); }
+        self::drop($user, self::CANCEL);
     }
 
     /** The timestamp inside one of these files, if it passes every check. */
@@ -163,14 +163,36 @@ class UserScanRequest
         $now = time();
         if ($at > $now + 300 || $at < $now - 86400) { return null; }
 
+        // Already acted on; the file is only still here because it could not
+        // be removed.
+        if ((string) Database::setting(self::actedKey($user, $file), '') === (string) $at) { return null; }
+
         return $at;
     }
 
     /** Remove a request once it has been acted on, or discarded. */
     public static function clear(string $user): void
     {
-        $path = self::requestPath($user);
-        if ($path !== null && !is_link($path) && is_file($path)) { @unlink($path); }
+        self::drop($user, self::FILE);
+    }
+
+    /**
+     * Forget a request: first by remembering that it was acted on, then by
+     * removing the file as the account. The first is what matters. A file that
+     * cannot be removed would otherwise be acted on again at every pickup, and
+     * a cancel would stop scans the account starts later.
+     */
+    private static function drop(string $user, string $file): void
+    {
+        $at = self::readStamp($user, $file, 'requested_at');
+        if ($at !== null) { Database::setSetting(self::actedKey($user, $file), (string) $at); }
+        $path = self::pathFor($user, $file);
+        if ($path !== null && is_file($path)) { AccountFiles::remove($user, $file); }
+    }
+
+    private static function actedKey(string $user, string $file): string
+    {
+        return 'user_' . str_replace(['.json', '-'], ['', '_'], $file) . '_acted_' . $user;
     }
 
     /**

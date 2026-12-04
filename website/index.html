@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ServerScrub — Server security for cPanel &amp; WHM</title>
-<meta name="description" content="Malware scanning, firewall, WAF, brute-force and bot protection for cPanel servers. One agent, every account, $10 per server per month.">
+<meta name="description" content="Malware scanning, firewall, WAF, brute-force and bot protection for cPanel servers. One agent, one licence, $10 CAD per server per month.">
 <link rel="canonical" href="https://www.serverscrub.com/">
 <link rel="icon" href="/assets/img/favicon.svg?v=10314ba8" type="image/svg+xml">
 <link rel="icon" href="/assets/img/favicon.png?v=3f7d35d7" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/assets/img/icon-180.png?v=82c970e7">
 <link rel="stylesheet" href="/assets/css/site.css?v=781072c2">
 <meta property="og:title" content="ServerScrub — Server security for cPanel &amp; WHM">
-<meta property="og:description" content="Malware scanning, firewall, WAF, brute-force and bot protection for cPanel servers. One agent, every account, $10 per server per month.">
+<meta property="og:description" content="Malware scanning, firewall, WAF, brute-force and bot protection for cPanel servers. One agent, one licence, $10 CAD per server per month.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://www.serverscrub.com/">
 </head>
@@ -39,15 +39,16 @@
       <div>
         <h1>Security for the whole cPanel server, not one site at a time.</h1>
         <p class="lede">
-          ServerScrub scans every account for malware, blocks the addresses attacking
+          ServerScrub scans account files for malware, blocks the addresses attacking
           them, and tells you which of your customers is running something out of date,
           from one place in WHM, with a view for each cPanel user.
         </p>
         <div class="cta-row">
-          <a class="btn btn-signal btn-lg" href="https://clientarea.lagoonspace.net/cart.php?a=add&amp;pid=29">Order now, $10 a month</a>
+          <a class="btn btn-signal btn-lg" href="https://clientarea.lagoonspace.net/cart.php?a=add&amp;pid=29">Order now, $10 CAD a month</a>
           <a class="btn btn-line btn-lg" href="/features.html">See everything it does</a>
         </div>
-        <p class="fine">Per server, not per account. Installs with one command.</p>
+        <p class="fine">Try it before you order: a first install runs for 3 days without a licence
+          key. Priced per server, not per account.</p>
       </div>
       <div class="vent" aria-label="The four paths it watches">
         <div class="chan"><span class="led"></span><span>Files<small>malware, rootkits, integrity</small></span></div>
@@ -68,20 +69,22 @@
     <div class="sheet-head">
       <h2>One agent. Every layer.</h2>
       <p>Most hosts run a malware scanner and hope. ServerScrub covers the paths an
-         attacker actually uses, which are files, logins, requests and mail, and acts
-         on what it finds.</p>
+         attacker actually uses, which are files, logins, requests and mail. It
+         blocks attacking addresses; auto-quarantine is off until you switch it on.</p>
       <p><a href="/features.html">Every module, in detail</a></p>
     </div>
     <div class="rows two">
       <div class="row">
         <h3>Malware scanning</h3>
-        <p>ClamAV plus signature and heuristic detection across every account, with
-           quarantine that keeps the original so a false positive is recoverable.</p>
+        <p>ClamAV plus signature and heuristic detection across the accounts under
+           <code>/home</code> by default, with a Quarantine button that moves a file aside.</p>
       </div>
       <div class="row">
         <h3>A firewall that integrates</h3>
-        <p>Works with the CSF you already run rather than fighting it, and falls back to
-           nftables, firewalld or iptables where CSF is not installed.</p>
+        <p>Works with the CSF you already run rather than fighting it. On a cPanel server
+           without CSF, the installer adds cPanel's <code>cpanel-csf</code> in TESTING
+           mode, where blocks are not enforced, for you to review and switch live. With
+           <code>--no-csf</code> it manages nftables, firewalld or iptables itself.</p>
       </div>
       <div class="row">
         <h3>Brute force and bots</h3>
@@ -128,8 +131,8 @@ bash &lt;(curl -fsSL https://serverscrub.com/releases/get.sh)</code></pre>
 <section class="closer">
   <div class="wrap closer-in">
     <div>
-      <h2>$10 a month, per server</h2>
-      <p>Every account on the server is covered, however many there are.</p>
+      <h2>$10 CAD a month, per server</h2>
+      <p>One licence per server, however many accounts it has.</p>
     </div>
     <a class="btn btn-signal btn-lg" href="https://clientarea.lagoonspace.net/cart.php?a=add&amp;pid=29">Order now</a>
   </div>
@@ -140,13 +143,14 @@ bash &lt;(curl -fsSL https://serverscrub.com/releases/get.sh)</code></pre>
     <div class="foot-grid">
       <div class="foot-brand">
         <img src="/assets/img/logo.svg?v=f397e2a1" alt="ServerScrub" width="228" height="40">
-        <p>Server security for cPanel and WHM. One agent, every account.</p>
+        <p>Server security for cPanel and WHM. One agent, one licence per server.</p>
       </div>
       <nav aria-label="Product">
         <p class="foot-h">Product</p>
         <a href="/features.html">Features</a>
         <a href="/pricing.html">Pricing</a>
         <a href="/install.html">Installation</a>
+        <a href="/replacing-cxs-and-osm.html">Replacing cxs and OSM</a>
         <a href="/status.html">Release status</a>
       </nav>
       <nav aria-label="Account">

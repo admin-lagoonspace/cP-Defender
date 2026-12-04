@@ -50,12 +50,23 @@ touch($oldFile, time() - (60 * 86400));
 $newFile = $qdir . '/2020-01-01/recent.quarantine';
 file_put_contents($newFile, 'fresh');
 
+// Changed 2026-11-30: this asserted that mtime decided. An operator's
+// `prune 30` goes by recorded quarantine time, and skips what has none.
 $r = Scanner::pruneQuarantine(30);
-t_eq(1, $r['removed'], 'a file older than the window is removed');
-t_eq(1, $r['kept'],    'a recent file is kept');
+t_eq(0, $r['removed'], 'a file nothing records the quarantine time of is not pruned, however old its mtime');
+t_ok(file_exists($oldFile), 'the file with an old mtime is still there');
+t_ok(file_exists($newFile),  'and so is the recent one');
+$src = $ctx['sandbox'] . '/taken.php';
+file_put_contents($src, str_repeat('x', 2048));
+$tid = Database::insert('threats', ['file_path' => $src, 'threat_name' => 'T', 'severity' => 'low', 'status' => 'active']);
+$q = (new Scanner())->quarantine($src, $tid);
+t_eq(0, Scanner::pruneQuarantine(30)['removed'], 'a file quarantined today is inside a 30-day window');
+Database::query('UPDATE threats SET detected_at=?, quarantined_at=? WHERE id=?',
+    [time() - 31 * 86400, time() - 31 * 86400, $tid]);
+$r = Scanner::pruneQuarantine(30);
+t_eq(1, $r['removed'], 'a file RECORDED as quarantined 31 days ago is removed');
 t_ok($r['bytes'] >= 2048, 'the freed bytes are reported');
-t_ok(!file_exists($oldFile), 'the old file is gone');
-t_ok(file_exists($newFile),  'the recent file survives');
+t_ok(!file_exists($q['dest']), 'and is gone from disk');
 
 // Retention 0 means "keep everything" and must not delete anything.
 $keepAll = $qdir . '/2020-01-01/keepme.quarantine';
@@ -81,7 +92,8 @@ t_ok($guardPos !== false && $renamePos !== false && $guardPos < $renamePos,
     'the space check happens BEFORE the file is written');
 
 // ── Usage reporting ──────────────────────────────────────────────────────────
-$usage = Scanner::quarantineUsage();
+// Counted at most once a day, so this asks for a fresh count.
+$usage = Scanner::quarantineUsage(true);
 t_eq($qdir, $usage['dir'], 'usage reports the directory in force');
 t_ok($usage['files'] >= 1, 'it counts the files held');
 t_ok(isset($usage['human']), 'and reports a readable size');
@@ -119,13 +131,11 @@ t_contains($rel['error'], 'absolute', 'and says an absolute path is required');
 // Without this the retention setting is decorative: nothing would ever apply it.
 $sched = t_code($repo . '/backend/cron/scheduler.php');
 t_contains($sched, "'quarclean' => [", 'quarantine cleanup is scheduled');
-// The task now calls sweepQuarantine(), which applies the per-severity
-// deadlines and then falls back to pruneQuarantine() for the age-based
-// backstop. Pruning still happens; it is just no longer the whole job.
 t_contains($sched, 'Scanner::sweepQuarantine', 'the task sweeps quarantine');
 $sc2 = t_code($repo . '/backend/lib/Scanner.php');
-t_contains($sc2, 'self::pruneQuarantine()',
-    'and the sweep still prunes by age underneath');
+t_ok(strpos($sc2, 'getMTime()') === false || strpos(
+        t_fn_body($sc2, 'sweepQuarantine', 'php') . t_fn_body($sc2, 'pruneQuarantine', 'php'), 'getMTime') === false,
+    'and neither the sweep nor the prune looks at mtime any more');
 t_contains($sched, 'scan_*.log', 'old per-scan logs are pruned too');
 
 // ── The installer moves existing installs off root ───────────────────────────

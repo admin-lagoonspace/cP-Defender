@@ -161,9 +161,10 @@ t_ok(is_file($tar['path']) && is_file($gz['path']), 'and are back on disk');
 t_eq(str_repeat('TARDATA', 400), (string) file_get_contents($tar['path']),
      'byte-for-byte what was taken');
 t_ok(!is_file($tar['dest']), 'the quarantined copy is gone, not duplicated');
-t_ok(!is_file($tar['path'] . '.serverscrub_removed'),
-     'and the "this file was removed" placeholder goes with it, or the account '
-   . 'owner is left with a note next to the file it is about');
+// Changed 2026-11-30: an old note is removed only as the account that owns the
+// directory. This path belongs to no account, so it is left, and that is not
+// an error. Removal for a real account is in test_account_files.php.
+t_ok(is_file($tar['path'] . '.serverscrub_removed'), 'an old note that no account can be identified for is left');
 t_ok(!is_file($md1['path']),
      'THE MARKDOWN WAS NOT TOUCHED: the scope was the archives, and a scope '
    . 'that quietly did more than it said would be unusable for this');

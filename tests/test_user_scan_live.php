@@ -101,15 +101,11 @@ t_contains(t_fn_body($src, 'reapStaleJobs', 'php'), 'publishUserStatus',
 // ── Writing into a directory the customer controls ──────────────────────────
 $wr = t_fn_body((string) file_get_contents($repo . '/backend/lib/UserReport.php'),
                 'writeInHome', 'php');
-t_contains($wr, 'is_link($dir)',
-     'THE SYMLINK: a link at ~/.serverscrub would redirect root\'s write to '
-   . 'anywhere the customer chose');
+// Changed 2026-11-30: written as the account, which is what makes the checks
+// that used to be asserted here unnecessary.
+t_contains($wr, 'AccountFiles::put(', 'the status is written as the account, not by root');
 t_contains($wr, 'strpbrk($name',
-     'and a filename carrying a separator is refused, since it would escape '
-   . 'the one directory every other check here is about');
-t_contains($wr, 'rename($tmp, $path)',
-     'the file is renamed into place, so a reader never sees half of it and '
-   . 'the rename replaces a planted symlink without opening it');
+     'and a filename carrying a separator is refused');
 t_contains($wr, 'validUsername($user)', 'and the account name is validated');
 
 // ── Cancelling ──────────────────────────────────────────────────────────────

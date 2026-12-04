@@ -171,6 +171,7 @@ if ($posix) {
     echo "prev_mode/0600 bit checks are POSIX-only; skipped on this platform\n";
 }
 
-// The placeholder the site owner finds in place of their file.
-t_eq(true, is_file($victim . '.serverscrub_removed'),
-    'a note is left at the original path saying where the file went');
+// Changed 2026-11-30: no note is left in the account's directory any more. What
+// it said is in the finding and the log.
+t_ok(!file_exists($victim . '.serverscrub_removed'), 'nothing is left in the account\'s directory');
+t_eq((string) $res['dest'], (string) Database::fetchOne('SELECT quarantine_path FROM threats WHERE id=?', [$qid])['quarantine_path'], 'where the file went is in the finding');

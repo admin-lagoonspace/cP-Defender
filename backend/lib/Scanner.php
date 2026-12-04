@@ -28,6 +28,9 @@ require_once __DIR__ . '/LearnedSignatures.php';
 // The bound on destructive action at scale. Consulted before anything is
 // quarantined, disabled or deleted.
 require_once __DIR__ . '/MassDetection.php';
+// The only place a quarantined file is deleted or dated.
+require_once __DIR__ . '/Quarantine.php';
+require_once __DIR__ . '/AccountFiles.php';
 
 class Scanner {
 
@@ -1635,6 +1638,9 @@ class Scanner {
         return false;
     }
 
+    /** Seconds between status files while a scan is running. */
+    private const STATUS_EVERY = 5;
+
     /**
      * Write progress to the job row.
      *
@@ -1667,7 +1673,13 @@ class Scanner {
                 [$filesScanned, $threatsFound, $jobId]
             );
         }
-        self::publishUserStatus($jobId);
+        // Called every batch, and publishing starts a process. Every state
+        // change is published where it happens; this is only the counters.
+        static $last = [];
+        if (time() - ($last[$jobId] ?? 0) >= self::STATUS_EVERY) {
+            $last = [$jobId => time()];
+            self::publishUserStatus($jobId);
+        }
     }
 
     /**
@@ -1743,7 +1755,8 @@ class Scanner {
         ], JSON_UNESCAPED_SLASHES);
         if ($json === false) { return null; }
 
-        return UserReport::writeInHome($user, 'scan-status.json', $json);
+        // A short limit: a scan must not wait on this.
+        return UserReport::writeInHome($user, 'scan-status.json', $json, null, 3);
     }
 
     /**
@@ -2532,8 +2545,8 @@ class Scanner {
     //   medium           disable, quarantine, delete after 5 days
     //   low              disable, quarantine, delete after 7 days
     //
-    // and nothing stays in quarantine beyond the global retention period
-    // whatever its own deadline says.
+    // counted from when it was quarantined, never longer than the global
+    // retention period, and never at all while that is 0. See Quarantine.php.
     //
     // ON DELETING WITHOUT A COPY: a high-severity detection is removed with no
     // way back, so a false positive destroys a customer's file permanently.
@@ -2562,11 +2575,16 @@ class Scanner {
 
     private static function policyClamp(string $key, int $fallback): int
     {
-        $n = (int) (Database::setting($key, (string) $fallback) ?? $fallback);
+        // An explicit 0 is a policy: delete at once. Blank, words and negatives
+        // used to cast to the same 0 and delete customers' files on a typo.
+        $raw = trim((string) (Database::setting($key, (string) $fallback) ?? $fallback));
+        $n   = Quarantine::validDays($raw) ? (int) $raw : $fallback;
         // Never longer than the global retention: a per-severity deadline that
         // outlived the sweep would promise a grace period it does not get.
-        $max = max(1, (int) (Database::setting('quarantine_retention_days', '7') ?? 7));
-        return max(0, min($max, $n));
+        // Retention 0 (or unusable) sets no limit at all; it used to clamp
+        // every severity to one day.
+        $r = Quarantine::retention();
+        return $r['valid'] && $r['days'] > 0 ? min($r['days'], $n) : $n;
     }
 
     /**
@@ -2671,7 +2689,13 @@ class Scanner {
     public function deleteInfected(string $filePath, int $threatId, string $why,
                                    ?array $meta = null): array
     {
+        // A copy of this finding in quarantine: the row is how it is found, so
+        // it must not be closed as 'deleted' on account of the live file. Not
+        // one that merely has its name, or the finding would never be closed.
+        $held = $this->heldCopies($threatId);
+
         if (!file_exists($filePath)) {
+            if ($held) { return ['success' => true, 'already_gone' => true, 'held' => true]; }
             Database::query(
                 "UPDATE threats SET status='deleted', action_taken='delete', resolved_at=? WHERE id=?",
                 [time(), $threatId]
@@ -2702,28 +2726,15 @@ class Scanner {
             }
         }
 
-        // So whoever owns the site knows where the file went, and what it was.
-        @file_put_contents($filePath . '.serverscrub_removed',
-            "File DELETED by ServerScrub at " . date('Y-m-d H:i:s') .
-            "
-Reason: {$why}
-Threat ID: {$threatId}
-Original: {$filePath}" .
-            "
-Size: {$size} bytes
-SHA-256: {$hash}
-" .
-            "
-This file was removed and not kept. Restore it from your backups
-" .
-            "if you believe this was a mistake.
-");
-
-        Database::query(
-            "UPDATE threats SET status='deleted', action_taken='delete',
-                                resolved_at=?, hash=COALESCE(NULLIF(hash,''), ?) WHERE id=?",
-            [time(), $hash, $threatId]
-        );
+        // What was destroyed is in the log above, the finding and the event
+        // below. Nothing is left in the account's directory.
+        if (!$held) {
+            Database::query(
+                "UPDATE threats SET status='deleted', action_taken='delete',
+                                    resolved_at=?, hash=COALESCE(NULLIF(hash,''), ?) WHERE id=?",
+                [time(), $hash, $threatId]
+            );
+        }
         Database::insert('security_events', [
             'type'        => 'malware_deleted',
             'severity'    => 'high',
@@ -2732,6 +2743,13 @@ This file was removed and not kept. Restore it from your backups
                            . ' bytes, sha256 ' . substr($hash, 0, 16),
         ]);
         return ['success' => true, 'bytes' => $size, 'sha256' => $hash];
+    }
+
+    /** Does quarantine hold, or may it hold, a copy that is this finding's? */
+    private function heldCopies(int $threatId): bool
+    {
+        $row = Database::fetchOne('SELECT * FROM threats WHERE id=?', [$threatId]);
+        return $row ? Quarantine::mayBeHeld($row) : false;
     }
 
     /**
@@ -2876,143 +2894,26 @@ This file was removed and not kept. Restore it from your backups
             return ['action' => 'deleted'];
         }
 
-        $r = $this->quarantine($filePath, $threatId);
+        $r = $this->quarantine($filePath, $threatId, $severity);
         if (empty($r['success'])) {
             self::restoreMode($filePath, $mode);
             return ['action' => 'failed', 'error' => $r['error'] ?? 'quarantine failed'];
         }
+        // expires_at is null when retention is 0 or unusable: kept.
+        return ['action' => 'quarantined', 'days' => $days, 'expires_at' => $r['expires_at'] ?? null];
+    }
 
-        $expires = time() + ($days * 86400);
-        Database::query(
-            'UPDATE threats SET quarantine_path=?, quarantine_expires_at=? WHERE id=?',
-            [$r['dest'] ?? '', $expires, $threatId]
-        );
-        return ['action' => 'quarantined', 'days' => $days, 'expires_at' => $expires];
+    /** Delete what is due, date what is not, retire what is finished. @see Quarantine */
+    public static function sweepQuarantine(): array
+    {
+        return Quarantine::sweep();
     }
 
     /**
-     * Delete quarantined files whose time is up.
-     *
-     * Two rules, and the second is the backstop: a file goes when its own
-     * deadline passes, and anything still present beyond the global retention
-     * period goes regardless -- including files quarantined before expiry
-     * dates were recorded at all, which is what clears the backlog on an
-     * existing install.
+     * @param string|null $autoSeverity set by the automatic policy, whose
+     *        deadlines differ by severity; null for an operator's own decision
      */
-    public static function sweepQuarantine(): array
-    {
-        $now     = time();
-        $deleted = 0;
-        $bytes   = 0;
-
-        // 1. Per-threat deadlines.
-        $rows = Database::fetchAll(
-            "SELECT id, quarantine_path, quarantine_expires_at
-               FROM threats
-              WHERE status='quarantined'
-                AND quarantine_expires_at IS NOT NULL
-                AND quarantine_expires_at > 0
-                AND quarantine_expires_at <= CAST(? AS INTEGER)",
-            [$now]
-        );
-        foreach ($rows as $r) {
-            $path = (string) ($r['quarantine_path'] ?? '');
-            if ($path !== '' && is_file($path)) {
-                $bytes += (int) @filesize($path);
-                if (@unlink($path)) { $deleted++; }
-            }
-            Database::query(
-                "UPDATE threats SET status='deleted', action_taken='expired', resolved_at=? WHERE id=?",
-                [$now, (int) $r['id']]
-            );
-        }
-
-        // 2. Rows quarantined before deadlines existed.
-        //
-        // sweepQuarantine's first pass only sees rows with an expiry, and
-        // nothing written before 3.37.0 has one -- so those rows sat at
-        // 'quarantined' for ever while the age-based prune quietly deleted
-        // their files underneath them. Give them a deadline derived from when
-        // they were detected, and the normal rules take over.
-        $noExpiry = Database::fetchAll(
-            "SELECT id, severity, detected_at FROM threats
-              WHERE status='quarantined'
-                AND (quarantine_expires_at IS NULL OR quarantine_expires_at = 0)"
-        );
-        foreach ($noExpiry as $r) {
-            $days = self::policyDaysFor((string) ($r['severity'] ?? 'low'));
-            $from = (int) ($r['detected_at'] ?? $now);
-            Database::query(
-                'UPDATE threats SET quarantine_expires_at=? WHERE id=?',
-                [$from + (max(1, $days) * 86400), (int) $r['id']]
-            );
-        }
-
-        // 3. Rows whose file is already gone.
-        //
-        // pruneQuarantine deletes files by age and never touched the database,
-        // so the log kept reporting "Quarantined" for files that had been
-        // removed days earlier. A status that outlives the thing it describes
-        // is worse than no status.
-        $stillSaysQuarantined = Database::fetchAll(
-            "SELECT id, quarantine_path FROM threats
-              WHERE status='quarantined' AND quarantine_path IS NOT NULL
-                AND quarantine_path != ''"
-        );
-        $reconciled = 0;
-        foreach ($stillSaysQuarantined as $r) {
-            if (is_file((string) $r['quarantine_path'])) { continue; }
-            Database::query(
-                "UPDATE threats SET status='deleted', action_taken='expired', resolved_at=?
-                  WHERE id=?",
-                [$now, (int) $r['id']]
-            );
-            $reconciled++;
-        }
-
-        // 4. The backstop, by file age. pruneQuarantine already walks the tree
-        //    and removes anything past the retention period; it is what clears
-        //    files that predate per-threat deadlines.
-        $pruned = self::pruneQuarantine();
-
-        // 5. Retire records that have been dealt with.
-        //
-        // A threat log is a record, but a record of a file deleted three weeks
-        // ago is not what an operator opens the scanner to see -- and it was
-        // never pruned at all, so it only ever grew. Anything still ACTIVE is
-        // kept regardless of age: an unresolved threat is exactly what the log
-        // is for, however old it is.
-        $keepDays = max(1, min(365,
-            (int) (Database::setting('threat_retention_days', '7') ?? 7)));
-        $cut  = $now - ($keepDays * 86400);
-        $aged = Database::query(
-            "DELETE FROM threats
-              WHERE status != 'active'
-                AND COALESCE(NULLIF(resolved_at, 0), detected_at) < CAST(? AS INTEGER)",
-            [$cut]
-        )->rowCount();
-
-        if ($deleted > 0 || $reconciled > 0 || $aged > 0
-            || (int) ($pruned['removed'] ?? 0) > 0) {
-            Logger::info('Quarantine sweep: ' . $deleted . ' expired by policy, '
-                       . (int) ($pruned['removed'] ?? 0) . ' files by age, '
-                       . $reconciled . ' record(s) reconciled, '
-                       . $aged . ' resolved record(s) retired');
-        }
-
-        return [
-            'expired'        => $deleted,
-            'expired_bytes'  => $bytes,
-            'aged_out'       => (int) ($pruned['removed'] ?? 0),
-            'aged_bytes'     => (int) ($pruned['bytes'] ?? 0),
-            'kept'           => (int) ($pruned['kept'] ?? 0),
-            'legacy_removed' => (int) ($pruned['legacy_removed'] ?? 0),
-            'reconciled'     => $reconciled,
-            'records_retired'=> $aged,
-        ];
-    }
-
-    public function quarantine(string $filePath, int $threatId): array {
+    public function quarantine(string $filePath, int $threatId, ?string $autoSeverity = null): array {
         if (!file_exists($filePath)) {
             return ['success' => false,
                     'error' => 'The file is no longer on disk: ' . $filePath];
@@ -3036,6 +2937,19 @@ This file was removed and not kept. Restore it from your backups
 
         $dest  = $qDir . '/' . basename($filePath) . '_' . $threatId . '.quarantine';
         $bytes = (int) filesize($filePath);
+
+        // rename() and copy() both overwrite. The same finding quarantined
+        // twice in a day -- the file came back -- destroyed the first copy.
+        if (file_exists($dest) || is_link($dest)) {
+            $aside = $qDir . '/' . basename($filePath) . '_' . $threatId . '.earlier-'
+                   . bin2hex(random_bytes(4)) . '.quarantine';
+            if (!@rename($dest, $aside)) {
+                return ['success' => false,
+                        'error' => 'An earlier quarantined copy is already at ' . $dest
+                                 . ' and could not be set aside (' . self::lastError() . ').'];
+            }
+            Logger::warn('Quarantine: kept an earlier copy of threat ' . $threatId . ' as ' . $aside);
+        }
 
         // Never fill the volume we are writing to. Quarantine moving files onto
         // the root partition filled / on a live server and took the machine
@@ -3109,6 +3023,7 @@ This file was removed and not kept. Restore it from your backups
             // losing a customer file while trying to protect it is a far worse
             // outcome than leaving the malware in place.
             if (!@copy($filePath, $dest)) {
+                @unlink($dest);                // whatever part of it was written
                 self::restoreMode($filePath, $prevMode);
                 return ['success' => false,
                         'error' => 'Could not copy the file into quarantine ('
@@ -3153,17 +3068,38 @@ This file was removed and not kept. Restore it from your backups
                        . 'quarantine directory, not by its own bits.');
         }
 
-        // A placeholder so whoever owns the site knows where the file went.
-        @file_put_contents($filePath . '.serverscrub_removed',
-            "File quarantined by ServerScrub at " . date('Y-m-d H:i:s') .
-            "\nThreat ID: $threatId\nOriginal: $filePath\nQuarantined to: $dest\n");
-
-        Database::query(
-            "UPDATE threats SET status='quarantined', action_taken='quarantine', resolved_at=? WHERE id=?",
-            [time(), $threatId]
-        );
+        // Status, path, time and deadline in one statement. They were written
+        // apart, or not at all, and every early deletion came from that.
+        $at  = Quarantine::now();
+        $exp = null;
+        $why = '';
+        try {
+            $det = Database::fetchOne('SELECT detected_at FROM threats WHERE id=?', [$threatId]);
+            $bad = Quarantine::problemWithNow($at, (int) ($det['detected_at'] ?? 0));
+            $exp = $bad === '' ? Quarantine::deadline($at, $autoSeverity) : null;
+            $n = Database::query(
+                "UPDATE threats SET status='quarantined', action_taken='quarantine', resolved_at=?,
+                        quarantined_at=?, quarantine_path=?, quarantine_expires_at=?,
+                        quarantine_state=?, quarantine_note=? WHERE id=?",
+                [$at, $bad === '' ? $at : null, $dest, $exp, $bad === '' ? 'known' : 'unknown',
+                 $bad === '' ? null : $bad, $threatId]
+            )->rowCount();
+            if ($bad !== '') { Logger::warn('Quarantine: threat ' . $threatId . ' is kept with no deadline: ' . $bad); }
+            if ($n !== 1) { $why = 'there is no finding ' . $threatId; }
+        } catch (Throwable $e) {
+            $why = $e->getMessage();
+        }
+        if ($why !== '') {
+            // Contained, but with no record of when: it is kept as unknown.
+            @error_log('ServerScrub: ' . $filePath . ' was moved to ' . $dest
+                       . ' but that could not be recorded: ' . $why);
+            return ['success' => false, 'dest' => $dest,
+                    'error' => 'The file was moved into quarantine at ' . $dest . ', but that '
+                             . 'could not be recorded (' . $why . '). It will not be deleted '
+                             . 'automatically.'];
+        }
         Logger::info("Quarantined threat {$threatId}: {$filePath} -> {$dest}");
-        return ['success' => true, 'dest' => $dest];
+        return ['success' => true, 'dest' => $dest, 'expires_at' => $exp];
     }
 
     /** Bytes as something a human reads without counting digits. */
@@ -3175,15 +3111,6 @@ This file was removed and not kept. Restore it from your backups
         return round($n, $n < 10 && $i > 0 ? 1 : 0) . ' ' . $units[$i];
     }
 
-    /**
-     * Delete quarantined files older than the retention window.
-     *
-     * Quarantine grew without limit: nothing ever removed anything, so a server
-     * that scans nightly accumulates every infected file it has ever seen until
-     * the disk is gone. Retention is a setting (days); 0 disables pruning.
-     *
-     * @return array{removed:int,bytes:int,kept:int}
-     */
     /**
      * Is a backup running? Cached, because the batch loop asks constantly.
      *
@@ -3553,8 +3480,9 @@ This file was removed and not kept. Restore it from your backups
      * has been retired is left on disk with nothing left to find it. The same
      * happens whenever an operator relocates quarantine.
      *
-     * Only directories that exist and carry one of our names are returned --
-     * never a path an operator configured, which is handled as the live one.
+     * Directories that exist and carry one of our names, and any directory
+     * quarantine_dir used to point at. Nothing is deleted for being in one:
+     * Quarantine.php deletes only what a finding accounts for.
      */
     public static function legacyQuarantineDirs(): array {
         $active = @realpath(Database::storagePath('quarantine'));
@@ -3565,6 +3493,7 @@ This file was removed and not kept. Restore it from your backups
                 $candidates[] = $vol . '/' . $name . '/quarantine';
             }
         }
+        $candidates = array_merge($candidates, Quarantine::knownDirs());
 
         $out = [];
         foreach ($candidates as $c) {
@@ -3576,81 +3505,13 @@ This file was removed and not kept. Restore it from your backups
         return array_keys($out);
     }
 
+    /**
+     * @param int|null $days an age an operator typed; null for the normal rule
+     * @return array<string,mixed>
+     */
     public static function pruneQuarantine(?int $days = null): array {
-        $days = $days ?? (int) (Database::setting('quarantine_retention_days', '30') ?? 30);
-        $dir  = Database::storagePath('quarantine');
-
-        $removed = 0;
-        $freed   = 0;
-        $kept    = 0;
-
-        if ($days <= 0 || !is_dir($dir)) {
-            return ['removed' => 0, 'bytes' => 0, 'kept' => 0];
-        }
-
-        $cutoff = time() - ($days * 86400);
-        $it = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-            RecursiveIteratorIterator::CHILD_FIRST
-        );
-
-        foreach ($it as $entry) {
-            if ($entry->isDir()) {
-                @rmdir($entry->getPathname());       // only succeeds when empty
-                continue;
-            }
-            if ($entry->getMTime() < $cutoff) {
-                $size = $entry->getSize();
-                if (@unlink($entry->getPathname())) {
-                    $removed++;
-                    $freed += $size;
-                }
-            } else {
-                $kept++;
-            }
-        }
-
-        // The same sweep over directories quarantine used to live in.
-        //
-        // Deliberately narrower there: in the live directory every file is
-        // ours by construction, but a path we merely infer gets only files we
-        // can name as ours. Nothing else in it is touched, and the directory
-        // itself is left behind if it still holds anything.
-        $legacyRemoved = 0;
-        foreach (self::legacyQuarantineDirs() as $old) {
-            $lit = new RecursiveIteratorIterator(
-                new RecursiveDirectoryIterator($old, FilesystemIterator::SKIP_DOTS),
-                RecursiveIteratorIterator::CHILD_FIRST
-            );
-            foreach ($lit as $entry) {
-                if ($entry->isDir()) { @rmdir($entry->getPathname()); continue; }
-                // Neither case counts towards 'kept': that number answers
-                // "how much is still quarantined", and a directory the
-                // product no longer uses is not quarantine. Inflating it here
-                // made an unrelated caller report four extra files.
-                if (substr($entry->getFilename(), -11) !== '.quarantine') { continue; }
-                if ($entry->getMTime() >= $cutoff) { continue; }
-                $size = $entry->getSize();
-                if (@unlink($entry->getPathname())) {
-                    $removed++;
-                    $legacyRemoved++;
-                    $freed += $size;
-                }
-            }
-            @rmdir($old);
-        }
-
-        if ($removed > 0) {
-            Logger::info("Quarantine pruned: {$removed} file(s), " . self::human($freed)
-                       . ' freed' . ($legacyRemoved > 0
-                            ? " ({$legacyRemoved} from a previous quarantine location)" : ''));
-        }
-        return [
-            'removed'        => $removed,
-            'bytes'          => $freed,
-            'kept'           => $kept,
-            'legacy_removed' => $legacyRemoved,
-        ];
+        $r = Quarantine::prune($days);
+        return $r + ['removed' => $r['expired'], 'bytes' => $r['expired_bytes']];
     }
 
     /**
@@ -3732,9 +3593,43 @@ This file was removed and not kept. Restore it from your backups
             return ['success' => false, 'error' => $dest . ' is not writable.'];
         }
 
+        // Not while a sweep is looking, and known from here on: if this stops
+        // halfway, what it has already moved is still ours.
+        if (!Quarantine::lock()) {
+            return ['success' => false, 'error' => 'A quarantine clean-up is running. Try again shortly.'];
+        }
+        try {
+            $r = self::moveQuarantineLocked($from, $dest);
+        } finally {
+            Quarantine::unlock();
+        }
+        Quarantine::totals(true);
+        return $r;
+    }
+
+    private static function moveQuarantineLocked(string $from, string $dest): array
+    {
         $moved  = 0;
         $failed = 0;
         $errors = [];
+        $paths  = [];
+        Quarantine::rememberDir($dest);
+        $flush = function () use (&$paths) {
+            if (!$paths) { return; }
+            $db = Database::get();
+            try {
+                $db->exec('BEGIN IMMEDIATE');
+                foreach ($paths as [$old, $new]) {
+                    Database::query('UPDATE threats SET quarantine_path=? WHERE quarantine_path=?', [$new, $old]);
+                }
+                $db->exec('COMMIT');
+            } catch (Throwable $e) {
+                try { $db->exec('ROLLBACK'); } catch (Throwable $ignored) { }
+                // Not fatal: every lookup also tries the file's own name.
+                Logger::warn('Quarantine move: paths not updated (' . $e->getMessage() . ')');
+            }
+            $paths = [];
+        };
 
         if (is_dir($from)) {
             $it = new RecursiveIteratorIterator(
@@ -3751,16 +3646,28 @@ This file was removed and not kept. Restore it from your backups
                     continue;
                 }
 
-                // rename first; fall back to copy for a cross-device move,
-                // which is the entire reason anyone runs this command.
-                if (@rename($entry->getPathname(), $target)) {
-                    $moved++;
+                // The marker names the directory it is in; the new one gets its own.
+                if ($entry->getFilename() === Quarantine::MARKER) { continue; }
+                // Never over something already there: it is evidence too, and
+                // this used to overwrite it, or unlink it as a "partial copy".
+                if (file_exists($target) || is_link($target)) {
+                    $failed++;
+                    if (count($errors) < 5) { $errors[] = $rel . ': already exists at the destination'; }
                     continue;
                 }
-                if (@copy($entry->getPathname(), $target)
+
+                // rename first; fall back to copy for a cross-device move,
+                // which is the entire reason anyone runs this command.
+                $ok = @rename($entry->getPathname(), $target);
+                if (!$ok && @copy($entry->getPathname(), $target)
                     && (int) filesize($target) === (int) $entry->getSize()
                     && @unlink($entry->getPathname())) {
+                    $ok = true;
+                }
+                if ($ok) {
                     $moved++;
+                    $paths[] = [$from . '/' . $rel, $target];
+                    if (count($paths) >= 500) { $flush(); }
                     continue;
                 }
                 @unlink($target);              // discard a partial copy
@@ -3769,6 +3676,8 @@ This file was removed and not kept. Restore it from your backups
                     $errors[] = $rel . ': ' . self::lastError();
                 }
             }
+
+            $flush();
 
             // Tidy up the now-empty tree, leaving anything that still holds a file.
             $tidy = new RecursiveIteratorIterator(
@@ -3781,6 +3690,7 @@ This file was removed and not kept. Restore it from your backups
         }
 
         Database::setSetting('quarantine_dir', $dest);
+        if ($failed === 0) { Quarantine::forgetDir($from); }
         Logger::info("Quarantine relocated: {$from} -> {$dest} ({$moved} moved, {$failed} failed)");
 
         return [
@@ -3796,59 +3706,59 @@ This file was removed and not kept. Restore it from your backups
         ];
     }
 
-    /** How much space quarantine is using, and where. */
-    public static function quarantineUsage(): array {
-        $dir   = Database::storagePath('quarantine');
-        $bytes = 0;
-        $files = 0;
-
-        if (is_dir($dir)) {
-            $it = new RecursiveIteratorIterator(
-                new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS));
-            foreach ($it as $f) {
-                if ($f->isFile()) { $bytes += $f->getSize(); $files++; }
-            }
-        }
-
-        // What is sitting in directories quarantine used to use.
-        //
-        // Without this, `quarantine status` answered "files: 0" on a server
-        // holding two hundred quarantined files: the rename had changed the
-        // default path, and the report described the new empty directory with
-        // no hint that the old one existed. A count of zero that is true of
-        // the wrong directory is worse than no count.
-        $legacy  = [];
-        $lFiles  = 0;
-        $lBytes  = 0;
-        foreach (self::legacyQuarantineDirs() as $old) {
-            $n = 0; $b = 0;
-            $it = new RecursiveIteratorIterator(
-                new RecursiveDirectoryIterator($old, FilesystemIterator::SKIP_DOTS));
-            foreach ($it as $f) {
-                if ($f->isFile() && substr($f->getFilename(), -11) === '.quarantine') {
-                    $n++; $b += $f->getSize();
-                }
-            }
-            $legacy[] = ['dir' => $old, 'files' => $n, 'bytes' => $b,
-                         'human' => self::human($b)];
-            $lFiles += $n;
-            $lBytes += $b;
+    /**
+     * How much quarantine holds, and where. Counted at most once a day.
+     *
+     * Directories quarantine used to use are included: `quarantine status`
+     * once answered "files: 0" about a new empty directory on a server holding
+     * two hundred quarantined files in the old one.
+     */
+    public static function quarantineUsage(bool $fresh = false): array {
+        $dir    = Database::storagePath('quarantine');
+        $t      = Quarantine::totals($fresh);
+        $legacy = [];
+        $lFiles = 0;
+        $lBytes = 0;
+        foreach ($t['legacy'] as $old => $x) {
+            $legacy[] = ['dir' => $old, 'files' => $x['files'], 'bytes' => $x['bytes'],
+                         'human' => self::human($x['bytes'])];
+            $lFiles += $x['files'];
+            $lBytes += $x['bytes'];
         }
 
         $free  = @disk_free_space($dir);
+        $total = @disk_total_space($dir);
+        $pct   = ($free !== false && $total) ? round($free / $total * 100, 1) : null;
+        $r     = Quarantine::retention();
+        $h     = Quarantine::health();
         return [
             'dir'         => $dir,
             'legacy_dirs'  => $legacy,
             'legacy_files' => $lFiles,
             'legacy_bytes' => $lBytes,
             'legacy_human' => self::human($lBytes),
-            'files'       => $files,
-            'bytes'       => $bytes,
-            'human'       => self::human($bytes),
+            'files'       => $t['active']['files'],
+            'bytes'       => $t['active']['bytes'],
+            'human'       => self::human($t['active']['bytes']),
+            'counted_at'  => $t['at'],
+            'partial'     => $t['partial'],
+            'with_deadline' => $t['deadline'],
+            'no_deadline'   => $t['no_deadline'],
+            'unknown'       => $t['unknown'] + ['human' => self::human($t['unknown']['bytes']),
+                                                'reasons' => $t['reasons']],
+            'next_cleanup'  => Quarantine::nextCleanup(),
+            'last_sweep'    => Quarantine::lastSweep(),
+            'available'     => $h['ok'],
+            'unavailable_reason' => $h['reason'],
             'free'        => $free === false ? null : (int) $free,
             'free_human'  => $free === false ? 'unknown' : self::human((int) $free),
+            'free_percent' => $pct,
+            'low_space'   => $pct !== null && $pct < 10.0,
+            'held_human'  => self::human($t['active']['bytes'] + $lBytes),
             'on_root'     => strpos($dir, '/usr/local') === 0,
-            'retention_days' => (int) (Database::setting('quarantine_retention_days', '30') ?? 30),
+            'retention_days'  => $r['days'],
+            'retention_valid' => $r['valid'],
+            'retention_raw'   => $r['raw'],
         ];
     }
 
@@ -3894,11 +3804,11 @@ This file was removed and not kept. Restore it from your backups
         $src  = $qDir . '/' . basename($threat['file_path']) . '_' . $threatId . '.quarantine';
 
         if (file_exists($src) && rename($src, $threat['file_path'])) {
-            @unlink($threat['file_path'] . '.serverscrub_removed');
             Database::query(
                 "UPDATE threats SET status='restored', resolved_at=? WHERE id=?",
                 [time(), $threatId]
             );
+            AccountFiles::tidyNotes([(string) $threat['file_path']]);
             return true;
         }
         return false;
@@ -3922,7 +3832,35 @@ This file was removed and not kept. Restore it from your backups
 
         $path = (string) $threat['file_path'];
 
-        if (!file_exists($path)) {
+        // A quarantined finding IS its quarantined copy. This used to see the
+        // original gone, mark the row deleted and leave the copy behind -- or,
+        // if something was at the original path again, delete that instead.
+        $c = Quarantine::copiesOf($threat);
+        $isQ = in_array($threat['status'] ?? '', ['quarantined', 'quarantine'], true);
+        $live = file_exists($path);
+        if ($isQ || ($c['deletable'] && !$live && ($threat['status'] ?? '') === 'active')) {
+            return $this->deleteQuarantinedCopy($threat, $c);
+        }
+        if ($c['files']) {
+            return ['success' => false,
+                    'error' => 'Quarantine still holds a file for this finding, at '
+                             . $c['files'][0] . ', although the finding says '
+                             . ($threat['status'] ?? '') . '. Nothing was deleted.'
+                             . ($live ? ' The file at ' . $path . ' can be quarantined.' : '')];
+        }
+        // Nothing found is not the same as nothing there.
+        $why = Quarantine::unaccounted($threat);
+        if ($why === '' && $c['unsure'] && (!$live || Quarantine::mayBeHeld($threat))) {
+            $why = 'quarantine holds ' . $c['unsure'][0] . ', which cannot be told apart from its copy';
+        }
+        if ($why === '' && !$live && !$c['complete']) { $why = 'a quarantine directory could not be read'; }
+        if ($why !== '') {
+            return ['success' => false,
+                    'error' => 'Where the quarantined copy of this finding is cannot be established ('
+                             . $why . '), so nothing was deleted and the finding was left as it is.'];
+        }
+
+        if (!$live) {
             // Genuinely handled, so record it — but say so rather than implying
             // this call is what removed it.
             Database::query(
@@ -3948,6 +3886,51 @@ This file was removed and not kept. Restore it from your backups
         return ['success' => true];
     }
 
+    /** @param array{files:string[],complete:bool} $c */
+    private function deleteQuarantinedCopy(array $threat, array $c): array
+    {
+        $id  = (int) $threat['id'];
+        $all = array_merge($c['files'], $c['unsure']);
+        if (count($all) > 1) {
+            return ['success' => false,
+                    'error' => 'Quarantine holds more than one file for this finding, so none was '
+                             . 'deleted: ' . implode(', ', array_slice($all, 0, 3))];
+        }
+        if ($c['unsure']) {
+            return ['success' => false,
+                    'error' => 'Quarantine holds ' . $c['unsure'][0] . ', but neither its record nor its '
+                             . 'hash shows it is this finding\'s, so nothing was deleted.'];
+        }
+        if ($c['files'] && !$c['deletable']) {
+            return ['success' => false,
+                    'error' => 'Quarantine holds ' . $c['files'][0] . ', which matches this finding but is not '
+                             . 'where it was recorded, so nothing was deleted.'];
+        }
+        if (!$c['files']) {
+            $why = Quarantine::unaccounted($threat);
+            if ($why !== '') {
+                return ['success' => false,
+                        'error' => 'The quarantined copy cannot be looked for (' . $why
+                                 . '), so the finding was left as it is.'];
+            }
+        } else {
+            $why = Quarantine::remove($c['files'][0]);
+            if ($why !== '') {
+                Logger::error("Delete failed for quarantined threat {$id}: {$why}");
+                return ['success' => false, 'error' => 'Could not delete the quarantined copy '
+                        . $c['files'][0] . ': ' . $why];
+            }
+        }
+        Database::query(
+            "UPDATE threats SET status='deleted', action_taken='delete', resolved_at=?,
+                    quarantine_note=NULL WHERE id=?", [time(), $id]);
+        Quarantine::forgetTotals();
+        Logger::info("Deleted the quarantined copy of threat {$id}");
+        return ['success' => true, 'note' => $c['files']
+            ? 'The quarantined copy was deleted. Anything at the original path was left alone.'
+            : 'The quarantined copy was already gone.'];
+    }
+
     /**
      * Read an infected file for INSPECTION ONLY.
      *
@@ -3968,10 +3951,8 @@ This file was removed and not kept. Restore it from your backups
 
         // A quarantined file lives under the quarantine directory now.
         if (!file_exists($path) && ($threat['status'] ?? '') === 'quarantined') {
-            $stamp     = (int) ($threat['resolved_at'] ?: $threat['detected_at']);
-            $candidate = Database::storagePath('quarantine') . '/' . date('Y-m-d', $stamp)
-                       . '/' . basename($path) . '_' . $threatId . '.quarantine';
-            if (file_exists($candidate)) { $path = $candidate; }
+            $c = Quarantine::copiesOf($threat);
+            if ($c['files']) { $path = $c['files'][0]; }
         }
 
         if (!file_exists($path)) {

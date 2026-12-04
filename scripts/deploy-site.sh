@@ -61,7 +61,7 @@ HT_KEEP_BACKUPS=5
 # and a status page that is not live is worse than none at all.
 # website/check-site.py parses these two arrays and fails when a page
 # references a local file that is not listed, so the two cannot drift.
-PAGES=(index.html features.html pricing.html install.html status.html)
+PAGES=(index.html features.html pricing.html install.html status.html replacing-cxs-and-osm.html)
 # One per line, and that formatting is load-bearing. This used to be a
 # single line with an escaped newline sequence in the middle, which bash
 # does NOT treat as a line break inside an array literal: it became a
@@ -478,7 +478,7 @@ ok "Canonical-host rules verified"
 
 # ── Check it actually serves ──────────────────────────────────────────────────
 info "Checking the site responds…"
-for p in "" features.html pricing.html install.html status.html assets/css/site.css; do
+for p in "" features.html pricing.html install.html status.html replacing-cxs-and-osm.html assets/css/site.css; do
   code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 \
           "${CANON}/${p}" 2>/dev/null)" || code=000
   case "$code" in

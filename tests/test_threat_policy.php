@@ -82,12 +82,10 @@ $ev = Database::fetchOne(
     "SELECT * FROM security_events WHERE type='malware_deleted' AND target=?", [$path]);
 t_ok($ev !== null, 'and the deletion is raised as a security event');
 
-// Something left behind for whoever owns the site.
-t_ok(is_file($path . '.serverscrub_removed'), 'a note is left where the file was');
-$note = file_get_contents($path . '.serverscrub_removed');
-t_contains($note, 'DELETED', 'saying it was deleted, not quarantined');
-t_contains($note, 'SHA-256', 'and recording the hash');
-t_contains($note, 'backups', 'and that restoring means going to backups');
+// Changed 2026-11-30: nothing is left in the account's directory. What was
+// destroyed is in the event and the finding, checked above.
+t_ok(!file_exists($path . '.serverscrub_removed'), 'no note is left where the file was');
+t_contains((string) $ev['description'], 'sha256', 'the event records what was destroyed');
 
 // ── Medium: quarantined with a 5-day deadline ───────────────────────────────
 [$path, $id] = mk($work, 'medium.php', 'medium');
@@ -120,8 +118,8 @@ $lowId = $id;
 
 // ── The sweep deletes what has expired, and only that ───────────────────────
 // Wind the medium one back past its deadline; the low one still has days left.
-Database::query('UPDATE threats SET quarantine_expires_at=? WHERE id=?',
-    [time() - 60, $mediumId]);
+Database::query('UPDATE threats SET detected_at=?, quarantined_at=?, quarantine_expires_at=? WHERE id=?',
+    [time() - 6 * 86400, time() - 6 * 86400, time() - 60, $mediumId]);
 
 $sweep = Scanner::sweepQuarantine();
 t_ok($sweep['expired'] >= 1, 'the expired file is swept');
@@ -135,10 +133,10 @@ $lowRow = Database::fetchOne('SELECT * FROM threats WHERE id=?', [$lowId]);
 t_eq('quarantined', $lowRow['status'], 'a file still within its period is left alone');
 t_ok(is_file($lowRow['quarantine_path']), 'and stays in quarantine');
 
-// ── The backstop: anything older than retention, deadline or not ────────────
-// Files quarantined before deadlines existed have no expiry recorded. Without
-// an age-based rule they would stay for ever, which is the backlog an existing
-// install arrives with.
+// ── No backstop by file age ─────────────────────────────────────────────────
+// This asserted the opposite until 2026-11-30: that a file with an old mtime
+// went at the next sweep. rename() keeps mtime, so that deleted files on the
+// day they were quarantined. See test_quarantine_stop_the_loss.php.
 $qdir = Database::storagePath('quarantine') . '/' . date('Y-m-d');
 @mkdir($qdir, 0777, true);
 $old = $qdir . '/ancient_legacy.quarantine';
@@ -147,8 +145,9 @@ file_put_contents($old, 'old infected file with no expiry recorded');
 t_ok(is_file($old), 'a legacy quarantined file with no deadline exists');
 
 $sweep = Scanner::sweepQuarantine();
-t_ok(!is_file($old),
-    'and is removed by age, which is what clears an existing backlog');
+t_ok(is_file($old),
+    'and is KEPT: nothing records when it was quarantined, and its mtime says '
+  . 'when the customer last changed it, not when we took it');
 
 // A file inside the retention window is not touched by the backstop.
 $fresh = $qdir . '/recent.quarantine';

@@ -9,6 +9,7 @@ require_once __DIR__ . '/Verdicts.php';
 // legacyQuarantineDirs(): a file quarantined before the rename, or
 // before quarantine was relocated, is not under the active directory.
 require_once __DIR__ . '/Scanner.php';
+require_once __DIR__ . '/AccountFiles.php';
 
 /**
  * ServerScrub — putting quarantined files back.
@@ -74,6 +75,9 @@ if (!defined('SG_ROOT')) { die('Direct access denied'); }
 
 class QuarantineRestore
 {
+    /** Paths put back in this batch. @var string[] */
+    private static $done = [];
+
     /** Rows per page. Big enough to be quick, small enough to interrupt. */
     const DEFAULT_BATCH = 500;
 
@@ -336,6 +340,7 @@ class QuarantineRestore
         ];
 
         $lastId = 0;
+        self::$done = [];
         while (true) {
             if ($limit > 0 && $out['considered'] >= $limit) { break; }
 
@@ -359,6 +364,9 @@ class QuarantineRestore
                 $out['considered']++;
                 self::one($row, $apply, $mode, $by, $clear, $out);
             }
+            // Once per batch, not once per file.
+            AccountFiles::tidyNotes(self::$done);
+            self::$done = [];
 
             if ($apply) {
                 Logger::info('quarantine restore: ' . $out['restored'] . ' restored, '
@@ -436,8 +444,6 @@ class QuarantineRestore
         }
 
         self::applyOwnership($row, $dest, $modeOverride, $out);
-        @unlink($dest . '.serverscrub_removed');
-
         Database::query(
             "UPDATE threats SET status='restored', resolved_at=?,"
           . " action_taken=? WHERE id=?",
@@ -455,6 +461,7 @@ class QuarantineRestore
 
         self::tally($out, 'restored', '', $dest);
         $out['bytes'] += $size;
+        self::$done[] = $dest;
     }
 
     /**

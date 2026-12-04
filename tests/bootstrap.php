@@ -56,7 +56,7 @@ foreach ([
     'PHPHardening', 'UpdateChecker', 'License', 'FirewallEngine', 'RootkitEngine',
     'BlocklistRegistry', 'WAFInstaller', 'WAFExclusions', 'UserReport', 'UserScanRequest', 'BruteForce', 'Schedule',
     'Heuristics', 'WPDatabaseScanner', 'Updater', 'Dependencies', 'NetworkGuard', 'MailGuard',
-    'Verdicts', 'ThreatStore', 'ExternalDefence', 'MailQueue', 'ProxyRanges', 'GoodBots', 'HttpFlood',
+    'Quarantine', 'AccountFiles', 'Verdicts', 'ThreatStore', 'ExternalDefence', 'MailQueue', 'ProxyRanges', 'GoodBots', 'HttpFlood',
 ] as $lib) {
     require_once $repo . '/backend/lib/' . $lib . '.php';
 }

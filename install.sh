@@ -542,15 +542,24 @@ if [[ -n "$_SG_QUAR_NEW" ]]; then
     if [[ -n "$(ls -A "$_SG_QUAR_OLD" 2>/dev/null)" ]]; then
       info "Moving quarantine (${_SG_QUAR_SIZE:-unknown}) off the root partition…"
       if command -v rsync >/dev/null 2>&1; then
-        rsync -a --remove-source-files "$_SG_QUAR_OLD/" "$_SG_QUAR_NEW/" 2>/dev/null \
-          && find "$_SG_QUAR_OLD" -type d -empty -delete 2>/dev/null \
-          && ok "  Quarantine moved to ${_SG_QUAR_NEW}" \
-          || warn "  Could not move every quarantined file; nothing was deleted"
+        # --ignore-existing: never over a file already there.
+        rsync -a --ignore-existing --exclude=.serverscrub-quarantine --remove-source-files "$_SG_QUAR_OLD/" "$_SG_QUAR_NEW/" 2>/dev/null || true
       else
-        cp -a "$_SG_QUAR_OLD/." "$_SG_QUAR_NEW/" 2>/dev/null \
-          && rm -rf "${_SG_QUAR_OLD:?}"/* 2>/dev/null \
-          && ok "  Quarantine moved to ${_SG_QUAR_NEW}" \
-          || warn "  Could not move every quarantined file; nothing was deleted"
+        # File by file, and never over an existing one. This copied the tree
+        # and then removed the source wholesale, so anything quarantined in
+        # between was deleted without ever having been copied.
+        (cd "$_SG_QUAR_OLD" && find . -type f ! -name .serverscrub-quarantine -print0 | while IFS= read -r -d '' _qf; do
+            mkdir -p "$_SG_QUAR_NEW/$(dirname "$_qf")" && mv -n "$_qf" "$_SG_QUAR_NEW/$_qf" || true
+         done) 2>/dev/null || true
+      fi
+      find "$_SG_QUAR_OLD" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+      # By what is left, not by an exit status: rsync succeeds after skipping a
+      # file whose name is already taken at the destination.
+      if _sg_left="$(find "$_SG_QUAR_OLD" ! -type d ! -name .serverscrub-quarantine -print 2>/dev/null)" \
+         && [[ -z "$_sg_left" ]]; then
+        ok "  Quarantine moved to ${_SG_QUAR_NEW}"
+      else
+        warn "  Quarantine not completely moved: some files are still in ${_SG_QUAR_OLD}. Nothing was deleted"
       fi
     fi
   fi
@@ -2183,6 +2192,27 @@ CPANELEOF
   fi  # end: if [[ ! -d /usr/local/cpanel ]]
 
 fi  # end: if standalone / elif cpanel
+
+# ── Date the files already in quarantine ──────────────────────────────────────
+#
+# HERE, for two reasons:
+#   - outside every REGISTER_ONLY guard, because an update runs this file as
+#     `install.sh --register-only` (update.sh itself is the OLD copy). The
+#     database section above looks like the place and is inside a guard, so a
+#     step put there never runs on an update at all;
+#   - after the code has been copied, so a reinstall does not call the old CLI.
+#
+# It deletes nothing and is bounded; what it does not finish, the daily clean-up
+# continues. Nothing depends on it: a finding with no recorded quarantine time
+# cannot have its file deleted.
+if [[ -f "${INSTALL_DIR}/backend/cli/serverscrub.php" ]]; then
+  section "Quarantine records"
+  if timeout 300 "${SG_PHP:-php}" "${INSTALL_DIR}/backend/cli/serverscrub.php" quarantine reconcile 2>&1 | sed 's/^/    /'; then
+    ok "Files already in quarantine were checked; none was deleted"
+  else
+    warn "Quarantine records were not all checked; the daily clean-up continues. None was deleted"
+  fi
+fi
 
 # ── Firewall measurements ─────────────────────────────────────────────────────
 # Taken once now so the firewall page has a reading immediately. The scheduler

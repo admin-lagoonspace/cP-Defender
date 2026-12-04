@@ -6,6 +6,8 @@
  * because writeAll() catches Throwable per account. require_once is
  * idempotent and safe across the cycles these classes form. */
 require_once __DIR__ . '/Logger.php';
+require_once __DIR__ . '/UserReport.php';
+require_once __DIR__ . '/AccountFiles.php';
 
 /**
  * ServerScrub — PHP Hardening Module
@@ -325,15 +327,21 @@ class PHPHardening {
     }
 
     public function applyAccountHardening(string $account, array $settings): array {
-        $htaccess = "/home/$account/public_html/.htaccess";
         $applied  = [];
         $failed   = [];
-
-        if (!file_exists(dirname($htaccess))) {
-            return ['applied' => [], 'failed' => array_keys($settings), 'error' => 'public_html not found'];
+        $home     = UserReport::homeDir($account);
+        if ($home === null) {
+            return ['applied' => [], 'failed' => array_keys($settings),
+                    'error' => 'not an account with a usable home directory'];
         }
+        $htaccess = $home . '/public_html/.htaccess';
 
-        $currentContent = @file_get_contents($htaccess) ?: '';
+        // Read and replaced as the account.
+        $currentContent = AccountFiles::readPublic($account, '.htaccess');
+        if ($currentContent === null) {
+            return ['applied' => [], 'failed' => array_keys($settings),
+                    'error' => '.htaccess could not be read: ' . AccountFiles::lastError()];
+        }
 
         foreach ($settings as $key => $value) {
             // Determine directive type: boolean settings use php_flag, others php_value
@@ -357,10 +365,11 @@ class PHPHardening {
             $applied[] = $key;
         }
 
-        $result = @file_put_contents($htaccess, $currentContent);
-        if ($result === false) {
-            Logger::error("PHPHardening::applyAccountHardening — cannot write $htaccess");
-            return ['applied' => [], 'failed' => array_keys($settings)];
+        if (!AccountFiles::replacePublic($account, '.htaccess', $currentContent)) {
+            $why = AccountFiles::lastError();
+            Logger::error("PHPHardening::applyAccountHardening — $htaccess was not changed: $why");
+            return ['applied' => [], 'failed' => array_keys($settings),
+                    'error' => '.htaccess was not changed: ' . $why];
         }
 
         Logger::info("PHPHardening: applied " . implode(', ', $applied) . " to $htaccess");

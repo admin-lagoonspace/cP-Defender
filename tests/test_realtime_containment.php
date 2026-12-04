@@ -131,7 +131,7 @@ t_contains($sc, "(Database::setting('policy_high_action', 'delete') ?? 'delete')
    . 'to zero days, which is the delete branch');
 t_contains($sc, '$r = $this->deleteInfected($filePath, $threatId,',
      'and zero days reaches deleteInfected');
-t_contains($sc, '$r = $this->quarantine($filePath, $threatId);',
+t_contains($sc, '$r = $this->quarantine($filePath, $threatId, $severity);',
      'while anything else is quarantined');
 
 $db = t_code($repo . '/backend/lib/Database.php');

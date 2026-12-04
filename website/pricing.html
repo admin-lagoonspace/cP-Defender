@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pricing — ServerScrub</title>
-<meta name="description" content="ServerScrub costs $10 per server per month, with unlimited cPanel accounts on that server.">
+<meta name="description" content="ServerScrub costs $10 CAD per server per month, with unlimited cPanel accounts on that server.">
 <link rel="canonical" href="https://www.serverscrub.com/pricing.html">
 <link rel="icon" href="/assets/img/favicon.svg?v=10314ba8" type="image/svg+xml">
 <link rel="icon" href="/assets/img/favicon.png?v=3f7d35d7" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/assets/img/icon-180.png?v=82c970e7">
 <link rel="stylesheet" href="/assets/css/site.css?v=781072c2">
 <meta property="og:title" content="Pricing — ServerScrub">
-<meta property="og:description" content="ServerScrub costs $10 per server per month, with unlimited cPanel accounts on that server.">
+<meta property="og:description" content="ServerScrub costs $10 CAD per server per month, with unlimited cPanel accounts on that server.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://www.serverscrub.com/pricing.html">
 </head>
@@ -37,7 +37,7 @@
     <h1>One price, per server</h1>
     <p class="lede">
       No per-account tier, no counting sites, no upgrade when a customer adds a domain.
-      If it runs on the server, it is covered.
+      One licence for the whole server.
     </p>
   </div>
 </div>
@@ -45,10 +45,11 @@
 <div class="wrap">
   <div class="plate price-plate">
     <div>
-      <p class="price">$10</p>
+      <p class="price">$10 CAD</p>
       <p class="price-unit">per server, per month. Unlimited cPanel accounts on it.</p>
       <a class="btn btn-signal btn-lg" href="https://clientarea.lagoonspace.net/cart.php?a=add&amp;pid=29">Order now</a>
-      <p class="fine">Billed monthly. One licence per server.</p>
+      <p class="fine">Billed monthly. One licence per server. A first install runs for
+        3 days without a licence key.</p>
     </div>
     <div>
       <h2>Included</h2>
@@ -75,6 +76,15 @@
     </div>
     <div class="rows two">
       <div class="row">
+        <h3>Can I try it before I order?</h3>
+        <p>Yes. Install it without a licence key, and no feature needs one for 3 days from
+           installation. Without a key after that, the panel shows only the activation screen,
+           and scans and scheduled jobs stop. The real-time monitor stops after its next licence
+           check. Firewall blocks already in place are left there. The trial runs once per
+           server: reinstalling does not restart it, and entering a key, even a wrong one,
+           ends it.</p>
+      </div>
+      <div class="row">
         <h3>Is it really unlimited accounts?</h3>
         <p>Yes. The licence is per server. A server with 300 accounts costs the same as
            one with 10, because the work ServerScrub does is per server: it scans the
@@ -83,21 +93,29 @@
       <div class="row">
         <h3>What do I need on the server?</h3>
         <p>cPanel or WHM on a RHEL-family system: AlmaLinux, Rocky, CloudLinux or
-           CentOS. If CSF is installed, ServerScrub uses it; if not, it manages
-           nftables, firewalld or iptables itself.</p>
+           CentOS. If CSF is installed, ServerScrub uses it. If not, the installer adds
+           cPanel's <code>cpanel-csf</code>, left in CSF's TESTING mode, where blocks are
+           not enforced, until you review it and switch it live. Pass
+           <code>--no-csf</code> and ServerScrub manages nftables, firewalld or iptables
+           itself.</p>
       </div>
       <div class="row">
         <h3>Will it fight my existing setup?</h3>
-        <p>It is built not to. It uses CSF rather than replacing it, keeps its own rules
-           in a namespaced chain so nothing else is disturbed, reconciles with cPHulk
-           rather than duplicating it, and stands aside while JetBackup or another backup
-           is running rather than competing for the same disks.</p>
+        <p>It is built not to. It uses CSF rather than replacing it: with CSF, its blocks
+           are ordinary <code>csf.deny</code> entries marked "ServerScrub". Without CSF, it
+           keeps them in its own <code>serverscrub</code> nftables table,
+           <code>SERVERSCRUB</code> iptables chain or firewalld ipset. It checks
+           offending addresses against the individual addresses listed in
+           <code>csf.deny</code> and <code>csf.allow</code>; it does not read temporary lfd
+           bans or match address ranges. It also shows whether cPHulk is switched on. The
+           real-time monitor pauses while a JetBackup or rsync job is running.</p>
       </div>
       <div class="row">
         <h3>What happens to my data when I update?</h3>
         <p>Nothing. Updates overlay the code and preserve the database, your settings,
-           the quarantine, the logs and any custom signatures. Quarantined files are
-           evidence, and they are never removed by an upgrade.</p>
+           the quarantine, the logs and any custom signatures. An upgrade does
+           not clear the quarantine, but ServerScrub's own daily clean-up still removes files
+           from it.</p>
       </div>
       <div class="row">
         <h3>Can my customers see each other's findings?</h3>
@@ -107,10 +125,15 @@
       </div>
       <div class="row">
         <h3>How do I remove it?</h3>
-        <p><code>uninstall.sh</code> removes the application, its cron entries and its
-           WHM and cPanel registrations. Your quarantine is left in place, because
+        <p><code>uninstall.sh</code> removes the application, its database, its cron
+           entries and its WHM and cPanel registrations. The quarantine is left on disk when
+           it is outside <code>/usr/local/serverscrub</code>, which is the default, because
            deleting the evidence of a compromise on the way out is not a decision an
-           uninstaller should make for you.</p>
+           uninstaller should make for you. With the database gone, ServerScrub can no longer
+           restore those files or say where they came from, so back up the database and the
+           quarantine before you uninstall; <code>serverscrub quarantine status</code> shows
+           where yours is. With CSF, its <code>csf.deny</code> entries are left in place
+           too.</p>
       </div>
     </div>
   </div>
@@ -121,8 +144,8 @@
 <section class="closer">
   <div class="wrap closer-in">
     <div>
-      <h2>$10 a month, per server</h2>
-      <p>Every account on the server is covered, however many there are.</p>
+      <h2>$10 CAD a month, per server</h2>
+      <p>One licence per server, however many accounts it has.</p>
     </div>
     <a class="btn btn-signal btn-lg" href="https://clientarea.lagoonspace.net/cart.php?a=add&amp;pid=29">Order now</a>
   </div>
@@ -133,13 +156,14 @@
     <div class="foot-grid">
       <div class="foot-brand">
         <img src="/assets/img/logo.svg?v=f397e2a1" alt="ServerScrub" width="228" height="40">
-        <p>Server security for cPanel and WHM. One agent, every account.</p>
+        <p>Server security for cPanel and WHM. One agent, one licence per server.</p>
       </div>
       <nav aria-label="Product">
         <p class="foot-h">Product</p>
         <a href="/features.html">Features</a>
         <a href="/pricing.html">Pricing</a>
         <a href="/install.html">Installation</a>
+        <a href="/replacing-cxs-and-osm.html">Replacing cxs and OSM</a>
         <a href="/status.html">Release status</a>
       </nav>
       <nav aria-label="Account">

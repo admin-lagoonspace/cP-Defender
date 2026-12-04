@@ -42,7 +42,8 @@ REPO = os.path.dirname(HERE)
 SITE = os.path.join(REPO, 'website')
 DEPLOY = os.path.join(REPO, 'scripts', 'deploy-site.sh')
 CHECK = os.path.join(SITE, 'check-site.py')
-PAGES = ['index.html', 'features.html', 'pricing.html', 'install.html', 'status.html']
+PAGES = ['index.html', 'features.html', 'pricing.html', 'install.html', 'status.html',
+         'replacing-cxs-and-osm.html']
 
 _passed = 0
 _failed = 0
@@ -187,6 +188,390 @@ for claim in ('Fifteen', '15+', 'Sixteen', 'about a minute'):
        'no "%s": a module count that disagreed with the cards, or an unbacked timing' % claim)
 for p in PAGES:
     ok('cart.php?a=add&amp;pid=29' in HTML[p], p + ' keeps the real order link')
+
+# ── 3b. Claims disproved against the code must not come back ──────────────────
+#
+# Each of these was published, or drafted as the correction of one that was, and
+# is false of 4.37.12. Compared as plain text -- tags dropped, whitespace
+# collapsed -- so a line wrap or an added <code> cannot hide one.
+#
+#   cPHulk      ExternalDefence reads only whether it is enabled; nothing
+#               reconciles with it, and BruteForce overlaps it.
+#   backups     scan_pause_on_backup is '0': only the real-time monitor pauses.
+#               Its cap does not hold -- poll() resumes at the cap and suspends
+#               again on the next poll; 10.00 h paused out of 10 h with rsync
+#               running. An earlier version of this guard REQUIRED "four
+#               hours", so the false claim could not be removed. No duration.
+#   namespace   with CSF, every block is a plain csf.deny line. The table/chain
+#               exists only without CSF.
+#   uninstall   /home/malscan_quarantine is not where quarantine is kept, and the
+#               database that can restore the quarantine is deleted.
+#   quarantine  no number of days is a rule, "up to 7 days" included: the sweep
+#               deletes by file mtime, which rename() keeps, so a file last
+#               changed over a week ago normally goes at the first one. And a
+#               file still on disk may not be restorable: the sweep retires a
+#               button-quarantined row without deleting its file.
+#   lfd/CSF     only exact addresses in csf.deny / csf.allow are matched: not
+#               temporary lfd bans, not ranges, and our own block is shown first.
+#   upgrade     an upgrade leaves the quarantine; the daily sweep does not, so
+#               "evidence ... never removed" reads as kept.
+#   fallback    on cPanel without CSF the installer adds cpanel-csf in TESTING.
+
+
+def plain(html):
+    t = re.sub(r'<(script|style)\b.*?</\1>', ' ', html, flags=re.S)
+    t = re.sub(r'<[^>]+>', '', t)
+    t = t.replace('&lt;', '<').replace('&gt;', '>').replace('&amp;', '&')
+    return re.sub(r'\s+', ' ', t)
+
+
+def blocks(html):
+    # Paragraphs, list items, headings. A claim can span sentences ("It pauses.
+    # It resumes after four hours."), but not these.
+    html = re.sub(r'<(script|style)\b.*?</\1>', ' ', html, flags=re.S)
+    out = [plain(b).strip() for b in
+           re.split(r'</(?:p|li|h[1-6]|pre|title|td|th|div)>', html)]
+    metas = re.findall(r'<meta[^>]+content="([^"]*)"', html)
+    # A visitor reads the blocks; a search result shows the metas.
+    return [b for b in out + [re.sub(r'\s+', ' ', m) for m in metas] if b]
+
+
+def sentences(block):
+    return [x for x in re.split(r'(?<=[.!?])\s+(?=[A-Z])', block) if x]
+
+
+REMOVAL = ('Remove', 'How do I remove it?')
+
+
+def feature_copy(html):
+    # Everything but the uninstall sections, which talk about restore to say
+    # that it is lost.
+    for h in REMOVAL:
+        html = re.sub(r'<h3>%s</h3>.*?</div>' % re.escape(h), '', html, flags=re.S)
+    return html
+
+
+AMOUNT = r'(?:\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten|twelve|several|few)'
+# The one permitted mention of a period: how old the FILE is, not how long it is kept.
+FILE_AGE = 'last changed more than a week ago'
+CLEANUP = ('before the next daily clean-up',
+           FILE_AGE + ' is normally removed then',
+           'may be unable to restore',
+           'still on disk')
+
+
+# Read against the code one by one and true, but worded so that a rule above
+# would match ("does not pause", a restore it warns against). Exempt only as
+# exact whole blocks: change a word and the rules apply again.
+REVIEWED = (
+    'Backups. The real-time monitor pauses while JetBackup or rsync is running. The scheduled '
+    'scan does not pause for backups by default.',
+    "Quarantine is not long-term storage. A daily clean-up removes quarantined files, and an "
+    "older file can go at the first one. Don't count on restoring a file after that.",
+)
+
+
+def false_claims(pages):
+    """(page, why, text) for every disproved claim found in {page: html}."""
+    bad = []
+    for page in sorted(pages):
+        def hit(why, text):
+            bad.append((page, why, text))
+
+        for b in blocks(pages[page]):
+            if b in REVIEWED:
+                continue
+            lb = b.lower()
+            monitor = re.search(r'backup|rsync', lb) and re.search(r'\bpaus|\bsuspend', lb)
+            if monitor and re.search(
+                    r'\b%s (?:seconds?|minutes?|hours?|days?)\b|\bat most\b|\bup to\b|\bmaximum\b'
+                    r'|\bno (?:longer|more) than\b|\bcapp?(?:ed)?\b|\blimit|\bresum' % AMOUNT, lb):
+                hit('the monitor pause has no cap that holds (finding 1)', b)
+            quarantine = re.search(r'quarantin|false positive', lb)
+            if quarantine and re.search(
+                    r'can (?:always |still |then )?(?:be )?(?:restore|recover|undo|undone|put back)'
+                    r'|still there|get it back|\brestorable\b', lb):
+                hit('being in quarantine does not mean restorable (finding 2)', b)
+            if quarantine and re.search(
+                    r'\b%s[ -](?:hours?|days?|weeks?)\b|\bsame day\b|less for some|some files'
+                    % AMOUNT, lb.replace(FILE_AGE, '')):
+                hit('no keeping time is a rule (finding 3)', b)
+            if quarantine and re.search(r'\bowner|\bpermissions\b|\bas it was\b', lb):
+                hit('a panel restore puts back neither owner nor mode', b)
+            if re.search(r'auto\w*[- ]quarantine', lb) and 'aside' in lb:
+                hit('auto-quarantine deletes high and critical findings', b)
+            if 'quarantin' in lb and 'evidence' in lb and 'never' in lb:
+                hit('the daily clean-up removes quarantined files (finding 5, W5)', b)
+
+            for s in sentences(b):
+                low = s.lower()
+                if 'cphulk' in low and re.search(r'reconcil|duplicat', low):
+                    hit('cPHulk is never reconciled with', s)
+                if re.search(r'stands? aside|refuses? to run|never competes?', low):
+                    hit('nothing stands aside for a backup; the monitor only pauses', s)
+                if 'scan' in low and re.search(r'backup|rsync', low) and re.search(
+                        r'\bpaus|\bwaits?\b|\bholds? off|\bstops?\b|\byields?\b', low):
+                    hit('the malware scan does not stop for a backup by default', s)
+                if re.search(r'namespac|\bown (?:rules|chain|table)|own serverscrub nftables', low) \
+                        and 'without csf' not in low:
+                    hit('its own table/chain exists only without CSF', s)
+                if 'malscan_quarantine' in low:
+                    hit('not where quarantine is kept', s)
+                if 'recoverable' in low:
+                    hit('quarantine is cleared, and not all of it can be restored (finding 2)', s)
+                if re.search(r'falls? back to nftables|if not, it manages nftables', low):
+                    hit('on cPanel without CSF the installer adds cpanel-csf', s)
+                if re.search(r'\b(?:lfd|csf)\b', low) and re.search(
+                        r'\bunblocked\b|panel says so|already (?:blocks?|blocked|allows?|allowed)\b'
+                        r'|(?:never|always) (?:shown|shows|lists?|listed|reports?|reported)', low):
+                    hit('only listed individual addresses are matched (finding 4)', s)
+                if 'to keep that ability' in low:
+                    hit('a backup does not guarantee a restore (W4)', s)
+
+        for b in blocks(feature_copy(pages[page])):
+            if b in REVIEWED:
+                continue
+            lb = b.lower()
+            if 'restor' in lb and re.search(r'quarantin|false positive', lb):
+                for need in CLEANUP:
+                    if need not in lb:
+                        hit('mentions restore without "%s" (W2c, W2d)' % need, b)
+    return bad
+
+
+found = false_claims(HTML)
+ok(not found, 'no page makes a claim the code disproves'
+   + ''.join('\n      %s: %s -- "%s"' % f for f in found))
+
+# Every wording that was published or drafted and is false, and a paraphrase of
+# the newer ones. A guard that cannot see the defect it was written for proves
+# nothing.
+RESTORE_OK = ('<li>The Quarantine button moves a file aside rather than deleting it. Restore a '
+              'false positive before the next daily clean-up: a file last changed more than a '
+              'week ago is normally removed then, and afterwards ServerScrub may be unable to '
+              'restore a file even if it is still on disk</li>')
+MUTANTS = (
+    ('cPHulk reconciliation (pricing)',
+     '<p>It reconciles with cPHulk\n  rather than duplicating it.</p>', 'cPHulk'),
+    ('cPHulk reconciliation (features)',
+     "<p>It reconciles with CSF's own lfd and with cPHulk.</p>", 'cPHulk'),
+    ('standing aside for backups',
+     '<p>It stands aside while JetBackup or another backup\n  is running.</p>', 'stands aside'),
+    ('standing aside, without naming a backup', '<p>It stands aside when busy.</p>', 'stands aside'),
+    ('scans refusing to run during a backup',
+     '<li>Scans are bounded and refuse to run while a backup is using the same disks</li>',
+     'stands aside'),
+    ('the monitor never competing with a backup',
+     '<p>It stands aside while backups run, so it never competes with them.</p>', 'stands aside'),
+    ('never competing, on its own', '<p>The monitor never competes for the disks.</p>', 'stands aside'),
+    ('a scan that pauses for a backup',
+     '<p>The nightly scan pauses while a backup is running.</p>', 'malware scan'),
+    ('the four-hour cap (dd352ed features)',
+     '<p>It pauses while a JetBackup or rsync job is\n  running, for up to four hours by default.</p>',
+     'finding 1'),
+    ('the four-hour cap (dd352ed pricing)',
+     '<p>The real-time monitor pauses while a JetBackup or rsync job is running, for up to '
+     'four hours by default.</p>', 'finding 1'),
+    ('a cap, paraphrased',
+     '<p>It pauses during a JetBackup job. It resumes after 240 minutes at most.</p>', 'finding 1'),
+    ('a promise to resume',
+     '<p>It is suspended while rsync runs and then resumes by itself.</p>', 'finding 1'),
+    ('the namespaced chain', '<p>It keeps its own rules\n  in a namespaced chain.</p>', 'without CSF'),
+    ('the wrong quarantine path',
+     '<p>Remove <code>/home/malscan_quarantine</code>.</p>', 'not where'),
+    ('always recoverable', '<li>So a false positive is always recoverable</li>', 'finding 2'),
+    ('recoverable without a limit',
+     '<p>Keeps the original so a false positive is recoverable.</p>', 'finding 2'),
+    ('restore while still there (dd352ed features)',
+     '<li>Quarantine keeps the original file for up to 7 days by default, less for some\n files, '
+     'so a false positive can be restored while it is still there</li>', 'finding 2'),
+    ('up to 7 days (dd352ed features)',
+     '<li>Quarantine keeps the original file for up to 7 days by default, less for some\n files, '
+     'so a false positive can be restored while it is still there</li>', 'finding 3'),
+    ('restore while still there (dd352ed index)',
+     '<p>with quarantine that keeps the original for up to 7 days by default, less for some\n files, '
+     'so a false positive can be restored while it is still there.</p>', 'finding 2'),
+    ('restorability, paraphrased',
+     '<p>As long as a file is in quarantine you can still restore it.</p>', 'finding 2'),
+    ('7 days for every file',
+     '<li>Quarantine keeps the original file for 7 days by default</li>', 'finding 3'),
+    ('a keeping time, paraphrased',
+     '<p>Quarantined files are held for a week.</p>', 'finding 3'),
+    ('"same day" instead of "before the next clean-up"',
+     '<p>Restore a quarantined file the same day.</p>', 'finding 3'),
+    ('restore offered with no limit', '<p>Restore a false positive from quarantine.</p>', 'W2c'),
+    ('owner and mode put back', '<p>Quarantine records the owner of each file.</p>', 'owner'),
+    ('auto-quarantine moving a file aside',
+     '<p>Auto-quarantine moves a file aside.</p>', 'auto-quarantine'),
+    ('lfd outcome (dd352ed pricing)',
+     '<p>It checks CSF and lfd\'s deny and allow lists, so an address lfd already blocks is not '
+     'reported as\n unblocked.</p>', 'finding 4'),
+    ('lfd outcome (dd352ed features)',
+     '<p>It checks CSF and lfd\'s own deny and allow lists, so when CSF already blocks or\n allows '
+     'an address the panel says so.</p>', 'finding 4'),
+    ('lfd outcome, paraphrased',
+     '<p>An address dropped by lfd is never shown as open.</p>', 'finding 4'),
+    ('CSF outcome, paraphrased',
+     '<p>If CSF has already blocked an address, the row tells you.</p>', 'finding 4'),
+    ('evidence never removed by an upgrade (dd352ed pricing)',
+     '<p>Quarantined files are\n evidence, and they are never removed by an upgrade.</p>', 'W5'),
+    ('evidence, paraphrased',
+     '<p>Everything in quarantine is evidence. An upgrade never touches it.</p>', 'W5'),
+    ('the backup that promises a restore (dd352ed install)',
+     '<p>To keep that ability, copy the database before you uninstall.</p>', 'W4'),
+    ('the nftables fallback (features)',
+     '<li>Falls back to nftables, firewalld or iptables on servers without CSF</li>', 'cpanel-csf'),
+    ('the nftables fallback (pricing)',
+     '<p>If CSF is installed, it is used; if not, it manages\n  nftables itself.</p>', 'cpanel-csf'),
+    ('a false claim in a meta description',
+     '<meta name="description" content="Reconciles with cPHulk.">', 'cPHulk'),
+) + tuple(('the clean-up limit with "%s" missing' % c, RESTORE_OK.replace(c, '...'), 'W2c')
+          for c in CLEANUP)
+for label, old, why in MUTANTS:
+    got = [f[1] for f in false_claims({'x.html': old})]
+    if why == 'stands aside':
+        ok(any('stands aside' in g for g in got), 'the claim guard catches: ' + label)
+    else:
+        ok(any(why in g for g in got),
+           'the claim guard catches, for the right reason: ' + label
+           + ('' if any(why in g for g in got) else '  (got %r)' % got))
+
+# ...and accepts what is true. A guard that refuses the correct sentence is how
+# the four-hour claim came to be mandatory.
+for label, good in (
+    ('the uncapped monitor pause',
+     '<p>The real-time monitor pauses while a JetBackup job is running.</p>'),
+    ('the pause, as published', '<p>It pauses while a JetBackup or rsync job is running.</p>'),
+    ('restore with its whole limit', RESTORE_OK),
+    ('the button, with restore left out', '<p>A Quarantine button that moves a file aside.</p>'),
+    ('what is compared with CSF',
+     '<p>It checks offending addresses against the individual addresses listed in '
+     '<code>csf.deny</code> and <code>csf.allow</code>; it does not read temporary lfd bans or '
+     'match address ranges.</p>'),
+    ('the upgrade sentence',
+     "<p>An upgrade does not clear the quarantine, but ServerScrub's own daily clean-up still "
+     'removes files from it.</p>'),
+):
+    got = false_claims({'x.html': good})
+    ok(not got, 'the claim guard accepts: ' + label + ('' if not got else '  (%r)' % got))
+
+for p in ('features.html', 'index.html', 'pricing.html'):
+    t = plain(HTML[p])
+    ok('cpanel-csf' in t and 'TESTING mode, where blocks are not enforced' in t
+       and '--no-csf' in t,
+       p + ' says cPanel without CSF gets cpanel-csf, not enforced until switched '
+       'live, and how to decline it')
+for p in ('features.html', 'pricing.html'):
+    t = plain(HTML[p])
+    ok('pauses while a JetBackup or rsync job is running.' in t,
+       p + ' says when the monitor pauses, and stops there (W1)')
+    ok('the individual addresses listed in csf.deny and csf.allow' in t
+       and 'does not read temporary lfd bans or match address ranges' in t,
+       p + ' says what is compared with CSF and what is not (W3)')
+for p in ('features.html', 'index.html'):
+    ok('Quarantine button that moves a file aside' in plain(HTML[p])
+       or 'The Quarantine button moves a file aside' in plain(HTML[p]),
+       p + ' says what the Quarantine button does, and nothing about how long (W2)')
+m = re.search(r'<h3>What happens to my data when I update\?</h3>(.*?)</div>', HTML['pricing.html'], re.S)
+u = plain(m.group(1)) if m else 'evidence never'
+ok('evidence' not in u and 'never' not in u and 'daily clean-up' in u,
+   'pricing.html upgrade answer: no "evidence", no "never", and it names the clean-up (W5)')
+for p, sect in (('install.html', 'Remove'), ('pricing.html', 'How do I remove it?')):
+    m = re.search(r'<h3>%s</h3>(.*?)</div>' % re.escape(sect), HTML[p], re.S)
+    u = plain(m.group(1)) if m else ''
+    ok('left on disk when it is outside /usr/local/serverscrub' in u,
+       p + ' removal: the quarantine stays, and when (R11a)')
+    ok('its database' in u and 'can no longer restore' in u,
+       p + ' removal: the database goes, and restore with it (R11b)')
+    ok('before you uninstall' in u and 'serverscrub quarantine status' in u,
+       p + ' removal: back up BEFORE; the command that locates the quarantine is '
+       'removed as well (R11c)')
+    ok('csf.deny' in u, p + ' removal: the csf.deny entries stay')
+    ok('sed -i' not in u, p + ' removal: offers no bulk edit of a live csf.deny')
+
+# ── 3c. Scope, WAF and firewall claims, and the trial ─────────────────────────
+#
+# Published until 2026-11-30 and false: scanning covers scan_paths ("/home" by
+# default), not every account on the server; no OWASP rule is on until somebody
+# enables it; a deadline is acted on by the brute force task, not when it passes;
+# and auto_quarantine is 0, so it does not simply "act on what it finds". The
+# install page also asked for a key "from your order" when a first install runs
+# for 3 days without one.
+WITHDRAWN = (
+    'Scans every account on the server, on a schedule you set or on demand.',
+    'scans every account for malware,',
+    'detection across every account',
+    'One agent, every account',
+    'Every account on the server is covered, however many there are.',
+    'If it runs on the server, it is covered.',
+    'installed and configured for you',
+    'Blocks carry a deadline and are lifted when it passes',
+    'and acts on what it finds',
+    'A licence key from your order',
+)
+
+
+def withdrawn(pages):
+    """(page, phrase) for every withdrawn phrase in plain text or meta content."""
+    return [(p, w) for p in sorted(pages) for w in WITHDRAWN
+            if any(w.lower() in b.lower() for b in blocks(pages[p]))]
+
+
+got = withdrawn(HTML)
+ok(not got, 'no page says again what was withdrawn on 2026-11-30'
+   + ''.join('\n      %s: "%s"' % g for g in got))
+for p, seed, w in (
+        ('features.html', '<p>Scans every account on the server, on a\n  schedule you set or on '
+                          'demand.</p>', WITHDRAWN[0]),
+        ('install.html', '<li class="row">A licence key from your <b>order</b></li>', WITHDRAWN[-1]),
+        ('index.html', '<meta name="description" content="One agent, every account, $10.">',
+         WITHDRAWN[3])):
+    ok((p, w) in withdrawn({p: HTML[p].replace('</main>', seed + '</main>')}),
+       'the guard FAILS on "%s" put back on %s' % (w, p))
+for p in ('index.html', 'pricing.html', 'install.html'):
+    ok(any('3 days' in b and 'licence key' in b for b in blocks(HTML[p])),
+       p + ' says a first install runs for 3 days without a licence key')
+
+# ── 3d. The page about replacing cxs and OSM ──────────────────────────────────
+cxs = HTML['replacing-cxs-and-osm.html']
+for b in REVIEWED:
+    ok(b in blocks(cxs), 'the reviewed wording is on the page as exempted: "%s..."' % b[:40])
+    ok(not false_claims({'x': '<p>%s</p>' % b}) and
+       false_claims({'x': '<p>%s Really.</p>' % b}),
+       'and the exemption covers exactly that wording, not a changed one')
+for draft in ('<!--', '[CLAIM', 'needs Dang', 'Notes for Dang', 'Alternatives:', 'TRIAL'):
+    ok(draft not in cxs, 'no draft material is published on it: ' + draft)
+ok(any('3 days' in b and 'licence key' in b for b in blocks(cxs)), 'it shows the trial')
+ok('replacing-cxs-and-osm.html' in read(os.path.join(SITE, 'sitemap.xml')),
+   'and is in the sitemap')
+for p in PAGES:
+    eq(1, HTML[p].count('<a href="/replacing-cxs-and-osm.html">'), p + ' links to it once, in the footer')
+
+# ── 3e. Every price names its currency ────────────────────────────────────────
+#
+# The store charges in CAD (its default currency; it also offers INR). Until
+# 2026-12-03 every page but one said "$10", which a visitor in the US reads as
+# USD. Checked in visible text and in meta/og content alike.
+BARE = re.compile(r'\$\s*\d+(?:\.\d+)?(?![0-9.])(?!\s*CAD\b)')
+
+
+def bare_prices(pages):
+    return [(p, b) for p in sorted(pages) for b in blocks(pages[p]) if BARE.search(b)]
+
+
+got = bare_prices(HTML)
+ok(not got, 'every price on every page says CAD'
+   + ''.join('\n      %s: "%s"' % g for g in got))
+for label, seed in (('in a heading', '<h2>$10 a month, per server</h2>'),
+                    ('in a meta description', '<meta name="description" content="Only $10 per server.">'),
+                    ('with another amount', '<p>Now $12.50 per server.</p>'),
+                    ('beside a CAD one', '<p>$10 CAD here, $10 there.</p>')):
+    ok(bare_prices({'x': '<main>%s</main>' % seed}), 'the price guard FAILS on a bare price ' + label)
+ok(not bare_prices({'x': '<p>$10 CAD per server, and $10&nbsp;CAD.</p>'.replace('&nbsp;', ' ')}),
+   'and accepts "$10 CAD"')
+for p in PAGES:
+    ok('$10 CAD' in HTML[p], p + ' states the price in CAD')
+ok('<p class="price">$10 CAD</p>' in HTML['pricing.html'], 'the pricing plate itself says CAD')
 
 # ── 4. One header, one footer, one canonical per page ─────────────────────────
 

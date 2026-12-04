@@ -79,7 +79,11 @@ $sawStray = false;
 foreach ($found2 as $f) { if (strpos($f, 'stray_9.quarantine') !== false) { $sawStray = true; } }
 t_ok(!$sawStray, 'a stray .quarantine file is skipped wherever it sits');
 
-// ── The log stops saying "Quarantined" once the file is gone ────────────────
+// ── A missing file is not a deleted one ─────────────────────────────────────
+// Until 2026-11-30 a row whose file could not be found was marked 'deleted',
+// action 'expired'. An unmounted or moved quarantine looks exactly like that,
+// and the rows were retired a week later with the files still on the volume.
+// A row says expired now only when this product deleted the file.
 Database::query('DELETE FROM threats');
 
 $gonePath = $ctx['sandbox'] . '/no-such-quarantine-file.quarantine';
@@ -113,17 +117,18 @@ Database::query('UPDATE threats SET quarantine_path=?, quarantine_expires_at=? W
 Database::setSetting('threat_retention_days', '365');   // isolate reconciliation
 Scanner::sweepQuarantine();
 
-t_eq('deleted',
+t_eq('quarantined',
     Database::fetchOne('SELECT status FROM threats WHERE id=?', [$idGone])['status'],
-    'a row whose quarantined file has gone no longer claims to be quarantined');
-t_eq('expired',
-    Database::fetchOne('SELECT action_taken FROM threats WHERE id=?', [$idGone])['action_taken'],
-    'and records why');
+    'a row whose file cannot be found is not called deleted: nobody deleted it');
+t_ok('expired' !== Database::fetchOne('SELECT action_taken FROM threats WHERE id=?', [$idGone])['action_taken'],
+    'and does not claim a deadline did');
 t_eq('quarantined',
     Database::fetchOne('SELECT status FROM threats WHERE id=?', [$idKeep])['status'],
     'a row whose file is still there is left alone');
 
-// ── Rows written before deadlines existed get one ───────────────────────────
+// ── Rows written before deadlines existed do not get one guessed ─────────────
+// They used to be given one counted from DETECTION, so a file quarantined
+// today from an old finding was already overdue.
 Database::query('DELETE FROM threats');
 $idOld = Database::insert('threats', [
     'file_path'   => '/home/site/legacy.php',
@@ -140,8 +145,8 @@ t_eq(null, Database::fetchOne(
 
 Scanner::sweepQuarantine();
 $after = Database::fetchOne('SELECT * FROM threats WHERE id=?', [$idOld]);
-t_ok($after === null || (int) ($after['quarantine_expires_at'] ?? 0) > 0,
-    'it is given one derived from when it was detected, so the policy applies');
+t_ok($after !== null && (int) ($after['quarantine_expires_at'] ?? 0) === 0,
+    'it is kept, with no deadline counted from when it was detected');
 
 // ── Dealt-with records are retired; active ones are not ─────────────────────
 Database::query('DELETE FROM threats');
@@ -235,7 +240,7 @@ t_contains($sc, "'.serverscrub', '.sentinel-gate'",
 $cli = t_code($repo . '/backend/cli/serverscrub.php');
 t_contains($cli, "case 'sweep':", 'there is a CLI for the full sweep');
 t_contains($cli, 'Scanner::sweepQuarantine()', 'which runs it');
-t_contains($cli, 'Records reconciled', 'and reports what it reconciled');
+t_contains($cli, 'Could not be deleted', 'and reports what it could not delete');
 
 
 // ── Quarantine directories the product used to use ──────────────────────────
@@ -293,12 +298,9 @@ t_ok($legacyFn->isPublic(), 'legacyQuarantineDirs is callable by the CLI');
 // Simulate the real arrangement: make the legacy tree the one the product
 // would find, by making it the configured dir's predecessor.
 $sc = t_code($repo . '/backend/lib/Scanner.php');
-$pq = substr($sc, strpos($sc, 'function pruneQuarantine'), 3000);
-t_contains($pq, 'self::legacyQuarantineDirs()',
-    'pruneQuarantine also walks directories quarantine used to live in');
-t_contains($pq, "substr(\$entry->getFilename(), -11) !== '.quarantine'",
-    'and in those it removes only files it can name as ours');
-t_contains($pq, 'legacy_removed', 'reporting how many came from an old location');
+t_contains(t_fn_body(t_code($repo . '/backend/lib/Quarantine.php'), 'roots', 'php'),
+    'Scanner::legacyQuarantineDirs()',
+    'a finding\'s file is still found in directories quarantine used to live in');
 
 $lq = substr($sc, strpos($sc, 'function legacyQuarantineDirs'), 1600);
 t_contains($lq, "'.sentinel-gate'", 'the pre-rename name is among the candidates');
@@ -327,30 +329,29 @@ Database::setSetting('quarantine_retention_days', '7');
 
 $res = Scanner::pruneQuarantine();
 
-t_ok(!is_file($rOld),
-    'a stale file in a directory quarantine no longer uses is removed, '
-  . 'which is what leaked for ever before');
+// Changed 2026-11-30: both assertions here said an old mtime was enough.
+t_ok(is_file($rOld),
+    'an old file in a directory quarantine no longer uses is KEPT when no '
+  . 'finding says when it was quarantined');
 t_ok(is_file($rFresh), 'a recent one there is kept');
 t_ok(is_file($rForeign),
     'a file that is not ours is left alone, however old -- an inferred '
   . 'directory gets only files we can name');
-t_ok((int) ($res['legacy_removed'] ?? 0) >= 1,
-    'and the result says the removal came from a previous location');
+t_eq(0, (int) $res['removed'], 'so nothing is reported removed');
 
-// The age rule on the live directory, unchanged.
+// And no age rule on the live directory either.
 Database::setSetting('quarantine_dir', $legacyQ);
 Scanner::pruneQuarantine();
-t_ok(!is_file($oldFile), 'a quarantined file past the retention period is removed');
+t_ok(is_file($oldFile), 'an old mtime in the live directory deletes nothing');
 t_ok(is_file($newFile),  'one still inside it is kept');
 
 // ── status must not describe the wrong directory ────────────────────────────
 Database::setSetting('quarantine_dir', $activeQ);
-$usage = Scanner::quarantineUsage();
+$usage = Scanner::quarantineUsage(true);
 t_eq(0, $usage['files'], 'the live directory is empty, as it was on the server');
 t_ok(array_key_exists('legacy_dirs', $usage),
     'and status reports previous locations alongside it, so "files: 0" cannot mislead');
 t_ok(array_key_exists('legacy_files', $usage), 'with a file count');
 
 $cli = t_code($repo . '/backend/cli/serverscrub.php');
-t_contains($cli, 'legacy_removed', 'the sweep CLI reports what it took from an old location');
 t_contains($cli, 'status|sweep|prune', 'and the usage string lists sweep, which it omitted');

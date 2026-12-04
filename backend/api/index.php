@@ -46,6 +46,7 @@ require_once __DIR__ . '/../lib/Verdicts.php';
 require_once __DIR__ . '/../lib/ThreatStore.php';
 require_once __DIR__ . '/../lib/Scanner.php';
 require_once __DIR__ . '/../lib/Firewall.php';
+require_once __DIR__ . '/../lib/Quarantine.php';
 require_once __DIR__ . '/../lib/WAF.php';
 require_once __DIR__ . '/../lib/BruteForce.php';
 require_once __DIR__ . '/../lib/IPReputation.php';
@@ -1261,6 +1262,9 @@ function routeSettings(string $action, string $method, array $body, ?array $user
         case 'set':
             return $method === 'POST'
                 ? (function() use ($body) {
+                    if (($why = sg_retention_problem($body)) !== '') {
+                        return ['success' => false, 'error' => $why, 'code' => 400];
+                    }
                     foreach ($body as $k => $v) {
                         if (preg_match('/^[a-z_]+$/', $k)) {
                             Database::setSetting($k, (string)$v);
@@ -1353,6 +1357,15 @@ function routeMonitor(string $action, string $method, array $body, array $q, ?ar
 }
 
 // ── Storage Management ────────────────────────────────────────────────────────
+/** Why this body's quarantine retention cannot be saved, or ''. */
+function sg_retention_problem(array $body): string {
+    if (!array_key_exists('quarantine_retention_days', $body)) { return ''; }
+    $v = $body['quarantine_retention_days'];
+    if ((is_string($v) || is_int($v)) && Quarantine::validDays(trim((string) $v))) { return ''; }
+    return 'Quarantine retention must be a whole number of days from 0 to '
+         . Quarantine::MAX_DAYS . '. 0 means never delete automatically.';
+}
+
 function routeStorage(string $action, string $method, array $body, ?array $user): array {
     Auth::requireRole('admin', $user);
 
@@ -1425,6 +1438,7 @@ function routeStorage(string $action, string $method, array $body, ?array $user)
                 $quarDir = Database::storagePath('quarantine');
                 $logDir  = Database::storagePath('logs');
                 $dbFile  = SG_DB;
+                $usage   = Scanner::quarantineUsage();
 
                 function sg_dir_size(string $dir): int {
                     $size = 0;
@@ -1448,9 +1462,10 @@ function routeStorage(string $action, string $method, array $body, ?array $user)
                 return ['success' => true, 'data' => [
                     'quarantine' => [
                         'path'       => $quarDir,
-                        'size_bytes' => sg_dir_size($quarDir),
-                        'files'      => sg_file_count($quarDir, 'quarantine'),
+                        'size_bytes' => $usage['bytes'],
+                        'files'      => $usage['files'],
                         'writable'   => is_writable($quarDir),
+                        'usage'      => $usage,
                     ],
                     'logs' => [
                         'path'            => $logDir,
@@ -1492,7 +1507,10 @@ function routeStorage(string $action, string $method, array $body, ?array $user)
                         'quarantine_dir'            => Database::setting('quarantine_dir', ''),
                         'log_dir'                   => Database::setting('log_dir', ''),
                         'log_retention_days'        => (int)Database::setting('log_retention_days', '30'),
-                        'quarantine_retention_days' => (int)Database::setting('quarantine_retention_days', '90'),
+                        // As stored: a cast would show a blank as 0, and
+                        // "|| 90" in the panel showed a 0 as 90.
+                        'quarantine_retention_days' => Quarantine::retention()['raw'],
+                        'quarantine_retention_valid' => Quarantine::retention()['valid'],
                         'db_max_waf_events'         => (int)Database::setting('db_max_waf_events', '100000'),
                         'db_max_security_events'    => (int)Database::setting('db_max_security_events', '50000'),
                         'db_max_cron_log'           => (int)Database::setting('db_max_cron_log', '1000'),
@@ -1525,21 +1543,10 @@ function routeStorage(string $action, string $method, array $body, ?array $user)
                     $monRotated = true;
                 }
 
-                $qDays   = (int)Database::setting('quarantine_retention_days', '90');
-                $qCutoff = time() - ($qDays * 86400);
-                $qDel    = 0;
-                if (is_dir($quarDir)) {
-                    foreach (new RecursiveIteratorIterator(
-                        new RecursiveDirectoryIterator($quarDir, FilesystemIterator::SKIP_DOTS)
-                    ) as $f) {
-                        if ($f->isFile() && $f->getMTime() < $qCutoff) {
-                            @unlink($f->getPathname()); $qDel++;
-                        }
-                    }
-                    foreach (glob($quarDir . '/????-??-??') as $d) {
-                        if (is_dir($d) && count(scandir($d)) === 2) @rmdir($d);
-                    }
-                }
+                // The same rule as the nightly sweep. This had its own loop: by
+                // mtime, with retention 0 meaning "delete everything".
+                $sweep = Scanner::sweepQuarantine();
+                $qDel  = (int) $sweep['expired'];
 
                 $dbPruned = Database::pruneOldRecords();
                 Logger::info("Storage pruned: logs=$logsDeleted, quarantine=$qDel, monitor_rotated=" . ($monRotated?'yes':'no'));
@@ -1548,6 +1555,9 @@ function routeStorage(string $action, string $method, array $body, ?array $user)
                     'logs_deleted'       => $logsDeleted,
                     'monitor_rotated'    => $monRotated,
                     'quarantine_deleted' => $qDel,
+                    'quarantine_error'   => $sweep['error'],
+                    'quarantine_left'    => (int) $sweep['left'],
+                    'retention_invalid'  => (bool) $sweep['retention_invalid'],
                     'db_pruned'          => $dbPruned,
                 ]];
             })() : ['success' => false, 'code' => 405];
@@ -1559,6 +1569,9 @@ function routeStorage(string $action, string $method, array $body, ?array $user)
                     'quarantine_retention_days', 'db_max_waf_events',
                     'db_max_security_events', 'db_max_cron_log', 'monitor_log_max_mb',
                 ];
+                if (($why = sg_retention_problem($body)) !== '') {
+                    return ['success' => false, 'error' => $why, 'code' => 400];
+                }
                 foreach ($allowed as $key) {
                     if (!array_key_exists($key, $body)) continue;
                     $val = trim((string)$body[$key]);
@@ -2308,7 +2321,13 @@ function routePHPHard(string $action, string $method, array $body, array $q, ?ar
                 : ['success' => false, 'code' => 405];
         case 'apply-account':
             return $method === 'POST'
-                ? ['success' => true, 'data' => $ph->applyAccountHardening($body['account'] ?? '', $body['settings'] ?? [])]
+                ? (function() use ($ph, $body) {
+                    $r = $ph->applyAccountHardening((string)($body['account'] ?? ''), (array)($body['settings'] ?? []));
+                    // Nothing applied is a failure, and says why.
+                    return isset($r['error'])
+                        ? ['success' => false, 'error' => $r['error'], 'data' => $r]
+                        : ['success' => true, 'data' => $r];
+                })()
                 : ['success' => false, 'code' => 405];
         default: return ['success' => false, 'error' => 'Not found', 'code' => 404];
     }

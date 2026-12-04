@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Replacing cxs and OSM — ServerScrub</title>
+<meta name="description" content="ConfigServer shut down on 31 August 2025. Keep CSF, which cPanel maintains, and replace cxs and OSM for $10 CAD per server per month.">
+<link rel="canonical" href="https://www.serverscrub.com/replacing-cxs-and-osm.html">
+<link rel="icon" href="/assets/img/favicon.svg?v=10314ba8" type="image/svg+xml">
+<link rel="icon" href="/assets/img/favicon.png?v=3f7d35d7" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/assets/img/icon-180.png?v=82c970e7">
+<link rel="stylesheet" href="/assets/css/site.css?v=781072c2">
+<meta property="og:title" content="Replacing cxs and OSM — ServerScrub">
+<meta property="og:description" content="ConfigServer shut down on 31 August 2025. Keep CSF, which cPanel maintains, and replace cxs and OSM for $10 CAD per server per month.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://www.serverscrub.com/replacing-cxs-and-osm.html">
+</head>
+<body>
+
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="wrap bar">
+    <a class="brand" href="/"><img src="/assets/img/logo.svg?v=f397e2a1" alt="ServerScrub home" width="205" height="36"></a>
+    <nav aria-label="Main">
+      <a href="/features.html">Features</a>
+      <a href="/pricing.html">Pricing</a>
+      <a href="/install.html">Install</a>
+      <a class="btn btn-signal" href="https://clientarea.lagoonspace.net/cart.php?a=add&amp;pid=29">Order now</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+<div class="page-head">
+  <div class="wrap">
+    <h1>Replacing cxs and OSM after ConfigServer</h1>
+    <p class="lede">ConfigServer shut down on 31 August 2025. CSF has a maintainer: cPanel. If
+       you also ran cxs to scan account files and OSM to watch outgoing mail, those are the two
+       jobs to replace.</p>
+    <p class="lede">ServerScrub is a cPanel/WHM plugin that does both jobs and works alongside
+       CSF. It costs <strong>$10 CAD per server per month, billed monthly</strong>. The licence
+       is per server, with no account limit and no account tiers. A server with 30 accounts and
+       a server with 900 cost the same.</p>
+    <p class="lede">On a server where no licence key has ever been entered, a first install runs
+       for 3 days without one. Entering any key, even a wrong one, ends that.</p>
+  </div>
+</div>
+
+<section class="section">
+  <div class="wrap sheet">
+    <div class="sheet-head">
+      <h2>What closed</h2>
+    </div>
+    <div class="rows">
+      <div class="row">
+        <p>ConfigServer's notice, as published by EuroVPS, said that after that date there would
+           be no downloads, updates or support for its tools. For cxs and OSM it also said:</p>
+        <ul>
+          <li>They cannot be reinstalled, or migrated to another server.</li>
+          <li>Installs not updated before 31 August 2025 would stop functioning.</li>
+        </ul>
+        <p>If yours was updated in time and is still running, it gets no updates, and it cannot
+           follow you to your next server.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap sheet">
+    <div class="sheet-head">
+      <h2>What to keep: CSF</h2>
+    </div>
+    <div class="rows">
+      <div class="row">
+        <p>cPanel maintains its own version of CSF, for security and stability updates. The
+           latest release when we checked was 16.35-1, dated 9 November 2026. Keep it.
+           ServerScrub is built to sit next to it.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap sheet">
+    <div class="sheet-head">
+      <h2>Replacing cxs: malware in account files</h2>
+    </div>
+    <div class="rows">
+      <div class="row">
+        <p>ServerScrub runs a daily scan and has a real-time monitor. Each detection is
+           recorded, and a Quarantine button moves the file aside.</p>
+        <p>Automatic quarantine is off by default, so nothing is moved or deleted until you
+           decide. Switched on, it deletes high and critical findings by default and keeps no
+           copy of them.</p>
+        <ul>
+          <li><strong>Load.</strong> Scan CPU is set to 50% by default. Where the server allows
+             it, that is a kernel quota; otherwise it uses <code>cpulimit</code>, and failing
+             that only <code>nice</code>, which is a priority and not a cap. The panel shows
+             which one you got.</li>
+          <li><strong>Backups.</strong> The real-time monitor pauses while JetBackup or rsync is
+             running. The scheduled scan does not pause for backups by default.</li>
+          <li><strong>Customer reports.</strong> Each account's scan report is written into that
+             account's home directory, owned by that user. Customers can see it in cPanel
+             without opening a ticket.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap sheet">
+    <div class="sheet-head">
+      <h2>Replacing OSM: outgoing spam</h2>
+    </div>
+    <div class="rows">
+      <div class="row">
+        <p>ServerScrub reads the exim log and records, per account and per hour, messages sent
+           and recipients, for mail it can attribute to an account. It shows an alert in its
+           panel when one sending source in an account reaches 500 messages within the current
+           and previous clock hour, by default.</p>
+        <p>For a message still in the queue, the panel shows the headers that name the sending
+           script, when cPanel adds them. It also alerts on server-wide queue depth, frozen mail
+           and clusters of delivery failures.</p>
+        <p>It never suspends an account on its own. By default it does delete mail that has been
+           in the queue for 72 hours or more, up to 500 messages in each hourly run. To slow an
+           account down, you choose an hourly limit and ServerScrub sets it in WHM.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap sheet">
+    <div class="sheet-head">
+      <h2>What it does to CSF</h2>
+    </div>
+    <div class="rows">
+      <div class="row">
+        <p>If CSF is installed, ServerScrub uses it. Blocks and allows go through CSF's own
+           commands, so you will find them in <code>csf.deny</code> and <code>csf.allow</code>,
+           labelled ServerScrub. Brute-force blocking for SSH, mail and FTP is on by default and
+           uses the same path.</p>
+        <p>Installing next to an existing CSF does not write <code>csf.conf</code>. It does add
+           an include line each to <code>csf.allow</code> and <code>csf.ignore</code>, adds two
+           process exemptions to <code>csf.pignore</code>, and reloads CSF. Updates repeat this
+           step, and <code>uninstall.sh</code> removes those lines. The one setting it later
+           writes to <code>csf.conf</code> is a country block, when you set one.</p>
+        <p>On a cPanel server without CSF, the installer adds cPanel's <code>cpanel-csf</code>
+           package in testing mode, which means not enforcing, for you to review. Pass
+           <code>--no-csf</code> to skip that.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section band">
+  <div class="wrap sheet">
+    <div class="sheet-head">
+      <h2>Where it is weaker</h2>
+      <p>Read this part before you move.</p>
+    </div>
+    <div class="rows">
+      <div class="row"><p><strong>Nothing is quarantined for you by default.</strong> Out of the
+         box, someone has to look at detections and press the button.</p></div>
+      <div class="row"><p><strong>Quarantine is not long-term storage.</strong> A daily clean-up
+         removes quarantined files, and an older file can go at the first one. Don't count on
+         restoring a file after that.</p></div>
+      <div class="row"><p><strong>No automatic mail cut-off.</strong> If you want an account stopped
+         the moment it passes a limit, this will not do it. It shows an alert, and you act. Mail
+         it cannot attribute to an account does not count towards that account's alert.</p></div>
+      <div class="row"><p><strong>Scanning covers <code>/home</code> by default.</strong> Accounts
+         on <code>/home2</code> and other paths are not scanned until you add them.</p></div>
+      <div class="row"><p><strong>Third-party signature feeds report only.</strong> Matches from
+         them are not acted on until you promote them by hand.</p></div>
+      <div class="row"><p><strong>The WAF is not active until you enable it.</strong> It then
+         installs the OWASP Core Rule Set in detection-only mode: it logs attacks and does not
+         block them until you switch it.</p></div>
+      <div class="row"><p><strong>Its check against CSF's lists is narrow.</strong> It looks only
+         for individual addresses listed in <code>csf.deny</code> and
+         <code>csf.allow</code>.</p></div>
+      <div class="row"><p><strong>It needs a licence to keep running.</strong> If our licence server
+         is unreachable, a previously verified licence keeps working for 10 extra days.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap sheet">
+    <div class="sheet-head">
+      <h2>Try it on one server</h2>
+    </div>
+    <div class="rows">
+      <div class="row">
+        <p>$10 CAD per server per month, however many accounts are on it. Start with the server
+           where cxs or OSM has already stopped, or the next one you migrate.</p>
+        <p><strong><a href="/install.html">Install ServerScrub</a></strong></p>
+        <p class="fine">Sources: <a
+           href="https://www.eurovps.com/faq/end-of-life-notice-configserver-software-and-support-ending-august-31-2025/">ConfigServer
+           shutdown notice, via EuroVPS</a> and <a
+           href="https://docs.cpanel.net/release-notes/configserver-security-firewall-csf-release-notes/">cPanel
+           CSF release notes</a>, both read 30 November 2026.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<section class="closer">
+  <div class="wrap closer-in">
+    <div>
+      <h2>$10 CAD a month, per server</h2>
+      <p>One licence per server, however many accounts it has.</p>
+    </div>
+    <a class="btn btn-signal btn-lg" href="https://clientarea.lagoonspace.net/cart.php?a=add&amp;pid=29">Order now</a>
+  </div>
+</section>
+
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <img src="/assets/img/logo.svg?v=f397e2a1" alt="ServerScrub" width="228" height="40">
+        <p>Server security for cPanel and WHM. One agent, one licence per server.</p>
+      </div>
+      <nav aria-label="Product">
+        <p class="foot-h">Product</p>
+        <a href="/features.html">Features</a>
+        <a href="/pricing.html">Pricing</a>
+        <a href="/install.html">Installation</a>
+        <a href="/replacing-cxs-and-osm.html">Replacing cxs and OSM</a>
+        <a href="/status.html">Release status</a>
+      </nav>
+      <nav aria-label="Account">
+        <p class="foot-h">Get started</p>
+        <a href="https://clientarea.lagoonspace.net/cart.php?a=add&amp;pid=29">Order now</a>
+        <a href="https://clientarea.lagoonspace.net/">Client area</a>
+      </nav>
+    </div>
+    <p class="foot-bot">&copy; 2026 ServerScrub. All rights reserved.</p>
+  </div>
+</footer>
+
+</body>
+</html>

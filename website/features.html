@@ -52,13 +52,18 @@
     <div class="rows">
       <div class="row">
         <h3>Malware scanner</h3>
-        <p>Scans every account on the server, on a schedule you set or on demand.</p>
+        <p>Scans the accounts under the paths you choose, <code>/home</code> by default, on a
+           schedule you set or on demand. Accounts elsewhere, such as under
+           <code>/home2</code>, are scanned once you add that path.</p>
         <ul>
           <li>ClamAV where it is installed, plus our own signature and heuristic rules</li>
-          <li>Quarantine keeps the original file, so a false positive is always recoverable</li>
+          <li>The Quarantine button moves a file aside rather than deleting it. Restore a false
+              positive before the next daily clean-up: a file last changed more than a week
+              ago is normally removed then, and afterwards ServerScrub may be unable to
+              restore a file even if it is still on disk</li>
           <li>Mark a finding as <em>not malware</em>: the verdict is tied to the file's exact
               contents, so the same file is cleared but a changed one is reported again</li>
-          <li>Scans are bounded and refuse to run while a backup is using the same disks</li>
+          <li>Scans are bounded</li>
         </ul>
       </div>
       <div class="row">
@@ -102,8 +107,12 @@
         <p>Integrates with the firewall you already run instead of competing with it.</p>
         <ul>
           <li>Uses CSF where it is installed, so your existing rules and allow lists stand</li>
-          <li>Falls back to nftables, firewalld or iptables on servers without CSF</li>
-          <li>Blocks carry a deadline and are lifted when it passes</li>
+          <li>On a cPanel server without CSF, the installer adds cPanel's maintained
+              <code>cpanel-csf</code>, left in CSF's TESTING mode, where blocks are not
+              enforced, until you review it and switch it live; with <code>--no-csf</code>,
+              ServerScrub manages nftables, firewalld or iptables itself</li>
+          <li>Temporary blocks carry a deadline and are lifted on a scheduled run after it, while
+              brute force protection is on (the default); permanent blocks have no deadline</li>
           <li>Refuses to block a CDN edge or a verified search engine crawler, and says why</li>
         </ul>
       </div>
@@ -112,9 +121,9 @@
         <p>Reads the authentication logs for SSH, FTP, mail and the control panel, and
            blocks addresses that keep failing. Repeat offenders escalate: a longer block
            each time, and a permanent one in the end.</p>
-        <p>It reconciles with CSF's own lfd and with cPHulk, so when a block is refused
-           the panel tells you which of them refused it and why, rather than silently
-           showing the address as watched.</p>
+        <p>It checks offending addresses against the individual addresses listed in
+           <code>csf.deny</code> and <code>csf.allow</code>; it does not read temporary lfd
+           bans or match address ranges. It also shows whether cPHulk is switched on.</p>
       </div>
       <div class="row">
         <h3>Bot shield</h3>
@@ -133,9 +142,11 @@
       </div>
       <div class="row">
         <h3>Web application firewall</h3>
-        <p>ModSecurity with the OWASP Core Rule Set, installed and configured for you,
-           with its events collected into the same panel as everything else. You see
-           what it matched, and whether it is blocking or only detecting, without
+        <p>ModSecurity with the OWASP Core Rule Set. The installer tries to add ModSecurity
+           if it is missing, but ServerScrub turns on no OWASP rules until you enable them
+           from the WAF page. They start in detection only, and switching to blocking is
+           your decision. Events are collected into the same panel as everything else. You
+           see what it matched, and whether it is blocking or only detecting, without
            reading raw logs.</p>
       </div>
       <div class="row">
@@ -188,8 +199,8 @@
       <div class="row">
         <h3>Real-time monitoring</h3>
         <p>A lightweight daemon watching for files appearing and changing where they
-           should not, between scheduled scans. It stands aside while backups run, so it
-           never competes with them for the disks.</p>
+           should not, between scheduled scans. It pauses while a JetBackup or rsync job is
+           running.</p>
       </div>
       <div class="row">
         <h3>Log analyser</h3>
@@ -221,8 +232,8 @@
 <section class="closer">
   <div class="wrap closer-in">
     <div>
-      <h2>$10 a month, per server</h2>
-      <p>Every account on the server is covered, however many there are.</p>
+      <h2>$10 CAD a month, per server</h2>
+      <p>One licence per server, however many accounts it has.</p>
     </div>
     <a class="btn btn-signal btn-lg" href="https://clientarea.lagoonspace.net/cart.php?a=add&amp;pid=29">Order now</a>
   </div>
@@ -233,13 +244,14 @@
     <div class="foot-grid">
       <div class="foot-brand">
         <img src="/assets/img/logo.svg?v=f397e2a1" alt="ServerScrub" width="228" height="40">
-        <p>Server security for cPanel and WHM. One agent, every account.</p>
+        <p>Server security for cPanel and WHM. One agent, one licence per server.</p>
       </div>
       <nav aria-label="Product">
         <p class="foot-h">Product</p>
         <a href="/features.html">Features</a>
         <a href="/pricing.html">Pricing</a>
         <a href="/install.html">Installation</a>
+        <a href="/replacing-cxs-and-osm.html">Replacing cxs and OSM</a>
         <a href="/status.html">Release status</a>
       </nav>
       <nav aria-label="Account">

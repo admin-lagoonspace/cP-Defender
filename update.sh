@@ -927,7 +927,9 @@ if [[ -n "$_SG_FREE_KB" && "$_SG_FREE_KB" -lt "$_SG_NEED_KB" ]]; then
     echo "    backups    : $(du -sh "$BACKUP_ROOT" 2>/dev/null | cut -f1 || echo 'n/a')"
     echo ""
     echo "  To free space:"
-    echo "    serverscrub quarantine prune 7"
+    # Never 'prune': it goes by age alone, and would delete files inside the
+    # seven days an upgrade gives them.
+    echo "    serverscrub quarantine move /path/on/a/larger/volume   # deletes nothing"
     echo "    ls -1dt ${BACKUP_ROOT}/*/ | tail -n +4 | xargs -r rm -rf"
     echo "    find ${INSTALL_DIR}/logs -name 'scan_*.log' -mtime +2 -delete"
     echo ""

@@ -466,7 +466,6 @@ class Database {
                 ('quarantine_dir',          ''),
                 ('log_dir',                 ''),
                 ('log_retention_days',      '30'),
-                ('quarantine_retention_days','90'),
                 ('db_max_waf_events',       '100000'),
                 ('db_max_security_events',  '50000'),
                 ('db_max_cron_log',         '1000'),
@@ -678,6 +677,20 @@ class Database {
         if (!in_array('quarantine_expires_at', $thCols)) {
             $db->exec("ALTER TABLE threats ADD COLUMN quarantine_expires_at INTEGER");
         }
+
+        // When it was quarantined, whether that time is trusted, and why not.
+        // quarantine_state NULL means "written by an older version": nothing
+        // deletes such a row's file until Quarantine::reconcile() has dated it.
+        if (!in_array('quarantined_at', $thCols)) {
+            $db->exec("ALTER TABLE threats ADD COLUMN quarantined_at INTEGER");
+        }
+        if (!in_array('quarantine_state', $thCols)) {
+            $db->exec("ALTER TABLE threats ADD COLUMN quarantine_state TEXT");
+        }
+        if (!in_array('quarantine_note', $thCols)) {
+            $db->exec("ALTER TABLE threats ADD COLUMN quarantine_note TEXT");
+        }
+        $db->exec("CREATE INDEX IF NOT EXISTS idx_threats_status ON threats(status, id)");
 
         /* Who owned the file before we took it. These are files in customer
          * homes, and a restore that writes them back as root:root breaks the
@@ -951,6 +964,12 @@ class Database {
                     . "VALUES ('sg_mig_bf_ladder','1')");
         }
 
+        // From when the grace for files already in quarantine is counted.
+        self::once($db, 'quarantine_records_v1', function (PDO $db) {
+            $db->exec("INSERT OR IGNORE INTO settings (key,value)
+                       VALUES ('quarantine_upgrade_at', CAST(strftime('%s','now') AS TEXT))");
+        });
+
         $migrated = $db->query(
             "SELECT value FROM settings WHERE key='sg_mig_scan_concurrency_1'"
         )->fetchColumn();
@@ -1051,14 +1070,11 @@ class Database {
             }
         }
 
-        // Resolved threats older than quarantine_retention_days — mark as archived
-        $retDays = (int) self::setting('quarantine_retention_days', '90');
-        $cutoff  = time() - ($retDays * 86400);
-        $r = self::query(
-            "UPDATE threats SET status='archived' WHERE status='quarantined' AND detected_at < ?",
-            [$cutoff]
-        );
-        $deleted['threats_archived'] = $r->rowCount();
+        // Quarantined findings used to be marked 'archived' here by detection
+        // date, whether or not the file was still held -- and restore does not
+        // look at archived rows, so the file was lost track of. The quarantine
+        // sweep alone closes a quarantined finding now.
+        $deleted['threats_archived'] = 0;
 
         // Compact the DB after large deletes
         self::get()->exec('PRAGMA wal_checkpoint(PASSIVE); VACUUM;');
@@ -1072,6 +1088,24 @@ class Database {
     }
 
     public static function setSetting(string $key, string $value): void {
+        // Files left behind by a change of directory are still quarantined, so
+        // where it used to be is remembered wherever the change comes from.
+        if ($key === 'quarantine_dir' && defined('QUARANTINE_DIR')) {
+            $old = (string) self::setting('quarantine_dir', '');
+            $old = $old !== '' ? $old : QUARANTINE_DIR;
+            $new = $value !== '' ? $value : QUARANTINE_DIR;
+            if (rtrim($old, '/') !== rtrim($new, '/')) {
+                // Only remembered here. Quarantine::knownDirs() decides, on
+                // reading, whether a path is plausible as a quarantine.
+                $l = json_decode((string) self::setting('quarantine_known_dirs', '[]'), true);
+                $l = is_array($l) ? $l : [];
+                if (!in_array($old, $l, true)) {
+                    $l[] = $old;
+                    self::setSetting('quarantine_known_dirs',
+                        (string) json_encode(array_slice($l, -50), JSON_UNESCAPED_SLASHES));
+                }
+            }
+        }
         self::query(
             "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, strftime('%s','now'))
              ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",

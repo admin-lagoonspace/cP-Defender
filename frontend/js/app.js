@@ -2097,8 +2097,8 @@ async function restoreThreat(id) {
 async function deleteThreat(id) {
   if (!confirm('Permanently delete this file? This cannot be undone.')) return;
   const res = Demo.active ? { success: true } : await API.deleteThreat(id);
-  if (res?.success) { toast('File deleted', 'success'); loadThreats(); }
-  else toast('Delete failed', 'error');
+  if (res?.success) { toast(esc(res.note || 'File deleted'), 'success'); loadThreats(); }
+  else toast(esc(res?.error || 'Delete failed'), 'error');
 }
 
 async function updateSignatures() {
@@ -5674,7 +5674,7 @@ async function loadStorageStats() {
       defaults:   { quarantine_dir: '/home/.serverscrub/quarantine',
                     log_dir: '/usr/local/serverscrub/logs' },
       settings:   { quarantine_dir: '', log_dir: '', log_retention_days: 30,
-                    quarantine_retention_days: 90, db_max_waf_events: 100000,
+                    quarantine_retention_days: '7', quarantine_retention_valid: true, db_max_waf_events: 100000,
                     db_max_security_events: 50000, db_max_cron_log: 1000, monitor_log_max_mb: 50 },
     });
     return;
@@ -5714,10 +5714,14 @@ function populateStorageUI(d) {
   }
   const qRange = document.getElementById('stor-quar-days-range');
   if (qRange) {
-    qRange.value = s.quarantine_retention_days || 90;
-    const qv = document.getElementById('stor-quar-days-val');
-    if (qv) qv.textContent = (s.quarantine_retention_days || 90) + ' days';
+    // Exactly what is stored, 0 included. `|| 90` showed a stored 0 as 90, and
+    // saving the page then stored it.
+    const raw = String(s.quarantine_retention_days ?? '7');
+    qRange.dataset.loaded = raw;
+    qRange.value = s.quarantine_retention_valid === false ? '' : raw;
+    quarDaysLabel(qRange.value, s.quarantine_retention_valid === false ? raw : null);
   }
+  renderQuarantineHeld(q.usage || {});
 
   // Logs card
   const ls = document.getElementById('stor-log-size');
@@ -5763,17 +5767,73 @@ function populateStorageUI(d) {
   if (msInput && s.db_max_security_events !== undefined) msInput.value = s.db_max_security_events;
 }
 
+function quarDaysLabel(v, invalid = null) {
+  const el = document.getElementById('stor-quar-days-val');
+  if (!el) return;
+  const t = String(v).trim();
+  if (invalid !== null) {
+    el.textContent = 'Invalid setting "' + invalid + '": nothing is deleted';
+  } else if (t === '0') {
+    el.textContent = 'Never delete automatically';
+  } else {
+    el.textContent = /^\d{1,4}$/.test(t) && Number(t) <= 3650 ? t + ' days' : 'A whole number, 0 to 3650';
+  }
+}
+
+// What is held, what has a deadline, and what is kept because nobody knows
+// when it was quarantined. Deliberately no button to delete the last group.
+function renderQuarantineHeld(u) {
+  const el = document.getElementById('stor-quar-held');
+  if (!el) return;
+  const n = (x) => fmtNum((x || {}).files || 0) + ' file(s), ' + fmtBytes((x || {}).bytes || 0);
+  const lines = [];
+  if (u.available === false) {
+    lines.push('<div style="color:var(--red)">' + esc(u.unavailable_reason || 'Quarantine is not available')
+      + ' Nothing is being deleted or retired.</div>');
+  }
+  if (u.low_space) {
+    lines.push('<div style="color:var(--amber)">Only ' + esc(u.free_percent) + '% free on this volume; '
+      + 'quarantine holds ' + esc(u.held_human || '') + '. Nothing is deleted early to make room.</div>');
+  }
+  if (u.retention_valid !== false && u.retention_days === 0) {
+    lines.push('<div>Automatic deletion is off (0): deadlines below are not acted on.</div>');
+  }
+  lines.push('<div>With a deadline: ' + esc(n(u.with_deadline)) + '</div>');
+  lines.push('<div>Kept, no deadline: ' + esc(n(u.no_deadline)) + '</div>');
+  const why = Object.entries((u.unknown || {}).reasons || {})
+    .map(([k, v]) => fmtNum(v) + ' ' + k).join('; ');
+  lines.push('<div>Kept, date unknown: ' + esc(n(u.unknown)) + (why ? ' (' + esc(why) + ')' : '') + '</div>');
+  lines.push('<div>Free space: ' + esc(u.free_human || 'unknown') + '</div>');
+  lines.push('<div>Next clean-up: ' + esc(u.next_cleanup || 'unknown') + '</div>');
+  const l = u.last_sweep || {};
+  if (l.stopped) {
+    lines.push('<div style="color:var(--amber)">The last clean-up stopped at its ' + esc(l.stopped)
+      + ' limit with ' + fmtNum(l.left || 0) + ' left.</div>');
+  }
+  if (l.error) { lines.push('<div style="color:var(--amber)">Last clean-up: ' + esc(l.error) + '</div>'); }
+  if (u.partial) { lines.push('<div>These totals are partial.</div>'); }
+  if (u.counted_at) {
+    lines.push('<div>Counted at ' + esc(new Date(u.counted_at * 1000).toLocaleString())
+      + '. Files quarantined or restored since are not included.</div>');
+  }
+  el.innerHTML = lines.join('');
+}
+
 async function saveStorageSettings() {
   const g = id => document.getElementById(id);
   const data = {
     quarantine_dir:            g('stor-quar-dir')?.value?.trim()  || '',
     log_dir:                   g('stor-log-dir')?.value?.trim()   || '',
     log_retention_days:        parseInt(g('stor-log-days-range')?.value    || '30'),
-    quarantine_retention_days: parseInt(g('stor-quar-days-range')?.value   || '90'),
     monitor_log_max_mb:        parseInt(g('stor-mon-mb-range')?.value      || '50'),
     db_max_waf_events:         parseInt(g('stor-db-max-waf')?.value        || '100000'),
     db_max_security_events:    parseInt(g('stor-db-max-sec')?.value        || '50000'),
   };
+  // Sent only when it was changed, so saving the page cannot alter it.
+  const qd = g('stor-quar-days-range');
+  if (qd && qd.value.trim() !== '' && qd.value.trim() !== qd.dataset.loaded) {
+    data.quarantine_retention_days = qd.value.trim();
+  }
   const res = Demo.active ? { success: true } : await API.storageSaveSettings(data);
   if (res?.success) toast('Storage settings saved', 'success');
   else toast(res?.error || 'Save failed', 'error');
@@ -5789,7 +5849,9 @@ async function runStoragePrune() {
   if (res?.success) {
     const d = res.data || {};
     const msg = `Cleanup done — Quarantine: ${d.quarantine_deleted||0} files, Logs: ${d.logs_deleted||0} files, WAF rows pruned: ${d.waf_pruned||0}, Event rows pruned: ${d.events_pruned||0}`;
-    toast(msg, 'success');
+    const trouble = d.quarantine_error
+      || (d.retention_invalid ? 'Quarantine retention is not a whole number, so no quarantined file was deleted' : '');
+    toast(trouble ? msg + '. ' + esc(trouble) : msg, trouble ? 'warn' : 'success');
     loadStorageStats();
   } else {
     toast(res?.error || 'Prune failed', 'error');
@@ -7362,7 +7424,7 @@ async function bulkThreatAction(action) {
       .filter(r => !r.success)
       .slice(0, 3)
       .map(r => '#' + r.id + ': ' + (r.error || 'unknown reason'));
-    toast(ok + ' succeeded, ' + failed + ' failed — ' + reasons.join(' | '),
+    toast(ok + ' succeeded, ' + failed + ' failed — ' + esc(reasons.join(' | ')),
           'error', 12000);
     console.error('bulk ' + action + ' failures:', res.results);
   }
