@@ -17,6 +17,8 @@ _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
+## [4.39.0] - 2026-12-03
+
 ### Added
 
 - **ServerScrub ships with fingerprints learned from a real incident.** 164
@@ -32,10 +34,15 @@ heading or touch VERSION mid-week._
   pages, which no PHP rule could see. HTML pages are now read (page caches are
   not), and two rules flag a doorway page, whose title is a gambling term and
   which carries the spam's sign-up and login calls to action, or a page stuffed
-  with three or more commercial gambling terms (gacor, maxwin, RTP slot...). Both only report: the page is recorded and an alert
-  raised, and nothing is moved, because a news page about a gambling crackdown
-  reads the same to a pattern; legitimate on-topic SEO, a page about
-  Bandar Seri Begawan and booking "time slots" are left alone.
+  with three or more commercial gambling terms (gacor, maxwin, RTP slot...).
+  Both only report: the page is recorded and an alert raised, and nothing is
+  moved, because a news page about a gambling crackdown reads the same to a
+  pattern; legitimate on-topic SEO, a page about Bandar Seri Begawan and
+  booking "time slots" are left alone. A report-only match never ends the
+  check: a doorway page with a backdoor, a known shell or a one-line command
+  shell appended is still caught by the rule for that code and acted on, in
+  the scheduled scan and in the real-time monitor. The monitor checks for
+  doorway pages only; stuffed pages are found by the scan.
 - **SEO cloaking is detected**: code that checks for Googlebot and serves
   content fetched from another server. It is medium, so it is quarantined with a
   copy; prerender services and a caching plugin's user-agent rules are not
@@ -51,6 +58,14 @@ heading or touch VERSION mid-week._
 - **A new Google Search Console verification file raises an alert** in the
   real-time monitor. A spam campaign planted 68 of them to claim customer sites
   in Search Console; an owner verifying their own site will see the alert too.
+
+### Known limitations in this release
+
+- A legitimate news page about a gambling crackdown is still flagged. It is
+  report-only, so the page stays where it is, but it appears as a finding.
+- Not yet tested in cPanel mode, against a live monitor daemon, at
+  132-account scale, through the UI, or with the WordPress administrator check
+  against a real database.
 
 ## [4.38.1] - 2026-12-03
 
