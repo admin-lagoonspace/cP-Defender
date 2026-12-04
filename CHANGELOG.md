@@ -44,6 +44,24 @@ heading or touch VERSION mid-week._
   touched. The icons are rendered from the site's SVGs by
   `scripts/render-app-icons.py`, and the cPanel icon is still 48x48.
 
+  The on/off switches now render at full size. Since at least 4.39.1, they
+  had collapsed to a sliver about 1.6 px wide: the firewall rule switches,
+  Auto-Quarantine and Email Alerts among them. Only the knob showed. During
+  this rework the "on" knob was briefly the colour of the card, which would
+  have hidden the switched-on state. Testing caught it before release.
+
+  The small light in the corner of each stat tile is neutral. A first version
+  coloured it from the tile's fixed category. It showed green beside "Mode:
+  Unknown" and "Last sweep: Never", and that was caught in testing too.
+
+### Fixed
+
+- **Open security events showed as "Resolved" on PHP 7.4 to 8.0.** These
+  PHP versions return the `resolved` column as the string `"0"`, and the page
+  treated any non-empty value as resolved. Every open event got a grey
+  "Resolved" badge and no Resolve button, while the header above said
+  "3 unresolved". The page now reads the value as a number.
+
 ## [4.39.1] - 2026-12-03
 
 ### Security

@@ -425,3 +425,72 @@ t_ok($hideAt !== false && $hideAt < strpos($cssCode, '@media (prefers-color-sche
 // v4.39.1's app.css was 39,264 bytes; the spec allows 25% growth.
 t_ok(strlen($css) <= (int) (39264 * 1.25),
     'app.css is ' . strlen($css) . ' bytes, within 25% of v4.39.1\'s 39,264');
+
+// ── 10. Toggles: a security control's state must be visible ─────────────────
+//
+// Shakaal, 2026-12-04: on 26018a2 every switched-ON toggle was invisible -- 12
+// controls, the firewall rule ENABLED column, Auto-Quarantine and Email Alerts
+// among them. `label.toggle` was display:inline, so its 40x22 never applied
+// and the track collapsed to ~1.6px (that part since 4.39.1 or earlier). The
+// knob then sat on the card itself, and this build painted the "on" knob
+// --plate, the card's own colour: 1.00:1, in both schemes.
+$toggleRule = '';
+if (preg_match('~\n\.toggle\s*\{([^}]*)\}~', $cssCode, $m)) { $toggleRule = $m[1]; }
+t_ok(preg_match('~display:\s*inline-block~', $toggleRule) === 1,
+    'label.toggle is inline-block, so its width and height apply instead of collapsing to a sliver');
+t_ok(preg_match('~width:\s*40px~', $toggleRule) === 1 && preg_match('~height:\s*22px~', $toggleRule) === 1,
+    'and it is 40x22');
+preg_match_all('~<label class="toggle"[^>]*>~', $html . implode('', $js), $labels);
+t_ok(count($labels[0]) >= 10, 'the toggles are found (' . count($labels[0]) . ')');
+foreach ($labels[0] as $tag) {
+    t_ok(preg_match('~style="[^"]*(?:display:\s*(?:inline|none)\b|width|height)~', $tag) === 0,
+        "no toggle overrides its own box inline: {$tag}");
+}
+t_ok(preg_match('~\.toggle input:checked \+ \.toggle-slider\s*\{[^}]*background:\s*var\(--signal\)~', $cssCode) === 1
+     && preg_match('~\.toggle input:checked \+ \.toggle-slider::after\s*\{[^}]*background:\s*var\(--plate\)~', $cssCode) === 1,
+    'on: a --plate knob on a --signal track');
+t_ok(preg_match('~\.toggle-slider\s*\{[^}]*background:\s*var\(--alu-2\)~', $cssCode) === 1
+     && preg_match('~\.toggle-slider::after\s*\{[^}]*background:\s*var\(--ink-3\)~', $cssCode) === 1,
+    'off: an --ink-3 knob on an --alu-2 track');
+$knob = [['--plate', '--signal', 3.0, 'the ON knob against its track'],
+         ['--ink-3', '--alu-2', 3.0, 'the OFF knob against its track'],
+         ['--signal', '--plate', 3.0, 'the ON track against the card'],
+         ['--rule-strong', '--plate', 3.0, 'the OFF track\'s edge against the card']];
+dt_check_pairs($light, $knob, 'light toggle');
+dt_check_pairs($dark, $knob, 'dark toggle');
+
+// ── 11. No status light without a status ────────────────────────────────────
+//
+// 26018a2 turned .stat-card::after into an 8px "LED" coloured by the tile's
+// class -- green, red, amber, blue -- which is fixed in index.html and never
+// set by app.js. So WAF "Mode: Unknown" and WP Database "Last sweep: Never"
+// each had a green light, nine green tiles in all, and the Threats tile was
+// red at 0. A light shaped like status must not claim health from markup.
+preg_match_all('~([^{}]*\.stat-card[^{}]*::after[^{}]*)\{([^}]*)\}~', $cssRest, $leds, PREG_SET_ORDER);
+t_ok(count($leds) >= 1, 'the stat-card corner light is still drawn');
+foreach ($leds as $r) {
+    t_ok(preg_match('~var\(--(?:ok|bad|warn|signal|green|red|amber|blue|mint)[\w-]*\)~', $r[2]) === 0,
+        'the corner light on "' . trim($r[1]) . '" is not a status colour: nothing in app.js '
+      . 'sets it from data, so a green one would be green on Unknown and Never');
+}
+t_ok(preg_match('~\.stat-card::after\s*\{[^}]*background:\s*var\(--rule-strong\)~', $cssRest) === 1,
+    'it is the neutral --rule-strong');
+
+// ── 12. Every alias follows the faceplate ───────────────────────────────────
+//
+// Custom properties resolve where they are declared, so an alias defined on
+// :root as var(--signal) keeps the PAGE's --signal inside .face unless .face
+// re-points the alias too. var(--blue) in the navy card was #3a1fd1 on
+// #16103f, 1.95:1 (Shakaal finding 3, latent).
+$faceBody = '';
+if (preg_match('~\n\.face\s*\{(.*?)\n\}~s', $cssCode, $m)) { $faceBody = $m[1]; }
+$faceTok = dt_tokens($faceBody);
+t_ok(count($faceTok) >= 20, 'the faceplate re-points its tokens (' . count($faceTok) . ')');
+$stale = [];
+foreach ($light as $n => $t) {
+    if (preg_match('~^var\((--[\w-]+)\)$~', $t[0], $m) && isset($faceTok[$m[1]]) && !isset($faceTok[$n])) {
+        $stale[] = $n . " -> " . $m[1];
+    }
+}
+t_eq('', implode(', ', $stale), 'every alias of a token .face re-points is re-pointed too, or it shows the '
+   . 'page colour on navy');

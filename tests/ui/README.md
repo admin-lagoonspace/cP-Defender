@@ -144,6 +144,34 @@ a disabled daemon reported as a clean run rather than as skipped.
 
 ---
 
+## Both colour schemes (since 4.39.2)
+
+The app follows `prefers-color-scheme`. Run every panel twice:
+`resize_window colorScheme: light`, then `dark`. The media query applies live, with no reload.
+
+**Must be present**
+
+- Every `label.toggle` renders 40x22, and its knob is distinguishable from the card
+  in BOTH states. Probe:
+  `[...document.querySelectorAll('label.toggle')].map(l=>l.getBoundingClientRect().width)`
+  on each page. Any 0 is a finding. The firewall rule ENABLED column and Settings →
+  Auto-Quarantine / Email Alerts are the ones that collapsed (2026-12-04, item 1).
+- Text at WCAG AA (4.5:1, or 3:1 for large text) against the composited background. Paste
+  `tests/ui/contrast-audit.js` into `javascript_tool`, then call
+  `__audit('#page-<name>')`. Disabled controls at reduced opacity are exempt.
+- Inside the navy Scanner Status card (`.face`): every badge class and every
+  `style.color` JS writes stays readable in light mode, where the card is navy on a
+  light page.
+- Only the panel's own host in `read_network_requests`, with no font hosts.
+
+**Must be ABSENT**
+
+- A green indicator dot or LED beside `Unknown`, `Never`, `—` or zero. The
+  `.stat-card` corner dot is fixed by markup class, not by data (2026-12-04, item 2).
+- A light logo on a dark page or the reverse. Exactly one of each
+  `.on-light` / `.on-dark` pair is displayed.
+- At 768 px: a primary nav link with no visible way to reach it.
+
 ## After every panel
 
 ```

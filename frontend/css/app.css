@@ -455,6 +455,15 @@ code, pre, kbd, samp { font-family: var(--f-mono); }
   --green-dim: transparent; --amber-dim: transparent; --red-dim: transparent; --primary-dim: transparent;
   --alu-2: transparent; --bg2: transparent;
   --border: var(--face-screw); --rule: var(--face-screw); --rule-strong: var(--on-face-2);
+  /* The remaining aliases too: they resolved on :root, so without these a
+     var(--blue) in this card would be #3a1fd1 on navy, 1.95:1. */
+  --blue: var(--face-led); --blue2: var(--face-led); --blue3: var(--face-led);
+  --cyan: var(--face-led); --cyan2: var(--face-led); --danger: var(--face-bad);
+  --signal-2: var(--face-led);
+  --line: var(--face-screw); --bd: var(--face-screw); --border2: var(--face-screw); --txt4: var(--face-screw);
+  --border-hover: var(--on-face-2); --blue-dim: transparent; --cyan-dim: transparent;
+  --c-waf: var(--face-led); --c-brute: var(--face-warn); --c-malware: var(--face-bad);
+  --c-ok: var(--face-ok); --c-prev: var(--on-face-2);
 }
 .face:hover { border-color: var(--face); }
 .face.card-accent { border-top: 3px solid var(--face-led); }
@@ -476,16 +485,17 @@ code, pre, kbd, samp { font-family: var(--f-mono); }
   transition: border-color .2s;
 }
 .stat-card:hover { border-color: var(--rule-strong); }
-/* An indicator light in the corner, the site's LED, coloured by meaning. */
+/* The site's corner LED, NEUTRAL. The tile's colour class (blue, red,
+   green, amber) is fixed in the markup and says which category the tile is;
+   nothing in app.js changes it with the data. A coloured light driven by it
+   showed green beside "Mode: Unknown" and "Last sweep: Never" -- a claim of
+   health with nothing behind it. The 3px top bar carries the category. */
 .stat-card::after {
   content: ''; position: absolute;
   top: 18px; right: 18px; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--rule-strong);
   pointer-events: none;
 }
-.stat-card.blue::after  { background: var(--signal); }
-.stat-card.red::after   { background: var(--bad); }
-.stat-card.green::after { background: var(--ok); }
-.stat-card.amber::after { background: var(--warn); }
 .stat-card::before {
   content: ''; position: absolute; top: 0; left: 0; right: 0; height: 3px;
 }
@@ -596,7 +606,13 @@ code, pre, kbd, samp { font-family: var(--f-mono); }
 select.form-input { cursor: pointer; }
 
 /* ── Toggle ─────────────────────────────────────────────────────────────────── */
-.toggle { position: relative; width: 40px; height: 22px; cursor: pointer; }
+.toggle {
+  /* inline-block, not the label's default inline: an inline box ignores
+     width and height, so the slider collapsed to ~1.6px and the switched-on
+     state of a firewall rule could not be seen at all. */
+  position: relative; display: inline-block; flex: none; vertical-align: middle;
+  width: 40px; height: 22px; cursor: pointer;
+}
 .toggle input { opacity: 0; width: 0; height: 0; }
 .toggle-slider {
   position: absolute; inset: 0; border-radius: 22px;
@@ -608,6 +624,8 @@ select.form-input { cursor: pointer; }
   border-radius: 50%; background: var(--ink-3); transition: all .22s;
 }
 .toggle input:checked + .toggle-slider { background: var(--signal); border-color: var(--signal); }
+/* The knob is --plate on the --signal track when on, and --ink-3 on the
+   --alu-2 track when off: both 3:1 or better, in both schemes. */
 .toggle input:checked + .toggle-slider::after { transform: translateX(18px); background: var(--plate); }
 .toggle input:focus-visible + .toggle-slider { outline: 3px solid var(--signal); outline-offset: 2px; }
 

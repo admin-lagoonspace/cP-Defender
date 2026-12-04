@@ -815,7 +815,7 @@ async function refreshDashboard() {
   const sbT = document.getElementById('sb-threats');
   if (sbT) { sbT.textContent = sc?.active || 0; sbT.style.display = sc?.active ? '' : 'none'; }
   const sbE = document.getElementById('sb-events');
-  if (sbE) sbE.textContent = data.events?.filter(e => !e.resolved).length || 0;
+  if (sbE) sbE.textContent = data.events?.filter(e => !eventResolved(e)).length || 0;
 
   /* ── SCANNER STATUS CARD ────────────────────────────────────────────────
    *
@@ -983,7 +983,7 @@ async function refreshDashboard() {
 
   // Events table
   renderEventsTable(data.events || [], 'dash-events-body');
-  const unresolved = (data.events || []).filter(e => !e.resolved).length;
+  const unresolved = (data.events || []).filter(e => !eventResolved(e)).length;
   document.getElementById('dash-events-badge').textContent = `${unresolved} unresolved`;
 
   // Sparklines (fake trend data for now)
@@ -991,6 +991,17 @@ async function refreshDashboard() {
   Charts.sparkline(document.getElementById('spark-threats'), [2,5,3,8,4,12,7,15,9,11,6,8],          'var(--c-malware)');
   Charts.sparkline(document.getElementById('spark-fw'),      [30,45,38,55,42,60,52,48,65,58,72,61], 'var(--c-brute)');
   Charts.sparkline(document.getElementById('spark-waf'),     [92,94,91,95,93,97,95,98,96,99,98,99], 'var(--c-ok)');
+}
+
+// Whether a security event is resolved, from whatever the API sent.
+//
+// PDO-sqlite before PHP 8.1 returns integer columns as strings, so an open
+// event arrives as resolved: "0" -- and "0" is truthy in JavaScript. Every
+// open event on a PHP 7.4 server showed a "Resolved" badge and no Resolve
+// button, under a header that said "3 unresolved". Number() reads 0, "0",
+// 1 and "1" the same on every PHP version.
+function eventResolved(e) {
+  return Number(e && e.resolved) > 0;
 }
 
 function renderEventsTable(events, tbodyId) {
@@ -1015,7 +1026,7 @@ function renderEventsTable(events, tbodyId) {
   tbody.innerHTML = events.map(e => `
     <tr>
       ${full ? `<td><input type="checkbox" class="event-check" value="${Number(e.id) || 0}"
-                     onchange="updateEventBulkBar()" ${e.resolved ? 'disabled' : ''}></td>` : ''}
+                     onchange="updateEventBulkBar()" ${eventResolved(e) ? 'disabled' : ''}></td>` : ''}
       <td>${sevBadge(e.severity)}</td>
       <td class="primary">${esc(e.type)}</td>
       <td class="mono">${esc(e.source_ip) || '—'}</td>
@@ -1023,7 +1034,7 @@ function renderEventsTable(events, tbodyId) {
       ${full ? `<td class="dim" style="max-width:320px;overflow:hidden;text-overflow:ellipsis">${esc(e.description)}</td>` : ''}
       <td class="dim">${reltime(e.timestamp)}</td>
       <td>
-        ${e.resolved
+        ${eventResolved(e)
           ? '<span class="badge badge-gray">Resolved</span>'
           : `<button class="btn btn-ghost btn-xs" onclick="resolveEvent(${Number(e.id) || 0})">Resolve</button>`
         }
