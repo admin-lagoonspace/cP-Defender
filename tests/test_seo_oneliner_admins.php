@@ -123,6 +123,7 @@ t_ok(empty(Heuristics::evaluate($P . 'index.php', $cloak)['report_only']), 'cloa
 Database::setSetting('auto_quarantine', '1');
 $site = sys_get_temp_dir() . '/sg-ro-' . getmypid() . '/public_html';
 @mkdir($site, 0777, true);
+$site = strtr(realpath($site) ?: $site, chr(92), '/');   // Windows temp paths: match what the scanner stores
 file_put_contents($site . '/events.html', $spam);
 $job = (int) Database::insert('scan_jobs', ['scan_type' => 'full', 'scan_path' => $site,
                                             'status' => 'running', 'started_at' => time()]);
