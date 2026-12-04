@@ -17,6 +17,8 @@ _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
+## [4.39.2] - 2026-12-04
+
 ### Changed
 
 - **The panel now looks like serverscrub.com.** The site and the app looked
@@ -61,6 +63,31 @@ heading or touch VERSION mid-week._
   treated any non-empty value as resolved. Every open event got a grey
   "Resolved" badge and no Resolve button, while the header above said
   "3 unresolved". The page now reads the value as a number.
+
+### Note for admins
+
+- **The WHM app is now light by default.** It follows the operating system's
+  dark mode: dark when the OS is dark, light otherwise. There is no switch in
+  the app. If you were used to the old always-dark panel and your OS is set to
+  light, the panel will open light after this update. That is expected.
+
+### Known limitations
+
+- **Not yet seen in a real cPanel/WHM.** Testing ran against the docker
+  panel. How WHM's plugin list shows the new 256 px icon, whether Jupiter
+  drops its cached copy of the old 48 px icon, and how the cPanel user page
+  looks inside real Jupiter are unchecked. If WHM shows the old icon after the
+  update, a browser refresh should clear it.
+- **Problems that were already in 4.39.1 are still there.** This release does
+  not fix them: at 768 px width the top navigation hides Events and Settings
+  behind a scroll; "+ Add Rule" on the Firewall page opens nothing; each scan
+  adds another threat row for the same unchanged file; and the dashboard
+  sparklines show fixed trend lines rather than your server's numbers.
+- **Rolling back does not put the old icons back.** If you roll back from
+  4.39.2 to 4.39.1, the WHM and Jupiter menu icons keep the new artwork while
+  the code returns to 4.39.1. This is cosmetic.
+- **The full click-through ran on PHP 7.4 only.** PHP 8.2 was covered by the
+  automated suite (7105 tests passing on both 7.4 and 8.2), not by hand.
 
 ## [4.39.1] - 2026-12-03
 

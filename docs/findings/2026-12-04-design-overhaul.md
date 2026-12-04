@@ -133,3 +133,45 @@ The JS logic and backend are unchanged in this commit. Each item was confirmed a
 5. **WHM icon `?v=` stamp: not done.** `icon=serverscrub.png` in the AppConfig is a file name inside `addon_plugins/`, not a URL. WHM builds the URL. A query string there may make WHM look for a file of that name and draw a blank tile, the same silent failure as the oversized cPanel icon. I cannot check that without a real WHM, and the spec puts AppConfig and icon registration out of scope. The installer replaces the file contents on every upgrade, and your upgrade run confirmed that.
 
 Not touched, as instructed: 4 (768 nav), and 5b-5i.
+
+---
+
+# Round 2 — 2026-12-04, commit `4e856fc`
+
+**Verdict:** PASS WITH CAVEATS. No blockers. The caveats are listed below and need the user's decision before Gabbar releases.
+**Environment:** as in round 1. UI on PHP 7.4.33, sqlite 3.26.0, served on host port **8790**.
+
+Why 8790: `localhost:8777` on this machine is also claimed by `wslrelay.exe`, which forwards it into a WSL VM running another ServerScrub instance (started 00:32, not mine). Chromium's `localhost` requests were split between the two instances, so the panel returned 401s and logged me out. Round-1 results are unaffected, because every round-1 action was confirmed in my own container's database. Whoever owns that WSL instance should know a browser pointed at `localhost:8777` may not reach the docker panel.
+
+## Re-checks
+
+| Check | Result |
+| --- | --- |
+| **Finding 1: toggles** | **Fixed.** Every visible `label.toggle` measures **40x22** on Firewall (10), Settings (8), Real-Time Monitor (1) and Brute Force (2), in light and dark. **On:** knob on track 8.80:1 light, 8.04:1 dark. **Off:** knob on track 4.81 light / 6.38 dark, with a `--rule-strong` track edge (about 3.9:1 on the card). Real mouse clicks on the first firewall rule sent two `toggle-rule` POSTs (200) and `firewall_rules.enabled` went 1→0→1. |
+| Toggles on screens Wasooli did not open | **Bot Shield:** its two flood switches (`hf-enabled`, `hf-monitor`) are native checkboxes, not `.toggle`, and render normally. **CMS:** has no toggles or checkboxes. **Monitor:** `svc-autostart-toggle` is 40x22 and readable in both schemes. |
+| **Finding 2: tile dot** | **Fixed.** All 47 `.stat-card::after` dots compute to one neutral colour (`--rule-strong`) in both schemes, including WAF MODE "Unknown" and WP Database "Never". The category top bar is unchanged. |
+| **Finding 3: Scanner Status card** | **Fixed.** Every alias (`--blue*`, `--cyan*`, `--danger`, `--signal-2`, `--c-*`) and every badge class forced into the navy card is **≥ 8.71:1** in light (was 1.95:1) and **≥ 6.68:1** in dark. |
+| **5a: events "Resolved" on PHP 7.4** | **Fixed, with real data.** Two scans run through the UI created two `malware_detected` events. The API still sends `resolved` as the strings `"0"`/`"1"`. The page showed "2 unresolved" and Resolve, Resolve with the checkboxes enabled. After a real click on Resolve: "1 unresolved", rows Resolved/Resolve, the resolved row's checkbox disabled, an "Event resolved" toast, DB `1|0, 2|1`, and the dashboard table and sidebar badge both read 1. |
+| Regression pass, **dark** | Scan start→stop (job `cancelled`, "stopped by request"). Quarantine→restore (row `restored`, file back on disk). Scanner settings save (`scan_schedule` weekly). Firewall+WAF module toggles off, then Save (`firewall_enabled`/`waf_enabled` 0). Every step showed a toast and matched the DB. |
+| Regression pass, **light** | Same sequence, reverting: job 4 `cancelled`, threat 1 `restored`, schedule `daily`, Firewall/WAF back to 1. `integrity_check` ok, `db-check` ok. |
+| Contrast, all 18 pages, both schemes | No text below AA, apart from deliberately dimmed disabled controls (exempt, unchanged from round 1). |
+| Hosts | 250 requests, all to `localhost:8790`. The only 404s are the documented `config.js` and `serverscrub.cgi` probes. No console errors beyond those. |
+| Suite | **7105 passed, 0 failed** on PHP 7.4.33 and on 8.2.35, including `test_design_tokens.php` §10–12 and `test_event_resolved.php`. |
+
+## WHM icon `?v=`: Wasooli's call is sound
+
+`icon=` in `/var/cpanel/apps/serverscrub.conf` and `whm/serverscrub.conf` is a file name that WHM resolves inside `addon_plugins/`. It is not a URL, so a query string has nowhere to go. The project has already been burned by this field. `test.sh` (lines 116–120, 170–172) exists because an invalid `icon=` value made WHM **silently reject the whole registration**. Risking the plugin disappearing from WHM, to avoid an admin briefly seeing a cached old icon, is the wrong trade.
+
+The residual risk is cosmetic and self-healing: browser cache only. The round-1 upgrade run proved the file itself is replaced. If cache-busting is ever wanted, the safe mechanism is a **versioned file name** (`icon=serverscrub-<ver>.png`, with the old one removed on upgrade). That changes registration and needs a real WHM to prove, so it belongs in its own release.
+
+## Caveats (why this is not a plain PASS)
+
+1. **No real cPanel/WHM.** Still untested: how WHM's plugin list renders the 256 px icon, whether Jupiter's cache busts the old 48 px icon, browser caching of `/addon_plugins/serverscrub.png`, and the cPanel user page inside real Jupiter.
+2. **Open findings that are neither fixed nor accepted by the user:**
+   - 4: the 768 px nav, minor.
+   - 5b: "+ Add Rule" opens nothing, major, pre-existing.
+   - 5c–5i: pre-existing. Includes 5e (duplicate threat rows per scan) and 5f (hard-coded sparklines).
+   - Wasooli left these alone on the coordinator's instruction. That is not the user's acceptance.
+3. The UI pass ran on PHP 7.4 only. PHP 8.2 was covered by the suite.
+
+Screenshots: `screenshots/2026-12-04-design-r2-*`.
