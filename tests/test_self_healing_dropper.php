@@ -1,0 +1,239 @@
+<?php
+/**
+ * self_healing_dropper fires on the loader, not on Elementor.
+ *
+ * The rule was written for the October 2026 "locale-cache" framework: 22
+ * executor files that kept their payload in the database and rewrote
+ * themselves to disk whenever one was deleted. It shipped as four separate
+ * whole-file regexes -- a get_option()/get_post_meta()/get_transient() call,
+ * a file_put_contents()/fwrite() call, and a decoder or a '<?php' string --
+ * with nothing tying them together. Any large plugin class has all three.
+ *
+ * On v4.39.2, over 16,120 .php files from nine wordpress.org zips, it matched
+ * 13 files in Elementor (4.4.2, 3.25.11, 3.5.6, 2.9.14), WooCommerce 11.3.1
+ * and Wordfence 9.2.0, in both engines. Elementor's
+ * core/files/uploads-manager.php reads a boolean setting on line 178, writes
+ * an upload to a temp file on line 378 and base64-decodes upload data on
+ * line 606 -- three unrelated operations -- and the real-time monitor
+ * quarantines a critical match the moment the file is written. The next
+ * Elementor update on a server with ~130 Elementor installs would have
+ * removed that file from every one of them, and Elementor fatals without it.
+ *
+ * The rule now requires the stored value to be what reaches the write
+ * (Heuristics::storedPayloadToFile(), monitor.stored_payload_to_file()).
+ * This file checks three things:
+ *
+ *   1. every real plugin file that matched before no longer does, in either
+ *      engine (the files are committed, gzipped, under fixtures/plugin-fp);
+ *   2. the loader is still caught, in six locations, in four shapes, and with
+ *      ~300 lines of plugin boilerplate between each step;
+ *   3. the PHP and Python copies of the rule give the same answer on every
+ *      one of those inputs, because the rule is written twice and an operator
+ *      who sees a real-time quarantine that the next scan calls clean stops
+ *      trusting both.
+ */
+
+require_once __DIR__ . '/assert.php';
+$ctx  = require __DIR__ . '/bootstrap.php';
+$repo = $ctx['repo'] ?? dirname(__DIR__);
+require_once $repo . '/backend/lib/Heuristics.php';
+
+const SHD = 'self_healing_dropper';
+
+/** Does self_healing_dropper fire, as the primary rule or in `also`? */
+function shd_php(string $path, string $content): bool
+{
+    $h = Heuristics::evaluate($path, $content);
+    return $h !== null && ($h['name'] === SHD || in_array(SHD, $h['also'], true));
+}
+
+$tmp = sys_get_temp_dir() . '/sg-shd-' . getmypid() . '-' . mt_rand(1000, 9999);
+@mkdir($tmp, 0700, true);
+
+// [label, virtual path, file on disk, expected to fire]
+$cases = [];
+
+// ── 1. Real plugin files that matched on v4.39.2 ────────────────────────────
+
+$fpDir    = $repo . '/tests/fixtures/plugin-fp';
+$manifest = @file($fpDir . '/MANIFEST.tsv', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+t_ok(is_array($manifest), 'the plugin corpus manifest exists — without it no false positive is checked');
+$rows = [];
+foreach ((array)$manifest as $line) {
+    if ($line === '' || $line[0] === '#') continue;
+    $rows[] = explode("\t", $line);
+}
+t_eq(13, count($rows), 'all 13 plugin files that matched on v4.39.2 are listed in the corpus manifest');
+
+$slugs = [];
+foreach ($rows as $i => $r) {
+    [$slug, $ver, $rel, $sha] = $r;
+    $slugs[$slug] = true;
+    $gz = "$fpDir/$slug-$ver/$rel.gz";
+    $label = "$slug $ver $rel";
+    if (!is_file($gz)) {
+        // A missing fixture must fail, not shrink the corpus.
+        t_ok(false, "$label is on disk — a missing corpus file means that false positive is no longer tested");
+        continue;
+    }
+    $bytes = @gzdecode((string)file_get_contents($gz));
+    if (!is_string($bytes) || hash('sha256', $bytes) !== $sha) {
+        t_ok(false, "$label decompresses to the wordpress.org file (sha256 $sha) — an edited fixture tests something else");
+        continue;
+    }
+    $real = "$tmp/corpus-$i.php";
+    file_put_contents($real, $bytes);
+    $vpath = "/home/acct/public_html/wp-content/plugins/$slug/$rel";
+    t_ok(!shd_php($vpath, $bytes),
+         "scanner: $label is not a self-healing loader — v4.39.2 said it was");
+    $cases[] = [$label, $vpath, $real, false];
+}
+foreach (['elementor', 'woocommerce', 'wordfence'] as $s) {
+    t_ok(isset($slugs[$s]), "the corpus includes $s, one of the three plugins the old rule broke");
+}
+
+// Elementor's uploads-manager.php is the file the ticket was opened for.
+$um = "$fpDir/elementor-4.4.2/core/files/uploads-manager.php.gz";
+$umBytes = is_file($um) ? (string)gzdecode((string)file_get_contents($um)) : '';
+t_ok($umBytes !== '' && preg_match('/base64_decode\s*\(/', $umBytes) && preg_match('/file_put_contents\s*\(/', $umBytes)
+     && preg_match('/get_option\s*\(/', $umBytes),
+     'uploads-manager.php still has a read, a decode and a write — the fix narrows the rule, the file is unchanged');
+$hasFlow = method_exists('Heuristics', 'storedPayloadToFile');
+t_ok($hasFlow, 'the scanner has a data-flow check for this rule — the regexes alone are what matched Elementor');
+t_ok($hasFlow && $umBytes !== '' && Heuristics::storedPayloadToFile($umBytes) === false,
+     'uploads-manager.php does not write a stored value: its decode and write handle an upload');
+
+// ── 2. The loader, every shape and every location ──────────────────────────
+
+$fxDir = $repo . '/tests/fixtures/self-healing-dropper';
+$fixtures = [
+    'a-db-dropin.txt'                  => 'R2a: the locale-cache executor from wp-content/db.php',
+    'c-transient-gzinflate-fwrite.txt' => 'R2c: get_transient + gzinflate(base64_decode) + fopen/fwrite',
+    'd-postmeta-base64-put.txt'        => 'R2d: get_post_meta + base64_decode + file_put_contents to .php',
+    'e-option-raw-php-put.txt'         => 'R2e: stored value is already PHP, written to a .php file',
+    'e2-option-php-prefix-put.txt'     => 'R2e: stored value written after a "<?php " prefix, to a file with no .php name',
+    'f-a-padded.txt'                   => 'R2f: (a) with ~300 lines of plugin code between each step',
+    'f-c-padded.txt'                   => 'R2f: (c) padded',
+    'f-d-padded.txt'                   => 'R2f: (d) padded',
+    'f-e-padded.txt'                   => 'R2f: (e) padded',
+];
+$locations = [
+    'wp-content/db.php',
+    'wp-content/mu-plugins/locale-cache.php',
+    'wp-content/object-cache.php',
+    'wp-content/advanced-cache.php',
+    'wp-content/plugins/locale-cache/locale-cache.php',
+    'wp-content/themes/twentyx/functions.php',
+];
+
+foreach ($fixtures as $file => $what) {
+    $real = "$fxDir/$file";
+    if (!is_file($real)) {
+        t_ok(false, "$what: fixture $file is on disk — without it this shape of loader is untested");
+        continue;
+    }
+    $src = (string)file_get_contents($real);
+    foreach ($locations as $loc) {
+        $vpath = "/home/acct/public_html/$loc";
+        $h = Heuristics::evaluate($vpath, $src);
+        t_eq([SHD, 'critical'], [$h['name'] ?? null, $h['severity'] ?? null],
+             "scanner: $what, at $loc, is a critical self-healing loader");
+        $cases[] = ["$file at $loc", $vpath, $real, true];
+    }
+}
+
+// The fixture in tests/test_heuristics.php is the same executor. If the two
+// drift, R2(a) is no longer the case the original test asserts.
+$th = (string)file_get_contents($repo . '/tests/test_heuristics.php');
+t_contains(str_replace("\r\n", "\n", $th),
+           rtrim(str_replace("\r\n", "\n", (string)@file_get_contents("$fxDir/a-db-dropin.txt"))),
+           'fixture a is byte-for-byte the $selfHealing sample in test_heuristics.php');
+
+// Outside wp-content's executable paths the rule still does not apply.
+t_ok(!shd_php('/home/acct/public_html/wp-content/uploads/2026/x.txt',
+              (string)@file_get_contents("$fxDir/a-db-dropin.txt")),
+     'the path gate is unchanged: a loader-shaped file outside the executable paths is not this rule');
+
+// ── What does not make a file a loader ─────────────────────────────────────
+
+$P = '/home/acct/public_html/wp-content/plugins/acme/acme.php';
+t_ok(!shd_php($P, '<?php $on = get_option("acme_on"); $x = base64_decode($_POST["f"]); file_put_contents("/tmp/u", $x);'),
+     'an upload decoded and written, next to an unrelated setting read, is not a loader (the Elementor shape)');
+t_ok(!shd_php($P, '<?php $t = get_option("acme_t"); ?><input value="<?php echo esc_attr($t); ?>"><?php fwrite($fh, "log line\n");'),
+     "a template full of value=\"<?php is not a loader (the WooCommerce settings shape)");
+t_ok(!shd_php($P, '<?php $content .= get_option("admin_email"); $content = acme_tmpl("mail.php"); file_put_contents($htaccess, $content);'),
+     'a stored value written to .htaccess is not a PHP loader: ".php" in the data is not a .php target (the Wordfence shape)');
+t_ok(!shd_php($P, '<?php $path = get_option("acme_dir") . "/out.php"; file_put_contents($path, base64_decode($_POST["d"]));'),
+     'a configured TARGET path is not a stored payload: only the data argument carries one');
+t_ok(shd_php($P, '<?php $c = get_option("acme"); file_put_contents($p, "<?php " . $c);'),
+     'but a stored value written after a "<?php" prefix is one');
+t_ok(shd_php($P, '<?php $c["k"] = get_transient("acme"); file_put_contents($p, base64_decode($c["k"]));'),
+     'and an array element carries the stored value as well as a plain variable does');
+
+// ── Failure behaviour ──────────────────────────────────────────────────────
+
+$weird = [
+    'binary'        => substr(str_repeat(hash('sha256', 'binary', true), 2048), 0, 65536),
+    'no semicolons' => '<?php get_option(1) file_put_contents(' . str_repeat('$a=$b', 40000),
+    'truncated'     => '<?php $x = get_option("a"); file_put_contents(',
+    'not utf-8'     => "<?php \$x = get_option(\"\xff\xfe\"); fwrite(\$h, \xc3\x28 \$x);",
+];
+foreach ($weird as $k => $c) {
+    $r = null;
+    t_no_throw(function () use ($c, &$r) { $r = Heuristics::evaluate('/home/acct/public_html/wp-content/db.php', $c); },
+               "a $k file does not throw out of the scanner");
+    if ($hasFlow) {
+        $f = Heuristics::storedPayloadToFile($c);
+        t_eq(PREG_NO_ERROR, preg_last_error(), "a $k file does not hit a PCRE limit in the flow check");
+        t_ok($f === false, "a $k file is not a loader");
+    }
+}
+
+$rule = ['name' => 'x', 'severity' => 'critical', 'all' => ['/a/'], 'flow' => 'no_such_flow'];
+t_ok(!Heuristics::matches($rule, '/x.php', 'a'),
+     'a rule naming an unknown flow check does not fire — a check that never ran is not a match');
+
+// ── 3. Both engines, same answer ───────────────────────────────────────────
+
+$python = null;
+foreach ([$repo . '/python/python.exe', $repo . '/python/python', 'python3', 'python'] as $cand) {
+    if (strpos($cand, '/') !== false) {
+        if (is_file($cand)) { $python = $cand; break; }
+    } else {
+        $o = []; $rc = 1;
+        @exec(escapeshellarg($cand) . ' --version 2>&1', $o, $rc);
+        if ($rc === 0) { $python = $cand; break; }
+    }
+}
+t_ok($python !== null, 'a Python interpreter is available to run the monitor — without it parity is unchecked');
+
+if ($python !== null) {
+    $list = "$tmp/cases.json";
+    file_put_contents($list, json_encode(array_map(fn($c) => [$c[1], $c[2]], $cases)));
+    $o = []; $rc = 1;
+    exec(escapeshellarg($python) . ' ' . escapeshellarg($repo . '/tests/tools/monitor_heuristic_verdicts.py')
+         . ' ' . escapeshellarg($list) . ' ' . SHD . ' 2>&1', $o, $rc);
+    $verdicts = json_decode(implode("\n", $o), true);
+    t_ok($rc === 0 && is_array($verdicts) && count($verdicts) === count($cases),
+         'the monitor gave a verdict on every case (' . count($cases) . ') — ' . ($rc === 0 ? 'ok' : implode(' ', array_slice($o, -3))));
+
+    if (is_array($verdicts) && count($verdicts) === count($cases)) {
+        $disagree = [];
+        foreach ($cases as $i => [$label, $vpath, $real, $expect]) {
+            $py  = ($verdicts[$i]['rule'] ?? null) !== null;
+            $php = shd_php($vpath, (string)file_get_contents($real));
+            if ($py !== $php) $disagree[] = "$label (php=" . (int)$php . ' py=' . (int)$py . ')';
+            if ($expect) {
+                t_eq([SHD, 'critical'], $verdicts[$i]['best'] ?? null,
+                     "monitor: $label is quarantined as a critical self-healing loader");
+            } else {
+                t_ok(!$py, "monitor: $label is not quarantined as a self-healing loader");
+            }
+        }
+        t_eq([], $disagree, 'scanner and monitor agree on self_healing_dropper for every fixture and corpus file');
+    }
+}
+
+// Cleanup.
+foreach ((array)glob("$tmp/*") as $f) @unlink($f);
+@rmdir($tmp);

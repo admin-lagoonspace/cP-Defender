@@ -455,21 +455,27 @@ class Heuristics
             // the mu-plugin and declared it stopped; it came back twice,
             // because wp-config.php, db.php and object-cache.php all load
             // earlier than mu-plugins and each one was an executor.
+            //
+            // Until v4.39.2 this was four independent whole-file regexes: a
+            // database read, a file write, and a decode or a '<?php' string,
+            // anywhere in the file. Any large plugin class has all three, so
+            // Elementor's uploads-manager.php and template-library local.php,
+            // WooCommerce's class-wc-admin-settings.php and class-wc-email.php
+            // and four Wordfence files (15 file-instances across 3 plugins)
+            // matched, and the monitor would quarantine them on every install
+            // or update. The regexes are now only a cheap pre-gate; the
+            // verdict is storedPayloadToFile(), which requires the value read
+            // from the database to be what gets written.
             [
                 'name'     => 'self_healing_dropper',
                 'severity' => 'critical',
-                'why'      => 'Reads a stored payload and writes PHP files to disk — '
-                            . 'a self-healing loader that rebuilds itself after deletion',
+                'why'      => 'Writes a value read from the database to a file, decoded '
+                            . 'or as PHP — a self-healing loader that rebuilds itself after deletion',
                 'all'      => [
                     '/get_option\s*\(|get_post_meta\s*\(|get_transient\s*\(/i',
                     '/file_put_contents\s*\(|fwrite\s*\(/i',
                 ],
-                'any'      => [
-                    '/[\'"]<\?php/',
-                    '/base64_decode\s*\(/i',
-                    '/gzinflate\s*\(|gzuncompress\s*\(/i',
-                    '/openssl_decrypt\s*\(/i',
-                ],
+                'flow'     => 'stored_payload_to_file',
                 'path'     => self::WP_EXEC_PATH,
                 'none'     => [
                     // Caching and minification plugins write generated PHP.
@@ -856,6 +862,14 @@ class Heuristics
             if (preg_match($re, $subject)) return false;
         }
 
+        // A data-flow condition, run last because it is the dearest. An
+        // unknown flow name is a rule-authoring bug: refuse to fire rather
+        // than quarantine on a check that never ran.
+        if (isset($rule['flow'])) {
+            if ($rule['flow'] !== 'stored_payload_to_file') return false;
+            if (!self::storedPayloadToFile($content)) return false;
+        }
+
         // A rule with no conditions at all would fire on everything. That is
         // a rule-authoring bug, not a detection; refuse it rather than delete
         // a customer's entire site.
@@ -865,6 +879,163 @@ class Heuristics
         }
 
         return true;
+    }
+
+    /** Reading a value WordPress keeps in the database. */
+    private const FLOW_SRC = '/get_option\s*\(|get_post_meta\s*\(|get_transient\s*\(/i';
+
+    /** Turning a stored blob back into code. */
+    private const FLOW_DECODE = '/base64_decode\s*\(|gzinflate\s*\(|gzuncompress\s*\(|openssl_decrypt\s*\(/i';
+
+    /** A string literal that starts PHP source. */
+    private const FLOW_PHP_SRC = '/[\'"]<\?php/i';
+
+    /** A string literal naming a PHP file. Only ever checked on the write's target. */
+    private const FLOW_PHP_PATH = '/\.php[\'"]/i';
+
+    /**
+     * `$name = <rhs>;`, `$name .= <rhs>;` or `$name['k'] = <rhs>;` (up to
+     * three subscripts, counted as `$name`). Not ==, ===, =>. `$this->x =` is
+     * deliberately not an assignment to `$this`: that would taint every
+     * method call in the class. The right-hand side stops at the first `;`
+     * and is capped at 2,048 bytes, so a minified file cannot make one match
+     * walk the whole content.
+     */
+    private const FLOW_ASSIGN = '/\$([A-Za-z_]\w*)(?:\[[^\[\];\n]{0,128}\]){0,3}\s*\.?=(?![=>])([^;]{0,2048})/';
+
+    /** A write call and its arguments, to the first `;`, capped at 2,048 bytes. */
+    private const FLOW_SINK = '/(?:file_put_contents|fwrite)\s*\(([^;]{0,2048})/i';
+
+    private const FLOW_VAR = '/\$([A-Za-z_]\w*)/';
+
+    /** Propagation passes: a chain read -> decode -> decrypt -> concat is 4. */
+    private const FLOW_MAX_PASSES = 8;
+
+    /**
+     * Is a value read from the database written to a file, either decoded on
+     * the way or as PHP?
+     *
+     * The locale-cache executors did exactly this: get_option() -> base64 /
+     * openssl_decrypt -> file_put_contents() into mu-plugins. Ordinary plugins
+     * do each of those things, but separately: Elementor base64-decodes an
+     * upload and writes it to a temp file, and reads a boolean setting three
+     * hundred lines away. What separates them is whether the stored value is
+     * what reaches the write.
+     *
+     * Fires when a file_put_contents()/fwrite() call's DATA argument (not its
+     * target) carries a stored value -- a get_option()/get_post_meta()/
+     * get_transient() call, or a variable assigned from one, transitively --
+     * and either that value was decoded on the way, or it is PHP source
+     * ('<?php' in the data), or the TARGET is a .php file (a '.php' literal
+     * in the target, or a variable assigned one, as with fopen()).
+     *
+     * Variables are tracked by name across the whole file, not per function,
+     * so padding the dropper with hundreds of lines of boilerplate between the
+     * read, the decode and the write does not hide it. The price is that two
+     * unrelated functions sharing a variable name can be joined; the plugin
+     * corpus in tests/fixtures/plugin-fp is the check that this stays rare.
+     * Not followed: function return values and object properties.
+     *
+     * Kept in step with stored_payload_to_file() in backend/daemon/monitor.py.
+     * tests/test_self_healing_dropper.php runs both on the same inputs.
+     * A regex error means "does not fire", never an exception.
+     */
+    public static function storedPayloadToFile(string $content): bool
+    {
+        if (preg_match_all(self::FLOW_ASSIGN, $content, $am, PREG_SET_ORDER) === false) return false;
+
+        // One record per assignment: who is assigned, what it reads.
+        $assign = [];
+        foreach ($am as $m) {
+            $rhs = $m[2];
+            if (preg_match_all(self::FLOW_VAR, $rhs, $vm) === false) return false;
+            $assign[] = [
+                'lhs'     => $m[1],
+                'refs'    => array_unique($vm[1]),
+                'src'     => preg_match(self::FLOW_SRC, $rhs) === 1,
+                'decode'  => preg_match(self::FLOW_DECODE, $rhs) === 1,
+                'phpSrc'  => preg_match(self::FLOW_PHP_SRC, $rhs) === 1,
+                'phpPath' => preg_match(self::FLOW_PHP_PATH, $rhs) === 1,
+            ];
+        }
+
+        // tainted: holds a stored value. decoded: holds one that went through
+        // a decoder. phpSrc: was assigned a '<?php' string. phpPath: was
+        // assigned a '.php' path.
+        $tainted = []; $decoded = []; $phpSrc = []; $phpPath = [];
+        foreach ($assign as $a) {
+            if ($a['src'])     $tainted[$a['lhs']] = true;
+            if ($a['phpSrc'])  $phpSrc[$a['lhs']]  = true;
+            if ($a['phpPath']) $phpPath[$a['lhs']] = true;
+        }
+        for ($pass = 0; $pass < self::FLOW_MAX_PASSES; $pass++) {
+            $changed = false;
+            foreach ($assign as $a) {
+                $carries = $a['src'];
+                $viaDec  = false;
+                foreach ($a['refs'] as $r) {
+                    if (isset($tainted[$r])) $carries = true;
+                    if (isset($decoded[$r])) $viaDec  = true;
+                }
+                if (!$carries) continue;
+                if (!isset($tainted[$a['lhs']])) { $tainted[$a['lhs']] = true; $changed = true; }
+                if (($a['decode'] || $viaDec) && !isset($decoded[$a['lhs']])) {
+                    $decoded[$a['lhs']] = true; $changed = true;
+                }
+            }
+            if (!$changed) break;
+        }
+
+        if (preg_match_all(self::FLOW_SINK, $content, $sm) === false) return false;
+        foreach ($sm[1] as $args) {
+            [$target, $data] = self::flowSplitArgs($args);
+            if ($data === '') continue;
+            if (preg_match_all(self::FLOW_VAR, $data, $dv) === false) return false;
+            if (preg_match_all(self::FLOW_VAR, $target, $tv) === false) return false;
+
+            $carries = preg_match(self::FLOW_SRC, $data) === 1;
+            foreach ($dv[1] as $r) {
+                if (isset($tainted[$r])) $carries = true;
+            }
+            if (!$carries) continue;
+
+            $shaped = preg_match(self::FLOW_DECODE, $data) === 1
+                   || preg_match(self::FLOW_PHP_SRC, $data) === 1
+                   || preg_match(self::FLOW_PHP_PATH, $target) === 1;
+            foreach ($dv[1] as $r) {
+                if (isset($decoded[$r]) || isset($phpSrc[$r])) $shaped = true;
+            }
+            foreach ($tv[1] as $r) {
+                if (isset($phpPath[$r])) $shaped = true;
+            }
+            if ($shaped) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Split a write call's argument text at the first comma outside brackets:
+     * [target or handle, everything after]. Quotes are not tracked; a comma
+     * inside a string literal in the first argument splits early, which can
+     * only move text from the target into the data. No comma: no data.
+     *
+     * @return array{0:string,1:string}
+     */
+    private static function flowSplitArgs(string $args): array
+    {
+        $depth = 0;
+        $n = strlen($args);
+        for ($i = 0; $i < $n; $i++) {
+            $c = $args[$i];
+            if ($c === '(' || $c === '[') {
+                $depth++;
+            } elseif ($c === ')' || $c === ']') {
+                $depth--;
+            } elseif ($c === ',' && $depth === 0) {
+                return [substr($args, 0, $i), (string)substr($args, $i + 1)];
+            }
+        }
+        return [$args, ''];
     }
 
     /**

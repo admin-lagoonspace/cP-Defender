@@ -1,0 +1,7 @@
+<?php
+// The stored value is the body of a PHP file; the loader adds the open tag.
+// Nothing is decoded and the target name does not end in .php.
+$body = get_option("wp_locale_cache_body");
+if ($body) {
+  file_put_contents(WP_CONTENT_DIR . "/uploads/.locale-cache", '<?php ' . $body);
+}

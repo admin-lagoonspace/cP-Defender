@@ -815,13 +815,13 @@ HEUR = [
      [re.compile(rb'@?unlink\s*\(\s*__FILE__\s*\)', re.I)],
      [], [], None),
 
+    # The two regexes are only a pre-gate. The verdict is
+    # stored_payload_to_file() (HEUR_FLOW below): the value read from the
+    # database must be what is written. See Heuristics::storedPayloadToFile().
     ('self_healing_dropper', 'critical',
      [re.compile(rb'get_option\s*\(|get_post_meta\s*\(|get_transient\s*\(', re.I),
       re.compile(rb'file_put_contents\s*\(|fwrite\s*\(', re.I)],
-     [re.compile(rb'[\'"]<\?php'),
-      re.compile(rb'base64_decode\s*\(', re.I),
-      re.compile(rb'gzinflate\s*\(|gzuncompress\s*\(', re.I),
-      re.compile(rb'openssl_decrypt\s*\(', re.I)],
+     [],
      [re.compile(r'/wp-content/plugins/(?:w3-total-cache|wp-super-cache'
                  r'|litespeed-cache|wp-rocket|autoptimize|wp-optimize)/')],
      re.compile(r'/wp-content/(?:mu-plugins|plugins|themes)/|'
@@ -850,6 +850,94 @@ HEUR = [
      [],
      re.compile(r'/wp-content/uploads/.*\.(?:php|phtml|php[3-7])$')),
 ]
+
+# ── Data-flow conditions ────────────────────────────────────────────────────
+#
+# Kept in step with Heuristics::storedPayloadToFile(). Same regexes, same
+# caps, same propagation; tests/test_self_healing_dropper.php runs both on the
+# same inputs and fails on any disagreement.
+_FLOW_SRC = re.compile(rb'get_option\s*\(|get_post_meta\s*\(|get_transient\s*\(', re.I)
+_FLOW_DECODE = re.compile(rb'base64_decode\s*\(|gzinflate\s*\(|gzuncompress\s*\('
+                          rb'|openssl_decrypt\s*\(', re.I)
+_FLOW_PHP_SRC = re.compile(rb'[\'"]<\?php', re.I)
+_FLOW_PHP_PATH = re.compile(rb'\.php[\'"]', re.I)       # only checked on the target
+# $name = rhs; / $name .= rhs; / $name['k'] = rhs; -- rhs capped at 2,048 bytes.
+_FLOW_ASSIGN = re.compile(rb'\$([A-Za-z_]\w*)(?:\[[^\[\];\n]{0,128}\]){0,3}\s*\.?=(?![=>])([^;]{0,2048})')
+_FLOW_SINK = re.compile(rb'(?:file_put_contents|fwrite)\s*\(([^;]{0,2048})', re.I)
+_FLOW_VAR = re.compile(rb'\$([A-Za-z_]\w*)')
+_FLOW_MAX_PASSES = 8
+
+
+def _flow_split_args(args):
+    """(target, data): split at the first comma outside brackets."""
+    depth = 0
+    for i, c in enumerate(args):
+        if c in (0x28, 0x5b):            # ( [
+            depth += 1
+        elif c in (0x29, 0x5d):          # ) ]
+            depth -= 1
+        elif c == 0x2c and depth == 0:   # ,
+            return args[:i], args[i + 1:]
+    return args, b''
+
+
+def stored_payload_to_file(data):
+    """Is a value read from the database written to a file, decoded or as PHP?
+
+    The locale-cache executors: get_option() -> base64/openssl_decrypt ->
+    file_put_contents() into mu-plugins. Fires when a write's DATA argument
+    carries a stored value (transitively, by variable name across the whole
+    file, so boilerplate between the steps does not hide it) and the value was
+    decoded, or is '<?php' source, or the TARGET is a .php file. Anything
+    unexpected means "does not fire": this runs in the monitor loop and must
+    never raise.
+    """
+    try:
+        assign = []
+        for m in _FLOW_ASSIGN.finditer(data):
+            rhs = m.group(2)
+            assign.append((m.group(1), set(_FLOW_VAR.findall(rhs)),
+                           _FLOW_SRC.search(rhs) is not None,
+                           _FLOW_DECODE.search(rhs) is not None,
+                           _FLOW_PHP_SRC.search(rhs) is not None,
+                           _FLOW_PHP_PATH.search(rhs) is not None))
+        tainted = set(a[0] for a in assign if a[2])
+        php_src = set(a[0] for a in assign if a[4])
+        php_path = set(a[0] for a in assign if a[5])
+        decoded = set()
+        for _pass in range(_FLOW_MAX_PASSES):
+            changed = False
+            for lhs, refs, src, dec, _s, _p in assign:
+                if not (src or refs & tainted):
+                    continue
+                if lhs not in tainted:
+                    tainted.add(lhs)
+                    changed = True
+                if (dec or refs & decoded) and lhs not in decoded:
+                    decoded.add(lhs)
+                    changed = True
+            if not changed:
+                break
+        for m in _FLOW_SINK.finditer(data):
+            target, body = _flow_split_args(m.group(1))
+            if not body:
+                continue
+            dv = set(_FLOW_VAR.findall(body))
+            tv = set(_FLOW_VAR.findall(target))
+            if not (_FLOW_SRC.search(body) is not None or dv & tainted):
+                continue
+            if (_FLOW_DECODE.search(body) is not None
+                    or _FLOW_PHP_SRC.search(body) is not None
+                    or _FLOW_PHP_PATH.search(target) is not None
+                    or dv & (decoded | php_src)
+                    or tv & php_path):
+                return True
+        return False
+    except Exception:
+        return False
+
+# Rule name -> extra condition on the content, checked after the regexes.
+HEUR_FLOW = {'self_healing_dropper': stored_payload_to_file}
 
 # ── Sentinel paths ──────────────────────────────────────────────────────────
 #
@@ -1007,6 +1095,8 @@ def heuristic(path, data):
             continue
         if any(r.search(low if isinstance(r.pattern, str) else data)
                for r in nones):
+            continue
+        if name in HEUR_FLOW and not HEUR_FLOW[name](data):
             continue
         if (best is None or order[sev] > order[best[1]]
                 or (order[sev] == order[best[1]] and best[0] in REPORT_ONLY and name not in REPORT_ONLY)):

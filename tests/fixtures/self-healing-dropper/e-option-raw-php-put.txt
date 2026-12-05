@@ -1,0 +1,6 @@
+<?php
+// The stored value is already PHP source. Nothing is decoded on the way.
+$cached = get_option("wp_locale_cache_src");
+if ($cached && !file_exists(WPMU_PLUGIN_DIR . "/locale-cache.php")) {
+  file_put_contents(WPMU_PLUGIN_DIR . "/locale-cache.php", $cached);
+}

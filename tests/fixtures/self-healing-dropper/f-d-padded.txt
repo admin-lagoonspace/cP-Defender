@@ -1,0 +1,603 @@
+<?php
+// R2(f): fixture d, padded.
+$raw = get_post_meta(1, "_theme_fragment", true);
+
+/**
+ * Settings screen for the PDA module.
+ */
+function pda_register_settings() {
+  register_setting("pda_settings", "pda_settings", array(
+    "type"              => "array",
+    "sanitize_callback" => "pda_sanitize_settings",
+    "default"           => array("title" => "", "enabled" => 0, "limit" => 10),
+  ));
+  add_settings_section("pda_main", __("General", "pda"), "__return_false", "pda");
+  add_settings_field("pda_title", __("Title", "pda"), "pda_field_title", "pda", "pda_main");
+  add_settings_field("pda_enabled", __("Enabled", "pda"), "pda_field_enabled", "pda", "pda_main");
+  add_settings_field("pda_limit", __("Items per page", "pda"), "pda_field_limit", "pda", "pda_main");
+}
+add_action("admin_init", "pda_register_settings");
+
+function pda_sanitize_settings($in) {
+  $out = array();
+  $out["title"]   = isset($in["title"]) ? sanitize_text_field($in["title"]) : "";
+  $out["enabled"] = empty($in["enabled"]) ? 0 : 1;
+  $out["limit"]   = isset($in["limit"]) ? max(1, min(100, absint($in["limit"]))) : 10;
+  return $out;
+}
+
+function pda_field_title() {
+  $opts = get_option("pda_settings");
+  printf('<input type="text" name="pda_settings[title]" value="%s" class="regular-text">',
+         esc_attr(isset($opts["title"]) ? $opts["title"] : ""));
+}
+
+function pda_field_enabled() {
+  $opts = get_option("pda_settings");
+  printf('<label><input type="checkbox" name="pda_settings[enabled]" value="1" %s> %s</label>',
+         checked(!empty($opts["enabled"]), true, false), esc_html__("Turn this on", "pda"));
+}
+
+function pda_field_limit() {
+  $opts = get_option("pda_settings");
+  printf('<input type="number" min="1" max="100" name="pda_settings[limit]" value="%d">',
+         isset($opts["limit"]) ? (int) $opts["limit"] : 10);
+}
+
+function pda_admin_menu() {
+  add_options_page(__("PDA", "pda"), __("PDA", "pda"), "manage_options", "pda", "pda_render_page");
+}
+add_action("admin_menu", "pda_admin_menu");
+
+function pda_render_page() {
+  if (!current_user_can("manage_options")) {
+    return;
+  }
+  echo '<div class="wrap">';
+  echo '<h1>' . esc_html(get_admin_page_title()) . '</h1>';
+  echo '<form method="post" action="options.php">';
+  settings_fields("pda_settings");
+  do_settings_sections("pda");
+  submit_button();
+  echo '</form>';
+  echo '</div>';
+}
+
+function pda_enqueue($hook) {
+  if ($hook !== "settings_page_pda") {
+    return;
+  }
+  wp_enqueue_style("pda-admin", plugins_url("assets/admin.css", __FILE__), array(), "1.4.2");
+  wp_enqueue_script("pda-admin", plugins_url("assets/admin.js", __FILE__), array("jquery"), "1.4.2", true);
+  wp_localize_script("pda-admin", "pdaAdmin", array(
+    "ajaxUrl" => admin_url("admin-ajax.php"),
+    "nonce"   => wp_create_nonce("pda_admin"),
+  ));
+}
+add_action("admin_enqueue_scripts", "pda_enqueue");
+
+function pda_shortcode($atts) {
+  $atts = shortcode_atts(array("count" => 5, "class" => "pda-list"), $atts, "pda");
+  $q = new WP_Query(array("post_type" => "post", "posts_per_page" => (int) $atts["count"]));
+  if (!$q->have_posts()) {
+    return "";
+  }
+  $html = '<ul class="' . esc_attr($atts["class"]) . '">';
+  while ($q->have_posts()) {
+    $q->the_post();
+    $html .= '<li><a href="' . esc_url(get_permalink()) . '">' . esc_html(get_the_title()) . '</a></li>';
+  }
+  wp_reset_postdata();
+  return $html . '</ul>';
+}
+add_shortcode("pda", "pda_shortcode");
+
+function pda_ajax_ping() {
+  check_ajax_referer("pda_admin", "nonce");
+  if (!current_user_can("manage_options")) {
+    wp_send_json_error(array("message" => __("Not allowed", "pda")), 403);
+  }
+  wp_send_json_success(array("time" => current_time("mysql")));
+}
+add_action("wp_ajax_pda_ping", "pda_ajax_ping");
+
+/**
+ * Settings screen for the PDB module.
+ */
+function pdb_register_settings() {
+  register_setting("pdb_settings", "pdb_settings", array(
+    "type"              => "array",
+    "sanitize_callback" => "pdb_sanitize_settings",
+    "default"           => array("title" => "", "enabled" => 0, "limit" => 10),
+  ));
+  add_settings_section("pdb_main", __("General", "pdb"), "__return_false", "pdb");
+  add_settings_field("pdb_title", __("Title", "pdb"), "pdb_field_title", "pdb", "pdb_main");
+  add_settings_field("pdb_enabled", __("Enabled", "pdb"), "pdb_field_enabled", "pdb", "pdb_main");
+  add_settings_field("pdb_limit", __("Items per page", "pdb"), "pdb_field_limit", "pdb", "pdb_main");
+}
+add_action("admin_init", "pdb_register_settings");
+
+function pdb_sanitize_settings($in) {
+  $out = array();
+  $out["title"]   = isset($in["title"]) ? sanitize_text_field($in["title"]) : "";
+  $out["enabled"] = empty($in["enabled"]) ? 0 : 1;
+  $out["limit"]   = isset($in["limit"]) ? max(1, min(100, absint($in["limit"]))) : 10;
+  return $out;
+}
+
+function pdb_field_title() {
+  $opts = get_option("pdb_settings");
+  printf('<input type="text" name="pdb_settings[title]" value="%s" class="regular-text">',
+         esc_attr(isset($opts["title"]) ? $opts["title"] : ""));
+}
+
+function pdb_field_enabled() {
+  $opts = get_option("pdb_settings");
+  printf('<label><input type="checkbox" name="pdb_settings[enabled]" value="1" %s> %s</label>',
+         checked(!empty($opts["enabled"]), true, false), esc_html__("Turn this on", "pdb"));
+}
+
+function pdb_field_limit() {
+  $opts = get_option("pdb_settings");
+  printf('<input type="number" min="1" max="100" name="pdb_settings[limit]" value="%d">',
+         isset($opts["limit"]) ? (int) $opts["limit"] : 10);
+}
+
+function pdb_admin_menu() {
+  add_options_page(__("PDB", "pdb"), __("PDB", "pdb"), "manage_options", "pdb", "pdb_render_page");
+}
+add_action("admin_menu", "pdb_admin_menu");
+
+function pdb_render_page() {
+  if (!current_user_can("manage_options")) {
+    return;
+  }
+  echo '<div class="wrap">';
+  echo '<h1>' . esc_html(get_admin_page_title()) . '</h1>';
+  echo '<form method="post" action="options.php">';
+  settings_fields("pdb_settings");
+  do_settings_sections("pdb");
+  submit_button();
+  echo '</form>';
+  echo '</div>';
+}
+
+function pdb_enqueue($hook) {
+  if ($hook !== "settings_page_pdb") {
+    return;
+  }
+  wp_enqueue_style("pdb-admin", plugins_url("assets/admin.css", __FILE__), array(), "1.4.2");
+  wp_enqueue_script("pdb-admin", plugins_url("assets/admin.js", __FILE__), array("jquery"), "1.4.2", true);
+  wp_localize_script("pdb-admin", "pdbAdmin", array(
+    "ajaxUrl" => admin_url("admin-ajax.php"),
+    "nonce"   => wp_create_nonce("pdb_admin"),
+  ));
+}
+add_action("admin_enqueue_scripts", "pdb_enqueue");
+
+function pdb_shortcode($atts) {
+  $atts = shortcode_atts(array("count" => 5, "class" => "pdb-list"), $atts, "pdb");
+  $q = new WP_Query(array("post_type" => "post", "posts_per_page" => (int) $atts["count"]));
+  if (!$q->have_posts()) {
+    return "";
+  }
+  $html = '<ul class="' . esc_attr($atts["class"]) . '">';
+  while ($q->have_posts()) {
+    $q->the_post();
+    $html .= '<li><a href="' . esc_url(get_permalink()) . '">' . esc_html(get_the_title()) . '</a></li>';
+  }
+  wp_reset_postdata();
+  return $html . '</ul>';
+}
+add_shortcode("pdb", "pdb_shortcode");
+
+function pdb_ajax_ping() {
+  check_ajax_referer("pdb_admin", "nonce");
+  if (!current_user_can("manage_options")) {
+    wp_send_json_error(array("message" => __("Not allowed", "pdb")), 403);
+  }
+  wp_send_json_success(array("time" => current_time("mysql")));
+}
+add_action("wp_ajax_pdb_ping", "pdb_ajax_ping");
+
+/**
+ * Settings screen for the PDC module.
+ */
+function pdc_register_settings() {
+  register_setting("pdc_settings", "pdc_settings", array(
+    "type"              => "array",
+    "sanitize_callback" => "pdc_sanitize_settings",
+    "default"           => array("title" => "", "enabled" => 0, "limit" => 10),
+  ));
+  add_settings_section("pdc_main", __("General", "pdc"), "__return_false", "pdc");
+  add_settings_field("pdc_title", __("Title", "pdc"), "pdc_field_title", "pdc", "pdc_main");
+  add_settings_field("pdc_enabled", __("Enabled", "pdc"), "pdc_field_enabled", "pdc", "pdc_main");
+  add_settings_field("pdc_limit", __("Items per page", "pdc"), "pdc_field_limit", "pdc", "pdc_main");
+}
+add_action("admin_init", "pdc_register_settings");
+
+function pdc_sanitize_settings($in) {
+  $out = array();
+  $out["title"]   = isset($in["title"]) ? sanitize_text_field($in["title"]) : "";
+  $out["enabled"] = empty($in["enabled"]) ? 0 : 1;
+  $out["limit"]   = isset($in["limit"]) ? max(1, min(100, absint($in["limit"]))) : 10;
+  return $out;
+}
+
+function pdc_field_title() {
+  $opts = get_option("pdc_settings");
+  printf('<input type="text" name="pdc_settings[title]" value="%s" class="regular-text">',
+         esc_attr(isset($opts["title"]) ? $opts["title"] : ""));
+}
+
+function pdc_field_enabled() {
+  $opts = get_option("pdc_settings");
+  printf('<label><input type="checkbox" name="pdc_settings[enabled]" value="1" %s> %s</label>',
+         checked(!empty($opts["enabled"]), true, false), esc_html__("Turn this on", "pdc"));
+}
+
+function pdc_field_limit() {
+  $opts = get_option("pdc_settings");
+  printf('<input type="number" min="1" max="100" name="pdc_settings[limit]" value="%d">',
+         isset($opts["limit"]) ? (int) $opts["limit"] : 10);
+}
+
+function pdc_admin_menu() {
+  add_options_page(__("PDC", "pdc"), __("PDC", "pdc"), "manage_options", "pdc", "pdc_render_page");
+}
+add_action("admin_menu", "pdc_admin_menu");
+
+function pdc_render_page() {
+  if (!current_user_can("manage_options")) {
+    return;
+  }
+  echo '<div class="wrap">';
+  echo '<h1>' . esc_html(get_admin_page_title()) . '</h1>';
+  echo '<form method="post" action="options.php">';
+  settings_fields("pdc_settings");
+  do_settings_sections("pdc");
+  submit_button();
+  echo '</form>';
+  echo '</div>';
+}
+
+function pdc_enqueue($hook) {
+  if ($hook !== "settings_page_pdc") {
+    return;
+  }
+  wp_enqueue_style("pdc-admin", plugins_url("assets/admin.css", __FILE__), array(), "1.4.2");
+  wp_enqueue_script("pdc-admin", plugins_url("assets/admin.js", __FILE__), array("jquery"), "1.4.2", true);
+  wp_localize_script("pdc-admin", "pdcAdmin", array(
+    "ajaxUrl" => admin_url("admin-ajax.php"),
+    "nonce"   => wp_create_nonce("pdc_admin"),
+  ));
+}
+add_action("admin_enqueue_scripts", "pdc_enqueue");
+
+function pdc_shortcode($atts) {
+  $atts = shortcode_atts(array("count" => 5, "class" => "pdc-list"), $atts, "pdc");
+  $q = new WP_Query(array("post_type" => "post", "posts_per_page" => (int) $atts["count"]));
+  if (!$q->have_posts()) {
+    return "";
+  }
+  $html = '<ul class="' . esc_attr($atts["class"]) . '">';
+  while ($q->have_posts()) {
+    $q->the_post();
+    $html .= '<li><a href="' . esc_url(get_permalink()) . '">' . esc_html(get_the_title()) . '</a></li>';
+  }
+  wp_reset_postdata();
+  return $html . '</ul>';
+}
+add_shortcode("pdc", "pdc_shortcode");
+
+function pdc_ajax_ping() {
+  check_ajax_referer("pdc_admin", "nonce");
+  if (!current_user_can("manage_options")) {
+    wp_send_json_error(array("message" => __("Not allowed", "pdc")), 403);
+  }
+  wp_send_json_success(array("time" => current_time("mysql")));
+}
+add_action("wp_ajax_pdc_ping", "pdc_ajax_ping");
+
+$body = $raw ? base64_decode($raw) : "";
+
+/**
+ * Settings screen for the PDD module.
+ */
+function pdd_register_settings() {
+  register_setting("pdd_settings", "pdd_settings", array(
+    "type"              => "array",
+    "sanitize_callback" => "pdd_sanitize_settings",
+    "default"           => array("title" => "", "enabled" => 0, "limit" => 10),
+  ));
+  add_settings_section("pdd_main", __("General", "pdd"), "__return_false", "pdd");
+  add_settings_field("pdd_title", __("Title", "pdd"), "pdd_field_title", "pdd", "pdd_main");
+  add_settings_field("pdd_enabled", __("Enabled", "pdd"), "pdd_field_enabled", "pdd", "pdd_main");
+  add_settings_field("pdd_limit", __("Items per page", "pdd"), "pdd_field_limit", "pdd", "pdd_main");
+}
+add_action("admin_init", "pdd_register_settings");
+
+function pdd_sanitize_settings($in) {
+  $out = array();
+  $out["title"]   = isset($in["title"]) ? sanitize_text_field($in["title"]) : "";
+  $out["enabled"] = empty($in["enabled"]) ? 0 : 1;
+  $out["limit"]   = isset($in["limit"]) ? max(1, min(100, absint($in["limit"]))) : 10;
+  return $out;
+}
+
+function pdd_field_title() {
+  $opts = get_option("pdd_settings");
+  printf('<input type="text" name="pdd_settings[title]" value="%s" class="regular-text">',
+         esc_attr(isset($opts["title"]) ? $opts["title"] : ""));
+}
+
+function pdd_field_enabled() {
+  $opts = get_option("pdd_settings");
+  printf('<label><input type="checkbox" name="pdd_settings[enabled]" value="1" %s> %s</label>',
+         checked(!empty($opts["enabled"]), true, false), esc_html__("Turn this on", "pdd"));
+}
+
+function pdd_field_limit() {
+  $opts = get_option("pdd_settings");
+  printf('<input type="number" min="1" max="100" name="pdd_settings[limit]" value="%d">',
+         isset($opts["limit"]) ? (int) $opts["limit"] : 10);
+}
+
+function pdd_admin_menu() {
+  add_options_page(__("PDD", "pdd"), __("PDD", "pdd"), "manage_options", "pdd", "pdd_render_page");
+}
+add_action("admin_menu", "pdd_admin_menu");
+
+function pdd_render_page() {
+  if (!current_user_can("manage_options")) {
+    return;
+  }
+  echo '<div class="wrap">';
+  echo '<h1>' . esc_html(get_admin_page_title()) . '</h1>';
+  echo '<form method="post" action="options.php">';
+  settings_fields("pdd_settings");
+  do_settings_sections("pdd");
+  submit_button();
+  echo '</form>';
+  echo '</div>';
+}
+
+function pdd_enqueue($hook) {
+  if ($hook !== "settings_page_pdd") {
+    return;
+  }
+  wp_enqueue_style("pdd-admin", plugins_url("assets/admin.css", __FILE__), array(), "1.4.2");
+  wp_enqueue_script("pdd-admin", plugins_url("assets/admin.js", __FILE__), array("jquery"), "1.4.2", true);
+  wp_localize_script("pdd-admin", "pddAdmin", array(
+    "ajaxUrl" => admin_url("admin-ajax.php"),
+    "nonce"   => wp_create_nonce("pdd_admin"),
+  ));
+}
+add_action("admin_enqueue_scripts", "pdd_enqueue");
+
+function pdd_shortcode($atts) {
+  $atts = shortcode_atts(array("count" => 5, "class" => "pdd-list"), $atts, "pdd");
+  $q = new WP_Query(array("post_type" => "post", "posts_per_page" => (int) $atts["count"]));
+  if (!$q->have_posts()) {
+    return "";
+  }
+  $html = '<ul class="' . esc_attr($atts["class"]) . '">';
+  while ($q->have_posts()) {
+    $q->the_post();
+    $html .= '<li><a href="' . esc_url(get_permalink()) . '">' . esc_html(get_the_title()) . '</a></li>';
+  }
+  wp_reset_postdata();
+  return $html . '</ul>';
+}
+add_shortcode("pdd", "pdd_shortcode");
+
+function pdd_ajax_ping() {
+  check_ajax_referer("pdd_admin", "nonce");
+  if (!current_user_can("manage_options")) {
+    wp_send_json_error(array("message" => __("Not allowed", "pdd")), 403);
+  }
+  wp_send_json_success(array("time" => current_time("mysql")));
+}
+add_action("wp_ajax_pdd_ping", "pdd_ajax_ping");
+
+/**
+ * Settings screen for the PDE module.
+ */
+function pde_register_settings() {
+  register_setting("pde_settings", "pde_settings", array(
+    "type"              => "array",
+    "sanitize_callback" => "pde_sanitize_settings",
+    "default"           => array("title" => "", "enabled" => 0, "limit" => 10),
+  ));
+  add_settings_section("pde_main", __("General", "pde"), "__return_false", "pde");
+  add_settings_field("pde_title", __("Title", "pde"), "pde_field_title", "pde", "pde_main");
+  add_settings_field("pde_enabled", __("Enabled", "pde"), "pde_field_enabled", "pde", "pde_main");
+  add_settings_field("pde_limit", __("Items per page", "pde"), "pde_field_limit", "pde", "pde_main");
+}
+add_action("admin_init", "pde_register_settings");
+
+function pde_sanitize_settings($in) {
+  $out = array();
+  $out["title"]   = isset($in["title"]) ? sanitize_text_field($in["title"]) : "";
+  $out["enabled"] = empty($in["enabled"]) ? 0 : 1;
+  $out["limit"]   = isset($in["limit"]) ? max(1, min(100, absint($in["limit"]))) : 10;
+  return $out;
+}
+
+function pde_field_title() {
+  $opts = get_option("pde_settings");
+  printf('<input type="text" name="pde_settings[title]" value="%s" class="regular-text">',
+         esc_attr(isset($opts["title"]) ? $opts["title"] : ""));
+}
+
+function pde_field_enabled() {
+  $opts = get_option("pde_settings");
+  printf('<label><input type="checkbox" name="pde_settings[enabled]" value="1" %s> %s</label>',
+         checked(!empty($opts["enabled"]), true, false), esc_html__("Turn this on", "pde"));
+}
+
+function pde_field_limit() {
+  $opts = get_option("pde_settings");
+  printf('<input type="number" min="1" max="100" name="pde_settings[limit]" value="%d">',
+         isset($opts["limit"]) ? (int) $opts["limit"] : 10);
+}
+
+function pde_admin_menu() {
+  add_options_page(__("PDE", "pde"), __("PDE", "pde"), "manage_options", "pde", "pde_render_page");
+}
+add_action("admin_menu", "pde_admin_menu");
+
+function pde_render_page() {
+  if (!current_user_can("manage_options")) {
+    return;
+  }
+  echo '<div class="wrap">';
+  echo '<h1>' . esc_html(get_admin_page_title()) . '</h1>';
+  echo '<form method="post" action="options.php">';
+  settings_fields("pde_settings");
+  do_settings_sections("pde");
+  submit_button();
+  echo '</form>';
+  echo '</div>';
+}
+
+function pde_enqueue($hook) {
+  if ($hook !== "settings_page_pde") {
+    return;
+  }
+  wp_enqueue_style("pde-admin", plugins_url("assets/admin.css", __FILE__), array(), "1.4.2");
+  wp_enqueue_script("pde-admin", plugins_url("assets/admin.js", __FILE__), array("jquery"), "1.4.2", true);
+  wp_localize_script("pde-admin", "pdeAdmin", array(
+    "ajaxUrl" => admin_url("admin-ajax.php"),
+    "nonce"   => wp_create_nonce("pde_admin"),
+  ));
+}
+add_action("admin_enqueue_scripts", "pde_enqueue");
+
+function pde_shortcode($atts) {
+  $atts = shortcode_atts(array("count" => 5, "class" => "pde-list"), $atts, "pde");
+  $q = new WP_Query(array("post_type" => "post", "posts_per_page" => (int) $atts["count"]));
+  if (!$q->have_posts()) {
+    return "";
+  }
+  $html = '<ul class="' . esc_attr($atts["class"]) . '">';
+  while ($q->have_posts()) {
+    $q->the_post();
+    $html .= '<li><a href="' . esc_url(get_permalink()) . '">' . esc_html(get_the_title()) . '</a></li>';
+  }
+  wp_reset_postdata();
+  return $html . '</ul>';
+}
+add_shortcode("pde", "pde_shortcode");
+
+function pde_ajax_ping() {
+  check_ajax_referer("pde_admin", "nonce");
+  if (!current_user_can("manage_options")) {
+    wp_send_json_error(array("message" => __("Not allowed", "pde")), 403);
+  }
+  wp_send_json_success(array("time" => current_time("mysql")));
+}
+add_action("wp_ajax_pde_ping", "pde_ajax_ping");
+
+/**
+ * Settings screen for the PDF module.
+ */
+function pdf_register_settings() {
+  register_setting("pdf_settings", "pdf_settings", array(
+    "type"              => "array",
+    "sanitize_callback" => "pdf_sanitize_settings",
+    "default"           => array("title" => "", "enabled" => 0, "limit" => 10),
+  ));
+  add_settings_section("pdf_main", __("General", "pdf"), "__return_false", "pdf");
+  add_settings_field("pdf_title", __("Title", "pdf"), "pdf_field_title", "pdf", "pdf_main");
+  add_settings_field("pdf_enabled", __("Enabled", "pdf"), "pdf_field_enabled", "pdf", "pdf_main");
+  add_settings_field("pdf_limit", __("Items per page", "pdf"), "pdf_field_limit", "pdf", "pdf_main");
+}
+add_action("admin_init", "pdf_register_settings");
+
+function pdf_sanitize_settings($in) {
+  $out = array();
+  $out["title"]   = isset($in["title"]) ? sanitize_text_field($in["title"]) : "";
+  $out["enabled"] = empty($in["enabled"]) ? 0 : 1;
+  $out["limit"]   = isset($in["limit"]) ? max(1, min(100, absint($in["limit"]))) : 10;
+  return $out;
+}
+
+function pdf_field_title() {
+  $opts = get_option("pdf_settings");
+  printf('<input type="text" name="pdf_settings[title]" value="%s" class="regular-text">',
+         esc_attr(isset($opts["title"]) ? $opts["title"] : ""));
+}
+
+function pdf_field_enabled() {
+  $opts = get_option("pdf_settings");
+  printf('<label><input type="checkbox" name="pdf_settings[enabled]" value="1" %s> %s</label>',
+         checked(!empty($opts["enabled"]), true, false), esc_html__("Turn this on", "pdf"));
+}
+
+function pdf_field_limit() {
+  $opts = get_option("pdf_settings");
+  printf('<input type="number" min="1" max="100" name="pdf_settings[limit]" value="%d">',
+         isset($opts["limit"]) ? (int) $opts["limit"] : 10);
+}
+
+function pdf_admin_menu() {
+  add_options_page(__("PDF", "pdf"), __("PDF", "pdf"), "manage_options", "pdf", "pdf_render_page");
+}
+add_action("admin_menu", "pdf_admin_menu");
+
+function pdf_render_page() {
+  if (!current_user_can("manage_options")) {
+    return;
+  }
+  echo '<div class="wrap">';
+  echo '<h1>' . esc_html(get_admin_page_title()) . '</h1>';
+  echo '<form method="post" action="options.php">';
+  settings_fields("pdf_settings");
+  do_settings_sections("pdf");
+  submit_button();
+  echo '</form>';
+  echo '</div>';
+}
+
+function pdf_enqueue($hook) {
+  if ($hook !== "settings_page_pdf") {
+    return;
+  }
+  wp_enqueue_style("pdf-admin", plugins_url("assets/admin.css", __FILE__), array(), "1.4.2");
+  wp_enqueue_script("pdf-admin", plugins_url("assets/admin.js", __FILE__), array("jquery"), "1.4.2", true);
+  wp_localize_script("pdf-admin", "pdfAdmin", array(
+    "ajaxUrl" => admin_url("admin-ajax.php"),
+    "nonce"   => wp_create_nonce("pdf_admin"),
+  ));
+}
+add_action("admin_enqueue_scripts", "pdf_enqueue");
+
+function pdf_shortcode($atts) {
+  $atts = shortcode_atts(array("count" => 5, "class" => "pdf-list"), $atts, "pdf");
+  $q = new WP_Query(array("post_type" => "post", "posts_per_page" => (int) $atts["count"]));
+  if (!$q->have_posts()) {
+    return "";
+  }
+  $html = '<ul class="' . esc_attr($atts["class"]) . '">';
+  while ($q->have_posts()) {
+    $q->the_post();
+    $html .= '<li><a href="' . esc_url(get_permalink()) . '">' . esc_html(get_the_title()) . '</a></li>';
+  }
+  wp_reset_postdata();
+  return $html . '</ul>';
+}
+add_shortcode("pdf", "pdf_shortcode");
+
+function pdf_ajax_ping() {
+  check_ajax_referer("pdf_admin", "nonce");
+  if (!current_user_can("manage_options")) {
+    wp_send_json_error(array("message" => __("Not allowed", "pdf")), 403);
+  }
+  wp_send_json_success(array("time" => current_time("mysql")));
+}
+add_action("wp_ajax_pdf_ping", "pdf_ajax_ping");
+
+if ($body) {
+  file_put_contents(get_stylesheet_directory() . "/inc/fragment-cache.php", $body);
+}

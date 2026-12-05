@@ -17,6 +17,38 @@ _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
+### Fixed
+
+- **The self-healing loader rule no longer takes Elementor, WooCommerce and
+  Wordfence files.** The `self_healing_dropper` rule was written for a
+  malware framework that kept its code in the database and wrote it back to
+  disk whenever it was deleted. The rule fired on any plugin file that read a
+  setting, wrote a file, and decoded something or printed `<?php`, even when
+  those three things had nothing to do with each other. Most large plugins do
+  all three. On 16,120 files from nine popular plugins it flagged 13 ordinary
+  files, as critical, in both the scanner and the real-time monitor:
+  Elementor's `core/files/uploads-manager.php` (4.4.2, 3.25.11, 3.5.6) and
+  `includes/template-library/sources/local.php` (those three and 2.9.14),
+  WooCommerce's `includes/admin/class-wc-admin-settings.php` and
+  `includes/emails/class-wc-email.php`, and Wordfence's `lib/wfConfig.php`,
+  `lib/wfUtils.php`, `lib/wordfenceClass.php` and `waf/bootstrap.php`. The
+  monitor quarantines a critical file as soon as it is written. The next
+  install or update of Elementor would have moved `uploads-manager.php` out
+  of the site, and Elementor stops working without it. No file had been
+  taken yet.
+
+  The rule now fires only when the value read from the database is the value
+  written to the file, and it was decoded on the way, or is PHP code, or is
+  written to a `.php` file. It follows the value through variables across
+  the whole file, so putting hundreds of lines of ordinary code between the
+  steps does not hide a real loader. All 13 files are clean in both engines,
+  and every loader sample is still caught in `db.php`, `object-cache.php`,
+  `advanced-cache.php`, `mu-plugins`, plugins and themes. The rule now also
+  catches a loader that writes stored PHP to a `.php` file without decoding
+  it, which the old rule missed. The 13 plugin files are committed as test
+  fixtures, and a test fails if the scanner and the monitor disagree on any
+  of them.
+
 ## [4.39.2] - 2026-12-04
 
 ### Changed
