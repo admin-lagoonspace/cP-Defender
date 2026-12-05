@@ -17,6 +17,71 @@ _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
+### Fixed
+
+- **The random-directory web-shell kit is now found.** In December 2026 a kit
+  was dropped onto a production server and ServerScrub found none of it:
+  about 11,600 files across 64+ accounts had to be removed by hand, over a
+  day. Its most common file was a 105-byte `php.ini` (6,088 copies) that
+  turns `exec` and `shell_exec` on and lifts `disable_functions` and
+  `open_basedir`. The pattern engine never opened a `php.ini` or an
+  `.htaccess`, so shipping its fingerprint alone would have matched nothing.
+  The monitor never opened them either.
+
+  Scans and the real-time monitor now read `php.ini` and `.htaccess` (up to
+  1 MiB) for the kit's rules and the learned exact match. Nothing else is
+  applied to those files, so admitting them adds no other findings. There
+  are six new high-severity rules, on with no setting:
+  `SG.WP.kit_php_ini`, `kit_htaccess`, `lock_htaccess`, `fake_well_known`
+  (PHP under `well-known` without the dot; `.well-known` never fires),
+  `random_dir_chain` (PHP two or three levels down a chain of random
+  seven-character directories that also holds the kit's `php.ini` or
+  `.htaccess`; scan only) and `kit_upload_stub`.
+
+  A kit `php.ini` that is only the kit's lines is removed like any high
+  finding. If the kit's lines were added to the customer's own `php.ini`, the
+  file is flagged, alerted and left in place. `action_taken` says why:
+  removing it would remove their settings too. Kit `.htaccess` files are left
+  in place by HtaccessGuard, as every `.htaccess` is.
+
+  The 733 kit files seen twice or more ship as learned fingerprints
+  (`SG.Learned.exact.web-shell-kit-2026-12`). Three more were already in the
+  seed. All of them were screened against 141,049 files from WordPress core
+  (4.9 to latest), the 30 most-installed plugins, three themes, Laravel,
+  Symfony, common Composer packages, Joomla 3/4/5 and Drupal 10/11, and none
+  matched. A shipped fingerprint's explanation used to read "first seen at ?".
+  It now says where the fingerprint came from.
+
+- **With ClamAV installed, the pattern engine never ran.** `runClamScan()`
+  handed every file to clamscan and returned. The heuristics and learned
+  fingerprints ran only on servers *without* ClamAV. Any server with ClamAV
+  would have missed the kit even with every rule above in place. The ClamAV
+  walk now also runs the kit's rules and the learned exact match on PHP,
+  `php.ini` and `.htaccess` files, in the same walk. The other heuristics and
+  the flat patterns still do not run there, and that gap is reported
+  separately rather than closed here.
+
+- **A million empty directories no longer stall a scan.** The kit left one
+  account with about 1,000,000 empty nested directories under a fake
+  `well-known`. The walk bounds counted files, not directories. A quick scan
+  therefore spent its whole hour on that account. A full or custom scan walked
+  every directory, and the monitor's set-up walk spent its watch ceiling there
+  and left later accounts unwatched. Every scan type and both walks now stop
+  descending into a subtree once 10,000 directories have been walked in it
+  with fewer than one file per 100. The cut is never made at a home directory,
+  a docroot or the scan's root. It is reported once per job as
+  `SG.Anomaly.empty_dir_tree` (medium, report only, nothing moved), and the
+  job is `incomplete` with the account and path in the reason. The monitor
+  applies the same cut and gives back the watches the tree took. Full, custom
+  and per-user scans are now bounded at 64 directory levels (quick keeps 25).
+
+- **The mass bound now covers heuristic findings.** The pattern scan applied
+  the policy to a heuristic finding without its name or job. The
+  per-signature bound on destructive action therefore never counted those
+  findings. It does now, so 600 copies of the kit `php.ini` in one scan
+  remove 499 and flag the rest, as the bound already did for every other
+  signature.
+
 ## [4.39.2] - 2026-12-04
 
 ### Changed
