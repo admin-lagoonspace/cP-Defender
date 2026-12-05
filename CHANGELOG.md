@@ -79,20 +79,29 @@ heading or touch VERSION mid-week._
   every directory, and the monitor's set-up walk spent its watch ceiling there
   and left later accounts unwatched. Every scan type and both walks now stop
   descending into a subtree once 10,000 directories have been walked in it
-  with fewer than one file per 100. The cut is the topmost such directory that
-  may be cut, which is the junk tree's own root. It is never the scan's root,
-  a home, a directory directly in a home (`~/tmp`, `~/sites`), `public_html`,
-  a docroot or anything above one, `wp-content` or its `plugins`, `themes`,
-  `uploads` and `mu-plugins`, or a directory with a non-empty file of its
-  own. Everything beside the cut and above it is still scanned. The first
-  build cut the highest sparse directory instead. When the junk was walked
-  first, that was `wp-content` or `~/sites`, so plugin shells and whole addon
-  docroots went unscanned, and the finding called `wp-content` junk.
+  with fewer than one file per 100. The cut lands on the junk tree's own
+  root. It is never the scan's root, a home, `public_html`, a docroot or
+  anything above one, `wp-content` or its `plugins`, `themes`, `uploads` and
+  `mu-plugins`, or a directory with a non-empty file of its own. It is never
+  a directory with a real subdirectory beside the junk either, so the junk
+  inside `assets/{css,js,well-known}` is cut at `well-known` and `css/` and
+  `js/` are scanned whatever order readdir returns. A subdirectory counts
+  as junk only when its first 500 entries hold no non-empty file and there
+  are at least 100 of them. An empty folder counts as real. Junk directly in a
+  home, such as `~/well-known`, is cut. The home is not. Everything beside
+  the cut and above it is still scanned. Earlier builds cut the highest
+  sparse directory, which was `wp-content`, `~/sites` or `assets/` when the
+  junk was walked first. Plugin shells, whole addon docroots and `css/` and
+  `js/` went unscanned, and the finding called `wp-content` junk. One build
+  never cut junk directly in a home, so 30,000 such directories took the
+  monitor's whole watch cap.
   Recognised page caches (`wp-content/cache`, `litespeed`, `wpo-cache`,
   `et-cache` and `lscache`) are scanned but not counted, so a purged cache no
   longer makes its account incomplete. The cut is reported once per job as
   `SG.Anomaly.empty_dir_tree` (medium), and the job is `incomplete` with the
-  account and path in the reason. The monitor applies the same cut and gives
+  account and path in the reason. The reason counts accounts, not cuts:
+  three trees cut in one account used to read "3 of 1 home dir(s)
+  incomplete". The monitor applies the same cut and gives
   back the watches the tree took. Full, custom and per-user scans are now
   bounded at 64 directory levels (quick keeps 25).
 

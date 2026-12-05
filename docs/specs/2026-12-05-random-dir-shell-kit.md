@@ -10,7 +10,7 @@ empty nested directories without hanging (bound depth/entries, report the
 anomaly as a finding)"; README.md ransom-note placeholders "are correct
 behaviour - do not change that"; no customer names, account names, domains or
 server hostnames anywhere in the repo.
-**Status:** round-2 fixes built, ready-for-shakaal (round 1 FAILED, see docs/findings/2026-12-05-random-dir-shell-kit.md)
+**Status:** round-3 fixes built, ready-for-shakaal (rounds 1 and 2 FAILED, see docs/findings/2026-12-05-random-dir-shell-kit.md)
 **Size:** Z (detection improvement on shipped scanner, learned fingerprints and
 monitor; no new subsystem, no new setting, no schema change)
 
@@ -582,3 +582,63 @@ One existing fixture changed. `test_kit_scan.php` used
 and relied on the name alone. It now uses `q/w/s.php`, the kit's own
 layout. The kit `php.ini` next to it is deleted by the line before, so it
 cannot supply context.
+
+## Round 3 (Wasooli, 2026-12-05): Shakaal round 2
+
+1. **R2-1: a plain folder was cut whole.** `anomalyCutAt($entering)` still
+   finds the topmost sparse frame that may be cut, then moves down past
+   any frame that holds a real subdirectory beside the one being walked
+   (`anomalySubdirs()`, `anomalyHasRealSibling()`, `anomalyJunkLike()`):
+   - A subdirectory counts as junk only when a breadth-first look finds no
+     non-empty regular file in its first `ANOMALY_PROBE_MAX` = 500 entries
+     AND sees at least `ANOMALY_JUNK_MIN` = 100 entries (scaled to
+     threshold/100 in tests). Anything else counts as real, including:
+     - an unreadable subdirectory;
+     - an empty or near-empty one, such as `css/` after its only shell was
+       removed earlier in the same scan. Docker hit exactly that on ext4
+       readdir order.
+   - The subdirectories are a sample: the first 65 among the first 2,000
+     entries. A junk root with a thousand junk children can still be cut.
+     A real folder escapes only if its first 65 subdirectories are junk
+     trees.
+   - If the junk below has not reached the threshold yet, nothing is cut
+     now. The walk goes on and cuts it when it does.
+   - Results are cached per walk, in the same bounded 4,096-entry cache.
+   - The result does not depend on readdir order, because the siblings are
+     probed whether or not they have been walked.
+
+   The monitor's `AnomalyCut._cut_at(entering)` does the same.
+2. **R2-2: junk directly in a home was never cut.** That protection is
+   removed in both scan and monitor. The home itself is still protected.
+   `~/tmp` and `~/sites` holding junk beside real content are protected by
+   rule 1, and an addon's parent by the docroot rule. `~/tmp` holding
+   nothing but junk is now cut at `~/tmp`, as one tree, because it hides
+   nothing. I tried descending through single-child directories, but that
+   pushed the cut down `acme-challenge/a/b/...` and was dropped.
+3. **R2-3: the reason counted cut lines, not accounts.** `finalStatus()`
+   now counts distinct `<account>:` prefixes. The wording "home dir(s)" is
+   unchanged, because `test_quick_scan_whole_homedir.php` asserts it. A
+   custom `/srv` root is still called a home dir, and that is left as it
+   was.
+
+Not done here, as instructed: the monitor's
+`SG.WP.self_healing_dropper` on Elementor (pre-existing, separate ticket).
+
+Tests:
+- `test_kit_scan.php` 4d: junk first and last; `assets/{css,js/lib,<junk>}`;
+  `media/{gallery,<junk>}` with no files of its own; junk directly in the
+  home; `~/tmp` holding only junk; the account count.
+- `test_kit_monitor.py` round 3: the assets layout with the junk walked
+  first, junk in a home, and the next account still watched.
+
+Both files were also run against 5d81039, and the new checks fail there.
+
+Two of my own round-2 fixtures changed:
+- **`test_kit_monitor.py`:** `tmpa/tmp/aaa-real` was an empty directory
+  standing in for "real content". Under rule 1, an empty directory is
+  nothing to watch, so it now holds a file.
+- **`test_kit_scan.php` 4d:** the expected cut for `~/tmp` holding only
+  junk is `~/tmp`.
+
+`test_kit_scan.php` 4d also has `fonts/{<junk>, woff/}` with `woff/`
+empty. It must be cut at the junk, not at `fonts/`.

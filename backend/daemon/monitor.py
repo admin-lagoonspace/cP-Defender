@@ -1810,6 +1810,9 @@ _ANOMALY_CACHE = re.compile(r'[\\/](?:wp-content[\\/](?:cache|litespeed|wpo-cach
                             r'uploads[\\/]cache)|lscache)$')   # Scanner::ANOMALY_CACHE_RE
 _ANOMALY_WP = re.compile(r'[\\/]wp-content(?:[\\/](?:plugins|themes|uploads|mu-plugins))?$')
 ANOMALY_PEEK_MAX = 2000          # Scanner::ANOMALY_PEEK_MAX
+ANOMALY_SIBLINGS_MAX = 64        # Scanner::ANOMALY_SIBLINGS_MAX
+ANOMALY_PROBE_MAX = 500          # Scanner::ANOMALY_PROBE_MAX
+ANOMALY_JUNK_MIN = 100           # Scanner::ANOMALY_JUNK_MIN
 _docroots_above = None
 
 
@@ -1887,7 +1890,10 @@ class AnomalyCut(object):
         p = self.stack[i][0]
         if (i == 0 or p == self.root) and self.root_protected:
             return False
-        if self._is_home(p) or self._is_home(os.path.dirname(p)):
+        # A directory directly in a home may be cut: ~/well-known full of junk
+        # took the whole watch cap when it could not. Real content beside the
+        # junk is protected by _has_real_sibling() in _cut_at().
+        if self._is_home(p):
             return False
         if os.path.basename(p) == 'public_html' or _ANOMALY_WP.search(p):
             return False
@@ -1895,7 +1901,64 @@ class AnomalyCut(object):
             return False
         return not self._has_own_file(p)
 
-    def _cut_at(self):
+    def _subdirs(self, d):
+        """Subdirectories of d (not symlinks), a sample of at most 65; None if unreadable."""
+        key = ('subs', d)
+        if key in self._own:
+            return self._own[key]
+        if len(self._own) >= 4096:
+            self._own.clear()
+        out = []
+        try:
+            k = 0
+            for e in os.scandir(d):
+                k += 1
+                if k > ANOMALY_PEEK_MAX:
+                    break     # a sample, as Scanner::anomalySubdirs()
+                if e.is_dir(follow_symlinks=False):
+                    out.append(e.path.rstrip(os.sep))
+                    if len(out) > ANOMALY_SIBLINGS_MAX:
+                        break
+        except OSError:
+            out = None
+        self._own[key] = out
+        return out
+
+    def _junk_like(self, d):
+        """No non-empty regular file in the first ANOMALY_PROBE_MAX entries, breadth first."""
+        key = ('junk', d)
+        if key in self._own:
+            return self._own[key]
+        if len(self._own) >= 4096:
+            self._own.clear()
+        queue, seen, junk = [d], 0, True
+        try:
+            while queue and seen < ANOMALY_PROBE_MAX and junk:
+                for e in os.scandir(queue.pop(0)):
+                    seen += 1
+                    if seen >= ANOMALY_PROBE_MAX:
+                        break
+                    if e.is_symlink():
+                        continue
+                    if e.is_file(follow_symlinks=False):
+                        if e.stat(follow_symlinks=False).st_size > 0:
+                            junk = False
+                            break
+                    elif e.is_dir(follow_symlinks=False):
+                        queue.append(e.path)
+        except OSError:
+            junk = False
+        junk = junk and seen >= max(1, min(ANOMALY_JUNK_MIN, ANOMALY_MIN_DIRS // 100))
+        self._own[key] = junk
+        return junk
+
+    def _has_real_sibling(self, subs, child):
+        for x in subs:
+            if x != child and not self._junk_like(x):
+                return True
+        return False
+
+    def _cut_at(self, entering):
         n = len(self.stack)
         tot = [None] * n
         d = f = 0
@@ -1905,13 +1968,29 @@ class AnomalyCut(object):
             tot[i] = (d, f)
         if tot[0][0] < ANOMALY_MIN_DIRS:
             return -1
+        def junky(i):
+            return (tot[i][0] >= ANOMALY_MIN_DIRS and tot[i][1] * ANOMALY_MIN_FILES_PER < tot[i][0]
+                    and self._cuttable(i))
+
+        # Scanner::anomalyCutAt(): the first sparse directory that may be cut,
+        # then down past any directory with a real subdirectory beside the
+        # one being walked (assets/{css,js,well-known}), whatever readdir order.
         for i in range(n):
             if tot[i][0] < ANOMALY_MIN_DIRS:
                 return -1
-            if tot[i][1] * ANOMALY_MIN_FILES_PER >= tot[i][0]:
+            if not junky(i):
                 continue
-            if self._cuttable(i):
-                return i
+            j = i
+            while True:
+                child = self.stack[j + 1][0] if j + 1 < n else entering
+                down = j + 1 < n and junky(j + 1)
+                subs = self._subdirs(self.stack[j][0])
+                if subs is None or self._has_real_sibling(subs, child):
+                    if down:
+                        j += 1
+                        continue
+                    return -1
+                return j
         return -1
 
     def visit(self, r, ds, fs):
@@ -1938,7 +2017,7 @@ class AnomalyCut(object):
             self.stack[-1][1] += done[1]
             self.stack[-1][2] += done[2]
         self.stack[-1][1] += 1
-        c = self._cut_at()
+        c = self._cut_at(r)
         if c < 0:
             self.stack.append([r, 0, len(fs)])
             return True

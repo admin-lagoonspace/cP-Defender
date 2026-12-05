@@ -272,6 +272,52 @@ foreach (['full', 'quick'] as $type) {
 }
 Scanner::setUserdataDir(null);
 
+/* ── 4d. Round 3 (Shakaal round 2, 2026-12-05) ──────────────────────────────
+ * R2-1: public_html/assets/{css,js,<junk>} with the junk read first was cut
+ * whole at "assets" -- it has no files of its own -- and the shells in css/
+ * and js/ were never scanned. A directory with a real subdirectory beside
+ * the junk is not the junk root, whatever order readdir gives.
+ * R2-2: junk directly in a home was never cut (round 2 protected every
+ * directory directly in a home), and in the monitor 30,000 such directories
+ * took the whole 20,000-watch cap, leaving other accounts to the 4.5-minute
+ * sweep. The home is protected; its junk child is not. */
+foreach (['aaa-junk' => 'first', 'zzz-junk' => 'last'] as $jn => $order) {
+    $A = "$R/r3$order";
+    $junkAt("$A/public_html/assets/$jn");
+    $s1 = $put("r3$order/public_html/assets/css/up.php", $SHELL2);
+    $s2 = $put("r3$order/public_html/assets/js/lib/up.php", $SHELL2);
+    $junkAt("$A/public_html/media/$jn");                  // media/{<junk>, gallery/} and no files of its own
+    $s3 = $put("r3$order/public_html/media/gallery/up.php", $SHELL2);
+    // What css/, js/ and gallery/ really hold, beside the shell: removing the
+    // shell must not make the folder look like junk for the next decision.
+    $put("r3$order/public_html/assets/css/site.css", 'body{}');
+    $put("r3$order/public_html/assets/js/lib/app.js", 'var a;');
+    $put("r3$order/public_html/media/gallery/p.jpg", 'jpg');
+    $junkAt("$A/public_html/fonts/$jn");                  // fonts/{<junk>, woff/} with woff/ EMPTY: what a
+    @mkdir("$A/public_html/fonts/woff", 0777, true);       // folder looks like once its only shell is removed
+    $junkAt("$A/$jn");                                     // directly in the home
+    $junkAt("$A/tmp/well-known");                          // ~/tmp holding nothing but junk: tmp IS the junk root
+    $jj  = $job('full', $A);
+    $run = $sc->runPaths([$A], $jj, 'full');
+    $an  = array_column(Database::fetchAll(
+        "SELECT file_path FROM threats WHERE scan_job_id=? AND threat_name='SG.Anomaly.empty_dir_tree' ORDER BY file_path",
+        [$jj]), 'file_path');
+    $want = ["$A/$jn", "$A/public_html/assets/$jn", "$A/public_html/fonts/$jn", "$A/public_html/media/$jn", "$A/tmp"];
+    sort($want);
+    t_eq($want, $an, "junk read $order (" . implode(", ", $an) . "): assets/ and media/ are not cut whole, junk directly in the home is cut, "
+                   . "and ~/tmp holding nothing but junk is cut as one tree");
+    foreach (['assets/css' => $s1, 'assets/js/lib' => $s2, 'media/gallery' => $s3] as $where => $s) {
+        t_eq('SG.Learned.exact.web-shell-kit-2026-12', $row($jj, $s)['threat_name'] ?? null,
+             "junk read $order: the shell in $where, beside the junk, is scanned and found");
+    }
+    [$st, $why] = Scanner::finalStatus('running', $run['incomplete'], 1);
+    t_contains($why, '1 of 1 home dir(s) incomplete',
+               "junk read $order: five cuts in one account is one account incomplete, not \"5 of 1\" (R2-3)");
+    t_eq(5, substr_count($why, 'directory tree cut at'), 'and every cut path is still listed');
+}
+t_contains(Scanner::finalStatus('running', ['a: x', 'a: y', 'b: z'], 8)[1], '2 of 8 home dir(s) incomplete',
+           'the count is of accounts: two accounts, three lines');
+
 // A purged cache alone: the job is done, not incomplete.
 for ($i = 0; $i < 30; $i++) {
     for ($k = 0; $k < 30; $k++) { @mkdir("$R/cachey/public_html/wp-content/cache/page/x$i/y$k", 0777, true); }

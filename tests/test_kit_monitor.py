@@ -229,7 +229,7 @@ J = lambda *a: os.path.join(home2, *a)
 junk(J('wpc', 'public_html', 'wp-content', 'well-known'))
 os.makedirs(J('wpc', 'public_html', 'wp-content', 'plugins', 'aplug'))
 junk(J('tmpa', 'tmp', 'well-known'))
-os.makedirs(J('tmpa', 'tmp', 'aaa-real'))
+touch(J('tmpa', 'tmp', 'aaa-real', 'notes.txt'))   # real content: an empty folder has nothing to watch for
 junk(J('img', 'public_html', 'images', 'well-known'))
 touch(J('img', 'public_html', 'images', 'logo.png'))
 os.makedirs(J('img', 'public_html', 'images', 'aaa-gallery'))
@@ -265,6 +265,41 @@ ok(H + '/addon/sites/shop.example/blog/wp-content/plugins/aplug' in watched,
 ok(not any(c.startswith(H + '/cache/') for c in cuts),
    'a purged page cache of %d near-empty directories is not cut' % 111)
 ok(H + '/cache/public_html/wp-content/cache/page/x9/y9' in watched, 'and is still watched')
+
+# -- Round 3 (Shakaal round 2): a plain folder, and junk directly in a home ---
+# R2-1: assets/{css,js,<junk>} with the junk walked first was cut whole at
+# assets/, so css/ and js/ went unwatched. R2-2: 30,000 junk directories in
+# ~/well-known were never cut (every directory directly in a home was
+# protected), took the whole 20,000-watch cap, and a shell written in another
+# account was found only by the sweep, 4.5 minutes later.
+home3 = os.path.join(tmp, 'h3')
+mon._HOME_DIR = __import__('re').compile('^' + __import__('re').escape(home3) + SEP + '[^' + SEP + ']+$')
+K = lambda *a: os.path.join(home3, *a)
+junk(K('plain', 'public_html', 'assets', 'well-known'))
+touch(K('plain', 'public_html', 'assets', 'css', 'site.css'))
+touch(K('plain', 'public_html', 'assets', 'js', 'lib', 'app.js'))
+junk(K('plain', 'well-known'))                     # directly in the home
+touch(K('plain', 'public_html', 'index.php'))
+os.makedirs(K('zother', 'public_html', 'wp-content', 'plugins', 'p'))
+ino, wds = FakeIno(), {}
+cutter = mon.AnomalyCut(home3)
+for root, dirs, files in os.walk(home3):
+    if not cutter.visit(root, dirs, files):
+        if cutter.just_cut:
+            mon.drop_watches_under(ino, wds, cutter.cut)
+        continue
+    dirs.sort(reverse=True)         # well-known before css/js, and before public_html
+    wds[ino.add_watch(root, 0)] = root
+watched = set(norm(w) for w in wds.values())
+cuts = sorted(norm(c[0]) for c in cutter.cuts)
+H3 = norm(home3)
+ok(cuts == [H3 + '/plain/public_html/assets/well-known', H3 + '/plain/well-known'],
+   'the cut is the junk, not assets/, and junk directly in a home is cut: %r' % (cuts,))
+ok(H3 + '/plain/public_html/assets/css' in watched and H3 + '/plain/public_html/assets/js/lib' in watched,
+   'css/ and js/ beside the junk are watched, though the junk was walked first')
+ok(H3 + '/zother/public_html/wp-content/plugins/p' in watched,
+   'and the account walked after the home-level junk is watched')
+ok(len(wds) < 3 * mon.ANOMALY_MIN_DIRS, 'the junk did not take the watches (%d held)' % len(wds))
 
 src = open(DAEMON, encoding='utf-8').read()
 ok(src.count('AnomalyCut(') == 5, 'every walk in the monitor (set-up, re-walk, new tree, polling) applies the cut')

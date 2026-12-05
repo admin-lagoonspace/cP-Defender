@@ -2046,7 +2046,7 @@ class Scanner {
         }
 
         $this->anomStack[$top]['dirs']++;
-        $cut = $this->anomalyCutAt();
+        $cut = $this->anomalyCutAt($p);
         if ($cut < 0) {
             $this->anomStack[] = ['path' => $p, 'dirs' => 0, 'files' => 0, 'own' => 0];
             return true;
@@ -2065,8 +2065,8 @@ class Scanner {
         return false;
     }
 
-    /** Index of the frame to cut at, or -1. */
-    private function anomalyCutAt(): int
+    /** Index of the frame to cut at, or -1. $entering is the directory being admitted. */
+    private function anomalyCutAt(string $entering): int
     {
         $n   = count($this->anomStack);
         $tot = [];
@@ -2079,15 +2079,110 @@ class Scanner {
         $b = $this->anomB ?? ($this->anomB = self::anomalyBounds());
         if ($tot[0][0] < $b['dirs']) { return -1; }   // the common case, O(depth)
 
-        // Top-down: the first sparse directory that may be cut is the junk
-        // root. Sparse ancestors that may not be cut are walked on; ones that
-        // are not sparse are walked on anyway.
+        $junky = function (int $i) use ($tot, $b): bool {
+            return $tot[$i][0] >= $b['dirs'] && $tot[$i][1] * $b['files_per'] < $tot[$i][0]
+                && $this->anomalyCuttable($i);
+        };
+        // Top-down: the first sparse directory that may be cut. Then down to
+        // the junk root itself: past a directory with a real subdirectory
+        // beside the one being walked (assets/{css,js,well-known}: css and js
+        // are walked whatever order readdir gives). A directory holding nothing
+        // but junk (~/tmp with only well-known in it) is the junk root: cutting
+        // it hides nothing.
         for ($i = 0; $i < $n; $i++) {
             if ($tot[$i][0] < $b['dirs']) { return -1; }   // nor anything below it
-            if ($tot[$i][1] * $b['files_per'] >= $tot[$i][0]) { continue; }
-            if ($this->anomalyCuttable($i)) { return $i; }
+            if (!$junky($i)) { continue; }
+            for ($j = $i; ; $j++) {
+                $child = $j + 1 < $n ? $this->anomStack[$j + 1]['path'] : $entering;
+                $down  = $j + 1 < $n && $junky($j + 1);
+                $subs  = $this->anomalySubdirs($this->anomStack[$j]['path']);
+                if ($subs === null || $this->anomalyHasRealSibling($subs, $child)) {
+                    if ($down) { continue; }
+                    return -1;   // the junk below has not grown enough to cut on its own yet
+                }
+                return $j;
+            }
         }
         return -1;
+    }
+
+    /** Subdirectories looked at beside the one being walked, at most. More: not cut here. */
+    private const ANOMALY_SIBLINGS_MAX = 64;
+    /** Entries one sibling is probed for a file before it is taken for junk. */
+    private const ANOMALY_PROBE_MAX = 500;
+    /** Entries without a file before a sibling counts as junk. Fewer: an empty or
+     *  near-empty folder (css/ after its only shell was removed) is not junk, and
+     *  must not make its parent look like the junk root. */
+    private const ANOMALY_JUNK_MIN = 100;
+
+    /**
+     * Subdirectories of $dir (not symlinks), null when it cannot be read. Cached.
+     * At most ANOMALY_SIBLINGS_MAX + 1 of them, from the first ANOMALY_PEEK_MAX
+     * entries: a sample. A junk root with a thousand junk children must still
+     * be cuttable; a real folder shows a real subdirectory in its first 65
+     * unless it holds 65 junk trees first, which is the kit's own doing.
+     */
+    private function anomalySubdirs(string $dir): ?array
+    {
+        $key = "subs|" . $dir;
+        if (array_key_exists($key, $this->anomOwn)) { return $this->anomOwn[$key]; }
+        if (count($this->anomOwn) >= self::ANOMALY_OWN_CACHE_MAX) { $this->anomOwn = []; }
+        $out = [];
+        try {
+            $k = 0;
+            foreach (new FilesystemIterator($dir, FilesystemIterator::SKIP_DOTS) as $e) {
+                if (++$k > self::ANOMALY_PEEK_MAX) { break; }
+                if ($e->isDir() && !$e->isLink()) {
+                    $out[] = str_replace(DIRECTORY_SEPARATOR, '/', $e->getPathname());
+                    if (count($out) > self::ANOMALY_SIBLINGS_MAX) { break; }
+                }
+            }
+        } catch (\Throwable $e) {
+            $out = null;
+        }
+        return $this->anomOwn[$key] = $out;
+    }
+
+    /** Is any of $subs other than $child a directory with real content? */
+    private function anomalyHasRealSibling(array $subs, string $child): bool
+    {
+        foreach ($subs as $s) {
+            if ($s === $child) { continue; }
+            if (!$this->anomalyJunkLike($s)) { return true; }
+        }
+        return false;
+    }
+
+    /**
+     * Does $dir look like junk: no non-empty regular file in the first
+     * ANOMALY_PROBE_MAX entries of a breadth-first look? css/ and js/ answer
+     * no on their first entry; a junk tree answers yes after 500 empty
+     * directories. Unreadable answers no: never cut what might hold content.
+     */
+    private function anomalyJunkLike(string $dir): bool
+    {
+        $key = "junk|" . $dir;
+        if (isset($this->anomOwn[$key])) { return $this->anomOwn[$key]; }
+        if (count($this->anomOwn) >= self::ANOMALY_OWN_CACHE_MAX) { $this->anomOwn = []; }
+        $queue = [$dir];
+        $seen  = 0;
+        $junk  = true;
+        try {
+            while ($queue && $seen < self::ANOMALY_PROBE_MAX) {
+                foreach (new FilesystemIterator(array_shift($queue), FilesystemIterator::SKIP_DOTS) as $e) {
+                    if (++$seen >= self::ANOMALY_PROBE_MAX) { break; }
+                    if ($e->isLink()) { continue; }
+                    if ($e->isFile() && $e->getSize() > 0) { $junk = false; break 2; }
+                    if ($e->isDir()) { $queue[] = $e->getPathname(); }
+                }
+            }
+        } catch (\Throwable $e) {
+            $junk = false;
+        }
+        // Scaled with the threshold so a test-sized tree behaves as a real one.
+        $b   = $this->anomB ?? ($this->anomB = self::anomalyBounds());
+        $min = max(1, min(self::ANOMALY_JUNK_MIN, intdiv((int) $b['dirs'], 100)));
+        return $this->anomOwn[$key] = $junk && $seen >= $min;
     }
 
     /** May the directory in frame $i be cut? See anomalyAdmits(). */
@@ -2096,12 +2191,12 @@ class Scanner {
         $p = $this->anomStack[$i]['path'];
         if ($i === 0 || $p === $this->walkRoot) { return false; }
         if ($this->anomalyIsHome($p)) { return false; }
-        $slash  = strrpos($p, '/');
-        $parent = $slash === false ? '' : substr($p, 0, $slash);
-        $name   = $slash === false ? $p : substr($p, $slash + 1);
-        // Directly in a home: ~/tmp, ~/sites, ~/mail. What holds the junk, or
-        // an addon docroot's parent, never the junk root the kit made.
-        if ($this->anomalyIsHome($parent)) { return false; }
+        $slash = strrpos($p, '/');
+        $name  = $slash === false ? $p : substr($p, $slash + 1);
+        // A directory directly in a home MAY be cut: ~/well-known full of junk
+        // filled the monitor's whole watch cap when it could not. ~/tmp or
+        // ~/sites holding junk beside real content is protected by the
+        // real-sibling rule in anomalyCutAt(), an addon's parent by the docroot rule.
         if ($name === 'public_html') { return false; }
         if (preg_match('#/wp-content(?:/(?:plugins|themes|uploads|mu-plugins))?$#', $p)) { return false; }
         if (isset(self::docrootsAndAbove()[$p])) { return false; }
@@ -2317,7 +2412,15 @@ class Scanner {
         if ($current === 'halted') { return ['halted', '']; }
         if (in_array($current, ['cancelling', 'cancelled'], true)) { return ['cancelled', '']; }
         if (!$incomplete) { return ['done', '']; }
-        $why = count($incomplete) . ' of ' . $pathCount . ' home dir(s) incomplete: '
+        // Accounts, not lines: one account with three trees cut gives three
+        // lines and read "3 of 1 home dir(s) incomplete". Every line starts
+        // "<account>: ".
+        $accts = [];
+        foreach ($incomplete as $line) {
+            $p = strpos((string) $line, ': ');
+            $accts[$p === false ? (string) $line : substr((string) $line, 0, $p)] = true;
+        }
+        $why = count($accts) . ' of ' . $pathCount . ' home dir(s) incomplete: '
              . implode('; ', $incomplete);
         if (strlen($why) > 900) { $why = substr($why, 0, 897) . '...'; }
         return ['incomplete', $why];
