@@ -40,8 +40,9 @@ heading or touch VERSION mid-week._
   The rule now fires only when the value read from the database is the value
   written to the file, and it was decoded on the way, or is PHP code, or is
   written to a `.php` file. It follows the value through variables across
-  the whole file, so putting hundreds of lines of ordinary code between the
-  steps does not hide a real loader. All 13 files are clean in both engines,
+  the whole file and through helper functions defined in it, so putting
+  hundreds of lines of ordinary code between the steps, or hiding the read
+  and the decode in small functions, does not hide a real loader. All 13 files are clean in both engines,
   and every loader sample is still caught in `db.php`, `object-cache.php`,
   `advanced-cache.php`, `mu-plugins`, plugins and themes. The rule now also
   catches a loader that writes stored PHP to a `.php` file without decoding

@@ -90,7 +90,8 @@ for slug, ver, rel, sha, _size in rows:
 
 FIXTURES = ['a-db-dropin.txt', 'c-transient-gzinflate-fwrite.txt', 'd-postmeta-base64-put.txt',
             'e-option-raw-php-put.txt', 'e2-option-php-prefix-put.txt',
-            'f-a-padded.txt', 'f-c-padded.txt', 'f-d-padded.txt', 'f-e-padded.txt']
+            'f-a-padded.txt', 'f-c-padded.txt', 'f-d-padded.txt', 'f-e-padded.txt',
+            'g-helper-functions.txt']
 LOCATIONS = ['wp-content/db.php', 'wp-content/mu-plugins/locale-cache.php', 'wp-content/object-cache.php',
              'wp-content/advanced-cache.php', 'wp-content/plugins/locale-cache/locale-cache.php',
              'wp-content/themes/twentyx/functions.php']

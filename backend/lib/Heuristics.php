@@ -908,6 +908,15 @@ class Heuristics
 
     private const FLOW_VAR = '/\$([A-Za-z_]\w*)/';
 
+    /** A named function or method declaration. */
+    private const FLOW_FN = '/\bfunction\s+&?\s*([A-Za-z_]\w*)\s*\(/i';
+
+    /** How much of a function's body is read when deciding it is a helper. */
+    private const FLOW_FN_BODY = 2048;
+
+    /** Something called: `name(`, including `$this->name(` and `self::name(`. */
+    private const FLOW_CALL = '/([A-Za-z_]\w*)\s*\(/';
+
     /** Propagation passes: a chain read -> decode -> decrypt -> concat is 4. */
     private const FLOW_MAX_PASSES = 8;
 
@@ -934,7 +943,9 @@ class Heuristics
      * read, the decode and the write does not hide it. The price is that two
      * unrelated functions sharing a variable name can be joined; the plugin
      * corpus in tests/fixtures/plugin-fp is the check that this stays rare.
-     * Not followed: function return values and object properties.
+     * A helper function defined in the same file that reads or decodes counts
+     * as a read or a decode where it is called (flowWrappers()); object
+     * properties and helpers in other files are not followed.
      *
      * Kept in step with stored_payload_to_file() in backend/daemon/monitor.py.
      * tests/test_self_healing_dropper.php runs both on the same inputs.
@@ -942,6 +953,9 @@ class Heuristics
      */
     public static function storedPayloadToFile(string $content): bool
     {
+        [$srcFns, $decFns] = self::flowWrappers($content);
+        if ($srcFns === null) return false;
+
         if (preg_match_all(self::FLOW_ASSIGN, $content, $am, PREG_SET_ORDER) === false) return false;
 
         // One record per assignment: who is assigned, what it reads.
@@ -952,8 +966,8 @@ class Heuristics
             $assign[] = [
                 'lhs'     => $m[1],
                 'refs'    => array_unique($vm[1]),
-                'src'     => preg_match(self::FLOW_SRC, $rhs) === 1,
-                'decode'  => preg_match(self::FLOW_DECODE, $rhs) === 1,
+                'src'     => self::flowReads($rhs, $srcFns),
+                'decode'  => self::flowDecodes($rhs, $decFns),
                 'phpSrc'  => preg_match(self::FLOW_PHP_SRC, $rhs) === 1,
                 'phpPath' => preg_match(self::FLOW_PHP_PATH, $rhs) === 1,
             ];
@@ -993,13 +1007,13 @@ class Heuristics
             if (preg_match_all(self::FLOW_VAR, $data, $dv) === false) return false;
             if (preg_match_all(self::FLOW_VAR, $target, $tv) === false) return false;
 
-            $carries = preg_match(self::FLOW_SRC, $data) === 1;
+            $carries = self::flowReads($data, $srcFns);
             foreach ($dv[1] as $r) {
                 if (isset($tainted[$r])) $carries = true;
             }
             if (!$carries) continue;
 
-            $shaped = preg_match(self::FLOW_DECODE, $data) === 1
+            $shaped = self::flowDecodes($data, $decFns)
                    || preg_match(self::FLOW_PHP_SRC, $data) === 1
                    || preg_match(self::FLOW_PHP_PATH, $target) === 1;
             foreach ($dv[1] as $r) {
@@ -1011,6 +1025,52 @@ class Heuristics
             if ($shaped) return true;
         }
         return false;
+    }
+
+    /**
+     * Functions defined in this file that read a stored value or decode, so
+     * that `file_put_contents($f, lc_unpack(lc_blob()))` is followed through
+     * the two helpers. A function's body is taken as the 2,048 bytes after its
+     * declaration, stopping early at the next declaration.
+     *
+     * @return array{0:?array<string,bool>,1:?array<string,bool>} [null, null] on a regex error
+     */
+    private static function flowWrappers(string $content): array
+    {
+        if (preg_match_all(self::FLOW_FN, $content, $fm, PREG_OFFSET_CAPTURE) === false) return [null, null];
+        $src = []; $dec = [];
+        $n = count($fm[0]);
+        for ($i = 0; $i < $n; $i++) {
+            $start = $fm[0][$i][1] + strlen($fm[0][$i][0]);
+            $stop  = $i + 1 < $n ? $fm[0][$i + 1][1] : strlen($content);
+            $body  = (string)substr($content, $start, min(self::FLOW_FN_BODY, max(0, $stop - $start)));
+            $name  = $fm[1][$i][0];
+            if (preg_match(self::FLOW_SRC, $body) === 1)    $src[$name] = true;
+            if (preg_match(self::FLOW_DECODE, $body) === 1) $dec[$name] = true;
+        }
+        return [$src, $dec];
+    }
+
+    /** Does this text call one of the named functions? */
+    private static function flowCalls(string $text, array $fns): bool
+    {
+        if (!$fns || preg_match_all(self::FLOW_CALL, $text, $cm) === false) return false;
+        foreach ($cm[1] as $c) {
+            if (isset($fns[$c])) return true;
+        }
+        return false;
+    }
+
+    /** Reads a stored value: a get_option()-family call, or a helper that makes one. */
+    private static function flowReads(string $text, array $srcFns): bool
+    {
+        return preg_match(self::FLOW_SRC, $text) === 1 || self::flowCalls($text, $srcFns);
+    }
+
+    /** Decodes: a decoder call, or a helper that makes one. */
+    private static function flowDecodes(string $text, array $decFns): bool
+    {
+        return preg_match(self::FLOW_DECODE, $text) === 1 || self::flowCalls($text, $decFns);
     }
 
     /**

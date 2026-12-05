@@ -865,7 +865,41 @@ _FLOW_PHP_PATH = re.compile(rb'\.php[\'"]', re.I)       # only checked on the ta
 _FLOW_ASSIGN = re.compile(rb'\$([A-Za-z_]\w*)(?:\[[^\[\];\n]{0,128}\]){0,3}\s*\.?=(?![=>])([^;]{0,2048})')
 _FLOW_SINK = re.compile(rb'(?:file_put_contents|fwrite)\s*\(([^;]{0,2048})', re.I)
 _FLOW_VAR = re.compile(rb'\$([A-Za-z_]\w*)')
+_FLOW_FN = re.compile(rb'\bfunction\s+&?\s*([A-Za-z_]\w*)\s*\(', re.I)
+_FLOW_FN_BODY = 2048          # bytes of a function body read to classify it
+_FLOW_CALL = re.compile(rb'([A-Za-z_]\w*)\s*\(')
 _FLOW_MAX_PASSES = 8
+
+
+def _flow_wrappers(data):
+    """Names of functions defined here that read a stored value / decode.
+
+    A body is the 2,048 bytes after the declaration, stopping early at the
+    next one. Same as Heuristics::flowWrappers().
+    """
+    decls = list(_FLOW_FN.finditer(data))
+    src, dec = set(), set()
+    for i, m in enumerate(decls):
+        start = m.end()
+        stop = decls[i + 1].start() if i + 1 < len(decls) else len(data)
+        body = data[start:start + min(_FLOW_FN_BODY, max(0, stop - start))]
+        if _FLOW_SRC.search(body):
+            src.add(m.group(1))
+        if _FLOW_DECODE.search(body):
+            dec.add(m.group(1))
+    return src, dec
+
+
+def _flow_calls(text, fns):
+    return bool(fns) and any(c in fns for c in _FLOW_CALL.findall(text))
+
+
+def _flow_reads(text, src_fns):
+    return _FLOW_SRC.search(text) is not None or _flow_calls(text, src_fns)
+
+
+def _flow_decodes(text, dec_fns):
+    return _FLOW_DECODE.search(text) is not None or _flow_calls(text, dec_fns)
 
 
 def _flow_split_args(args):
@@ -887,18 +921,20 @@ def stored_payload_to_file(data):
     The locale-cache executors: get_option() -> base64/openssl_decrypt ->
     file_put_contents() into mu-plugins. Fires when a write's DATA argument
     carries a stored value (transitively, by variable name across the whole
-    file, so boilerplate between the steps does not hide it) and the value was
+    file, so boilerplate between the steps does not hide it; helpers defined in
+    the file that read or decode count as reads or decodes) and the value was
     decoded, or is '<?php' source, or the TARGET is a .php file. Anything
     unexpected means "does not fire": this runs in the monitor loop and must
     never raise.
     """
     try:
+        src_fns, dec_fns = _flow_wrappers(data)
         assign = []
         for m in _FLOW_ASSIGN.finditer(data):
             rhs = m.group(2)
             assign.append((m.group(1), set(_FLOW_VAR.findall(rhs)),
-                           _FLOW_SRC.search(rhs) is not None,
-                           _FLOW_DECODE.search(rhs) is not None,
+                           _flow_reads(rhs, src_fns),
+                           _flow_decodes(rhs, dec_fns),
                            _FLOW_PHP_SRC.search(rhs) is not None,
                            _FLOW_PHP_PATH.search(rhs) is not None))
         tainted = set(a[0] for a in assign if a[2])
@@ -924,9 +960,9 @@ def stored_payload_to_file(data):
                 continue
             dv = set(_FLOW_VAR.findall(body))
             tv = set(_FLOW_VAR.findall(target))
-            if not (_FLOW_SRC.search(body) is not None or dv & tainted):
+            if not (_flow_reads(body, src_fns) or dv & tainted):
                 continue
-            if (_FLOW_DECODE.search(body) is not None
+            if (_flow_decodes(body, dec_fns)
                     or _FLOW_PHP_SRC.search(body) is not None
                     or _FLOW_PHP_PATH.search(target) is not None
                     or dv & (decoded | php_src)

@@ -116,6 +116,7 @@ $fixtures = [
     'f-c-padded.txt'                   => 'R2f: (c) padded',
     'f-d-padded.txt'                   => 'R2f: (d) padded',
     'f-e-padded.txt'                   => 'R2f: (e) padded',
+    'g-helper-functions.txt'           => 'read and decode hidden in helper functions, target name built at runtime',
 ];
 $locations = [
     'wp-content/db.php',
