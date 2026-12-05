@@ -182,6 +182,90 @@ ok(norm(home) + '/zed/public_html/wp-content/plugins/p' in watched and norm(home
    'accounts walked before and after the tree are still watched')
 ok(len(ino.removed) > 0, 'rm_watch was called for the released watches')
 
+# -- Round 2: fake_well_known needs the kit's context (Shakaal, 2026-12-05) ---
+# Elementor 4.4.2 ships eleven PHP files in .../discovery/well-known/; the
+# path-only rule deleted all of them at high severity.
+EL = '/home/a/public_html/wp-content/plugins/elementor/modules/agents/components/discovery/well-known/'
+ok(mon.heuristic(EL + 'agent-card.php', b'<?php namespace Elementor; class Agent_Card {}') is None,
+   'Elementor\'s own well-known PHP is not fake_well_known')
+ok(mon.heuristic('/home/a/public_html/vendor/x/well-known/acme-challenge/a/b/x.php', b'<?php $x = 1;') is None,
+   'nor anything under vendor/')
+ok(mon.heuristic('/home/a/public_html/well-known/x.php', b'<?php $x = 1;') is None,
+   'a bare well-known with nothing of the kit about it is not enough')
+ok(mon.heuristic('/home/a/public_html/well-known/d/k3m9x2p/a8b7c6d/x.php', b'<?php $x = 1;') == ('fake_well_known', 'high'),
+   'two random seven-character directories below it are')
+ok(mon.heuristic('/home/a/public_html/.well-known/acme-challenge/well-known/y.php', b'<?php $x = 1;') is None,
+   'a well-known nested under the real .well-known, without kit context, is not')
+ctxd = os.path.join(d, 'ctx', 'well-known', 'api')
+os.makedirs(ctxd)
+with open(os.path.join(d, 'ctx', 'php.ini'), 'wb') as fh:
+    fh.write(KIT_INI)
+mon._KIT_DIR_CACHE.clear()
+ok(mon.heuristic(os.path.join(ctxd, 'x.php'), b'<?php $x = 1;') == ('fake_well_known', 'high'),
+   'the kit php.ini in the directory holding well-known is context')
+
+# -- Round 2: where the cut lands ---------------------------------------------
+# The first version cut the highest sparse directory that was not a home or
+# docroot. With the junk walked first that was wp-content, ~/tmp, ~/sites or
+# an images/ folder -- and the plugins, themes and addon docroots under them
+# that had not been walked yet were never watched.
+home2 = os.path.join(tmp, 'h2')
+mon._HOME_DIR = __import__('re').compile('^' + __import__('re').escape(home2) + SEP + '[^' + SEP + ']+$')
+
+
+def junk(base, n=8):
+    for i in range(n):
+        for k in range(n):
+            os.makedirs(os.path.join(base, 'acme-challenge', 'a%d' % i, 'b%d' % k))
+
+
+def touch(p, data=b'x'):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, 'wb') as fh:
+        fh.write(data)
+
+
+J = lambda *a: os.path.join(home2, *a)
+junk(J('wpc', 'public_html', 'wp-content', 'well-known'))
+os.makedirs(J('wpc', 'public_html', 'wp-content', 'plugins', 'aplug'))
+junk(J('tmpa', 'tmp', 'well-known'))
+os.makedirs(J('tmpa', 'tmp', 'aaa-real'))
+junk(J('img', 'public_html', 'images', 'well-known'))
+touch(J('img', 'public_html', 'images', 'logo.png'))
+os.makedirs(J('img', 'public_html', 'images', 'aaa-gallery'))
+junk(J('addon', 'sites', 'shop.example', 'well-known'))
+os.makedirs(J('addon', 'sites', 'shop.example', 'blog', 'wp-content', 'plugins', 'aplug'))
+for i in range(10):
+    for k in range(10):
+        os.makedirs(J('cache', 'public_html', 'wp-content', 'cache', 'page', 'x%d' % i, 'y%d' % k))
+mon._docroots = {J('addon', 'sites', 'shop.example')}
+mon._docroots_above = None
+
+ino, wds = FakeIno(), {}
+cutter = mon.AnomalyCut(home2)
+for root, dirs, files in os.walk(home2):
+    if not cutter.visit(root, dirs, files):
+        if cutter.just_cut:
+            mon.drop_watches_under(ino, wds, cutter.cut)
+        continue
+    dirs.sort(reverse=True)         # the junk ("well-known") before what sits beside it
+    wds[ino.add_watch(root, 0)] = root
+watched = set(norm(w) for w in wds.values())
+cuts = sorted(norm(c[0]) for c in cutter.cuts)
+H = norm(home2)
+ok(cuts == sorted([H + '/wpc/public_html/wp-content/well-known', H + '/tmpa/tmp/well-known',
+                   H + '/img/public_html/images/well-known', H + '/addon/sites/shop.example/well-known']),
+   'each cut is the junk root itself, never wp-content, ~/tmp, images/ or ~/sites: %r' % (cuts,))
+ok(H + '/wpc/public_html/wp-content/plugins/aplug' in watched,
+   'a plugin beside junk walked first in wp-content is still watched')
+ok(H + '/tmpa/tmp/aaa-real' in watched, 'so is the rest of ~/tmp')
+ok(H + '/img/public_html/images/aaa-gallery' in watched, 'and of an images/ folder with images in it')
+ok(H + '/addon/sites/shop.example/blog/wp-content/plugins/aplug' in watched,
+   'and an addon docroot under ~/sites')
+ok(not any(c.startswith(H + '/cache/') for c in cuts),
+   'a purged page cache of %d near-empty directories is not cut' % 111)
+ok(H + '/cache/public_html/wp-content/cache/page/x9/y9' in watched, 'and is still watched')
+
 src = open(DAEMON, encoding='utf-8').read()
 ok(src.count('AnomalyCut(') == 5, 'every walk in the monitor (set-up, re-walk, new tree, polling) applies the cut')
 ok("cutter = AnomalyCut(root, root_protected=False)" in src,

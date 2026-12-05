@@ -142,7 +142,10 @@ $kc = new ReflectionMethod(Scanner::class, 'kitCheck');
 if (PHP_VERSION_ID < 80100) { $kc->setAccessible(true); }
 $j2 = $job('full', $R . '/acct2');
 $a = $put('acct2/public_html/php.ini', $KIT_INI);
-$b = $put('acct2/public_html/well-known/pki-validation/q/s.php', t_inert_payload('kit file'));
+// Two single-letter directories under pki-validation: the kit's own layout.
+// (One letter was enough before fake_well_known needed kit context; the kit
+// php.ini beside it is removed by the line above before this file is read.)
+$b = $put('acct2/public_html/well-known/pki-validation/q/w/s.php', t_inert_payload('kit file'));
 $c = $put('acct2/public_html/notes.txt', $KIT_INI);
 $d = $put('acct2/public_html/ws.php', $SHELL);
 t_eq('kit_php_ini', $kc->invoke($sc, $a, $j2)['name'] ?? null, 'the kit php.ini is found in the ClamAV walk');
@@ -214,6 +217,111 @@ foreach (['first' => 'zz-site/wp-content/plugins/evil', 'last' => 'aa-site/wp-co
         }
     }
 }
+
+/* ── 4b. Where the cut lands (Shakaal round 2, 2026-12-05) ───────────────────
+ * The first version cut the highest sparse directory that was not a home,
+ * docroot or the root. Its counts are only what had been walked so far, so
+ * with the junk walked first the cut landed on what HELD it: on 10,000 real
+ * directories it cut public_html/wp-content (the plugin shell under it was
+ * never scanned) and ~/sites (a whole addon docroot never scanned), and the
+ * finding told the operator wp-content was junk. A legit purged page cache
+ * made every scan of its account incomplete.
+ *
+ * "aaa-junk" sorts first, so on NTFS the junk is walked before what sits
+ * beside it; docker's ext4 gives whatever order it gives. */
+$junkAt = function (string $base): void {
+    for ($i = 0; $i < 15; $i++) {
+        for ($k = 0; $k < 15; $k++) { @mkdir("$base/acme-challenge/a$i/b$k", 0777, true); }
+    }
+};
+$P = "$R/place";
+$junkAt("$P/public_html/wp-content/aaa-junk");
+$junkAt("$P/tmp/aaa-junk");
+$junkAt("$P/public_html/images/aaa-junk");
+$junkAt("$P/sites/shop/aaa-junk");
+$put('place/public_html/images/logo.png', str_repeat('P', 64));   // an image of its own
+$shells = [
+    'plugin' => $put('place/public_html/wp-content/plugins/evil/shell.php', $SHELL2),
+    'tmp'    => $put('place/tmp/zz/shell.php', $SHELL2),
+    'images' => $put('place/public_html/images/zz/shell.php', $SHELL2),
+    'addon'  => $put('place/sites/shop/zz/shell.php', $SHELL2),
+];
+for ($i = 0; $i < 30; $i++) {
+    for ($k = 0; $k < 30; $k++) { @mkdir("$P/public_html/wp-content/cache/page/x$i/y$k", 0777, true); }
+}
+$ud = $ctx['sandbox'] . '/userdata/place';
+@mkdir($ud, 0777, true);
+file_put_contents("$ud/shop.example", "---\ndocumentroot: $P/sites/shop\nservername: shop.example\n");
+Scanner::setUserdataDir(dirname($ud));
+foreach (['full', 'quick'] as $type) {
+    $jj  = $job($type, $P);
+    $run = $sc->runPaths([$P], $jj, $type);
+    $an  = array_column(Database::fetchAll(
+        "SELECT file_path FROM threats WHERE scan_job_id=? AND threat_name='SG.Anomaly.empty_dir_tree' ORDER BY file_path",
+        [$jj]), 'file_path');
+    t_eq(["$P/public_html/images/aaa-junk", "$P/public_html/wp-content/aaa-junk",
+          "$P/sites/shop/aaa-junk", "$P/tmp/aaa-junk"], $an,
+         "$type: each cut is the junk root itself -- never wp-content, images/, ~/tmp or ~/sites");
+    foreach ($shells as $where => $s) {
+        t_eq('SG.Learned.exact.web-shell-kit-2026-12', $row($jj, $s)['threat_name'] ?? null,
+             "$type: the shell beside the junk in $where is still scanned and found");
+        if (!is_file($s)) { $put(substr($s, strlen($R) + 1), $SHELL2); }
+    }
+    t_ok(strpos(implode("\n", $run['incomplete']), 'wp-content/cache') === false,
+         "$type: the purged page cache (900 near-empty directories) is not cut and not reported");
+}
+Scanner::setUserdataDir(null);
+
+// A purged cache alone: the job is done, not incomplete.
+for ($i = 0; $i < 30; $i++) {
+    for ($k = 0; $k < 30; $k++) { @mkdir("$R/cachey/public_html/wp-content/cache/page/x$i/y$k", 0777, true); }
+}
+$put('cachey/public_html/index.php', t_inert_payload('wordpress index'));
+$jc  = $job('full', "$R/cachey");
+$run = $sc->runPaths(["$R/cachey"], $jc, 'full');
+t_eq('done', Scanner::finalStatus('running', $run['incomplete'], 1)[0],
+     'an account whose only big tree is a purged page cache scans done, not incomplete');
+
+/* ── 4c. A directory finding is a report, from every path (Shakaal round 2) ──
+ * The row offered Quarantine: rename() moved all 13,532 directories of the
+ * tree into quarantine and chmodded it 0600; Restore brought it back 0600
+ * (403 for a real directory) and the CLI restore said "not on disk". Bulk
+ * "Quarantine selected" and contain-active did the same. */
+$an = Database::fetchOne("SELECT * FROM threats WHERE threat_name='SG.Anomaly.empty_dir_tree' AND file_path=? ORDER BY id DESC LIMIT 1",
+                         ["$P/tmp/aaa-junk"]);
+$aid = (int) ($an['id'] ?? 0);
+t_ok($aid > 0, 'there is a directory finding to try to act on');
+$q = $sc->quarantine("$P/tmp/aaa-junk", $aid);
+t_ok(empty($q['success']) && !empty($q['report_only']), 'quarantine() refuses the directory finding');
+t_ok(is_dir("$P/tmp/aaa-junk/acme-challenge/a0/b0"), 'and the tree has not moved');
+t_eq(0, count(glob(Database::storagePath('quarantine') . '/*/aaa-junk_*') ?: []), 'nothing of it is in quarantine');
+$dl = $sc->deleteThreat($aid);
+t_ok(empty($dl['success']) && !empty($dl['report_only']), 'deleteThreat() refuses it');
+$bk = $sc->bulkAction([$aid], 'quarantine');
+t_ok($bk['ok'] === 0 && $bk['failed'] === 1, '"Quarantine selected" skips it');
+t_contains((string) ($bk['results'][0]['error'] ?? ''), 'report only', 'and says why');
+$bd = $sc->bulkAction([$aid], 'delete');
+t_eq(0, $bd['ok'], '"Delete selected" skips it too');
+$ap = $sc->applyThreatPolicy("$P/tmp/aaa-junk", $aid, 'critical', 'SG.Anomaly.empty_dir_tree');
+t_eq('flagged', $ap['action'] ?? null, 'the threat policy (apply-policy, contain-active) flags it and acts on nothing');
+t_ok(is_dir("$P/tmp/aaa-junk/acme-challenge/a0/b0"), 'after all of which the tree is exactly where it was');
+t_eq('active', Database::fetchOne('SELECT status FROM threats WHERE id=?', [$aid])['status'] ?? null,
+     'and the finding is still open for a human');
+// Any directory, whatever the finding is called: quarantine() was written for files.
+$dq = $sc->quarantine("$P/tmp/zz", 0);
+t_ok(empty($dq['success']), 'a directory is never quarantined, whatever the row says');
+t_ok(is_dir("$P/tmp/zz"), 'and stays where it is');
+t_eq(null, Scanner::disableFile("$P/tmp/zz"), 'nor chmodded 0000 by disableFile()');
+$ad = $sc->deleteInfected("$P/tmp/zz", 0, 'test');
+t_ok(empty($ad['success']) && is_dir("$P/tmp/zz"), 'nor deleted by deleteInfected()');
+$cli = (string) file_get_contents($repo . '/backend/cli/serverscrub.php');
+$at  = (int) strpos($cli, "case 'contain-active':");
+$ca  = substr($cli, $at, (int) strpos($cli, "\n    case '", $at + 1) - $at);   // up to the next command
+t_ok(strpos($ca, 'Scanner::reportOnlyFinding') !== false && strpos($ca, 'REPORT ONLY') !== false,
+     'contain-active skips report-only findings before it applies any policy, dry run or not');
+$ui = t_fn_body((string) file_get_contents($repo . '/frontend/js/app.js'), 'loadThreats');
+t_contains($ui, "indexOf('SG.Anomaly.') === 0", 'the threats table recognises a directory finding');
+t_contains($ui, 'Report only', 'and shows it as report only, with no checkbox, Quarantine or Delete');
 
 // The walk keeps nothing per directory beyond the open path.
 $body = t_fn_body($src, 'anomalyAdmits', 'php');

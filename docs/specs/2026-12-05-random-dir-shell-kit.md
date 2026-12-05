@@ -10,7 +10,7 @@ empty nested directories without hanging (bound depth/entries, report the
 anomaly as a finding)"; README.md ransom-note placeholders "are correct
 behaviour - do not change that"; no customer names, account names, domains or
 server hostnames anywhere in the repo.
-**Status:** built, ready-for-shakaal
+**Status:** round-2 fixes built, ready-for-shakaal (round 1 FAILED, see docs/findings/2026-12-05-random-dir-shell-kit.md)
 **Size:** Z (detection improvement on shipped scanner, learned fingerprints and
 monitor; no new subsystem, no new setting, no schema change)
 
@@ -513,3 +513,72 @@ the tree took 398 s. RSS was not measured, and the run order was fixed.
 6. UI: an `SG.Anomaly` row's `file_path` is a directory. Check what
    Quarantine/Delete do on it in the threats page.
 
+
+## Round 2 (Wasooli, 2026-12-05): Shakaal's three blockers
+
+Decisions from the coordinator, which the user may override: full heuristics
+stay OFF on ClamAV servers (kit rules and exact hash only); the mass bound
+stays on high and medium heuristics; the speed budget is accepted as
+measured.
+
+1. **`fake_well_known` fired on Elementor 4.4.2.** It is no longer a
+   path-regex rule. `Heuristics::fakeWellKnown()` and
+   `monitor.fake_well_known()` fire only on PHP whose deepest `well-known`
+   directory has none of `wp-content/plugins`, `wp-content/themes`,
+   `wp-content/mu-plugins`, `vendor` or `node_modules` above it, and only
+   with kit context. Kit context is any one of:
+   - the kit `php.ini` or `.htaccess` in a directory from well-known's parent
+     down to the file (the nearest 12 directories; read once per job);
+   - two consecutive random 7-character `[a-z0-9]` directories below it,
+     where one mixes letters and digits;
+   - `acme-challenge` or `pki-validation` followed by two single-character
+     directories;
+   - an exact learned hash.
+
+   A `well-known` under the real `.well-known` is judged by the same context
+   (spec 2.5). `mu-plugins` was added to the exclusions beyond the
+   coordinator's list.
+2. **The cut landed above the junk.** `anomalyCutAt()` now returns the
+   topmost sparse frame that `anomalyCuttable()` allows. A frame may not be
+   cut when it is:
+   - the scan root;
+   - a home (`/home*/x`, or the walk root for every scan type but custom);
+   - a directory directly in a home;
+   - `public_html`;
+   - a docroot or any ancestor of one;
+   - `wp-content` or `wp-content/{plugins,themes,uploads,mu-plugins}`;
+   - a directory holding a non-empty regular file of its own, whether that
+     file was seen in the walk or found by one bounded readdir (2,000
+     entries, cached per walk).
+
+   The 90%-dominance descent is gone. Page caches matching
+   `ANOMALY_CACHE_RE` are scanned but not counted. The monitor's
+   `AnomalyCut` does the same.
+3. **Directory findings were actionable.** `Scanner::reportOnlyFinding()`
+   (an `SG.Anomaly.*` name, or any path that is a real directory) is checked
+   in `quarantine()`, `deleteThreat()`, `deleteInfected()`,
+   `applyThreatPolicy()` (and so `apply-policy`), `bulkAction()` and
+   `contain-active` (explicitly, dry run too). `disableFile()` refuses
+   directories. The threats table renders such a row with no checkbox,
+   View, Not-malware, Quarantine or Delete, only "Report only". Directory
+   quarantine is now impossible, so the restore defects (mode 0600, CLI "not
+   on disk") cannot arise. The restore code itself was not changed.
+
+Tests:
+- `test_kit_rules.php`: Elementor layout; plugins, themes, vendor and
+  node_modules; a bare well-known; one single-letter directory; the random
+  chain; kit `php.ini` and `.htaccess` on disk; nested `.well-known`; a
+  known hash.
+- `test_kit_scan.php` 4b: cut placement for wp-content, `~/tmp`, `images/`
+  and a `~/sites` addon docroot, plus page-cache cases.
+- `test_kit_scan.php` 4c: every action path on a directory finding.
+- `test_kit_monitor.py`: the same placement and cache cases, and the
+  context-gated rule.
+
+The new scan and monitor tests were also run against cd042a4. There, the 4b/4c checks for cut placement, the four shells beside the junk, the cache-only account and each action path fail (test_kit_scan.php), and 10 of the new monitor checks fail. test_kit_rules.php was not run against it.
+
+One existing fixture changed. `test_kit_scan.php` used
+`well-known/pki-validation/q/s.php`, which has one single-letter directory,
+and relied on the name alone. It now uses `q/w/s.php`, the kit's own
+layout. The kit `php.ini` next to it is deleted by the line before, so it
+cannot supply context.

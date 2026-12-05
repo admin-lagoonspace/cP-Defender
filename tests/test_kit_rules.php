@@ -141,6 +141,58 @@ t_eq(null, $ev('/home/acct/public_html/well-known/acme-challenge/token.txt', 'ab
 t_eq(null, $ev('/home/acct/public_html/Well-Known/x.php', $inert),
      'the directory name is matched exactly');
 
+/* Round 2 (Shakaal, 2026-12-05). The rule fired on the directory name alone,
+ * and Elementor 4.4.2 ships eleven PHP files in
+ * modules/agents/components/discovery/well-known/. With the default
+ * policy_high_action=delete, one scan removed all eleven with no quarantine
+ * copy. A name is not evidence; the kit's marks beside it are. */
+$elementor = '/home/acct/public_html/wp-content/plugins/elementor/modules/agents/components/discovery/well-known';
+$plugin    = "<?php\nnamespace Elementor\\Modules\\Agents\\Components\\Discovery\\WellKnown;\n"
+           . "if ( ! defined( 'ABSPATH' ) ) { exit; }\nclass Agent_Card { public function get_name() { return 'agent-card'; } }\n";
+foreach (['agent-card.php', 'llms-txt.php', 'module.php'] as $f) {
+    t_eq(null, $ev("$elementor/$f", $plugin), "Elementor's own well-known/$f is not the kit: a scan must not delete a current plugin");
+}
+t_eq(null, $ev('/home/acct/public_html/wp-content/plugins/x/well-known/acme-challenge/a/b/x.php', $inert),
+     'under wp-content/plugins never, even in the kit\'s own layout: installed code, not a planted folder');
+foreach (['wp-content/themes/t', 'vendor/acme/pkg', 'app/node_modules/pkg'] as $under) {
+    t_eq(null, $ev("/home/acct/public_html/$under/well-known/acme-challenge/a/b/x.php", $inert),
+         "nor under $under");
+}
+t_eq('fake_well_known', $ev('/home/acct/public_html/wp-content/well-known/acme-challenge/a/b/c/x.php', $inert),
+     'wp-content/well-known itself is where the kit put one: still found');
+t_eq(null, $ev('/home/acct/public_html/well-known/x.php', $inert),
+     'a well-known with nothing of the kit about it is not enough');
+t_eq(null, $ev('/home/acct/public_html/well-known/acme-challenge/q/x.php', $inert),
+     'one single-letter directory is not the kit\'s chain (a/b/c/d)');
+t_eq('fake_well_known', $ev('/home/acct/public_html/well-known/discovery/k3m9x2p/a8b7c6d/x.php', $inert),
+     'two random seven-character directories below it are the kit\'s context');
+t_eq(null, $ev('/home/acct/public_html/well-known/discovery/content/release/x.php', $inert),
+     'two seven-letter words are not random names');
+
+// Context from the kit's config files: a php.ini or .htaccess on disk.
+$wk = $ctx['sandbox'] . '/wkhome/public_html';
+@mkdir("$wk/well-known/api", 0777, true);
+file_put_contents("$wk/well-known/api/x.php", $inert);
+Heuristics::resetKitCache();
+t_eq(null, $ev("$wk/well-known/api/x.php", $inert), 'no kit file near it: not fired');
+file_put_contents("$wk/well-known/php.ini", $KIT_INI);
+Heuristics::resetKitCache();
+t_eq('fake_well_known', $ev("$wk/well-known/api/x.php", $inert),
+     'the kit php.ini inside the well-known tree is the context');
+unlink("$wk/well-known/php.ini");
+file_put_contents("$wk/.htaccess", $KIT_HT);
+Heuristics::resetKitCache();
+t_eq('fake_well_known', $ev("$wk/well-known/api/x.php", $inert),
+     'so is the kit .htaccess in the directory that holds well-known');
+unlink("$wk/.htaccess");
+Heuristics::resetKitCache();
+
+// A well-known nested under the real .well-known is judged by the same context.
+t_eq(null, $ev('/home/acct/public_html/.well-known/acme-challenge/well-known/y.php', $inert),
+     'well-known under the real .well-known, with no kit context: not fired (spec 2.5)');
+t_eq('fake_well_known', $ev('/home/acct/public_html/.well-known/acme-challenge/well-known/k3m9x2p/a8b7c6d/y.php', $inert),
+     'with the kit\'s random chain below it: fired');
+
 // ── kit_upload_stub ──────────────────────────────────────────────────────────
 $h = Heuristics::evaluate('/home/acct/public_html/a1b2c3d/k9m8n7p/index.php', $STUB);
 t_eq('kit_upload_stub', $h['name'] ?? null, 'the kit\'s uploader stub is found');
@@ -238,3 +290,18 @@ $ref = new ReflectionMethod(LearnedSignatures::class, 'hit');
 if (PHP_VERSION_ID < 80100) { $ref->setAccessible(true); }
 t_ok(strpos($ref->invoke(null, 'exact', $old)['why'], '?') === false,
      'the 164 rows shipped before no longer read "first seen at ?" either');
+
+// fake_well_known: a file whose exact hash is already known is context on its own.
+$wkFile = t_inert_payload('a kit file whose hash is known');
+t_eq(null, $ev('/home/acct/public_html/well-known/y.php', $wkFile),
+     'fake_well_known: an unknown file in a bare well-known is not fired');
+@mkdir(dirname(SG_LEARNED_FILE), 0777, true);
+file_put_contents(SG_LEARNED_FILE, json_encode([['kind' => 'exact', 'value' => hash('sha256', $wkFile),
+    'from' => 'test', 'source_sha256' => hash('sha256', $wkFile), 'example' => 'test row']]));
+touch(SG_LEARNED_FILE, time() + 5);
+clearstatcache();
+t_eq('fake_well_known', $ev('/home/acct/public_html/well-known/y.php', $wkFile),
+     'fake_well_known: the same file, once its hash is known, is fired');
+t_eq(null, $ev('/home/acct/public_html/wp-content/plugins/p/well-known/y.php', $wkFile),
+     'but never under wp-content/plugins, known hash or not (the learned match reports it on its own)');
+@unlink(SG_LEARNED_FILE);

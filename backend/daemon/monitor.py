@@ -9,7 +9,7 @@ Environment: SG_ROOT must be set (defaults to 2 dirs up from this script)
 """
 
 import os, re, sys, time, signal, logging, sqlite3, shutil, datetime, hashlib
-import json, subprocess
+import json, subprocess, stat
 from pathlib import Path
 from typing import Optional, List, Dict
 
@@ -777,10 +777,8 @@ HEUR = [
     ('xncrypt_packed', 'critical',
      [re.compile(rb'Protection by xNcrypt', re.I)], [], [], None),
     # The random-directory web-shell kit, December 2026; kept in step with
-    # Heuristics::rules(). Its php.ini and .htaccess rules are kit_config() below.
-    ('fake_well_known', 'high',
-     [re.compile(rb'<\?(?:php|=|\s)', re.I)], [], [],
-     re.compile(r'/well-known/(?:[^/]+/)*[^/]+\.(?i:php[3-7]?|phtml|phps)$')),
+    # Heuristics::rules(). Its php.ini and .htaccess rules are kit_config() below;
+    # fake_well_known needs context a regex cannot give and is fake_well_known().
     ('kit_upload_stub', 'high',
      [re.compile(rb'move_uploaded_file\s*\(', re.I),
       re.compile(rb'\$_GET\s*\[[^\]]{1,64}\]\s*\)*\s*[!=]==?\s*[\'"]'
@@ -1027,6 +1025,10 @@ def heuristic(path, data):
         if (best is None or order[sev] > order[best[1]]
                 or (order[sev] == order[best[1]] and best[0] in REPORT_ONLY and name not in REPORT_ONLY)):
             best = (name, sev)
+    if ((best is None or order[best[1]] < order['high']
+         or (best[1] == 'high' and best[0] in REPORT_ONLY))
+            and fake_well_known(path, data)):
+        best = ('fake_well_known', 'high')
     return best
 
 
@@ -1135,6 +1137,78 @@ def kit_config(path, data):
     if kit_config_name(path) == 'php.ini':
         return 'kit_php_ini' if kit_php_ini(data) is not None else None
     return kit_htaccess(data)
+
+
+# Heuristics::fakeWellKnown(). A directory name alone is not evidence:
+# Elementor 4.4.2 ships eleven PHP files in .../discovery/well-known/, and the
+# path-only first version deleted all of them at high severity.
+_KIT_DIR_CACHE = {}
+_KIT_DIR_CACHE_MAX = 4096        # Heuristics::KIT_DIR_CACHE_MAX
+WELL_KNOWN_CONFIG_DIRS = 12      # Heuristics::WELL_KNOWN_CONFIG_DIRS
+_PHP_NAME = re.compile(r'\.(?:php[3-7]?|phtml|phps)$', re.I)
+_OPEN_TAG = re.compile(rb'<\?(?:php|=|\s)', re.I)
+_RAND7 = re.compile(r'^[a-z0-9]{7}$')
+
+
+def _mixed(d):
+    return bool(re.search(r'[a-z]', d)) and bool(re.search(r'[0-9]', d))
+
+
+def dir_holds_kit_config(d):
+    """Is the kit's php.ini or .htaccess in this directory? Cached, bounded."""
+    if d in _KIT_DIR_CACHE:
+        return _KIT_DIR_CACHE[d]
+    if len(_KIT_DIR_CACHE) >= _KIT_DIR_CACHE_MAX:
+        _KIT_DIR_CACHE.clear()
+    found = False
+    for name in ('php.ini', '.htaccess'):
+        f = os.path.join(d, name)
+        try:
+            st = os.stat(f)
+            if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > KIT_CONFIG_MAX:
+                continue
+            with open(f, 'rb') as fh:
+                c = fh.read(KIT_CONFIG_MAX)
+        except OSError:
+            continue
+        if (kit_php_ini(c) is not None) if name == 'php.ini' else (kit_htaccess(c) is not None):
+            found = True
+            break
+    _KIT_DIR_CACHE[d] = found
+    return found
+
+
+def fake_well_known(path, data):
+    """PHP in a 'well-known' (no dot) directory that also carries the kit's marks."""
+    if not _PHP_NAME.search(path):
+        return False
+    parts = path.replace('\\', '/').split('/')[:-1]
+    w = None
+    for i, d in enumerate(parts):
+        if d == 'well-known':
+            w = i
+    if w is None or w < 1 or not _OPEN_TAG.search(data):
+        return False
+    for i in range(w):
+        if parts[i] in ('vendor', 'node_modules'):
+            return False
+        if (parts[i] == 'wp-content' and i + 1 < w
+                and parts[i + 1] in ('plugins', 'themes', 'mu-plugins')):
+            return False
+    below = parts[w + 1:]
+    for k, d in enumerate(below):
+        if (d in ('acme-challenge', 'pki-validation') and k + 2 < len(below)
+                and len(below[k + 1]) == 1 and len(below[k + 2]) == 1):
+            return True
+    for k in range(len(below) - 1):
+        a, b = below[k], below[k + 1]
+        if _RAND7.match(a) and _RAND7.match(b) and (_mixed(a) or _mixed(b)):
+            return True
+    n = len(parts)
+    for i in range(n - 1, max(w - 1, n - WELL_KNOWN_CONFIG_DIRS) - 1, -1):
+        if dir_holds_kit_config('/'.join(parts[:i + 1]) or '/'):
+            return True
+    return learned_exact(data) is not None
 
 
 # -- Learned fingerprints ---------------------------------------------------
@@ -1732,6 +1806,31 @@ def _docroot_set():
     return out
 
 
+_ANOMALY_CACHE = re.compile(r'[\\/](?:wp-content[\\/](?:cache|litespeed|wpo-cache|et-cache|w3tc-cache|'
+                            r'uploads[\\/]cache)|lscache)$')   # Scanner::ANOMALY_CACHE_RE
+_ANOMALY_WP = re.compile(r'[\\/]wp-content(?:[\\/](?:plugins|themes|uploads|mu-plugins))?$')
+ANOMALY_PEEK_MAX = 2000          # Scanner::ANOMALY_PEEK_MAX
+_docroots_above = None
+
+
+def _docroot_above_set():
+    """Every docroot and every directory above one."""
+    global _docroots_above
+    if _docroots_above is not None:
+        return _docroots_above
+    out = set()
+    for d in _docroot_set():
+        p = d
+        while p and p not in out:
+            out.add(p)
+            up = os.path.dirname(p)
+            if up == p:
+                break
+            p = up
+    _docroots_above = out
+    return out
+
+
 class AnomalyCut(object):
     """Counts one os.walk (top-down) and says where to stop descending.
 
@@ -1739,6 +1838,14 @@ class AnomalyCut(object):
     anything else is done with it. It returns False for a directory inside a
     cut subtree (and empties `dirs`, so the walk goes no deeper), True
     otherwise. Memory is one frame per directory open on the current path.
+
+    Same placement as Scanner::anomalyAdmits(): the TOPMOST sparse directory
+    that may be cut -- never the root, a home, a directory directly in a home,
+    a docroot or anything above one, public_html, wp-content or its plugins,
+    themes, uploads and mu-plugins, nor one holding a non-empty file of its
+    own. The first version cut the highest sparse directory that was not a
+    home or docroot, which landed on wp-content, ~/tmp or ~/sites when the
+    junk was walked first. Recognised page caches are walked, not counted.
     """
 
     def __init__(self, root, root_protected=True):
@@ -1746,15 +1853,47 @@ class AnomalyCut(object):
         self.root_protected = root_protected
         self.stack = [[self.root, 0, 0]]
         self.cut = ''
+        self.skip = ''
         self.cuts = []
         self.just_cut = False
+        self._own = {}
 
-    def _protected(self, p):
-        if p == self.root and self.root_protected:
-            return True
-        if _HOME_DIR.match(p) or os.path.basename(p) == 'public_html':
-            return True
-        return p in _docroot_set()
+    def _is_home(self, p):
+        return bool(_HOME_DIR.match(p))
+
+    def _has_own_file(self, d):
+        """A non-empty regular file directly in d? One bounded read, cached."""
+        if d in self._own:
+            return self._own[d]
+        if len(self._own) >= 4096:
+            self._own.clear()
+        has = False
+        try:
+            k = 0
+            for e in os.scandir(d):
+                k += 1
+                if k > ANOMALY_PEEK_MAX:
+                    has = True
+                    break
+                if e.is_file(follow_symlinks=False) and e.stat(follow_symlinks=False).st_size > 0:
+                    has = True
+                    break
+        except OSError:
+            has = True   # could not tell: do not cut what may hold content
+        self._own[d] = has
+        return has
+
+    def _cuttable(self, i):
+        p = self.stack[i][0]
+        if (i == 0 or p == self.root) and self.root_protected:
+            return False
+        if self._is_home(p) or self._is_home(os.path.dirname(p)):
+            return False
+        if os.path.basename(p) == 'public_html' or _ANOMALY_WP.search(p):
+            return False
+        if p in _docroot_above_set():
+            return False
+        return not self._has_own_file(p)
 
     def _cut_at(self):
         n = len(self.stack)
@@ -1766,20 +1905,13 @@ class AnomalyCut(object):
             tot[i] = (d, f)
         if tot[0][0] < ANOMALY_MIN_DIRS:
             return -1
-
-        def anomalous(i):
-            return tot[i][0] >= ANOMALY_MIN_DIRS and tot[i][1] * ANOMALY_MIN_FILES_PER < tot[i][0]
-
         for i in range(n):
-            if not anomalous(i):
+            if tot[i][0] < ANOMALY_MIN_DIRS:
+                return -1
+            if tot[i][1] * ANOMALY_MIN_FILES_PER >= tot[i][0]:
                 continue
-            j = i
-            while j < n - 1 and (self._protected(self.stack[j][0])
-                                 or (tot[j + 1][0] * 10 >= tot[j][0] * 9
-                                     and tot[j][1] - tot[j + 1][1] >= ANOMALY_KEEP_FILES)):
-                j += 1
-            if anomalous(j) and not self._protected(self.stack[j][0]):
-                return j
+            if self._cuttable(i):
+                return i
         return -1
 
     def visit(self, r, ds, fs):
@@ -1790,8 +1922,15 @@ class AnomalyCut(object):
                 ds[:] = []
                 return False
             self.cut = ''
+        if self.skip:
+            if r == self.skip or r.startswith(self.skip + os.sep):
+                return True
+            self.skip = ''
         if r == self.root:
             self.stack[0][2] = len(fs)
+            return True
+        if _ANOMALY_CACHE.search(r):
+            self.skip = r
             return True
         parent = os.path.dirname(r)
         while len(self.stack) > 1 and self.stack[-1][0] != parent:

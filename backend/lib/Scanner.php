@@ -1892,14 +1892,35 @@ class Scanner {
     /** Cuts made in the current path's walk: path => directories walked before the cut. */
     private array $anomalyCuts = [];
 
+    /** Is the walk's root an account's home (every type but custom)? */
+    private bool $walkRootIsHome = false;
+
+    /** A recognised cache directory being walked uncounted, '' when none. */
+    private string $anomSkip = '';
+
+    /** Directories already read for files of their own: path => bool. Per walk, bounded. */
+    private array $anomOwn = [];
+    private const ANOMALY_OWN_CACHE_MAX = 4096;
+    /** Entries read from one directory when looking for files of its own. */
+    private const ANOMALY_PEEK_MAX = 2000;
+
+    /* Page caches a plugin builds and purges: thousands of directories, often
+     * nearly empty after a purge. Walked and scanned as before, but not counted:
+     * a legit purged cache made every scan of its account incomplete, and its
+     * directories, folded upward, made its parents look like junk. */
+    private const ANOMALY_CACHE_RE =
+        '#/(?:wp-content/(?:cache|litespeed|wpo-cache|et-cache|w3tc-cache|uploads/cache)|lscache)$#';
+
     /** Test hook: where cPanel keeps per-domain userdata (documentroot lines). */
     private static ?string $userdataDir = null;
     private static ?array $docrootSet = null;
+    private static ?array $docrootAbove = null;
 
     public static function setUserdataDir(?string $dir): void
     {
         self::$userdataDir = $dir;
         self::$docrootSet  = null;
+        self::$docrootAbove = null;
     }
 
     /** Directory depth of $p below the walk's root ($HOME/a is 1). */
@@ -1955,8 +1976,10 @@ class Scanner {
     private function anomalyBegin(string $root): void
     {
         $this->anomStack = [['path' => rtrim(str_replace(DIRECTORY_SEPARATOR, '/', $root), '/'),
-                             'dirs' => 0, 'files' => 0]];
+                             'dirs' => 0, 'files' => 0, 'own' => 0]];
         $this->anomCut   = '';
+        $this->anomSkip  = '';
+        $this->anomOwn   = [];
         $this->anomB     = self::anomalyBounds();
     }
 
@@ -1964,14 +1987,25 @@ class Scanner {
      * Count one entry the walk is about to take, and say whether to take it.
      *
      * Called from both walks' filters, for every entry they would otherwise
-     * admit. False only for entries inside a subtree that has been cut. When
-     * the directory being entered makes an ancestor anomalous, that ancestor is
-     * cut -- the highest one that is not protected (the walk's root, a home
-     * directory, a docroot), moved down while a single child holds nine tenths
-     * of what was walked in it, so the cut lands on the junk tree and not on
-     * the folder that happens to contain it. The cut subtree's counts leave its
-     * ancestors with it, so the rest of the account goes on being scanned in
-     * full whatever order the filesystem returns directories in.
+     * admit. False only for entries inside a subtree that has been cut.
+     *
+     * WHERE THE CUT LANDS. The first version cut the highest anomalous
+     * directory that was not a home, docroot or the root. Its counts are only
+     * what has been walked SO FAR, so when the junk was walked first the cut
+     * landed on whatever held it -- wp-content, ~/tmp, ~/sites, an images/
+     * with a few files -- and every plugin, theme or addon docroot under it
+     * that the walk had not reached yet went unscanned, while the finding told
+     * the operator wp-content was junk. Now the cut is the TOPMOST directory
+     * that is sparse in what was walked AND may be cut (anomalyCuttable):
+     * never the scan root, a home, a directory directly in a home, a docroot
+     * or anything above one, public_html, wp-content or its plugins, themes,
+     * uploads and mu-plugins, nor a directory with a non-empty file of its own.
+     * Those are walked on; the junk root below them is what is cut. The cut
+     * subtree's counts leave its ancestors with it, so the rest of the account
+     * goes on being scanned in full whatever order readdir returns.
+     *
+     * Recognised page caches (ANOMALY_CACHE_RE) are walked and scanned but not
+     * counted at all.
      */
     private function anomalyAdmits(SplFileInfo $current): bool
     {
@@ -1981,6 +2015,10 @@ class Scanner {
         if ($this->anomCut !== '') {
             if (strncmp($p, $this->anomCut . '/', strlen($this->anomCut) + 1) === 0) { return false; }
             $this->anomCut = '';
+        }
+        if ($this->anomSkip !== '') {
+            if (strncmp($p, $this->anomSkip . '/', strlen($this->anomSkip) + 1) === 0) { return true; }
+            $this->anomSkip = '';
         }
 
         // Close every directory the walk has left: fold its counts upward.
@@ -1995,14 +2033,22 @@ class Scanner {
         $top = count($this->anomStack) - 1;
 
         if (!$current->isDir() || $current->isLink()) {
-            if ($current->isFile() && !$current->isLink()) { $this->anomStack[$top]['files']++; }
+            if ($current->isFile() && !$current->isLink()) {
+                $this->anomStack[$top]['files']++;
+                if ($current->getSize() > 0) { $this->anomStack[$top]['own']++; }
+            }
+            return true;
+        }
+
+        if (preg_match(self::ANOMALY_CACHE_RE, $p)) {
+            $this->anomSkip = $p;
             return true;
         }
 
         $this->anomStack[$top]['dirs']++;
         $cut = $this->anomalyCutAt();
         if ($cut < 0) {
-            $this->anomStack[] = ['path' => $p, 'dirs' => 0, 'files' => 0];
+            $this->anomStack[] = ['path' => $p, 'dirs' => 0, 'files' => 0, 'own' => 0];
             return true;
         }
 
@@ -2033,37 +2079,78 @@ class Scanner {
         $b = $this->anomB ?? ($this->anomB = self::anomalyBounds());
         if ($tot[0][0] < $b['dirs']) { return -1; }   // the common case, O(depth)
 
-        $anomalous = function (int $i) use ($tot, $b): bool {
-            return $tot[$i][0] >= $b['dirs'] && $tot[$i][1] * $b['files_per'] < $tot[$i][0];
-        };
+        // Top-down: the first sparse directory that may be cut is the junk
+        // root. Sparse ancestors that may not be cut are walked on; ones that
+        // are not sparse are walked on anyway.
         for ($i = 0; $i < $n; $i++) {
-            if (!$anomalous($i)) { continue; }
-            // Down past a directory that may not be cut, and past one with real
-            // content of its own (ANOMALY_KEEP_FILES files outside the child)
-            // when that child holds nine tenths of what was walked in it: an
-            // images/ folder holding the kit's well-known keeps its images.
-            $j = $i;
-            while ($j < $n - 1
-                   && ($this->anomalyProtected($this->anomStack[$j]['path'])
-                       || ($tot[$j + 1][0] * 10 >= $tot[$j][0] * 9
-                           && $tot[$j][1] - $tot[$j + 1][1] >= $b['keep']))) {
-                $j++;
-            }
-            // The directory cut must itself be anomalous: a home made to look
-            // anomalous by junk elsewhere does not condemn its public_html.
-            if ($anomalous($j) && !$this->anomalyProtected($this->anomStack[$j]['path'])) { return $j; }
+            if ($tot[$i][0] < $b['dirs']) { return -1; }   // nor anything below it
+            if ($tot[$i][1] * $b['files_per'] >= $tot[$i][0]) { continue; }
+            if ($this->anomalyCuttable($i)) { return $i; }
         }
         return -1;
     }
 
-    /** Never cut here: the walk's root, a home directory, a docroot. */
-    private function anomalyProtected(string $p): bool
+    /** May the directory in frame $i be cut? See anomalyAdmits(). */
+    private function anomalyCuttable(int $i): bool
     {
-        if ($p === $this->anomStack[0]['path'] || $p === $this->walkRoot) { return true; }
-        if (preg_match('#^/(?:usr/)?home\d*/[^/]+$#', $p)) { return true; }
-        $slash = strrpos($p, '/');
-        if (($slash === false ? $p : substr($p, $slash + 1)) === 'public_html') { return true; }
-        return isset(self::docroots()[$p]);
+        $p = $this->anomStack[$i]['path'];
+        if ($i === 0 || $p === $this->walkRoot) { return false; }
+        if ($this->anomalyIsHome($p)) { return false; }
+        $slash  = strrpos($p, '/');
+        $parent = $slash === false ? '' : substr($p, 0, $slash);
+        $name   = $slash === false ? $p : substr($p, $slash + 1);
+        // Directly in a home: ~/tmp, ~/sites, ~/mail. What holds the junk, or
+        // an addon docroot's parent, never the junk root the kit made.
+        if ($this->anomalyIsHome($parent)) { return false; }
+        if ($name === 'public_html') { return false; }
+        if (preg_match('#/wp-content(?:/(?:plugins|themes|uploads|mu-plugins))?$#', $p)) { return false; }
+        if (isset(self::docrootsAndAbove()[$p])) { return false; }
+        // A non-empty file of its own, walked or not yet: images/ keeps its images.
+        if ($this->anomStack[$i]['own'] > 0) { return false; }
+        return !$this->anomalyHasOwnFile($p);
+    }
+
+    private function anomalyIsHome(string $p): bool
+    {
+        if ($this->walkRootIsHome && $p === $this->walkRoot) { return true; }
+        return (bool) preg_match('#^/(?:usr/)?home\d*/[^/]+$#', $p);
+    }
+
+    /**
+     * Does $dir hold a non-empty regular file directly? One bounded readdir,
+     * remembered for the walk: a directory refused once is not read again on
+     * each of the thousands of entries that follow. More entries than
+     * ANOMALY_PEEK_MAX counts as yes -- not cut, its children may be.
+     */
+    private function anomalyHasOwnFile(string $dir): bool
+    {
+        if (isset($this->anomOwn[$dir])) { return $this->anomOwn[$dir]; }
+        if (count($this->anomOwn) >= self::ANOMALY_OWN_CACHE_MAX) { $this->anomOwn = []; }
+        $has = false;
+        try {
+            $k = 0;
+            foreach (new FilesystemIterator($dir, FilesystemIterator::SKIP_DOTS) as $e) {
+                if (++$k > self::ANOMALY_PEEK_MAX) { $has = true; break; }
+                if ($e->isFile() && !$e->isLink() && $e->getSize() > 0) { $has = true; break; }
+            }
+        } catch (\Throwable $e) {
+            $has = true;   // could not tell: do not cut what may hold content
+        }
+        return $this->anomOwn[$dir] = $has;
+    }
+
+    /** Every docroot and every directory above one. @return array<string,true> */
+    private static function docrootsAndAbove(): array
+    {
+        if (self::$docrootAbove !== null) { return self::$docrootAbove; }
+        $out = [];
+        foreach (array_keys(self::docroots()) as $d) {
+            for ($p = $d; $p !== '' && $p !== '/' && !isset($out[$p]); $p = (string) substr($p, 0, (int) strrpos($p, '/'))) {
+                $out[$p] = true;
+                if (strpos($p, '/') === false) { break; }
+            }
+        }
+        return self::$docrootAbove = $out;
     }
 
     /**
@@ -2136,6 +2223,8 @@ class Scanner {
             $this->boundHit    = '';
             $this->walkRoot    = rtrim(str_replace(DIRECTORY_SEPARATOR, '/', $one), '/');
             $this->walkDepth   = $bounded ? (int) $b['depth'] : self::FULL_MAX_DEPTH;
+            // Every type but custom walks one account's home per path.
+            $this->walkRootIsHome = $type !== 'custom';
             $this->anomalyCuts = [];
             $this->walkBound = $bounded ? [
                 'root'            => rtrim(str_replace(DIRECTORY_SEPARATOR, '/', $one), '/'),
@@ -2154,6 +2243,8 @@ class Scanner {
                 $this->walkDepth = 0;
                 $this->anomStack = [];
                 $this->anomCut   = '';
+                $this->anomSkip  = '';
+                $this->walkRootIsHome = false;
             }
             if ($this->boundHit !== '') {
                 $short[] = $acct . ': ' . $this->boundHit;
@@ -2961,9 +3052,47 @@ class Scanner {
      * fails -- leaving a customer with an unreadable file AND the malware still
      * present would be the worst of both.
      */
+    /**
+     * Is this finding a REPORT, never something to act on? Returns why, or null.
+     *
+     * SG.Anomaly.empty_dir_tree names a directory the scan stopped walking.
+     * Nothing below it was scanned, so nothing below it is known to be
+     * malware. The first version of it offered Quarantine and Delete in the
+     * row, let bulk actions and contain-active act on it, and quarantine() --
+     * written for files -- moved the whole tree into quarantine, where restore
+     * brought it back mode 0600 and the CLI said it was "not on disk". A
+     * directory is never quarantined, disabled or deleted from here, whatever
+     * the finding is called: a human looks at it.
+     */
+    public static function reportOnlyFinding(string $threatName, string $path): ?string
+    {
+        if (strpos($threatName, 'SG.Anomaly.') === 0) {
+            return 'report only: this finding is about a directory tree the scan stopped '
+                 . 'walking, not a file known to be malware. Review it by hand: ' . $path;
+        }
+        if ($path !== '' && @is_dir($path) && !@is_link($path)) {
+            return 'report only: ' . $path . ' is a directory. Directories are never '
+                 . 'quarantined, disabled or deleted from here; review it by hand.';
+        }
+        return null;
+    }
+
+    /** reportOnlyFinding() for a threat id, reading its name from the row. */
+    private static function reportOnlyThreat(int $threatId, string $path): ?string
+    {
+        $name = '';
+        if ($threatId > 0) {
+            $row  = Database::fetchOne('SELECT threat_name FROM threats WHERE id=?', [$threatId]);
+            $name = (string) ($row['threat_name'] ?? '');
+        }
+        return self::reportOnlyFinding($name, $path);
+    }
+
     public static function disableFile(string $filePath): ?int
     {
         if (!file_exists($filePath)) { return null; }
+        // chmod 0000 on a directory locks the account out of everything in it.
+        if (is_dir($filePath) && !is_link($filePath)) { return null; }
         $mode = @fileperms($filePath);
         $mode = $mode === false ? null : ($mode & 0777);
         @chmod($filePath, 0000);
@@ -3057,6 +3186,10 @@ class Scanner {
         // A copy of this finding in quarantine: the row is how it is found, so
         // it must not be closed as 'deleted' on account of the live file. Not
         // one that merely has its name, or the finding would never be closed.
+        if (($ro = self::reportOnlyThreat($threatId, $filePath)) !== null) {
+            return ['success' => false, 'report_only' => true, 'error' => 'Not deleted: ' . $ro];
+        }
+
         $held = $this->heldCopies($threatId);
 
         if (!file_exists($filePath)) {
@@ -3127,6 +3260,15 @@ class Scanner {
     public function applyThreatPolicy(string $filePath, int $threatId, string $severity,
                                       string $threatName = '', int $jobId = 0): array
     {
+        // Before learning too: a directory has no content to fingerprint.
+        $name = $threatName !== '' ? $threatName
+              : (string) (Database::fetchOne('SELECT threat_name FROM threats WHERE id=?',
+                                             [$threatId])['threat_name'] ?? '');
+        if (($ro = self::reportOnlyFinding($name, $filePath)) !== null) {
+            return ['action' => 'flagged', 'report_only' => true, 'reason' => $ro];
+        }
+        $threatName = $name;
+
         // Learn first, while the file can still be read: a critical finding is
         // fingerprinted so the next copy, or a renamed variant of it, is found
         // without anyone writing a rule. See LearnedSignatures for the brakes.
@@ -3319,6 +3461,9 @@ class Scanner {
         if (!file_exists($filePath)) {
             return ['success' => false,
                     'error' => 'The file is no longer on disk: ' . $filePath];
+        }
+        if (($ro = self::reportOnlyThreat($threatId, $filePath)) !== null) {
+            return ['success' => false, 'report_only' => true, 'error' => 'Not quarantined: ' . $ro];
         }
         // chmod and a cross-filesystem move would act on the link's target.
         if (is_link($filePath) && HtaccessGuard::covers($filePath)) {
@@ -4234,6 +4379,10 @@ class Scanner {
 
         $path = (string) $threat['file_path'];
 
+        if (($ro = self::reportOnlyFinding((string) ($threat['threat_name'] ?? ''), $path)) !== null) {
+            return ['success' => false, 'report_only' => true, 'error' => 'Not deleted: ' . $ro];
+        }
+
         // A quarantined finding IS its quarantined copy. This used to see the
         // original gone, mark the row deleted and leave the copy behind -- or,
         // if something was at the original path again, delete that instead.
@@ -4412,8 +4561,12 @@ class Scanner {
         foreach (array_slice(array_unique(array_map('intval', $ids)), 0, 500) as $id) {
             if ($id <= 0) { continue; }
 
-            $at = Database::fetchOne('SELECT file_path FROM threats WHERE id = ?', [$id]);
-            if ($at && HtaccessGuard::covers((string) $at['file_path'])) {
+            $at = Database::fetchOne('SELECT file_path, threat_name FROM threats WHERE id = ?', [$id]);
+            $ro = $at ? self::reportOnlyFinding((string) $at['threat_name'], (string) $at['file_path'])
+                      : null;
+            if ($ro !== null) {
+                $r = ['success' => false, 'report_only' => true, 'error' => 'Skipped: ' . $ro];
+            } elseif ($at && HtaccessGuard::covers((string) $at['file_path'])) {
                 $r = ['success' => false,
                       'error' => 'Skipped: .htaccess controls the whole site. Act on it '
                                . 'individually: ' . $at['file_path']];

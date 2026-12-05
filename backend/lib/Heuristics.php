@@ -7,6 +7,7 @@
  * idempotent and safe across the cycles these classes form. */
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
+require_once __DIR__ . '/LearnedSignatures.php';
 
 /**
  * ServerScrub — Heuristic rule engine
@@ -267,18 +268,9 @@ class Heuristics
             // .htaccess files and the random directory chain need more than a
             // regex and live in kitConfig() and randomDirChain() below.
             //
-            // Real ACME validation lives in ".well-known". The kit made
-            // "well-known", no dot, under public_html, tmp, images, assets and
-            // wp-content, and hid PHP inside it. The directory name is matched
-            // exactly and case-sensitively, so ".well-known" can never fire.
-            [
-                'name'     => 'fake_well_known',
-                'severity' => 'high',
-                'why'      => 'PHP inside a "well-known" directory without the leading dot - '
-                            . 'a copy of the ACME validation folder made to hide a web shell',
-                'path'     => '#/well-known/(?:[^/]+/)*[^/]+\.(?i:php[3-7]?|phtml|phps)$#',
-                'all'      => ['/<\?(?:php|=|\s)/i'],
-            ],
+            // fake_well_known is not a rule here: a directory name alone is not
+            // evidence (Elementor ships one). See fakeWellKnown().
+            //
             // The kit's 324-byte uploader: a query-string password, then the
             // uploaded file written one directory up under the name the client
             // chose. WordPress's own upload handlers never build a destination
@@ -865,6 +857,15 @@ class Heuristics
                 if ($kitOnly && !in_array($rule['name'], self::KIT_RULES, true)) continue;
                 if (self::matches($rule, $path, $content)) $hits[] = $rule;
             }
+            if (self::fakeWellKnown($path, $content)) {
+                $hits[] = [
+                    'name'     => 'fake_well_known',
+                    'severity' => 'high',
+                    'why'      => 'PHP inside a "well-known" directory without the leading dot, '
+                                . 'beside the kit\'s own marks - a copy of the ACME validation '
+                                . 'folder made to hide a web shell',
+                ];
+            }
             if (self::isPhpName($path) && self::randomDirChain($path)) {
                 $hits[] = [
                     'name'     => 'random_dir_chain',
@@ -1130,6 +1131,78 @@ class Heuristics
             }
         }
         return false;
+    }
+
+    /** Directories above the file, from well-known's parent down, read for kit config. */
+    private const WELL_KNOWN_CONFIG_DIRS = 12;
+
+    /**
+     * PHP in a "well-known" directory (no dot) that also carries the kit's marks.
+     *
+     * The first version fired on the directory name alone, at high severity,
+     * and Elementor 4.4.2 ships eleven PHP files in
+     * modules/agents/components/discovery/well-known/: one scan with the
+     * default policy_high_action=delete removed all eleven, with no quarantine
+     * copy. A name anyone may choose is not evidence. So:
+     *
+     *  - never under wp-content/plugins, wp-content/themes, wp-content/mu-plugins,
+     *    vendor or node_modules -- code someone installed, not a planted folder;
+     *  - and only with the kit's context: its php.ini or .htaccess in a directory
+     *    from well-known's parent down to the file; two random seven-character
+     *    directories below well-known; acme-challenge or pki-validation followed
+     *    by two or more single-character directories (the kit's a/b/c/d); or the
+     *    file's exact hash already known.
+     *
+     * The real ".well-known" is a different name and never matches. A
+     * "well-known" nested under it is judged like any other: by the context.
+     */
+    public static function fakeWellKnown(string $path, string $content): bool
+    {
+        if (!self::isPhpName($path)) return false;
+        $parts = explode('/', str_replace('\\', '/', $path));
+        array_pop($parts);
+        $w = null;
+        foreach ($parts as $i => $d) { if ($d === 'well-known') $w = $i; }
+        if ($w === null || $w < 1) return false;
+        if (!preg_match('/<\?(?:php|=|\s)/i', $content)) return false;
+
+        // Installed code: a plugin, theme or package that named a folder this.
+        for ($i = 0; $i < $w; $i++) {
+            $d = $parts[$i];
+            if ($d === 'vendor' || $d === 'node_modules') return false;
+            if ($d === 'wp-content' && isset($parts[$i + 1]) && $i + 1 < $w
+                && in_array($parts[$i + 1], ['plugins', 'themes', 'mu-plugins'], true)) return false;
+        }
+
+        $n     = count($parts);
+        $below = array_slice($parts, $w + 1);
+
+        // acme-challenge/a/b/... -- the kit's single-character chain.
+        foreach ($below as $k => $d) {
+            if ($d !== 'acme-challenge' && $d !== 'pki-validation') continue;
+            if (isset($below[$k + 1], $below[$k + 2])
+                && strlen($below[$k + 1]) === 1 && strlen($below[$k + 2]) === 1) return true;
+        }
+        // Two consecutive random seven-character directories, one mixing
+        // letters and digits.
+        for ($k = 0; $k + 1 < count($below); $k++) {
+            $a = $below[$k]; $b = $below[$k + 1];
+            if (preg_match('/^[a-z0-9]{7}$/', $a) && preg_match('/^[a-z0-9]{7}$/', $b)
+                && (self::mixedName($a) || self::mixedName($b))) return true;
+        }
+        // The kit's php.ini or .htaccess, from well-known's parent down to the
+        // file's directory -- the nearest WELL_KNOWN_CONFIG_DIRS of them.
+        $from = max($w - 1, $n - self::WELL_KNOWN_CONFIG_DIRS);
+        for ($i = $n - 1; $i >= $from; $i--) {
+            if (self::dirHoldsKitConfig(implode('/', array_slice($parts, 0, $i + 1)))) return true;
+        }
+        // A file already known, byte for byte.
+        return LearnedSignatures::matchExact($content) !== null;
+    }
+
+    private static function mixedName(string $d): bool
+    {
+        return preg_match('/[a-z]/', $d) === 1 && preg_match('/[0-9]/', $d) === 1;
     }
 
     /** Is the kit's php.ini or .htaccess in this directory? Cached per job. */

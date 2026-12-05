@@ -955,6 +955,16 @@ try {
             $id   = (int) $t['id'];
             $path = (string) $t['file_path'];
 
+            /* A report about a directory tree (SG.Anomaly.*), or any row whose
+             * path is a directory, is never acted on -- dry run or not. */
+            $ro = Scanner::reportOnlyFinding((string) $t['threat_name'], $path);
+            if ($ro !== null) {
+                $counts['report-only'] = ($counts['report-only'] ?? 0) + 1;
+                printf("  id=%-6d %-8s %-28s REPORT ONLY  %s%s", $id,
+                       (string) $t['severity'], (string) $t['threat_name'], $path, PHP_EOL);
+                continue;
+            }
+
             /* A row whose file is gone is NOT contained by doing nothing to it,
              * but neither is it a file we can act on. Reported and left for a
              * human: silently flipping it to "deleted" would claim this run

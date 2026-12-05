@@ -2027,6 +2027,31 @@ async function loadThreats() {
     const path  = String(t.file_path || '');
     const short = path.split('/').slice(-2).join('/');
     const id    = parseInt(t.id, 10) || 0;
+    // A report about a directory tree the scan stopped walking. Nothing in it
+    // was scanned, so there is nothing to view, quarantine or delete: the
+    // first version offered all three and Quarantine moved the whole tree.
+    // The server refuses as well (Scanner::reportOnlyFinding); this only
+    // stops offering what would be refused.
+    const reportOnly = String(t.threat_name || '').indexOf('SG.Anomaly.') === 0
+                    || t.threat_type === 'anomaly';
+
+    if (reportOnly) {
+      return `
+    <tr>
+      <td style="width:34px"></td>
+      <td>${sevBadge(t.severity)}</td>
+      <td class="mono primary" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(path)}">
+        ${esc(short)}
+      </td>
+      <td class="mono" style="color:var(--blue);font-size:.75rem">${esc(t.cpanel_user || '—')}</td>
+      <td class="mono" style="color:var(--red)">${esc(t.threat_name || '')}</td>
+      <td><span class="badge badge-amber">${esc(t.threat_type || '')}</span></td>
+      <td class="dim">—</td>
+      <td class="dim">${reltime(t.detected_at)}</td>
+      <td>${threatStatusBadge(t.status)}</td>
+      <td class="dim" style="white-space:nowrap" title="${esc(t.action_taken || 'Directory tree: review it by hand')}">Report only</td>
+    </tr>`;
+    }
 
     return `
     <tr>

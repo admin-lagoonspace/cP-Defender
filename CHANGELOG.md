@@ -32,11 +32,22 @@ heading or touch VERSION mid-week._
   1 MiB) for the kit's rules and the learned exact match. Nothing else is
   applied to those files, so admitting them adds no other findings. There
   are six new high-severity rules, on with no setting:
-  `SG.WP.kit_php_ini`, `kit_htaccess`, `lock_htaccess`, `fake_well_known`
-  (PHP under `well-known` without the dot; `.well-known` never fires),
+  `SG.WP.kit_php_ini`, `kit_htaccess`, `lock_htaccess`, `fake_well_known`,
   `random_dir_chain` (PHP two or three levels down a chain of random
   seven-character directories that also holds the kit's `php.ini` or
   `.htaccess`; scan only) and `kit_upload_stub`.
+
+  `fake_well_known` is PHP under a directory named `well-known` without the
+  dot, and only with the kit's marks beside it: its `php.ini` or `.htaccess`
+  between that directory's parent and the file, two random seven-character
+  directories below it, `acme-challenge` or `pki-validation` followed by
+  single-letter directories, or a hash already known. It never fires under
+  `wp-content/plugins`, `themes`, `mu-plugins`, `vendor` or `node_modules`.
+  The first build fired on the name alone, and Elementor 4.4.2 ships eleven
+  PHP files in `modules/agents/components/discovery/well-known/`. In testing,
+  one scan with the default `policy_high_action=delete` deleted all eleven,
+  with no quarantine copy. The real `.well-known` never matches. A
+  `well-known` nested under it fires only with the same kit marks.
 
   A kit `php.ini` that is only the kit's lines is removed like any high
   finding. If the kit's lines were added to the customer's own `php.ini`, the
@@ -68,12 +79,30 @@ heading or touch VERSION mid-week._
   every directory, and the monitor's set-up walk spent its watch ceiling there
   and left later accounts unwatched. Every scan type and both walks now stop
   descending into a subtree once 10,000 directories have been walked in it
-  with fewer than one file per 100. The cut is never made at a home directory,
-  a docroot or the scan's root. It is reported once per job as
-  `SG.Anomaly.empty_dir_tree` (medium, report only, nothing moved), and the
-  job is `incomplete` with the account and path in the reason. The monitor
-  applies the same cut and gives back the watches the tree took. Full, custom
-  and per-user scans are now bounded at 64 directory levels (quick keeps 25).
+  with fewer than one file per 100. The cut is the topmost such directory that
+  may be cut, which is the junk tree's own root. It is never the scan's root,
+  a home, a directory directly in a home (`~/tmp`, `~/sites`), `public_html`,
+  a docroot or anything above one, `wp-content` or its `plugins`, `themes`,
+  `uploads` and `mu-plugins`, or a directory with a non-empty file of its
+  own. Everything beside the cut and above it is still scanned. The first
+  build cut the highest sparse directory instead. When the junk was walked
+  first, that was `wp-content` or `~/sites`, so plugin shells and whole addon
+  docroots went unscanned, and the finding called `wp-content` junk.
+  Recognised page caches (`wp-content/cache`, `litespeed`, `wpo-cache`,
+  `et-cache` and `lscache`) are scanned but not counted, so a purged cache no
+  longer makes its account incomplete. The cut is reported once per job as
+  `SG.Anomaly.empty_dir_tree` (medium), and the job is `incomplete` with the
+  account and path in the reason. The monitor applies the same cut and gives
+  back the watches the tree took. Full, custom and per-user scans are now
+  bounded at 64 directory levels (quick keeps 25).
+
+  A directory finding is report only on every path. The row offers no
+  checkbox, View, Quarantine or Delete. Bulk actions, `contain-active` and
+  `apply-policy` skip it, and `quarantine()`, `deleteThreat()`,
+  `deleteInfected()` and `disableFile()` refuse any directory, whatever the
+  finding is called. In the first build, Quarantine moved the whole tree into
+  quarantine. Restore brought it back at mode 0600, which the web server
+  cannot traverse, and the CLI restore reported it "not on disk".
 
 - **The mass bound now covers heuristic findings.** The pattern scan applied
   the policy to a heuristic finding without its name or job. The
