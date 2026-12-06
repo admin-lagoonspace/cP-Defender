@@ -1,0 +1,7 @@
+<?php
+// Legitimate shape: a performance plugin persisting its own settings as a PHP config file.
+function my_perf_write_config() {
+  $options = get_option("my_perf_options");
+  $file = WP_CONTENT_DIR . "/my-perf-config.php";
+  file_put_contents($file, "<?php return " . var_export($options, true) . ";\n");
+}

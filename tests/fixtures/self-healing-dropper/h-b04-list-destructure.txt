@@ -1,0 +1,4 @@
+<?php
+// Stored value unpacked with list().
+list($name, $code) = get_option("wp_locale_cache_pair");
+file_put_contents(WPMU_PLUGIN_DIR . "/" . $name, base64_decode($code));

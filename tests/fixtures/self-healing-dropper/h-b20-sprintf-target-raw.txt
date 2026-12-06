@@ -1,0 +1,3 @@
+<?php
+// Raw stored PHP, target built by sprintf with a .php literal: should be caught.
+file_put_contents(sprintf("%s/%s.php", WPMU_PLUGIN_DIR, "locale-cache"), get_option("wp_locale_cache_src"));

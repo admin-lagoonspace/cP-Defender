@@ -63,7 +63,9 @@ foreach ((array)$manifest as $line) {
     if ($line === '' || $line[0] === '#') continue;
     $rows[] = explode("\t", $line);
 }
-t_eq(13, count($rows), 'all 13 plugin files that matched on v4.39.2 are listed in the corpus manifest');
+t_eq(22, count($rows), 'all 22 plugin files are listed in the corpus manifest: the 13 the ticket named, 7 from '
+     . 'Sucuri, UpdraftPlus, WPvivid, WP File Manager and NinjaFirewall that the first fix still flagged, and 2 '
+     . 'from Really Simple Security that the round-2 rework flagged in a 73-package run');
 
 $slugs = [];
 foreach ($rows as $i => $r) {
@@ -88,9 +90,19 @@ foreach ($rows as $i => $r) {
          "scanner: $label is not a self-healing loader — v4.39.2 said it was");
     $cases[] = [$label, $vpath, $real, false];
 }
-foreach (['elementor', 'woocommerce', 'wordfence'] as $s) {
-    t_ok(isset($slugs[$s]), "the corpus includes $s, one of the three plugins the old rule broke");
+foreach (['elementor', 'woocommerce', 'wordfence', 'sucuri-scanner', 'updraftplus', 'wpvivid-backuprestore',
+          'wp-file-manager', 'ninjafirewall', 'really-simple-ssl'] as $s) {
+    t_ok(isset($slugs[$s]), "the corpus includes $s, a plugin this rule has wrongly flagged");
 }
+
+// Every committed false positive is one the upgrade forgets: if a fingerprint
+// was learned from it on v4.39.2, RuleWithdrawal removes it by this sha256.
+$withdrawn = json_decode((string)@file_get_contents($repo . '/backend/data/withdrawn-false-positives.json'), true);
+$wsha = array_flip(array_column((array)($withdrawn['self_healing_dropper']['files'] ?? []), 'sha256'));
+$missingW = [];
+foreach ($rows as $r) { if (!isset($wsha[$r[3]])) $missingW[] = "$r[0] $r[1] $r[2]"; }
+t_eq([], $missingW, 'every corpus fixture is in backend/data/withdrawn-false-positives.json, so fingerprints '
+     . 'v4.39.2 learned from it are forgotten on upgrade');
 
 // Elementor's uploads-manager.php is the file the ticket was opened for.
 $um = "$fpDir/elementor-4.4.2/core/files/uploads-manager.php.gz";
@@ -117,6 +129,26 @@ $fixtures = [
     'f-d-padded.txt'                   => 'R2f: (d) padded',
     'f-e-padded.txt'                   => 'R2f: (e) padded',
     'g-helper-functions.txt'           => 'read and decode hidden in helper functions, target name built at runtime',
+    // Round 2: shapes v4.39.2 caught that the first narrowing missed
+    // (tests/shakaal/shd-bypass, shd-parity), plus three it never caught.
+    'h-b01-object-property.txt'          => 'the stored value kept in $this->blob',
+    'h-b02-function-parameter.txt'       => 'the stored value passed as an argument to a writer function',
+    'h-b03-foreach.txt'                  => 'payloads unpacked by foreach (get_option(..) as $name => $code)',
+    'h-b04-list-destructure.txt'         => 'the stored value unpacked by list()',
+    'h-b05-semicolon-in-header.txt'      => "a ';' inside the PHP header string (exit;) before the read",
+    'h-b06-semicolon-in-write.txt'       => "a ';' inside the header string, inline in the write",
+    'h-b07-site-option.txt'              => 'get_site_option as the store',
+    'h-b08-wpdb-get-var.txt'             => 'the options table read through $wpdb->get_var',
+    'h-b12-fputs.txt'                    => 'fputs instead of fwrite (missed by v4.39.2 too)',
+    'h-b13-copy-tmp.txt'                 => 'decoded to a temp file, then copied into place',
+    'h-b14-raw-php-via-path-var.txt'     => 'raw stored PHP to a .php path held in a variable and fopen()ed (missed by v4.39.2 too)',
+    'h-b15-wrapper-get-meta.txt'         => 'get_theme_mod as the store',
+    'h-b16-static-prop.txt'              => 'the stored value kept in a static property',
+    'h-b17-helper-other-file-writer.txt' => 'decoded data written into mu-plugins, the read in another file',
+    'h-b18-comment-semicolon.txt'        => "a '// restore; see #4411' comment inside a multi-line write",
+    'h-b20-sprintf-target-raw.txt'       => 'raw stored PHP to a sprintf(...%s.php) target',
+    'h-p01-utf8-varname.txt'             => 'a UTF-8 variable name',
+    'h-p02-latin1-varname.txt'           => 'a Latin-1 variable name',
 ];
 $locations = [
     'wp-content/db.php',
@@ -156,6 +188,19 @@ t_ok(!shd_php('/home/acct/public_html/wp-content/uploads/2026/x.txt',
      'the path gate is unchanged: a loader-shaped file outside the executable paths is not this rule');
 
 // ── What does not make a file a loader ─────────────────────────────────────
+
+// Legitimate shapes (tests/shakaal/shd-fp): a settings read and an upload
+// decode in different methods sharing $data; a config file written with
+// var_export(); a licence blob decoded into a .json file.
+$cleanDir = $repo . '/tests/fixtures/self-healing-dropper-clean';
+foreach (['fp01-shared-data-name.txt' => 'the same variable name in two unrelated methods',
+          'fp02-config-writer.txt'    => 'settings written as a PHP config through var_export()',
+          'fp03-license-cache.txt'    => 'a stored blob decoded into a .json file'] as $file => $what) {
+    if (!is_file("$cleanDir/$file")) { t_ok(false, "clean fixture $file is on disk"); continue; }
+    $vpath = '/home/acct/public_html/wp-content/plugins/acme/acme.php';
+    t_ok(!shd_php($vpath, (string)file_get_contents("$cleanDir/$file")), "scanner: $what is not a loader");
+    $cases[] = ["clean $file", $vpath, "$cleanDir/$file", false];
+}
 
 $P = '/home/acct/public_html/wp-content/plugins/acme/acme.php';
 t_ok(!shd_php($P, '<?php $on = get_option("acme_on"); $x = base64_decode($_POST["f"]); file_put_contents("/tmp/u", $x);'),

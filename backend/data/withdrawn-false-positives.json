@@ -1,0 +1,398 @@
+{
+ "_about": "Files from wordpress.org plugin zips that ServerScrub v4.39.2 wrongly flagged. RuleWithdrawal forgets any fingerprint learned from them, by sha256. Never used to skip detection: the rule itself decides what it flags.",
+ "self_healing_dropper": {
+  "corrected_in": "the release after 4.39.2",
+  "files": [
+   {
+    "plugin": "all-in-one-wp-migration",
+    "version": "7.114",
+    "path": "functions.php",
+    "sha256": "8b36802f9569d8f024e764be6d6986cb52ac6c0a9e76940346883f7907983f42"
+   },
+   {
+    "plugin": "backwpup",
+    "version": "5.7.9",
+    "path": "inc/class-job.php",
+    "sha256": "b084a44cfa2f7038e272bc8ed017096cfb1d7958b711a4a7d1351f5653ad111a"
+   },
+   {
+    "plugin": "backwpup",
+    "version": "5.7.9",
+    "path": "inc/class-jobtype-wpplugin.php",
+    "sha256": "c94d5d755d5bca610fe19374f790c61dcce4c52056f2e562754ce2dd3fba1310"
+   },
+   {
+    "plugin": "duplicator",
+    "version": "5.2.0",
+    "path": "src/Package/Create/PackInstaller.php",
+    "sha256": "e0b0f1b821ab6939e307e2cd22fcd92c343cb1113f0af61fd7cb8ed6639e4747"
+   },
+   {
+    "plugin": "elementor",
+    "version": "2.9.14",
+    "path": "includes/template-library/sources/local.php",
+    "sha256": "916723decf3531438b603d8b410180f440d13ff9b607ceea9ead2297408a5cb3"
+   },
+   {
+    "plugin": "elementor",
+    "version": "3.25.11",
+    "path": "core/files/uploads-manager.php",
+    "sha256": "a4a5429351bf4803e13a243825de6de62c8469c376269b03c5482c2c6097b954"
+   },
+   {
+    "plugin": "elementor",
+    "version": "3.25.11",
+    "path": "includes/template-library/sources/local.php",
+    "sha256": "fd7a62bff86bbe08e4a789faef4bfb53a8a40c408e7d9cad00424f6356f66ecf"
+   },
+   {
+    "plugin": "elementor",
+    "version": "3.34.0",
+    "path": "core/files/uploads-manager.php",
+    "sha256": "a0eccb559c0c8f0d64497791b2e567ee8e43a19bef35c5d2d250215c4a7749b5"
+   },
+   {
+    "plugin": "elementor",
+    "version": "3.34.0",
+    "path": "includes/template-library/sources/local.php",
+    "sha256": "f5b55e8bf010f8f0794d07210aae345f66f4da32ee7dd339aec665e6b301fffe"
+   },
+   {
+    "plugin": "elementor",
+    "version": "3.5.6",
+    "path": "core/files/uploads-manager.php",
+    "sha256": "50ab2cd8d8ffe39fef0cc2c0d6ceeb0c62d3c55e9aac73a677f09190880d0e3e"
+   },
+   {
+    "plugin": "elementor",
+    "version": "3.5.6",
+    "path": "includes/template-library/sources/local.php",
+    "sha256": "f88166385c6a9074a52f8181b5fdb5563f0febb4d62d6bc2561ff649f0e6e394"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.1.1",
+    "path": "core/files/uploads-manager.php",
+    "sha256": "59170becf343851325452910ea34a8217f68ba843ab94b9afc2633d915e957e5"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.1.1",
+    "path": "includes/template-library/sources/local.php",
+    "sha256": "fefb943c417adf2b17407206b69004dd61003744166d1166b8972ea97f0ad7de"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.1.4",
+    "path": "core/files/uploads-manager.php",
+    "sha256": "59170becf343851325452910ea34a8217f68ba843ab94b9afc2633d915e957e5"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.1.4",
+    "path": "includes/template-library/sources/local.php",
+    "sha256": "fefb943c417adf2b17407206b69004dd61003744166d1166b8972ea97f0ad7de"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.2.0",
+    "path": "core/files/uploads-manager.php",
+    "sha256": "59170becf343851325452910ea34a8217f68ba843ab94b9afc2633d915e957e5"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.2.0",
+    "path": "includes/template-library/sources/local.php",
+    "sha256": "fefb943c417adf2b17407206b69004dd61003744166d1166b8972ea97f0ad7de"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.2.2",
+    "path": "core/files/uploads-manager.php",
+    "sha256": "59170becf343851325452910ea34a8217f68ba843ab94b9afc2633d915e957e5"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.2.2",
+    "path": "includes/template-library/sources/local.php",
+    "sha256": "fefb943c417adf2b17407206b69004dd61003744166d1166b8972ea97f0ad7de"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.2.3",
+    "path": "core/files/uploads-manager.php",
+    "sha256": "59170becf343851325452910ea34a8217f68ba843ab94b9afc2633d915e957e5"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.2.3",
+    "path": "includes/template-library/sources/local.php",
+    "sha256": "fefb943c417adf2b17407206b69004dd61003744166d1166b8972ea97f0ad7de"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.3.2",
+    "path": "core/files/uploads-manager.php",
+    "sha256": "59170becf343851325452910ea34a8217f68ba843ab94b9afc2633d915e957e5"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.3.2",
+    "path": "includes/template-library/sources/local.php",
+    "sha256": "98120dee542c7acedf99780c3b7e3f6ccced6a6bf64c426189c9f9f2fca1554f"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.4.2",
+    "path": "core/files/uploads-manager.php",
+    "sha256": "b7ac7ef1882b5b1a69501b69e9dd5043c0742b0280ab2a729f7155b1f20dd5f7"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.4.2",
+    "path": "includes/template-library/sources/local.php",
+    "sha256": "0c9e7ba5b6775a2a339986e2377f0045aecb086828820972465c0df94be1b690"
+   },
+   {
+    "plugin": "essential-addons-for-elementor-lite",
+    "version": "6.8.11",
+    "path": "includes/Classes/Registration_Uploads.php",
+    "sha256": "bb983de882285af94b37c06bfadeb3c87799d73d4f165a49af1b401f8aa2fe95"
+   },
+   {
+    "plugin": "ewww-image-optimizer",
+    "version": "8.9.4",
+    "path": "common.php",
+    "sha256": "64fae5cff686906cc9a512894887be6d4a773a8aa1fa7bb0b4d8066f57434455"
+   },
+   {
+    "plugin": "mailchimp-for-wp",
+    "version": "4.15.0",
+    "path": "includes/class-debug-log.php",
+    "sha256": "9fc3f0e27d20204b684790f6d8db0613cf2e5437f50d6e94448a1184657f7f42"
+   },
+   {
+    "plugin": "ninjafirewall",
+    "version": "4.11",
+    "path": "lib/class-import-export.php",
+    "sha256": "8c16b68ed3928e6f0dbffe24b7974411c44e11aecd90f514d94b1eafdd352c1a"
+   },
+   {
+    "plugin": "ninjafirewall",
+    "version": "4.11",
+    "path": "lib/helpers.php",
+    "sha256": "7fc6d0b8e0d436d743114d92f6e563034ddbe2606a522a15d141145e0a988a3e"
+   },
+   {
+    "plugin": "ninjafirewall",
+    "version": "4.11",
+    "path": "lib/install_default.php",
+    "sha256": "99c95c04efd637882d60f8ceb59135c3b5cdb0448fe3157bc9b85f1b7d6213c9"
+   },
+   {
+    "plugin": "ninjafirewall",
+    "version": "4.11",
+    "path": "lib/settings_login_protection.php",
+    "sha256": "101124040282d1d3026ba2c29b17fd6b12613b4f18462723579bc2a5b9afe988"
+   },
+   {
+    "plugin": "ninjafirewall",
+    "version": "4.11",
+    "path": "lib/settings_logs_firewall_log.php",
+    "sha256": "4a3ce0305bf5e1a0e98ea0f6f0fa26add5b51a542760edb14ce918a5b7ba019f"
+   },
+   {
+    "plugin": "ninjafirewall",
+    "version": "4.11",
+    "path": "lib/settings_logs_live_log.php",
+    "sha256": "a25545dfdd91d4128e702afd144c468167476a2ace0496977b04cc133ed74bd1"
+   },
+   {
+    "plugin": "ninjafirewall",
+    "version": "4.11",
+    "path": "lib/settings_monitoring_file_check.php",
+    "sha256": "4df53e2194b3abf56c60b78c6671ee8d880d19ce480bb581b31ba04f40edba6f"
+   },
+   {
+    "plugin": "ninjafirewall",
+    "version": "4.11",
+    "path": "lib/settings_security_rules_update.php",
+    "sha256": "aa51b7322a6128453a8f01d903134b03f250891382e326bfa067866350bee2c3"
+   },
+   {
+    "plugin": "really-simple-ssl",
+    "version": "9.8.5",
+    "path": "class-admin.php",
+    "sha256": "f2ae0b01637a7e9b6158b4052b73e8fd52613c00e6264fdb3f11974785a72175"
+   },
+   {
+    "plugin": "really-simple-ssl",
+    "version": "9.8.5",
+    "path": "functions.php",
+    "sha256": "961c78c85ba75de13a15b018ae5809888936dc5b28712f64d53693124aae37fb"
+   },
+   {
+    "plugin": "really-simple-ssl",
+    "version": "9.8.5",
+    "path": "security/firewall-manager.php",
+    "sha256": "e08f2fe38088d957da943fc7df4e0d46f66eabe9db8aaef5b9c0e4cd875bc3df"
+   },
+   {
+    "plugin": "really-simple-ssl",
+    "version": "9.8.5",
+    "path": "security/wordpress/vulnerabilities/FileStorage.php",
+    "sha256": "9e1071a8fd25af8b8b4700efadc43e3a60e488026b239422909e2be4b4db069d"
+   },
+   {
+    "plugin": "sucuri-scanner",
+    "version": "2.8.2",
+    "path": "src/option.lib.php",
+    "sha256": "a0003f764bcd278dc8c2e67b120f79edf1d0e67f4bdbe48e4520c82076d27006"
+   },
+   {
+    "plugin": "translatepress-multilingual",
+    "version": "3.4.1",
+    "path": "includes/import-export/class-import-export-job.php",
+    "sha256": "96ec87b208b243c430c34035fda44d327da835af4e32e6ce69083f07ab56d47c"
+   },
+   {
+    "plugin": "updraftplus",
+    "version": "1.26.16",
+    "path": "admin.php",
+    "sha256": "8298c5961a5963c3d63e435eb61d939c9cfccba6bed3710e7a2beab2042bebfc"
+   },
+   {
+    "plugin": "updraftplus",
+    "version": "1.26.16",
+    "path": "central/modules/core.php",
+    "sha256": "cf3e477df31b8410c961c6e8813bea3d02f4dccf2c5f3143a69495003c316eca"
+   },
+   {
+    "plugin": "updraftplus",
+    "version": "1.26.16",
+    "path": "central/modules/posts.php",
+    "sha256": "95d10449e73eeeb19e01d7a4273fe687687cbe89c5db254c5d39bf4c5d78eec8"
+   },
+   {
+    "plugin": "updraftplus",
+    "version": "1.26.16",
+    "path": "central/modules/reporting.php",
+    "sha256": "fe71e42d2a03eff8ece3b116cbd09abdf5e7351abb34bda291f4f909bdb0684f"
+   },
+   {
+    "plugin": "woocommerce",
+    "version": "11.3.1",
+    "path": "includes/admin/class-wc-admin-settings.php",
+    "sha256": "334373e65481755e261f7e2996de0c4371d596a2a91036b438358dd6ccc9859c"
+   },
+   {
+    "plugin": "woocommerce",
+    "version": "11.3.1",
+    "path": "includes/emails/class-wc-email.php",
+    "sha256": "a1cc553678a8f90c0db64da13fbf1b945f5ff2683413812a5cced30db369a806"
+   },
+   {
+    "plugin": "wordfence",
+    "version": "9.2.0",
+    "path": "lib/wfConfig.php",
+    "sha256": "5e58d7f89daff177feef1a89dca40619e2bc6e0ee8de9e2dc83fe91a99e647f7"
+   },
+   {
+    "plugin": "wordfence",
+    "version": "9.2.0",
+    "path": "lib/wfUtils.php",
+    "sha256": "a41f9cb3da032f46713ad9570153629a4ae5782d67a5b21df990681605b3a234"
+   },
+   {
+    "plugin": "wordfence",
+    "version": "9.2.0",
+    "path": "lib/wordfenceClass.php",
+    "sha256": "f4c313fd5596da4caff00c670c184c64e8e701dcbcc543e0cc5a6d5da6332225"
+   },
+   {
+    "plugin": "wordfence",
+    "version": "9.2.0",
+    "path": "waf/bootstrap.php",
+    "sha256": "db305c4546a5d6c6a4409b380ece776650570a194e446f0c398c824b63d0d54c"
+   },
+   {
+    "plugin": "wp-fastest-cache",
+    "version": "1.5.5",
+    "path": "inc/admin.php",
+    "sha256": "03541a48f80fda94e33909be7def606f74a02e443eba3d9d13144b3f41cf2901"
+   },
+   {
+    "plugin": "wp-file-manager",
+    "version": "8.0.7",
+    "path": "lib/php/elFinder.class.php",
+    "sha256": "c8b232b58b39a1cb005988cc9b0d39a3931c48bff340343a3b62711919870f0b"
+   },
+   {
+    "plugin": "wp-migrate-db",
+    "version": "2.7.12",
+    "path": "class/Common/Filesystem/Filesystem.php",
+    "sha256": "f9d4a221ef6b88a861bb531170cff53ea2fc395b0a03197adc15685819368fdf"
+   },
+   {
+    "plugin": "wp-smushit",
+    "version": "4.3.7",
+    "path": "core/external/wdev-logger/wdev-logger.php",
+    "sha256": "f1f49771e005008e7e6def7dbbc75cfa4523dd6dd3374696b49a5ad803d38e9b"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.140",
+    "path": "includes/class-wpvivid-backup-uploader.php",
+    "sha256": "d70b5ead1697beaf77aca55b9780febdee2bb029cffc30724b25d831f6b00ff8"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.140",
+    "path": "includes/class-wpvivid-export-import.php",
+    "sha256": "6cb655e2d6a9c383674d328e413b9518eeb0db05669e0b7b961495ef5932972c"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.140",
+    "path": "includes/class-wpvivid-exporter.php",
+    "sha256": "bb99286dd03859d2e9a53fcfb173e0520da2e0f2ab72dab24ed9b9a6e10804ed"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.140",
+    "path": "includes/class-wpvivid.php",
+    "sha256": "1e658507f6132f907d7f8e689010b6155e65470a35fbaca90cfb9da0e8ae165f"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.140",
+    "path": "includes/customclass/class-wpvivid-dropbox.php",
+    "sha256": "fb9c6664ef1f187a94dd216c08f03ffefc30d0de1f13e18d59f1c8b48d38de4d"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.140",
+    "path": "includes/customclass/class-wpvivid-google-drive.php",
+    "sha256": "ca157386886348065919f77bcaa69e8716d9f374d1e9c366080f3c0449030e36"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.140",
+    "path": "includes/customclass/class-wpvivid-one-drive.php",
+    "sha256": "1837bc2e86b642a6bef007d0860f9c889cf7e8319553fcd4a1b8114598da75d1"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.140",
+    "path": "includes/customclass/class-wpvivid-send-to-site.php",
+    "sha256": "632faa70ef8241c70e81b9369f4ef9a3cda4c2115be734a9f66caa8300adac23"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.140",
+    "path": "includes/new_backup/class-wpvivid-restore2.php",
+    "sha256": "59159f538a6d4b0bfdd31358a588c8bb5776a784040badfe848287b8903f51db"
+   }
+  ]
+ }
+}

@@ -1,0 +1,11 @@
+<?php
+// Legitimate shape: settings read in one method, an upload decoded in place in another.
+class My_Importer {
+  public function settings() { $data = get_option("my_importer_settings"); return is_array($data) ? $data : array(); }
+  public function save_upload($request) {
+    $data = $request->get_param("file");
+    $data = base64_decode($data);
+    $path = wp_upload_dir()["basedir"] . "/my-importer/" . sanitize_file_name($request->get_param("name"));
+    file_put_contents($path, $data);
+  }
+}

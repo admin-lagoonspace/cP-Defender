@@ -9,7 +9,7 @@ Environment: SG_ROOT must be set (defaults to 2 dirs up from this script)
 """
 
 import os, re, sys, time, signal, logging, sqlite3, shutil, datetime, hashlib
-import json, subprocess
+import json, subprocess, bisect
 from pathlib import Path
 from typing import Optional, List, Dict
 
@@ -819,8 +819,11 @@ HEUR = [
     # stored_payload_to_file() (HEUR_FLOW below): the value read from the
     # database must be what is written. See Heuristics::storedPayloadToFile().
     ('self_healing_dropper', 'critical',
-     [re.compile(rb'get_option\s*\(|get_post_meta\s*\(|get_transient\s*\(', re.I),
-      re.compile(rb'file_put_contents\s*\(|fwrite\s*\(', re.I)],
+    # Write first: about 1 file in 190 writes a file, so the longer read
+    # pattern is tried on almost nothing (it cost +5s per 16,120 files first).
+     [re.compile(rb'file_put_contents\s*\(|fwrite\s*\(|fputs\s*\(', re.I),
+      re.compile(rb'get_(?:option|site_option|network_option|transient|site_transient|post_meta|theme_mod)\s*\('
+                 rb'|\$wpdb\s*->\s*get_', re.I)],
      [],
      [re.compile(r'/wp-content/plugins/(?:w3-total-cache|wp-super-cache'
                  r'|litespeed-cache|wp-rocket|autoptimize|wp-optimize)/')],
@@ -853,124 +856,283 @@ HEUR = [
 
 # ── Data-flow conditions ────────────────────────────────────────────────────
 #
-# Kept in step with Heuristics::storedPayloadToFile(). Same regexes, same
-# caps, same propagation; tests/test_self_healing_dropper.php runs both on the
-# same inputs and fails on any disagreement.
-_FLOW_SRC = re.compile(rb'get_option\s*\(|get_post_meta\s*\(|get_transient\s*\(', re.I)
-_FLOW_DECODE = re.compile(rb'base64_decode\s*\(|gzinflate\s*\(|gzuncompress\s*\('
-                          rb'|openssl_decrypt\s*\(', re.I)
+# Kept in step with Heuristics::storedPayloadToFile(): same regexes, same order
+# of work, same caps (PHP spells Python's end-of-string anchor as z, not Z).
+# tests/test_self_healing_dropper.php runs both on the same inputs and fails
+# on any disagreement.
+_N = rb'[A-Za-z_\x80-\xff][\w\x80-\xff]*'
+_FLOW_SRC = re.compile(rb'\b(?:get_option|get_site_option|get_network_option|get_transient'
+                       rb'|get_site_transient|get_post_meta|get_theme_mod)\s*\('
+                       rb'|\$wpdb\s*->\s*get_(?:var|row|col|results)\s*\([^;]{0,512}?'
+                       rb'(?:options|postmeta|option_value|meta_value)', re.I)
+_FLOW_DECODE = re.compile(rb'\b(?:base64_decode|gzinflate|gzuncompress|openssl_decrypt)\s*\(', re.I)
 _FLOW_PHP_SRC = re.compile(rb'[\'"]<\?php', re.I)
-_FLOW_PHP_PATH = re.compile(rb'\.php[\'"]', re.I)       # only checked on the target
-# $name = rhs; / $name .= rhs; / $name['k'] = rhs; -- rhs capped at 2,048 bytes.
-_FLOW_ASSIGN = re.compile(rb'\$([A-Za-z_]\w*)(?:\[[^\[\];\n]{0,128}\]){0,3}\s*\.?=(?![=>])([^;]{0,2048})')
-_FLOW_SINK = re.compile(rb'(?:file_put_contents|fwrite)\s*\(([^;]{0,2048})', re.I)
-_FLOW_VAR = re.compile(rb'\$([A-Za-z_]\w*)')
-_FLOW_FN = re.compile(rb'\bfunction\s+&?\s*([A-Za-z_]\w*)\s*\(', re.I)
-_FLOW_FN_BODY = 2048          # bytes of a function body read to classify it
-_FLOW_CALL = re.compile(rb'([A-Za-z_]\w*)\s*\(')
+_FLOW_PHP_PATH = re.compile(rb'\.php[\'"]', re.I)
+_FLOW_NONEXEC = re.compile(rb'\.(?:json|txt|log|css|js|map|xml|csv|dat|ini|md|svg|png|jpe?g|gif|webp|ico|zip|gz|sql|html?)[\'"]\s*$', re.I)
+_FLOW_MU = re.compile(rb'WPMU_PLUGIN_DIR|mu-plugins', re.I)
+_FLOW_MASK = re.compile(
+    rb'<<<[ \t]*([\'"]?)(' + _N + rb')\1\r?\n[\s\S]{0,65535}?\n[ \t]*\2(?![\w\x80-\xff])'
+    rb"|'[^'\\]{0,65535}(?:\\[\s\S][^'\\]{0,65535})*'"
+    rb'|"[^"\\]{0,65535}(?:\\[\s\S][^"\\]{0,65535})*"'
+    rb'|/\*[\s\S]{0,65535}?\*/'
+    rb'|(?://|#)[^\n]{0,65535}'
+    rb'|\?>[\s\S]{0,65535}?(?:<\?php|<\?=|\Z)')
+_FLOW_STRUCT = bytes.maketrans(b';{}()[],', b'        ')
+_FLOW_NEUTRAL = re.compile(rb'\b(?:json_encode|wp_json_encode|var_export|serialize|maybe_serialize'
+                           rb'|intval|absint|floatval|boolval|count|strlen|crc32|md5|sha1|hash|hash_hmac|wp_hash)\s*\(', re.I)
+_FLOW_CAST = re.compile(rb'\(\s*(?:int|integer|bool|boolean|float|double)\s*\)\s*'
+                        rb'(?:(' + _N + rb')\s{0,16}\(|\$(?:this->)?' + _N + rb'(?![\w\x80-\xff])(?:\s{0,16}->\s{0,16}' + _N + rb')?)', re.I)
+_FLOW_FILE_READ = re.compile(rb'\b(?:file_get_contents|file|fread|fgets|stream_get_contents)\s*\(', re.I)
+_FLOW_FN = re.compile(rb'\bfunction\b\s*&?\s*(' + _N + rb')?\s*\(', re.I)
+_FLOW_ASSIGN = re.compile(rb'(\$this->|\$)(' + _N + rb')(?:\[[^\[\];\n]{0,128}\]){0,3}\s*\.?=(?![=>])([^;]{0,2048})')
+_FLOW_LIST = re.compile(rb'(?:\blist\s*\(|(?<![\w\x80-\xff$\])>])\[)([^\[\]()=;]{0,512})[\])]\s*=(?![=>])([^;]{0,2048})', re.I)
+_FLOW_FOREACH = re.compile(rb'\bforeach\s*\(([^;]{0,2048}?)\bas\s+(?:&?\$(' + _N + rb')\s*=>\s*)?&?\$(' + _N + rb')', re.I)
+_FLOW_RETURN = re.compile(rb'\breturn\b([^;]{0,2048})', re.I)
+_FLOW_GLOBAL = re.compile(rb'\bglobal\s+([^;]{0,512});', re.I)
+_FLOW_USE = re.compile(rb'\s*use\s*\(([^)]{0,512})\)', re.I)
+_FLOW_SINK = re.compile(rb'\b(?:file_put_contents|fwrite|fputs)\s*\(', re.I)
+_FLOW_VAR = re.compile(rb'(\$this->|\$)(' + _N + rb')(?![\w\x80-\xff])(?!\s{0,16}(?:\(|->))')
+_FLOW_PLAIN_VAR = re.compile(rb'\$(' + _N + rb')')
+_FLOW_CALL = re.compile(rb'(?<![$\w\x80-\xff])(' + _N + rb')\s{0,16}\(')
+_FLOW_PAREN = re.compile(rb'[()\[\]]')
+_FLOW_BRACE = re.compile(rb'[{}]')
+_FLOW_DECL_BEFORE = re.compile(rb'\bfunction\s*&?\s*$', re.I)
 _FLOW_MAX_PASSES = 8
+_FLOW_ARGS_MAX = 2048
 
 
-def _flow_wrappers(data):
-    """Names of functions defined here that read a stored value / decode.
-
-    A body is the 2,048 bytes after the declaration, stopping early at the
-    next one. Same as Heuristics::flowWrappers().
-    """
-    decls = list(_FLOW_FN.finditer(data))
-    src, dec = set(), set()
-    for i, m in enumerate(decls):
-        start = m.end()
-        stop = decls[i + 1].start() if i + 1 < len(decls) else len(data)
-        body = data[start:start + min(_FLOW_FN_BODY, max(0, stop - start))]
-        if _FLOW_SRC.search(body):
-            src.add(m.group(1))
-        if _FLOW_DECODE.search(body):
-            dec.add(m.group(1))
-    return src, dec
+def _flow_mask(data):
+    def rep(m):
+        s = m.group(0)
+        if s[:1] in (b'/', b'#', b'?'):
+            return re.sub(rb'[^\n]', b' ', s)
+        return s.translate(_FLOW_STRUCT)
+    return _FLOW_MASK.sub(rep, data)
 
 
-def _flow_calls(text, fns):
-    return bool(fns) and any(c in fns for c in _FLOW_CALL.findall(text))
-
-
-def _flow_reads(text, src_fns):
-    return _FLOW_SRC.search(text) is not None or _flow_calls(text, src_fns)
-
-
-def _flow_decodes(text, dec_fns):
-    return _FLOW_DECODE.search(text) is not None or _flow_calls(text, dec_fns)
-
-
-def _flow_split_args(args):
-    """(target, data): split at the first comma outside brackets."""
+def _flow_close(code, open_at, limit):
+    """Offset of the bracket closing the one at open_at, or -1 within limit bytes."""
     depth = 0
-    for i, c in enumerate(args):
-        if c in (0x28, 0x5b):            # ( [
+    for t in _FLOW_PAREN.finditer(code, open_at, min(len(code), open_at + limit)):
+        if t.group(0) in (b'(', b'['):
             depth += 1
-        elif c in (0x29, 0x5d):          # ) ]
+        else:
             depth -= 1
-        elif c == 0x2c and depth == 0:   # ,
-            return args[:i], args[i + 1:]
-    return args, b''
+            if depth == 0:
+                return t.start()
+    return -1
+
+
+def _flow_split(text):
+    """Top-level comma split (brackets are code-only: strings are masked)."""
+    out, depth, start = [], 0, 0
+    for i, c in enumerate(text):
+        if c in (0x28, 0x5b):
+            depth += 1
+        elif c in (0x29, 0x5d):
+            depth -= 1
+        elif c == 0x2c and depth == 0:
+            out.append(text[start:i])
+            start = i + 1
+    out.append(text[start:])
+    return out
+
+
+def _flow_neutralize(code):
+    """Blank what cannot carry a payload: serialiser and numeric-call
+    arguments, and a cast with its operand ((int) get_site_option(..))."""
+    b = bytearray(code)
+    for m in _FLOW_NEUTRAL.finditer(code):
+        o = m.end() - 1
+        c = _flow_close(code, o, 4096)
+        if c > o:
+            b[o + 1:c] = b' ' * (c - o - 1)
+    for m in _FLOW_CAST.finditer(code):
+        end = m.end()
+        if m.group(1) is not None:
+            c = _flow_close(code, m.end() - 1, 4096)
+            if c < 0:
+                continue
+            end = c + 1
+        b[m.start():end] = b' ' * (end - m.start())
+    return bytes(b)
 
 
 def stored_payload_to_file(data):
     """Is a value read from the database written to a file, decoded or as PHP?
 
-    The locale-cache executors: get_option() -> base64/openssl_decrypt ->
-    file_put_contents() into mu-plugins. Fires when a write's DATA argument
-    carries a stored value (transitively, by variable name across the whole
-    file, so boilerplate between the steps does not hide it; helpers defined in
-    the file that read or decode count as reads or decodes) and the value was
-    decoded, or is '<?php' source, or the TARGET is a .php file. Anything
-    unexpected means "does not fire": this runs in the monitor loop and must
-    never raise.
+    Same algorithm as Heuristics::storedPayloadToFile(), step for step; read
+    the docblock there. Anything unexpected means "does not fire": this runs
+    in the monitor loop and must never raise.
     """
     try:
-        src_fns, dec_fns = _flow_wrappers(data)
-        assign = []
-        for m in _FLOW_ASSIGN.finditer(data):
-            rhs = m.group(2)
-            assign.append((m.group(1), set(_FLOW_VAR.findall(rhs)),
-                           _flow_reads(rhs, src_fns),
-                           _flow_decodes(rhs, dec_fns),
-                           _FLOW_PHP_SRC.search(rhs) is not None,
-                           _FLOW_PHP_PATH.search(rhs) is not None))
-        tainted = set(a[0] for a in assign if a[2])
-        php_src = set(a[0] for a in assign if a[4])
-        php_path = set(a[0] for a in assign if a[5])
+        code = _flow_neutralize(_flow_mask(data))
+        # Function bodies: brace pairs.
+        pair = {}
+        stack = []
+        for t in _FLOW_BRACE.finditer(code):
+            if t.group(0) == b'{':
+                stack.append(t.start())
+            elif stack:
+                pair[stack.pop()] = t.start()
+        opens = sorted(pair)
+        fns = []      # (body_start, body_end, name or b'', params list, decl_pos)
+        for m in _FLOW_FN.finditer(code):
+            po = m.end() - 1
+            pc = _flow_close(code, po, 1024)
+            if pc < 0:
+                continue
+            i = bisect.bisect_left(opens, pc)
+            if i >= len(opens):
+                continue
+            bo = opens[i]
+            if b';' in code[pc:bo]:
+                continue        # abstract / interface method: no body
+            params = []
+            for piece in _flow_split(code[po + 1:pc]):
+                v = _FLOW_PLAIN_VAR.search(piece)
+                params.append(v.group(1) if v else None)
+            uses = []
+            u = _FLOW_USE.match(code, pc + 1)
+            if u and u.end() <= bo:
+                uses = _FLOW_PLAIN_VAR.findall(u.group(1))
+            fns.append((bo, pair[bo], m.group(1) or b'', params, m.start(), uses))
+        fns.sort(key=lambda f: (f[0], f[4]))
+
+        starts = [f[0] for f in fns]
+
+        # Innermost body containing pos: walk back from the last body starting
+        # before it. Nesting is shallow; capped at 64 steps.
+        def scope_of(pos):
+            i = bisect.bisect_right(starts, pos) - 1
+            steps = 0
+            while i >= 0 and steps < 64:
+                if fns[i][0] < pos < fns[i][1]:
+                    return i
+                i -= 1
+                steps += 1
+            return -1
+
+        globals_in = {}
+        for m in _FLOW_GLOBAL.finditer(code):
+            s = scope_of(m.start())
+            globals_in.setdefault(s, set()).update(_FLOW_PLAIN_VAR.findall(m.group(1)))
+
+        def key(scope, name, prop):
+            if prop:
+                return (b'P', name)
+            if scope != -1 and name in globals_in.get(scope, ()):
+                scope = -1
+            return (scope, name)
+
+        def refs(text, at):
+            s = scope_of(at)
+            out = set()
+            for v in _FLOW_VAR.finditer(text):
+                prop = v.group(1) == b'$this->' or (v.start() >= 2 and text[v.start() - 2:v.start()] == b'::')
+                if v.group(2) == b'this':
+                    continue
+                out.add(key(s, v.group(2), prop))
+            for c in _FLOW_CALL.findall(text):
+                out.add((b'R', c))
+            return out
+
+        def rec(lhs, text, at):
+            return (lhs, refs(text, at), _FLOW_SRC.search(text) is not None,
+                    _FLOW_DECODE.search(text) is not None,
+                    _FLOW_PHP_SRC.search(text) is not None,
+                    _FLOW_PHP_PATH.search(text) is not None,
+                    _FLOW_FILE_READ.search(text) is not None)
+
+        recs = []
+        for m in _FLOW_ASSIGN.finditer(code):
+            prop = m.group(1) == b'$this->' or (m.start() >= 2 and code[m.start() - 2:m.start()] == b'::')
+            recs.append(rec(key(scope_of(m.start()), m.group(2), prop), m.group(3), m.start(3)))
+        for m in _FLOW_LIST.finditer(code):
+            s = scope_of(m.start())
+            for v in _FLOW_PLAIN_VAR.findall(m.group(1)):
+                recs.append(rec(key(s, v, False), m.group(2), m.start(2)))
+        for m in _FLOW_FOREACH.finditer(code):
+            s = scope_of(m.start())
+            for v in (m.group(2), m.group(3)):
+                if v:
+                    recs.append(rec(key(s, v, False), m.group(1), m.start(1)))
+        for m in _FLOW_RETURN.finditer(code):
+            s = scope_of(m.start())
+            if s != -1 and fns[s][2]:
+                recs.append(rec((b'R', fns[s][2]), m.group(1), m.start(1)))
+        byname = {}
+        for i, f in enumerate(fns):
+            if f[2]:
+                byname.setdefault(f[2], []).append(i)
+            for v in f[5]:   # closure use($v): the outer variable flows in
+                recs.append(rec(key(i, v, False), b'$' + v, f[4]))
+        for m in _FLOW_CALL.finditer(code):
+            targets = byname.get(m.group(1))
+            if not targets or _FLOW_DECL_BEFORE.search(code, max(0, m.start() - 24), m.start()):
+                continue    # unknown function, or this is its declaration
+            o = m.end() - 1
+            c = _flow_close(code, o, _FLOW_ARGS_MAX)
+            if c < 0:
+                continue
+            args = _flow_split(code[o + 1:c])
+            for fi in targets:
+                for pi, pname in enumerate(fns[fi][3]):
+                    if pname is not None and pi < len(args) and args[pi].strip():
+                        recs.append(rec((fi, pname), args[pi], o + 1))
+
+        tainted = set(r[0] for r in recs if r[2])
+        php_src = set(r[0] for r in recs if r[4])
+        php_path = set(r[0] for r in recs if r[5])
+        from_file = set(r[0] for r in recs if r[6])
         decoded = set()
-        for _pass in range(_FLOW_MAX_PASSES):
+        for _p in range(_FLOW_MAX_PASSES):
             changed = False
-            for lhs, refs, src, dec, _s, _p in assign:
-                if not (src or refs & tainted):
+            for lhs, rf, src, dec, _s, _pp, _f in recs:
+                if rf & php_path and lhs not in php_path:
+                    php_path.add(lhs); changed = True
+                if rf & from_file and lhs not in from_file:
+                    from_file.add(lhs); changed = True
+                if not (src or rf & tainted):
                     continue
                 if lhs not in tainted:
-                    tainted.add(lhs)
-                    changed = True
-                if (dec or refs & decoded) and lhs not in decoded:
-                    decoded.add(lhs)
-                    changed = True
+                    tainted.add(lhs); changed = True
+                if (dec or rf & decoded) and lhs not in decoded:
+                    decoded.add(lhs); changed = True
             if not changed:
                 break
-        for m in _FLOW_SINK.finditer(data):
-            target, body = _flow_split_args(m.group(1))
-            if not body:
+
+        for m in _FLOW_SINK.finditer(code):
+            o = m.end() - 1
+            c = _flow_close(code, o, _FLOW_ARGS_MAX)
+            if c < 0:
                 continue
-            dv = set(_FLOW_VAR.findall(body))
-            tv = set(_FLOW_VAR.findall(target))
-            if not (_flow_reads(body, src_fns) or dv & tainted):
+            args = _flow_split(code[o + 1:c])
+            if len(args) < 2:
                 continue
-            if (_flow_decodes(body, dec_fns)
-                    or _FLOW_PHP_SRC.search(body) is not None
+            target, body = args[0], args[1]
+            if _FLOW_NONEXEC.search(target.rstrip()):
+                continue    # a literal .json/.txt/... name: not code, whatever it holds
+            dv = refs(body, o + 1)
+            tv = refs(target, o + 1)
+            dec = _FLOW_DECODE.search(body) is not None or bool(dv & decoded)
+            if dec and _FLOW_MU.search(target):
+                return True
+            if not (_FLOW_SRC.search(body) is not None or dv & tainted):
+                continue
+            if dec:
+                return True
+            # Undecoded: PHP-shaped only when the data is not an edit of a
+            # file read back in (a plugin adding a define() to wp-config.php).
+            if _FLOW_FILE_READ.search(body) is None and not dv & from_file and (
+                    _FLOW_PHP_SRC.search(body) is not None
                     or _FLOW_PHP_PATH.search(target) is not None
-                    or dv & (decoded | php_src)
-                    or tv & php_path):
+                    or dv & php_src or tv & php_path):
                 return True
         return False
     except Exception:
         return False
+
 
 # Rule name -> extra condition on the content, checked after the regexes.
 HEUR_FLOW = {'self_healing_dropper': stored_payload_to_file}

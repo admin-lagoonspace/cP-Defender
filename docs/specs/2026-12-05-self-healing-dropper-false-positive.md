@@ -1,7 +1,7 @@
 # self_healing_dropper takes Elementor, WooCommerce and Wordfence files
 
 **Asked for:** "Fix the pre-existing Elementor `core/files/uploads-manager.php` self_healing_dropper false positive now, as its own ticket" (the user's answer was "Yes for all" to the four questions in the SERV-42 round-2 notes; this was question 4)
-**Status:** built, ready-for-shakaal
+**Status:** built (round 2, after Shakaal FAIL on dbf634e+6fc5e26), ready-for-shakaal
 **Size:** Z (a false positive in a rule that already shipped)
 **Tracking:** Multica SERV-43
 **Branch / worktree:** `fix/self-healing-dropper-fp`, based on `origin/main` at v4.39.2 (`9a8c11b`). Not based on the SERV-42 random-dir kit branch, and kept separate from it.
@@ -444,3 +444,151 @@ decode via a function not in the list (`str_rot13`, `hex2bin`, `gzdecode`,
 custom XOR) whose output is written to a non-`.php` name. Name-based tracking
 also means two unrelated functions sharing a variable name can join — that is
 the FP risk, and the corpus is the only evidence it is rare.
+
+## Round 2 (Wasooli, 2026-12-05, after Shakaal FAIL on dbf634e+6fc5e26)
+
+Findings: `docs/findings/2026-12-05-self-healing-dropper-fp.md`. Shakaal's
+harness under `tests/shakaal/shd_*` is left uncommitted, as asked.
+
+### 1. Learned fingerprints (blocker)
+
+New `backend/lib/RuleWithdrawal.php`, reached as
+`serverscrub learned withdraw <rule> [--dry-run]`, and
+`LearnedSignatures::forgetSources()`.
+- A rule's learned rows are forgotten, grouped by source file, when that
+  file's sha256 is in `backend/data/withdrawn-false-positives.json`. That list
+  holds 56 distinct files that v4.39.2 matched across the R5 corpus, the
+  Elementor production versions and 73 popular plugins and themes.
+- They are also forgotten when the example file is still on disk with the
+  same sha256 and the corrected rule passes it.
+- Any learned row from any rule whose source is a known false positive is
+  forgotten too.
+- Operator-taught rows are never removed.
+- Rows whose file is gone or changed are kept. A real loader is usually
+  deleted after it is caught.
+- Active `SG.WP.<rule>` and `SG.Learned.%.SG.WP.<rule>` findings whose file
+  is still there, and which neither the rule nor the remaining learned store
+  flags, are closed as `not_malware` with
+  `action_taken='withdrawn: <rule> no longer matches...'`. This goes a step
+  past the literal ask: without it, contain-active quarantines them at the
+  same upgrade.
+- Bounded at 500 source files and 2,000 findings per run. Logged once as
+  `rule_withdrawn`, and only when something changed. Idempotent.
+
+Wiring in `install.sh`: the step is the `_sg_withdraw_learned` function.
+- It is called just before contain-active. That is the
+  `install.sh --register-only` path, which update.sh runs.
+- It is called again just past the end of the INSTALL-ONLY span if it has
+  not run yet. On a full install the CLI only exists from there.
+- My first placement was above the span only. Shakaal's
+  `shd_upgrade_learned.sh` showed it skipped in silence on the full-install
+  path, with all 7 `SG.Learned.exact.SG.WP.self_healing_dropper` rows still
+  there.
+- Both paths were verified in docker with 4.39.2 then the candidate:
+
+| Path | Withdrawal | Rescan |
+|---|---|---|
+| Shakaal's harness, as committed (full install) | forgot 17 rows from 8 files, closed 7 findings | 0 rows from self_healing_dropper fingerprints |
+| Register-only variant (copy code, `install.sh --register-only`) | same, and before contain-active (30 considered, 0 contained) | 0 |
+
+Test: `tests/test_rule_withdrawal.php`, 40 assertions. It covers forgetting
+by known sha, forgetting by re-check, keeping still-flagged, gone and
+operator rows, other-rule rows on a known file, the findings that are closed
+or kept, dry run, idempotence, the single log line, re-learned rows, and
+install.sh wiring on both paths.
+
+### 2. The 13 lost shapes
+
+Shakaal's b01-b08, b12-b18, b20, p01 and p02 are committed as
+`tests/fixtures/self-healing-dropper/h-*.txt`. Each is tested at six
+locations in both engines. The data-flow check was reworked in both copies:
+- Masking keeps byte offsets. String contents lose `;{}()[],`; comments and
+  inline HTML are blanked. This covers `;` in the header string and `exit;`
+  in a comment.
+- Variable names accept `\x80-\xff`.
+- Scope comes from brace pairing per function.
+- Properties (`$this->x`, `Cls::$x`) are file-wide.
+- Return values, call-site argument binding, `foreach`, `list()`/`[...]`
+  destructuring, closure `use()` and `global` are all followed.
+- `get_site_option`, `get_network_option`, `get_site_transient`,
+  `get_theme_mod` and `$wpdb->get_*` reading options or meta count as stores.
+- `fputs` counts as a sink.
+- The sink is split with bracket matching into target and data.
+
+### 3. Wider-corpus false positives
+
+The 7 files are committed gzipped (`tests/fixtures/plugin-fp/`, MANIFEST and
+README updated). They are Sucuri 2.8.2 `src/option.lib.php`, UpdraftPlus
+1.26.16 `central/modules/posts.php`, WP File Manager 8.0.7
+`lib/php/elFinder.class.php`, WPvivid 0.9.140 (2) and NinjaFirewall 4.11 (2).
+`.gitignore` gains `!/tests/fixtures/plugin-fp/**/php/`, because the
+root-level `php/` ignore was swallowing elFinder's `lib/php/`.
+
+The rework itself flagged two Really Simple Security 9.8.5 files in the
+73-package run, both also flagged by v4.39.2:
+- `functions.php` reads `wp-config.php`, inserts a `define()` and writes it
+  back.
+- `security/firewall-manager.php` embeds `(int) get_site_option(nonce)` in
+  generated PHP.
+
+Those were fixed by three changes:
+- Serialisers, numeric calls, hashes and scalar casts neutralise their
+  operand.
+- Undecoded data built from a file read back in does not count as PHP-shaped.
+- Decoded data still fires.
+
+Both files are committed as fixtures, which brings the manifest to 22. The
+corpus script now covers the R5 nine, the production Elementor versions
+(3.34.0, 4.1.1/4/5, 4.2.0/2/3/4, 4.3.2), the five plugins above and Really
+Simple Security. WP File Manager comes as `.latest`, which is 8.0.7, and the
+script prints the version.
+
+### Results
+
+- **Corpus script:** 33,254 files in 24 packages. 0 hits in either engine,
+  0 disagreements, 0 preg errors.
+- **73-package corpus (shdwide2):** 55,474 files. 0 in both engines, parity ok.
+- **Elementor gate:** `shd_elementor_gate.sh` with `PART=sweep` over 3.34.0,
+  4.1.0-4.1.5, 4.2.0-4.2.4, 4.3.2 and 4.4.2 gives `monitor.scan()` 0 findings
+  on every version. It is not zero findings from every rule; see below.
+- **Tests:** `tests/run.php` filtered to `self_healing`, `rule_withdrawal`
+  and `contain_active` gives 646 assertions passing on 7.4.
+- **Preflight:** PASSED, 7,678 assertions, with the docker install and suite
+  passing on Linux.
+
+Timing: corpus script, 33,254 files, v4.39.2 against the candidate in the
+same container. These are the three runs with nothing else on the CPU:
+
+| Image | `evaluate()` | `monitor.heuristic()` |
+|---|---|---|
+| 7.4 | 9.234s / 10.052s (+8.9%) | 36.834s / 39.083s (+6.1%) |
+| 8.2 | 9.323s / 11.022s (+18.2%) | 36.848s / 38.133s (+3.5%) |
+| 8.2 | 9.309s / 10.173s (+9.3%) | 36.979s / 38.537s (+4.2%) |
+
+The +18.2% run is an outlier. Measured directly on 8.2, this rule's own cost
+is 0.18s of pre-gate plus 0.51s of flow (109 of 33,254 files reach it), out
+of 9.65s for `evaluate()` overall. The first round-2 build had Python at
++26%: the broadened read regex took 5.5s against 0.67s per 16,120 files.
+Checking the write regex first (it passes 1 file in about 190) and factoring
+the read alternation brought it down to the figures above. PHP's median is
+still just under the +10% line; treat it as borderline.
+
+### Not fixed here (needs its own ticket)
+
+- **Elementor still draws findings from other rules in a full scan.** On
+  every production version tested, `SG.WP.charmap_obfuscation` (high) fires
+  on `vendor/composer/ClassLoader.php` and on Twig's
+  `src/Extension/CoreExtension.php`. On 4.4.2,
+  `SG.WP.login_token_plant` (critical) fires on
+  `vendor/wordpress/mcp-adapter/.../SessionManager.php`.
+- v4.39.2 does the same, and the monitor does not flag them.
+- With auto-quarantine on, the default `policy_high_action=delete` would
+  delete Composer's ClassLoader from Elementor on a scheduled scan.
+- `charmap_obfuscation` (from 4.6.0) has the same three-unrelated-regexes
+  design this ticket fixed. `login_token_plant` is on the out-of-scope list.
+- **Bypasses still missed** (as v4.39.2 also missed them): b09, b10, b11 and
+  b19.
+- **Name-based tracking** can still join two unrelated variables that share a
+  name (fp01 is clean only because the data is not decoded or PHP-shaped).
+- **Serialisers neutralising** means a payload hidden inside `json_encode()`
+  output is not tracked.

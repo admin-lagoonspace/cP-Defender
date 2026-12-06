@@ -217,6 +217,36 @@ class LearnedSignatures
     }
 
     /**
+     * Forget every fingerprint taken from these source files, except ones an
+     * operator taught by hand. Used by RuleWithdrawal when a rule that taught
+     * them is corrected. Returns how many rows were removed.
+     *
+     * @param string[] $sourceSha256s
+     */
+    public static function forgetSources(array $sourceSha256s): int
+    {
+        $dead = [];
+        foreach ($sourceSha256s as $s) {
+            $s = strtolower(trim((string) $s));
+            if ($s !== '') { $dead[$s] = true; }
+        }
+        if (!$dead) { return 0; }
+        return (int) self::update(function (array $rows) use ($dead) {
+            $keep = array_values(array_filter($rows, fn($r) =>
+                ($r['kind'] ?? '') === 'forgotten'
+                || !isset($dead[strtolower((string) ($r['source_sha256'] ?? ''))])
+                || strpos((string) ($r['from'] ?? ''), 'operator:') === 0
+                || (string) ($r['why'] ?? '') === 'taught by an operator'));
+            $n = count($rows) - count($keep);
+            $at = gmdate('c');
+            foreach (array_keys($dead) as $src) {
+                $keep[] = ['kind' => 'forgotten', 'source_sha256' => $src, 'at' => $at];
+            }
+            return [$keep, $n];
+        });
+    }
+
+    /**
      * Forget whatever this content matches, and everything else taken from the
      * same sources. Used when an operator says a file is not malware: the
      * cleared file is often a renamed copy, whose own sha256 was never learned.

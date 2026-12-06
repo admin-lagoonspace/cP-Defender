@@ -6,6 +6,14 @@ including Elementor's core/files/uploads-manager.php -- and quarantines a
 critical match the moment the file is written. Every install or update of
 those plugins would have moved those files out of the site and broken it.
 
+The first correction narrowed the rule to cleaning Elementor and lost 13
+loader shapes Shakaal wrote (';' inside the PHP header or a comment, non-ASCII
+variable names, the stored value passed as an argument, through foreach or
+list(), get_site_option and get_theme_mod as the store). It also still flagged
+seven files in Sucuri Security, UpdraftPlus (20 production sites), WPvivid (10),
+WP File Manager (5) and NinjaFirewall. Those seven are in the manifest now, and
+the lost shapes are the h-* fixtures.
+
 This is the monitor's own suite for the fix: the committed plugin files go
 through monitor.scan() at real wp-content paths and must not come back as
 SG.WP.self_healing_dropper; the loader fixtures must, in every location the
@@ -27,6 +35,7 @@ REPO = os.path.dirname(HERE)
 DAEMON = os.path.join(REPO, 'backend', 'daemon', 'monitor.py')
 FP_DIR = os.path.join(HERE, 'fixtures', 'plugin-fp')
 FX_DIR = os.path.join(HERE, 'fixtures', 'self-healing-dropper')
+CLEAN_DIR = os.path.join(HERE, 'fixtures', 'self-healing-dropper-clean')
 SHD = 'self_healing_dropper'
 fails = 0
 
@@ -66,7 +75,8 @@ try:
         rows = [l.rstrip('\n').split('\t') for l in fh if l.strip() and not l.startswith('#')]
 except OSError:
     pass
-check(len(rows) == 13, 'all 13 plugin files that matched on v4.39.2 are in the manifest (found %d)' % len(rows))
+check(len(rows) == 22, 'all 22 plugin files (13 from v4.39.2, 7 from the first correction, 2 Really Simple '
+      'Security files the round-2 rework flagged) are in the manifest (found %d)' % len(rows))
 
 for slug, ver, rel, sha, _size in rows:
     label = '%s %s %s' % (slug, ver, rel)
@@ -91,7 +101,14 @@ for slug, ver, rel, sha, _size in rows:
 FIXTURES = ['a-db-dropin.txt', 'c-transient-gzinflate-fwrite.txt', 'd-postmeta-base64-put.txt',
             'e-option-raw-php-put.txt', 'e2-option-php-prefix-put.txt',
             'f-a-padded.txt', 'f-c-padded.txt', 'f-d-padded.txt', 'f-e-padded.txt',
-            'g-helper-functions.txt']
+            'g-helper-functions.txt',
+            # The shapes the first correction lost (Shakaal, round 2).
+            'h-b01-object-property.txt', 'h-b02-function-parameter.txt', 'h-b03-foreach.txt',
+            'h-b04-list-destructure.txt', 'h-b05-semicolon-in-header.txt', 'h-b06-semicolon-in-write.txt',
+            'h-b07-site-option.txt', 'h-b08-wpdb-get-var.txt', 'h-b12-fputs.txt', 'h-b13-copy-tmp.txt',
+            'h-b14-raw-php-via-path-var.txt', 'h-b15-wrapper-get-meta.txt', 'h-b16-static-prop.txt',
+            'h-b17-helper-other-file-writer.txt', 'h-b18-comment-semicolon.txt',
+            'h-b20-sprintf-target-raw.txt', 'h-p01-utf8-varname.txt', 'h-p02-latin1-varname.txt']
 LOCATIONS = ['wp-content/db.php', 'wp-content/mu-plugins/locale-cache.php', 'wp-content/object-cache.php',
              'wp-content/advanced-cache.php', 'wp-content/plugins/locale-cache/locale-cache.php',
              'wp-content/themes/twentyx/functions.php']
@@ -108,6 +125,20 @@ for name in FIXTURES:
         r = mon.scan(p)
         check(r == ('SG.WP.' + SHD, 'critical'),
               'monitor: %s at %s is quarantined as SG.WP.%s, critical (got %r)' % (name, loc, SHD, r))
+
+# -- Plugin shapes that read a stored value and write a file, legitimately ----
+
+for name in ['fp01-shared-data-name.txt', 'fp02-config-writer.txt', 'fp03-license-cache.txt']:
+    src = os.path.join(CLEAN_DIR, name)
+    if not os.path.isfile(src):
+        check(False, 'clean fixture %s is on disk -- without it this false positive is untested' % name)
+        continue
+    with open(src, 'rb') as fh:
+        data = fh.read()
+    p = put('clean-%s/wp-content/plugins/x/x.php' % name, data)
+    r = mon.scan(p)
+    check(r is None or r[0] != 'SG.WP.' + SHD,
+          'monitor: clean %s is not quarantined as a self-healing loader (got %r)' % (name, r))
 
 # -- Failure behaviour: never raise in the monitor loop -----------------------
 

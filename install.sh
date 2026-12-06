@@ -574,6 +574,43 @@ if [[ -n "$_SG_QUAR_NEW" ]]; then
   fi
 fi
 
+# ── Forget what a corrected rule taught (before containment, below) ───────────
+#
+# v4.39.2's self_healing_dropper flagged 13 ordinary Elementor, WooCommerce and
+# Wordfence files. Every critical finding is fingerprinted before the policy
+# runs, so a server that scanned those plugins on v4.39.2 kept flagging them
+# from its learned store after the rule was fixed, and the findings stayed
+# Active for the containment sweep below to quarantine. This forgets those
+# fingerprints and closes those findings, re-checking each file first; rows an
+# operator taught by hand, and rows whose file is gone, are kept. It runs on
+# every install and upgrade (here, not update.sh, which is the OLD copy) and a
+# second run finds nothing to do.
+#
+# POSITION MATTERS, twice. On install.sh --register-only (what update.sh runs)
+# it must run BEFORE contain-active, or the upgrade quarantines Elementor from
+# the learned store a moment before forgetting it -- so it is called here. On a
+# full install the old code directory has been removed by this point and the
+# new one is copied inside the INSTALL-ONLY span, so the CLI is not here yet;
+# the first build of this fix was skipped in silence on that path. So it is
+# called again just past the end of the span, if it has not run.
+_SG_WD_RAN=false
+_sg_withdraw_learned() {
+  $_SG_WD_RAN && return 0
+  [[ -x "$(command -v php 2>/dev/null)" && -f "${INSTALL_DIR}/backend/cli/serverscrub.php" ]] || return 0
+  _SG_WD_RAN=true
+  info "Forgetting what the corrected self_healing_dropper rule learned from false positives…"
+  if _SG_WD_OUT="$(timeout 300 "${SG_PHP:-php}" "${INSTALL_DIR}/backend/cli/serverscrub.php" \
+        learned withdraw self_healing_dropper 2>&1)"; then
+    printf '%s\n' "$_SG_WD_OUT" | sed -n '1,2s/^/    /p'
+    ok "  Learned fingerprints and findings re-checked against the corrected rule"
+  else
+    printf '%s\n' "$_SG_WD_OUT" | sed 's/^/    /'
+    warn "  Could not re-check learned fingerprints — run by hand:"
+    warn "    serverscrub learned withdraw self_healing_dropper"
+  fi
+}
+_sg_withdraw_learned
+
 # ── Contain findings left sitting at status='active' ──────────────────────────
 #
 # Real-time detection used to record a threat and then, behind a bare
@@ -1228,6 +1265,11 @@ if command -v getenforce >/dev/null 2>&1 && [[ "$(getenforce 2>/dev/null)" == "E
 fi
 
 fi  # ═══ end INSTALL-ONLY SECTIONS ═══════════════════════════════════════════════
+
+# Full install: the CLI exists only from here (see "Forget what a corrected
+# rule taught" above). No-op if it already ran before contain-active.
+_sg_withdraw_learned
+$_SG_WD_RAN || info "  Skipping the learned-fingerprint re-check (no PHP or no CLI)"
 
 # ── Close out scan rows whose worker is gone ──────────────────
 #

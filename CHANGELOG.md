@@ -19,36 +19,61 @@ heading or touch VERSION mid-week._
 
 ### Fixed
 
-- **The self-healing loader rule no longer takes Elementor, WooCommerce and
-  Wordfence files.** The `self_healing_dropper` rule was written for a
-  malware framework that kept its code in the database and wrote it back to
-  disk whenever it was deleted. The rule fired on any plugin file that read a
-  setting, wrote a file, and decoded something or printed `<?php`, even when
-  those three things had nothing to do with each other. Most large plugins do
-  all three. On 16,120 files from nine popular plugins it flagged 13 ordinary
-  files, as critical, in both the scanner and the real-time monitor:
-  Elementor's `core/files/uploads-manager.php` (4.4.2, 3.25.11, 3.5.6) and
+- **The self-healing loader rule no longer takes Elementor, WooCommerce,
+  Wordfence, UpdraftPlus, WPvivid, WP File Manager, Sucuri, NinjaFirewall or
+  Really Simple Security files, and an upgrade forgets what it learned from
+  them.** The `self_healing_dropper` rule was written for a malware framework
+  that kept its code in the database and wrote it back to disk whenever it was
+  deleted. The rule fired on any plugin file that read a setting, wrote a file,
+  and decoded something or printed `<?php`, even when those three things had
+  nothing to do with each other. Most large plugins do all three. On 16,120
+  files from nine popular plugins it flagged 13 ordinary files as critical, in
+  both the scanner and the real-time monitor: Elementor's
+  `core/files/uploads-manager.php` (4.4.2, 3.25.11, 3.5.6) and
   `includes/template-library/sources/local.php` (those three and 2.9.14),
   WooCommerce's `includes/admin/class-wc-admin-settings.php` and
   `includes/emails/class-wc-email.php`, and Wordfence's `lib/wfConfig.php`,
-  `lib/wfUtils.php`, `lib/wordfenceClass.php` and `waf/bootstrap.php`. The
-  monitor quarantines a critical file as soon as it is written. The next
-  install or update of Elementor would have moved `uploads-manager.php` out
-  of the site, and Elementor stops working without it. No file had been
-  taken yet.
+  `lib/wfUtils.php`, `lib/wordfenceClass.php` and `waf/bootstrap.php`. Across
+  73 popular plugins and themes it flagged 46 files in 19 of them, including
+  UpdraftPlus, WPvivid, WP File Manager, Sucuri, NinjaFirewall and Really
+  Simple Security. With auto-quarantine on, the default policy **deletes** a
+  critical finding outright, and the monitor acts the moment a file is
+  written: the next install or update of Elementor would have deleted
+  `uploads-manager.php`, and Elementor stops working without it.
 
   The rule now fires only when the value read from the database is the value
   written to the file, and it was decoded on the way, or is PHP code, or is
-  written to a `.php` file. It follows the value through variables across
-  the whole file and through helper functions defined in it, so putting
-  hundreds of lines of ordinary code between the steps, or hiding the read
-  and the decode in small functions, does not hide a real loader. All 13 files are clean in both engines,
-  and every loader sample is still caught in `db.php`, `object-cache.php`,
-  `advanced-cache.php`, `mu-plugins`, plugins and themes. The rule now also
-  catches a loader that writes stored PHP to a `.php` file without decoding
-  it, which the old rule missed. The 13 plugin files are committed as test
-  fixtures, and a test fails if the scanner and the monitor disagree on any
-  of them.
+  written to a `.php` file. It follows the value through variables,
+  properties, function arguments and return values, `foreach`, `list()` and
+  closures, across the whole file. Hundreds of lines of ordinary code between
+  the steps, `;` inside a string or a comment, or non-ASCII variable names do
+  not hide a real loader. The same reads count as a store when they come from
+  `get_site_option()`, `get_theme_mod()`, network options and `$wpdb`, and
+  writes through `fputs()` count as writes. A value passed through a
+  serialiser, a hash or a numeric cast is inert, and so is an edit of a file
+  the plugin has just read back in, such as Really Simple Security adding a
+  `define()` to `wp-config.php`. Every plugin file above is clean in both
+  engines. Every loader sample is still caught in `db.php`, `object-cache.php`,
+  `advanced-cache.php`, `mu-plugins`, plugins and themes, including 18 shapes
+  written to get past the first version of this fix. The 22 plugin files are
+  committed as test fixtures, and a test fails if the scanner and the monitor
+  disagree on any file.
+
+  Fixing the rule was not enough on a server that had already run 4.39.2.
+  Every critical finding is fingerprinted before the policy runs, even with
+  auto-quarantine off. A test server that scanned those plugins once on 4.39.2
+  held 14 fingerprints taken from them and kept flagging the same 7 files
+  after the upgrade, as `SG.Learned.exact.SG.WP.self_healing_dropper`. The
+  findings also stayed Active for the upgrade's containment sweep. The upgrade
+  now runs `serverscrub learned withdraw self_healing_dropper` before that
+  sweep. It forgets fingerprints taken from a known false-positive file (the
+  56 listed in `backend/data/withdrawn-false-positives.json`), or from a file
+  that is still on disk, unchanged, and no longer flagged by the corrected
+  rule. It closes the findings the corrected code no longer makes as
+  `not_malware`, with the reason recorded. It never removes a fingerprint an
+  operator taught by hand, or one whose file has gone, because a real loader
+  is usually deleted after it is caught. It logs what it did, and a second
+  run does nothing.
 
 ## [4.39.2] - 2026-12-04
 

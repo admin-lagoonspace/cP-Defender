@@ -1,7 +1,7 @@
 #!/bin/bash
 # self_healing_dropper over the full plugin corpus (SERV-43, R5).
 #
-# Downloads the nine pinned wordpress.org zips, runs BOTH engines over every
+# Downloads the pinned wordpress.org zips, runs BOTH engines over every
 # .php file at /home/acct/public_html/wp-content/plugins/<slug>/<path>, and
 # prints per plugin/version how many files were checked and how many matched
 # self_healing_dropper. Any non-zero count is a failure (exit 1). Also prints
@@ -24,18 +24,34 @@ set -euo pipefail
 
 REPO="${REPO:-$(cd "$(dirname "$0")/../.." && pwd)}"
 CORPUS="${CORPUS:-/tmp/shd-corpus}"
+# The nine from R5; then the Elementor versions production runs; then the
+# plugins the first correction still flagged (Shakaal, round 2: UpdraftPlus on
+# 20 production sites, WPvivid on 10, WP File Manager on 5, Sucuri on 1) and
+# Really Simple Security, which the round-2 rework flagged in a 73-package run.
+# wordpress.org does not keep WP File Manager 8.0.7 as a versioned zip, so it
+# is fetched as <slug>.latest and its version printed; the 8.0.7 file that
+# matched is committed under tests/fixtures/plugin-fp regardless.
 PLUGINS="elementor.4.4.2 elementor.3.25.11 elementor.3.5.6 elementor.2.9.14
-woocommerce.11.3.1 wordpress-seo.29.0 jetpack.16.4 wordfence.9.2.0 wpforms-lite.2.0.5.3"
+woocommerce.11.3.1 wordpress-seo.29.0 jetpack.16.4 wordfence.9.2.0 wpforms-lite.2.0.5.3
+elementor.3.34.0 elementor.4.1.1 elementor.4.1.4 elementor.4.1.5 elementor.4.2.0 elementor.4.2.2
+elementor.4.2.3 elementor.4.2.4 elementor.4.3.2
+sucuri-scanner.2.8.2 updraftplus.1.26.16 wpvivid-backuprestore.0.9.140 ninjafirewall.4.11
+really-simple-ssl.9.8.5 wp-file-manager.latest"
 
 mkdir -p "$CORPUS/zips" "$CORPUS/x"
 for pv in $PLUGINS; do
     z="$CORPUS/zips/$pv.zip"
-    [ -s "$z" ] || curl -fsSL -o "$z" "https://downloads.wordpress.org/plugin/$pv.zip"
+    url="https://downloads.wordpress.org/plugin/$pv.zip"
+    case "$pv" in *.latest) url="https://downloads.wordpress.org/plugin/${pv%.latest}.zip" ;; esac
+    [ -s "$z" ] || curl -fsSL -o "$z" "$url"
     if [ ! -d "$CORPUS/x/$pv" ]; then
         mkdir -p "$CORPUS/x/$pv.tmp"
         unzip -qo "$z" -d "$CORPUS/x/$pv.tmp"
         mv "$CORPUS/x/$pv.tmp" "$CORPUS/x/$pv"
     fi
+    case "$pv" in *.latest)
+        echo "$pv is version $(grep -m1 -i '^Stable tag:' "$CORPUS/x/$pv"/*/readme.txt | sed 's/.*: *//')" ;;
+    esac
 done
 
 WORK="$(mktemp -d)"

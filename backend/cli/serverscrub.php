@@ -45,6 +45,7 @@ require_once $BASE . '/lib/QuarantineRestore.php';
 require_once $BASE . '/lib/SignatureSuppressions.php';
 require_once $BASE . '/lib/MassDetection.php';
 require_once $BASE . '/lib/LearnedSignatures.php';
+require_once $BASE . '/lib/RuleWithdrawal.php';
 
 // ── Arg parsing ───────────────────────────────────────────────────────────────
 $argv0 = 'serverscrub';
@@ -1016,6 +1017,24 @@ try {
 
     case 'learned': {
         $sub = $rest[0] ?? 'list';
+        if ($sub === 'withdraw') {
+            // Forget what a corrected rule learned from its false positives
+            // and close the findings it no longer makes. install.sh runs this
+            // on every install and upgrade; a second run finds nothing to do.
+            need_root();
+            $rule = (string) ($rest[1] ?? '');
+            if (!preg_match('/^[a-z0-9_]+$/', $rule)) { fail('usage: serverscrub learned withdraw <rule> [--dry-run]'); }
+            $r = RuleWithdrawal::run($rule, in_array('--dry-run', $rest, true));
+            $l = $r['learned']; $f = $r['findings'];
+            echo ($r['dry_run'] ? 'Would forget ' : 'Forgot ') . $l['forgotten_rows'] . ' learned fingerprint(s) from '
+               . $l['forgotten_sources'] . ' false-positive file(s) of ' . $rule . '; kept '
+               . $l['kept_still_flagged'] . ' the rule still makes, ' . $l['kept_unverifiable']
+               . ' whose file is gone or changed, ' . $l['operator_kept'] . ' taught by an operator.' . PHP_EOL;
+            echo ($r['dry_run'] ? 'Would close ' : 'Closed ') . $f['closed'] . ' active finding(s) the rule no longer makes; '
+               . $f['still_flagged'] . ' still flagged, ' . $f['file_gone'] . ' whose file is gone (left as they are).' . PHP_EOL;
+            echo json_encode($r) . PHP_EOL;
+            break;
+        }
         if ($sub === 'forget') {
             need_root();
             $sha = (string) ($rest[1] ?? '');
@@ -1493,6 +1512,7 @@ Usage: serverscrub <command> [args] [--json]
   waf-reingest [--clear]       Re-read the audit log from the beginning
   learn <file...>              Learn fingerprints from confirmed malware samples
   learned [list|forget <sha>]  What ServerScrub has learned, or forget one source
+  learned withdraw <rule>      Forget what a corrected rule learned from its false positives
   quarantine status            Show where quarantine is and how big
   quarantine sweep             Apply retention now: expire, reconcile and retire records\n  quarantine prune [days]      Delete quarantined files older than N days\n  quarantine move <dir>        Relocate quarantine to another volume\n  quarantine restore <scope>   Put quarantined files back. DRY RUN unless --apply.\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n                               Scope: --job=N --signature=NAME --account=USER\n                               --ext=tar,gz,zip --path=/abs/file --id=N[,N...]\n                               Also: --limit=N --batch=N --mode=0644 --clear-verdict\n  license status               Show license state
   license activate <key>       Store and verify a license key

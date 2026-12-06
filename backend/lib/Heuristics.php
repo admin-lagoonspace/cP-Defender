@@ -461,7 +461,7 @@ class Heuristics
             // anywhere in the file. Any large plugin class has all three, so
             // Elementor's uploads-manager.php and template-library local.php,
             // WooCommerce's class-wc-admin-settings.php and class-wc-email.php
-            // and four Wordfence files (15 file-instances across 3 plugins)
+            // and four Wordfence files (13 file-instances across 3 plugins)
             // matched, and the monitor would quarantine them on every install
             // or update. The regexes are now only a cheap pre-gate; the
             // verdict is storedPayloadToFile(), which requires the value read
@@ -471,9 +471,12 @@ class Heuristics
                 'severity' => 'critical',
                 'why'      => 'Writes a value read from the database to a file, decoded '
                             . 'or as PHP — a self-healing loader that rebuilds itself after deletion',
+                // Write first: about 1 file in 190 writes a file, so the
+                // longer read pattern is tried on almost nothing.
                 'all'      => [
-                    '/get_option\s*\(|get_post_meta\s*\(|get_transient\s*\(/i',
-                    '/file_put_contents\s*\(|fwrite\s*\(/i',
+                    '/file_put_contents\s*\(|fwrite\s*\(|fputs\s*\(/i',
+                    '/get_(?:option|site_option|network_option|transient|site_transient|post_meta|theme_mod)\s*\('
+                    . '|\$wpdb\s*->\s*get_/i',
                 ],
                 'flow'     => 'stored_payload_to_file',
                 'path'     => self::WP_EXEC_PATH,
@@ -881,11 +884,29 @@ class Heuristics
         return true;
     }
 
-    /** Reading a value WordPress keeps in the database. */
-    private const FLOW_SRC = '/get_option\s*\(|get_post_meta\s*\(|get_transient\s*\(/i';
+    // ── Data flow for self_healing_dropper ──────────────────────────────────
+    //
+    // Kept in step with stored_payload_to_file() in backend/daemon/monitor.py:
+    // same regexes, same order of work, same caps. Python's `$`/`\Z` are
+    // written `$`/`\z` here; nothing else differs.
+    // tests/test_self_healing_dropper.php runs both on the same inputs and
+    // fails on any disagreement.
+
+    /** A PHP name. High bytes count: `$données` is a valid variable. */
+    private const FLOW_N = '[A-Za-z_\x80-\xff][\w\x80-\xff]*';
+
+    /**
+     * Reading a value WordPress keeps in the database: the option, transient,
+     * meta and theme-mod stores, or $wpdb reading the options/meta tables.
+     * `\b` so a plugin's own nfw_get_option() is not WordPress's.
+     */
+    private const FLOW_SRC = '/\b(?:get_option|get_site_option|get_network_option|get_transient'
+                           . '|get_site_transient|get_post_meta|get_theme_mod)\s*\('
+                           . '|\$wpdb\s*->\s*get_(?:var|row|col|results)\s*\([^;]{0,512}?'
+                           . '(?:options|postmeta|option_value|meta_value)/i';
 
     /** Turning a stored blob back into code. */
-    private const FLOW_DECODE = '/base64_decode\s*\(|gzinflate\s*\(|gzuncompress\s*\(|openssl_decrypt\s*\(/i';
+    private const FLOW_DECODE = '/\b(?:base64_decode|gzinflate|gzuncompress|openssl_decrypt)\s*\(/i';
 
     /** A string literal that starts PHP source. */
     private const FLOW_PHP_SRC = '/[\'"]<\?php/i';
@@ -893,209 +914,401 @@ class Heuristics
     /** A string literal naming a PHP file. Only ever checked on the write's target. */
     private const FLOW_PHP_PATH = '/\.php[\'"]/i';
 
+    /** A write target that is plainly data, not code: whatever it holds is not executed. */
+    private const FLOW_NONEXEC = '/\.(?:json|txt|log|css|js|map|xml|csv|dat|ini|md|svg|png|jpe?g|gif|webp|ico|zip|gz|sql|html?)[\'"]\s*$/i';
+
+    /** The must-use plugin directory: loaded on every request, cannot be switched off. */
+    private const FLOW_MU = '/WPMU_PLUGIN_DIR|mu-plugins/i';
+
     /**
-     * `$name = <rhs>;`, `$name .= <rhs>;` or `$name['k'] = <rhs>;` (up to
-     * three subscripts, counted as `$name`). Not ==, ===, =>. `$this->x =` is
-     * deliberately not an assignment to `$this`: that would taint every
-     * method call in the class. The right-hand side stops at the first `;`
-     * and is capped at 2,048 bytes, so a minified file cannot make one match
-     * walk the whole content.
+     * String literals, heredocs, comments and inline HTML. Strings keep their
+     * text but lose the characters that delimit code (`;{}()[],`), so a
+     * header like "<?php if (!defined('ABSPATH')) exit; " no longer ends the
+     * statement early. Comments and HTML are blanked. Lengths are kept, so
+     * offsets stay valid. Every run is capped at 65,535 bytes; the escape loop
+     * `(?:\\[\s\S][^'\\]{0,65535})*` cannot backtrack catastrophically, since
+     * each iteration must start with a backslash the inner class excludes.
      */
-    private const FLOW_ASSIGN = '/\$([A-Za-z_]\w*)(?:\[[^\[\];\n]{0,128}\]){0,3}\s*\.?=(?![=>])([^;]{0,2048})/';
+    private const FLOW_MASK = '/<<<[ \t]*([\'"]?)([A-Za-z_\x80-\xff][\w\x80-\xff]*)\1\r?\n[\s\S]{0,65535}?\n[ \t]*\2(?![\w\x80-\xff])'
+                            . '|\'[^\'\\\\]{0,65535}(?:\\\\[\s\S][^\'\\\\]{0,65535})*\''
+                            . '|"[^"\\\\]{0,65535}(?:\\\\[\s\S][^"\\\\]{0,65535})*"'
+                            . '|\/\*[\s\S]{0,65535}?\*\/'
+                            . '|(?:\/\/|#)[^\n]{0,65535}'
+                            . '|\?>[\s\S]{0,65535}?(?:<\?php|<\?=|\z)/';
 
-    /** A write call and its arguments, to the first `;`, capped at 2,048 bytes. */
-    private const FLOW_SINK = '/(?:file_put_contents|fwrite)\s*\(([^;]{0,2048})/i';
+    /**
+     * Serialisers, and calls that return a number or a hash. A stored value
+     * passed through one is written as inert data: Sucuri keeps its settings as "<?php exit(0); ?>" . json_encode(...)
+     * and NinjaFirewall exports json_encode($nfw_options). Their arguments are
+     * blanked before any flow is traced.
+     */
+    private const FLOW_NEUTRAL = '/\b(?:json_encode|wp_json_encode|var_export|serialize|maybe_serialize'
+                               . '|intval|absint|floatval|boolval|count|strlen|crc32|md5|sha1|hash|hash_hmac|wp_hash)\s*\(/i';
 
-    private const FLOW_VAR = '/\$([A-Za-z_]\w*)/';
+    /**
+     * A scalar cast and its operand: `(int) get_site_option(...)`,
+     * `(bool) $this->x`. A number cannot carry a payload. Really Simple
+     * Security embeds `(int) get_site_option('rsssl_header_detection_nonce')`
+     * in the PHP file it generates.
+     */
+    private const FLOW_CAST = '/\(\s*(?:int|integer|bool|boolean|float|double)\s*\)\s*'
+                            . '(?:([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s{0,16}\(|\$(?:this->)?[A-Za-z_\x80-\xff][\w\x80-\xff]*(?![\w\x80-\xff])'
+                            . '(?:\s{0,16}->\s{0,16}[A-Za-z_\x80-\xff][\w\x80-\xff]*)?)/i';
 
-    /** A named function or method declaration. */
-    private const FLOW_FN = '/\bfunction\s+&?\s*([A-Za-z_]\w*)\s*\(/i';
+    /**
+     * Reading a file back in. Data built from one is an edit of that file
+     * (Really Simple Security inserting a define() into wp-config.php), and
+     * is only a loader if it was also decoded.
+     */
+    private const FLOW_FILE_READ = '/\b(?:file_get_contents|file|fread|fgets|stream_get_contents)\s*\(/i';
 
-    /** How much of a function's body is read when deciding it is a helper. */
-    private const FLOW_FN_BODY = 2048;
+    /** A function or method declaration, named or not. */
+    private const FLOW_FN = '/\bfunction\b\s*&?\s*([A-Za-z_\x80-\xff][\w\x80-\xff]*)?\s*\(/i';
 
-    /** Something called: `name(`, including `$this->name(` and `self::name(`. */
-    private const FLOW_CALL = '/([A-Za-z_]\w*)\s*\(/';
+    /**
+     * `$name = rhs;`, `$name .= rhs;`, `$name['k'] = rhs;`, `$this->name = rhs;`
+     * and `Cls::$name = rhs;`. Not ==, ===, =>. The rhs stops at the first `;`
+     * and is capped at 2,048 bytes.
+     */
+    private const FLOW_ASSIGN = '/(\$this->|\$)([A-Za-z_\x80-\xff][\w\x80-\xff]*)(?:\[[^\[\];\n]{0,128}\]){0,3}\s*\.?=(?![=>])([^;]{0,2048})/';
 
-    /** Propagation passes: a chain read -> decode -> decrypt -> concat is 4. */
+    /** `list($a, $b) = rhs;` and `[$a, $b] = rhs;` */
+    private const FLOW_LIST = '/(?:\blist\s*\(|(?<![\w\x80-\xff$\])>])\[)([^\[\]()=;]{0,512})[\])]\s*=(?![=>])([^;]{0,2048})/i';
+
+    /** `foreach (expr as $k => $v)`: both $k and $v come from expr. */
+    private const FLOW_FOREACH = '/\bforeach\s*\(([^;]{0,2048}?)\bas\s+(?:&?\$([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s*=>\s*)?&?\$([A-Za-z_\x80-\xff][\w\x80-\xff]*)/i';
+
+    private const FLOW_RETURN = '/\breturn\b([^;]{0,2048})/i';
+    private const FLOW_GLOBAL = '/\bglobal\s+([^;]{0,512});/i';
+    private const FLOW_USE    = '/\G\s*use\s*\(([^)]{0,512})\)/i';
+    private const FLOW_SINK   = '/\b(?:file_put_contents|fwrite|fputs)\s*\(/i';
+
+    /**
+     * A variable read: `$x`, `$this->x`, `Cls::$x`. Not a call (`$f(`) and not
+     * an object whose method or property is used (`$crypt->decrypt(...)`):
+     * WPvivid builds a cipher from a stored key and decrypts a POSTed upload
+     * with it, and the upload is not the stored value.
+     */
+    private const FLOW_VAR = '/(\$this->|\$)([A-Za-z_\x80-\xff][\w\x80-\xff]*)(?![\w\x80-\xff])(?!\s{0,16}(?:\(|->))/';
+
+    private const FLOW_PLAIN_VAR   = '/\$([A-Za-z_\x80-\xff][\w\x80-\xff]*)/';
+    private const FLOW_CALL        = '/(?<![$\w\x80-\xff])([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s{0,16}\(/';
+    private const FLOW_DECL_BEFORE = '/\bfunction\s*&?\s*$/i';
+
+    /** Propagation passes over the assignment list. */
     private const FLOW_MAX_PASSES = 8;
 
+    /** Longest argument list read for a call or a write. */
+    private const FLOW_ARGS_MAX = 2048;
+
+    /** Whitespace as Python's bytes.strip() sees it. */
+    private const FLOW_WS = " \t\n\r\x0B\x0C";
+
     /**
-     * Is a value read from the database written to a file, either decoded on
-     * the way or as PHP?
+     * Is a value read from the database written to a file, decoded or as PHP?
      *
      * The locale-cache executors did exactly this: get_option() -> base64 /
      * openssl_decrypt -> file_put_contents() into mu-plugins. Ordinary plugins
-     * do each of those things, but separately: Elementor base64-decodes an
-     * upload and writes it to a temp file, and reads a boolean setting three
-     * hundred lines away. What separates them is whether the stored value is
-     * what reaches the write.
+     * do each of those things, but separately; what separates them is whether
+     * the stored value is what reaches the write.
      *
-     * Fires when a file_put_contents()/fwrite() call's DATA argument (not its
-     * target) carries a stored value -- a get_option()/get_post_meta()/
-     * get_transient() call, or a variable assigned from one, transitively --
-     * and either that value was decoded on the way, or it is PHP source
-     * ('<?php' in the data), or the TARGET is a .php file (a '.php' literal
-     * in the target, or a variable assigned one, as with fopen()).
+     * Fires when a file_put_contents()/fwrite()/fputs() call's DATA argument
+     * carries a stored value and either that value was decoded on the way, or
+     * it is PHP source ('<?php' in the data), or the TARGET is a .php file;
+     * or when decoded data is written into mu-plugins at all. Does not fire
+     * when the target is a literal .json/.txt/... name.
      *
-     * Variables are tracked by name across the whole file, not per function,
-     * so padding the dropper with hundreds of lines of boilerplate between the
-     * read, the decode and the write does not hide it. The price is that two
-     * unrelated functions sharing a variable name can be joined; the plugin
-     * corpus in tests/fixtures/plugin-fp is the check that this stays rare.
-     * A helper function defined in the same file that reads or decodes counts
-     * as a read or a decode where it is called (flowWrappers()); object
-     * properties and helpers in other files are not followed.
+     * "Carries" is traced through variables per function scope (`global`
+     * honoured), object properties ($this->x, Cls::$x, file-wide), list(),
+     * foreach, return values, call-site arguments into parameters and closure
+     * use(). Strings and comments are masked first, so a ';' inside either
+     * does not cut a statement short.
      *
-     * Kept in step with stored_payload_to_file() in backend/daemon/monitor.py.
-     * tests/test_self_healing_dropper.php runs both on the same inputs.
+     * Not followed: helpers defined in another file, decoders outside the
+     * list (hex2bin, str_rot13, custom XOR) into a non-.php name, and values
+     * passed through a serialiser (json_encode, var_export, serialize).
      * A regex error means "does not fire", never an exception.
      */
     public static function storedPayloadToFile(string $content): bool
     {
-        [$srcFns, $decFns] = self::flowWrappers($content);
-        if ($srcFns === null) return false;
+        $code = self::flowMask($content);
+        if ($code === null) return false;
+        $code = self::flowNeutralize($code);
+        $n = strlen($code);
 
-        if (preg_match_all(self::FLOW_ASSIGN, $content, $am, PREG_SET_ORDER) === false) return false;
+        // Function bodies: pair the braces.
+        $pair = []; $stack = [];
+        for ($i = strcspn($code, '{}'); $i < $n; $i += 1 + strcspn($code, '{}', $i + 1)) {
+            if ($code[$i] === '{') { $stack[] = $i; }
+            elseif ($stack) { $pair[array_pop($stack)] = $i; }
+        }
+        $opens = array_keys($pair);
+        sort($opens);
 
-        // One record per assignment: who is assigned, what it reads.
-        $assign = [];
+        if (preg_match_all(self::FLOW_FN, $code, $fm, PREG_SET_ORDER | PREG_OFFSET_CAPTURE) === false) return false;
+        $fns = [];
+        foreach ($fm as $m) {
+            $po = $m[0][1] + strlen($m[0][0]) - 1;
+            $pc = self::flowClose($code, $po, 1024);
+            if ($pc < 0) continue;
+            $bi = self::flowBisectLeft($opens, $pc);
+            if ($bi >= count($opens)) continue;
+            $bo = $opens[$bi];
+            if (strpos(substr($code, $pc, $bo - $pc), ';') !== false) continue; // abstract: no body
+            $params = [];
+            foreach (self::flowSplit(substr($code, $po + 1, $pc - $po - 1)) as $piece) {
+                $params[] = preg_match(self::FLOW_PLAIN_VAR, $piece, $v) ? $v[1] : null;
+            }
+            $uses = [];
+            if (preg_match(self::FLOW_USE, $code, $u, PREG_OFFSET_CAPTURE, $pc + 1)
+                && $u[0][1] + strlen($u[0][0]) <= $bo) {
+                preg_match_all(self::FLOW_PLAIN_VAR, $u[1][0], $uv);
+                $uses = $uv[1];
+            }
+            $name = (isset($m[1]) && $m[1][1] >= 0) ? $m[1][0] : '';
+            $fns[] = [$bo, $pair[$bo], $name, $params, $m[0][1], $uses];
+        }
+        usort($fns, fn($a, $b) => [$a[0], $a[4]] <=> [$b[0], $b[4]]);
+        $starts = array_column($fns, 0);
+
+        // Innermost body containing $pos: walk back from the last body that
+        // starts before it. Nesting is shallow; capped at 64 steps.
+        $scopeOf = function (int $pos) use ($fns, $starts): int {
+            $i = self::flowBisectRight($starts, $pos) - 1;
+            for ($steps = 0; $i >= 0 && $steps < 64; $i--, $steps++) {
+                if ($fns[$i][0] < $pos && $pos < $fns[$i][1]) return $i;
+            }
+            return -1;
+        };
+
+        $globalsIn = [];
+        if (preg_match_all(self::FLOW_GLOBAL, $code, $gm, PREG_SET_ORDER | PREG_OFFSET_CAPTURE) === false) return false;
+        foreach ($gm as $m) {
+            $s = $scopeOf($m[0][1]);
+            preg_match_all(self::FLOW_PLAIN_VAR, $m[1][0], $gv);
+            foreach ($gv[1] as $g) $globalsIn[$s][$g] = true;
+        }
+        $key = function (int $scope, string $name, bool $prop) use ($globalsIn): string {
+            if ($prop) return 'P:' . $name;
+            if ($scope !== -1 && isset($globalsIn[$scope][$name])) $scope = -1;
+            return 's' . $scope . ':' . $name;
+        };
+        $refs = function (string $text, int $at) use ($scopeOf, $key): array {
+            $s = $scopeOf($at);
+            $out = [];
+            preg_match_all(self::FLOW_VAR, $text, $vm, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
+            foreach ($vm as $v) {
+                if ($v[2][0] === 'this') continue;
+                $prop = $v[1][0] === '$this->'
+                     || ($v[0][1] >= 2 && substr($text, $v[0][1] - 2, 2) === '::');
+                $out[$key($s, $v[2][0], $prop)] = true;
+            }
+            preg_match_all(self::FLOW_CALL, $text, $cm);
+            foreach ($cm[1] as $c) $out['R:' . $c] = true;
+            return $out;
+        };
+        $rec = function (string $lhs, string $text, int $at) use ($refs): array {
+            return [$lhs, $refs($text, $at),
+                    preg_match(self::FLOW_SRC, $text) === 1,
+                    preg_match(self::FLOW_DECODE, $text) === 1,
+                    preg_match(self::FLOW_PHP_SRC, $text) === 1,
+                    preg_match(self::FLOW_PHP_PATH, $text) === 1,
+                    preg_match(self::FLOW_FILE_READ, $text) === 1];
+        };
+
+        $recs = [];
+        if (preg_match_all(self::FLOW_ASSIGN, $code, $am, PREG_SET_ORDER | PREG_OFFSET_CAPTURE) === false) return false;
         foreach ($am as $m) {
-            $rhs = $m[2];
-            if (preg_match_all(self::FLOW_VAR, $rhs, $vm) === false) return false;
-            $assign[] = [
-                'lhs'     => $m[1],
-                'refs'    => array_unique($vm[1]),
-                'src'     => self::flowReads($rhs, $srcFns),
-                'decode'  => self::flowDecodes($rhs, $decFns),
-                'phpSrc'  => preg_match(self::FLOW_PHP_SRC, $rhs) === 1,
-                'phpPath' => preg_match(self::FLOW_PHP_PATH, $rhs) === 1,
-            ];
+            $prop = $m[1][0] === '$this->'
+                 || ($m[0][1] >= 2 && substr($code, $m[0][1] - 2, 2) === '::');
+            $recs[] = $rec($key($scopeOf($m[0][1]), $m[2][0], $prop), $m[3][0], $m[3][1]);
+        }
+        if (preg_match_all(self::FLOW_LIST, $code, $lm, PREG_SET_ORDER | PREG_OFFSET_CAPTURE) === false) return false;
+        foreach ($lm as $m) {
+            $s = $scopeOf($m[0][1]);
+            preg_match_all(self::FLOW_PLAIN_VAR, $m[1][0], $lv);
+            foreach ($lv[1] as $v) $recs[] = $rec($key($s, $v, false), $m[2][0], $m[2][1]);
+        }
+        if (preg_match_all(self::FLOW_FOREACH, $code, $em, PREG_SET_ORDER | PREG_OFFSET_CAPTURE) === false) return false;
+        foreach ($em as $m) {
+            $s = $scopeOf($m[0][1]);
+            foreach ([2, 3] as $g) {
+                if (isset($m[$g]) && $m[$g][1] >= 0 && $m[$g][0] !== '') {
+                    $recs[] = $rec($key($s, $m[$g][0], false), $m[1][0], $m[1][1]);
+                }
+            }
+        }
+        if (preg_match_all(self::FLOW_RETURN, $code, $rm, PREG_SET_ORDER | PREG_OFFSET_CAPTURE) === false) return false;
+        foreach ($rm as $m) {
+            $s = $scopeOf($m[0][1]);
+            if ($s !== -1 && $fns[$s][2] !== '') $recs[] = $rec('R:' . $fns[$s][2], $m[1][0], $m[1][1]);
+        }
+        $byName = [];
+        foreach ($fns as $i => $f) {
+            if ($f[2] !== '') $byName[$f[2]][] = $i;
+            foreach ($f[5] as $v) {         // closure use($v): the outer variable flows in
+                $recs[] = $rec($key($i, $v, false), '$' . $v, $f[4]);
+            }
+        }
+        if (preg_match_all(self::FLOW_CALL, $code, $cm, PREG_SET_ORDER | PREG_OFFSET_CAPTURE) === false) return false;
+        foreach ($cm as $m) {
+            $targets = $byName[$m[1][0]] ?? null;
+            $st = $m[0][1];
+            $lo = max(0, $st - 24);
+            if (!$targets || preg_match(self::FLOW_DECL_BEFORE, substr($code, $lo, $st - $lo))) continue;
+            $o = $st + strlen($m[0][0]) - 1;
+            $c = self::flowClose($code, $o, self::FLOW_ARGS_MAX);
+            if ($c < 0) continue;
+            $args = self::flowSplit(substr($code, $o + 1, $c - $o - 1));
+            foreach ($targets as $fi) {
+                foreach ($fns[$fi][3] as $pi => $pname) {
+                    if ($pname !== null && $pi < count($args) && trim($args[$pi], self::FLOW_WS) !== '') {
+                        $recs[] = $rec('s' . $fi . ':' . $pname, $args[$pi], $o + 1);
+                    }
+                }
+            }
         }
 
-        // tainted: holds a stored value. decoded: holds one that went through
-        // a decoder. phpSrc: was assigned a '<?php' string. phpPath: was
-        // assigned a '.php' path.
-        $tainted = []; $decoded = []; $phpSrc = []; $phpPath = [];
-        foreach ($assign as $a) {
-            if ($a['src'])     $tainted[$a['lhs']] = true;
-            if ($a['phpSrc'])  $phpSrc[$a['lhs']]  = true;
-            if ($a['phpPath']) $phpPath[$a['lhs']] = true;
+        $tainted = []; $phpSrc = []; $phpPath = []; $fromFile = []; $decoded = [];
+        foreach ($recs as $r) {
+            if ($r[2]) $tainted[$r[0]]  = true;
+            if ($r[4]) $phpSrc[$r[0]]   = true;
+            if ($r[5]) $phpPath[$r[0]]  = true;
+            if ($r[6]) $fromFile[$r[0]] = true;
         }
         for ($pass = 0; $pass < self::FLOW_MAX_PASSES; $pass++) {
             $changed = false;
-            foreach ($assign as $a) {
-                $carries = $a['src'];
-                $viaDec  = false;
-                foreach ($a['refs'] as $r) {
-                    if (isset($tainted[$r])) $carries = true;
-                    if (isset($decoded[$r])) $viaDec  = true;
+            foreach ($recs as [$lhs, $rf, $src, $dec]) {
+                if (!isset($phpPath[$lhs]) && array_intersect_key($rf, $phpPath)) {
+                    $phpPath[$lhs] = true; $changed = true;
                 }
-                if (!$carries) continue;
-                if (!isset($tainted[$a['lhs']])) { $tainted[$a['lhs']] = true; $changed = true; }
-                if (($a['decode'] || $viaDec) && !isset($decoded[$a['lhs']])) {
-                    $decoded[$a['lhs']] = true; $changed = true;
+                if (!isset($fromFile[$lhs]) && array_intersect_key($rf, $fromFile)) {
+                    $fromFile[$lhs] = true; $changed = true;
+                }
+                if (!($src || array_intersect_key($rf, $tainted))) continue;
+                if (!isset($tainted[$lhs])) { $tainted[$lhs] = true; $changed = true; }
+                if (($dec || array_intersect_key($rf, $decoded)) && !isset($decoded[$lhs])) {
+                    $decoded[$lhs] = true; $changed = true;
                 }
             }
             if (!$changed) break;
         }
 
-        if (preg_match_all(self::FLOW_SINK, $content, $sm) === false) return false;
-        foreach ($sm[1] as $args) {
-            [$target, $data] = self::flowSplitArgs($args);
-            if ($data === '') continue;
-            if (preg_match_all(self::FLOW_VAR, $data, $dv) === false) return false;
-            if (preg_match_all(self::FLOW_VAR, $target, $tv) === false) return false;
-
-            $carries = self::flowReads($data, $srcFns);
-            foreach ($dv[1] as $r) {
-                if (isset($tainted[$r])) $carries = true;
+        if (preg_match_all(self::FLOW_SINK, $code, $sm, PREG_OFFSET_CAPTURE) === false) return false;
+        foreach ($sm[0] as [$txt, $off]) {
+            $o = $off + strlen($txt) - 1;
+            $c = self::flowClose($code, $o, self::FLOW_ARGS_MAX);
+            if ($c < 0) continue;
+            $args = self::flowSplit(substr($code, $o + 1, $c - $o - 1));
+            if (count($args) < 2) continue;
+            [$target, $body] = [$args[0], $args[1]];
+            if (preg_match(self::FLOW_NONEXEC, rtrim($target, self::FLOW_WS))) continue;
+            $dv = $refs($body, $o + 1);
+            $tv = $refs($target, $o + 1);
+            $dec = preg_match(self::FLOW_DECODE, $body) === 1 || (bool)array_intersect_key($dv, $decoded);
+            if ($dec && preg_match(self::FLOW_MU, $target)) return true;
+            if (!(preg_match(self::FLOW_SRC, $body) === 1 || array_intersect_key($dv, $tainted))) continue;
+            if ($dec) return true;
+            // Undecoded: PHP-shaped only when the data is not an edit of a
+            // file read back in (a plugin adding a define() to wp-config.php).
+            if (preg_match(self::FLOW_FILE_READ, $body) !== 1 && !array_intersect_key($dv, $fromFile)
+                && (preg_match(self::FLOW_PHP_SRC, $body) === 1
+                    || preg_match(self::FLOW_PHP_PATH, $target) === 1
+                    || array_intersect_key($dv, $phpSrc) || array_intersect_key($tv, $phpPath))) {
+                return true;
             }
-            if (!$carries) continue;
-
-            $shaped = self::flowDecodes($data, $decFns)
-                   || preg_match(self::FLOW_PHP_SRC, $data) === 1
-                   || preg_match(self::FLOW_PHP_PATH, $target) === 1;
-            foreach ($dv[1] as $r) {
-                if (isset($decoded[$r]) || isset($phpSrc[$r])) $shaped = true;
-            }
-            foreach ($tv[1] as $r) {
-                if (isset($phpPath[$r])) $shaped = true;
-            }
-            if ($shaped) return true;
         }
         return false;
     }
 
-    /**
-     * Functions defined in this file that read a stored value or decode, so
-     * that `file_put_contents($f, lc_unpack(lc_blob()))` is followed through
-     * the two helpers. A function's body is taken as the 2,048 bytes after its
-     * declaration, stopping early at the next declaration.
-     *
-     * @return array{0:?array<string,bool>,1:?array<string,bool>} [null, null] on a regex error
-     */
-    private static function flowWrappers(string $content): array
+    /** Strings, comments and inline HTML masked; null on a regex error. */
+    private static function flowMask(string $content): ?string
     {
-        if (preg_match_all(self::FLOW_FN, $content, $fm, PREG_OFFSET_CAPTURE) === false) return [null, null];
-        $src = []; $dec = [];
-        $n = count($fm[0]);
-        for ($i = 0; $i < $n; $i++) {
-            $start = $fm[0][$i][1] + strlen($fm[0][$i][0]);
-            $stop  = $i + 1 < $n ? $fm[0][$i + 1][1] : strlen($content);
-            $body  = (string)substr($content, $start, min(self::FLOW_FN_BODY, max(0, $stop - $start)));
-            $name  = $fm[1][$i][0];
-            if (preg_match(self::FLOW_SRC, $body) === 1)    $src[$name] = true;
-            if (preg_match(self::FLOW_DECODE, $body) === 1) $dec[$name] = true;
-        }
-        return [$src, $dec];
-    }
-
-    /** Does this text call one of the named functions? */
-    private static function flowCalls(string $text, array $fns): bool
-    {
-        if (!$fns || preg_match_all(self::FLOW_CALL, $text, $cm) === false) return false;
-        foreach ($cm[1] as $c) {
-            if (isset($fns[$c])) return true;
-        }
-        return false;
-    }
-
-    /** Reads a stored value: a get_option()-family call, or a helper that makes one. */
-    private static function flowReads(string $text, array $srcFns): bool
-    {
-        return preg_match(self::FLOW_SRC, $text) === 1 || self::flowCalls($text, $srcFns);
-    }
-
-    /** Decodes: a decoder call, or a helper that makes one. */
-    private static function flowDecodes(string $text, array $decFns): bool
-    {
-        return preg_match(self::FLOW_DECODE, $text) === 1 || self::flowCalls($text, $decFns);
+        $out = preg_replace_callback(self::FLOW_MASK, function (array $m): string {
+            $s = $m[0];
+            if ($s[0] === '/' || $s[0] === '#' || $s[0] === '?') {
+                return (string)preg_replace('/[^\n]/', ' ', $s);
+            }
+            return strtr($s, ';{}()[],', '        ');
+        }, $content);
+        return is_string($out) ? $out : null;
     }
 
     /**
-     * Split a write call's argument text at the first comma outside brackets:
-     * [target or handle, everything after]. Quotes are not tracked; a comma
-     * inside a string literal in the first argument splits early, which can
-     * only move text from the target into the data. No comma: no data.
-     *
-     * @return array{0:string,1:string}
+     * Blank what cannot carry a payload: serialiser and numeric-call
+     * arguments, and a cast with its operand.
      */
-    private static function flowSplitArgs(string $args): array
+    private static function flowNeutralize(string $code): string
     {
+        $b = $code;
+        if (preg_match_all(self::FLOW_NEUTRAL, $code, $m, PREG_OFFSET_CAPTURE)) {
+            foreach ($m[0] as [$txt, $off]) {
+                $o = $off + strlen($txt) - 1;
+                $c = self::flowClose($code, $o, 4096);
+                if ($c > $o) $b = substr_replace($b, str_repeat(' ', $c - $o - 1), $o + 1, $c - $o - 1);
+            }
+        }
+        if (preg_match_all(self::FLOW_CAST, $code, $m, PREG_SET_ORDER | PREG_OFFSET_CAPTURE)) {
+            foreach ($m as $x) {
+                $start = $x[0][1];
+                $end = $start + strlen($x[0][0]);
+                if (isset($x[1]) && $x[1][1] >= 0 && $x[1][0] !== '') {
+                    $c = self::flowClose($code, $end - 1, 4096);
+                    if ($c < 0) continue;
+                    $end = $c + 1;
+                }
+                $b = substr_replace($b, str_repeat(' ', $end - $start), $start, $end - $start);
+            }
+        }
+        return $b;
+    }
+
+    /** Offset of the bracket closing the one at $open, or -1 within $limit bytes. */
+    private static function flowClose(string $code, int $open, int $limit): int
+    {
+        $end = min(strlen($code), $open + $limit);
         $depth = 0;
-        $n = strlen($args);
-        for ($i = 0; $i < $n; $i++) {
-            $c = $args[$i];
+        for ($i = $open; $i < $end; $i++) {
+            $i += strcspn($code, '()[]', $i, $end - $i);
+            if ($i >= $end) break;
+            $c = $code[$i];
             if ($c === '(' || $c === '[') {
                 $depth++;
-            } elseif ($c === ')' || $c === ']') {
+            } else {
                 $depth--;
-            } elseif ($c === ',' && $depth === 0) {
-                return [substr($args, 0, $i), (string)substr($args, $i + 1)];
+                if ($depth === 0) return $i;
             }
         }
-        return [$args, ''];
+        return -1;
+    }
+
+    /** Split at commas outside brackets (strings are already masked). */
+    private static function flowSplit(string $text): array
+    {
+        $out = []; $depth = 0; $start = 0;
+        $n = strlen($text);
+        for ($i = 0; $i < $n; $i++) {
+            $c = $text[$i];
+            if ($c === '(' || $c === '[') { $depth++; }
+            elseif ($c === ')' || $c === ']') { $depth--; }
+            elseif ($c === ',' && $depth === 0) { $out[] = substr($text, $start, $i - $start); $start = $i + 1; }
+        }
+        $out[] = (string)substr($text, $start);
+        return $out;
+    }
+
+    private static function flowBisectLeft(array $a, int $x): int
+    {
+        $lo = 0; $hi = count($a);
+        while ($lo < $hi) { $mid = ($lo + $hi) >> 1; if ($a[$mid] < $x) $lo = $mid + 1; else $hi = $mid; }
+        return $lo;
+    }
+
+    private static function flowBisectRight(array $a, int $x): int
+    {
+        $lo = 0; $hi = count($a);
+        while ($lo < $hi) { $mid = ($lo + $hi) >> 1; if ($x < $a[$mid]) $hi = $mid; else $lo = $mid + 1; }
+        return $lo;
     }
 
     /**
