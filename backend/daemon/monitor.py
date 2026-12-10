@@ -875,14 +875,24 @@ _FLOW_MASK = re.compile(
     rb"|'[^'\\]{0,65535}(?:\\[\s\S][^'\\]{0,65535})*'"
     rb'|"[^"\\]{0,65535}(?:\\[\s\S][^"\\]{0,65535})*"'
     rb'|/\*[\s\S]{0,65535}?\*/'
-    rb'|(?://|#)[^\n]{0,65535}'
+    rb'|(?://|#(?!\[))[^\n]{0,65535}'
     rb'|\?>[\s\S]{0,65535}?(?:<\?php|<\?=|\Z)')
 _FLOW_STRUCT = bytes.maketrans(b';{}()[],', b'        ')
-_FLOW_NEUTRAL = re.compile(rb'\b(?:json_encode|wp_json_encode|var_export|serialize|maybe_serialize'
-                           rb'|intval|absint|floatval|boolval|count|strlen|crc32|md5|sha1|hash|hash_hmac|wp_hash)\s*\(', re.I)
+_FLOW_SERIAL = re.compile(rb'\b(?:json_encode|wp_json_encode|var_export|serialize|maybe_serialize)\s*\(', re.I)
+_FLOW_NUMERIC = re.compile(rb'\b(?:intval|absint|floatval|boolval|count|strlen|crc32|md5|sha1|hash|hash_hmac|wp_hash)\s*\(', re.I)
+# Code that runs what it is given, read on the RAW text (string contents
+# included): the written data is about to be executed, so a serialiser in it
+# is a way of embedding the stored value, not of making it inert.
+_FLOW_EXEC = re.compile(rb'\b(?:eval|assert|create_function|system|exec|shell_exec|passthru|popen|proc_open)\s*\('
+                        rb'|\b(?:include|require)(?:_once)?\s*[(\'"$]', re.I)
+_FLOW_ESC = re.compile(rb'\\(?:x([0-9A-Fa-f]{1,2})|([0-7]{1,3})|[nrtvef])')
+_FLOW_SPLICE = re.compile(rb'([\'"])\s*\.\s*')
+_FLOW_SPLICE_VAR = re.compile(rb'\$(?:this->)?' + _N + rb'(?![\w\x80-\xff])(?:\s{0,16}->\s{0,16}' + _N
+                              + rb')?(?:\[[^\[\]\n]{0,128}\]){0,3}')
+_FLOW_SPLICE_CALL = re.compile(rb'(' + _N + rb')\s{0,16}\(')
+_FLOW_SPLICE_END = re.compile(rb'\s*\.\s*([\'"])')
 _FLOW_CAST = re.compile(rb'\(\s*(?:int|integer|bool|boolean|float|double)\s*\)\s*'
                         rb'(?:(' + _N + rb')\s{0,16}\(|\$(?:this->)?' + _N + rb'(?![\w\x80-\xff])(?:\s{0,16}->\s{0,16}' + _N + rb')?)', re.I)
-_FLOW_FILE_READ = re.compile(rb'\b(?:file_get_contents|file|fread|fgets|stream_get_contents)\s*\(', re.I)
 _FLOW_FN = re.compile(rb'\bfunction\b\s*&?\s*(' + _N + rb')?\s*\(', re.I)
 _FLOW_ASSIGN = re.compile(rb'(\$this->|\$)(' + _N + rb')(?:\[[^\[\];\n]{0,128}\]){0,3}\s*\.?=(?![=>])([^;]{0,2048})')
 _FLOW_LIST = re.compile(rb'(?:\blist\s*\(|(?<![\w\x80-\xff$\])>])\[)([^\[\]()=;]{0,512})[\])]\s*=(?![=>])([^;]{0,2048})', re.I)
@@ -938,15 +948,22 @@ def _flow_split(text):
     return out
 
 
-def _flow_neutralize(code):
-    """Blank what cannot carry a payload: serialiser and numeric-call
-    arguments, and a cast with its operand ((int) get_site_option(..))."""
+def _flow_blank_args(code, rx):
     b = bytearray(code)
-    for m in _FLOW_NEUTRAL.finditer(code):
+    for m in rx.finditer(code):
         o = m.end() - 1
         c = _flow_close(code, o, 4096)
         if c > o:
             b[o + 1:c] = b' ' * (c - o - 1)
+    return bytes(b)
+
+
+def _flow_neutralize(code):
+    """Blank what cannot carry a payload: numeric-call arguments, and a cast
+    with its operand ((int) get_site_option(..)). Serialisers are blanked
+    separately (_flow_serial), because they are inert only when the written
+    data is not about to be executed."""
+    b = bytearray(_flow_blank_args(code, _FLOW_NUMERIC))
     for m in _FLOW_CAST.finditer(code):
         end = m.end()
         if m.group(1) is not None:
@@ -958,6 +975,57 @@ def _flow_neutralize(code):
     return bytes(b)
 
 
+def _flow_esc(m):
+    if m.group(1) is not None:
+        return bytes((int(m.group(1), 16),))
+    if m.group(2) is not None:
+        return bytes((int(m.group(2), 8) & 0xff,))
+    return b' '
+
+
+def _flow_exec(raw):
+    """Does this raw text run code? String escapes are decoded first:
+    "\neval(" and "\x65val(" are eval( in the generated file."""
+    return _FLOW_EXEC.search(_FLOW_ESC.sub(_flow_esc, raw)) is not None
+
+
+def _flow_serial(code):
+    return _flow_blank_args(code, _FLOW_SERIAL)
+
+
+def _flow_unquote(text, raw):
+    """Blank a stored value spliced between quotes into generated code:
+    "define('KEY', '" . $key . "');" writes a string literal holding the
+    value, not code (Really Simple Security's wp-config key). Not applied when
+    the expression also runs code (raw has eval/include/...)."""
+    b = None
+    for m in _FLOW_SPLICE.finditer(text):
+        q1 = m.start(1)
+        if q1 < 1 or raw[q1 - 1:q1] not in (b"'", b'"'):
+            continue
+        pos = m.end()
+        v = _FLOW_SPLICE_VAR.match(text, pos)
+        if v is not None:
+            end = v.end()
+        else:
+            c = _FLOW_SPLICE_CALL.match(text, pos)
+            if c is None:
+                continue
+            close = _flow_close(text, c.end() - 1, _FLOW_ARGS_MAX)
+            if close < 0:
+                continue
+            end = close + 1
+        e = _FLOW_SPLICE_END.match(text, end)
+        if e is None or raw[e.start(1) + 1:e.start(1) + 2] != raw[q1 - 1:q1]:
+            continue
+        if b is None:
+            if _flow_exec(raw):     # checked only once a splice qualifies
+                return text
+            b = bytearray(text)
+        b[pos:end] = b' ' * (end - pos)
+    return text if b is None else bytes(b)
+
+
 def stored_payload_to_file(data):
     """Is a value read from the database written to a file, decoded or as PHP?
 
@@ -966,7 +1034,8 @@ def stored_payload_to_file(data):
     in the monitor loop and must never raise.
     """
     try:
-        code = _flow_neutralize(_flow_mask(data))
+        code_n = _flow_neutralize(_flow_mask(data))
+        code = _flow_serial(code_n)
         # Function bodies: brace pairs.
         pair = {}
         stack = []
@@ -1038,11 +1107,11 @@ def stored_payload_to_file(data):
             return out
 
         def rec(lhs, text, at):
-            return (lhs, refs(text, at), _FLOW_SRC.search(text) is not None,
+            u = _flow_unquote(text, data[at:at + len(text)])
+            return (lhs, refs(u, at), _FLOW_SRC.search(u) is not None,
                     _FLOW_DECODE.search(text) is not None,
                     _FLOW_PHP_SRC.search(text) is not None,
-                    _FLOW_PHP_PATH.search(text) is not None,
-                    _FLOW_FILE_READ.search(text) is not None)
+                    _FLOW_PHP_PATH.search(text) is not None)
 
         recs = []
         for m in _FLOW_ASSIGN.finditer(code):
@@ -1076,23 +1145,24 @@ def stored_payload_to_file(data):
             if c < 0:
                 continue
             args = _flow_split(code[o + 1:c])
+            at, offs = o + 1, []
+            for a in args:
+                offs.append(at)
+                at += len(a) + 1
             for fi in targets:
                 for pi, pname in enumerate(fns[fi][3]):
                     if pname is not None and pi < len(args) and args[pi].strip():
-                        recs.append(rec((fi, pname), args[pi], o + 1))
+                        recs.append(rec((fi, pname), args[pi], offs[pi]))
 
         tainted = set(r[0] for r in recs if r[2])
         php_src = set(r[0] for r in recs if r[4])
         php_path = set(r[0] for r in recs if r[5])
-        from_file = set(r[0] for r in recs if r[6])
         decoded = set()
         for _p in range(_FLOW_MAX_PASSES):
             changed = False
-            for lhs, rf, src, dec, _s, _pp, _f in recs:
+            for lhs, rf, src, dec, _s, _pp in recs:
                 if rf & php_path and lhs not in php_path:
                     php_path.add(lhs); changed = True
-                if rf & from_file and lhs not in from_file:
-                    from_file.add(lhs); changed = True
                 if not (src or rf & tainted):
                     continue
                 if lhs not in tainted:
@@ -1113,6 +1183,11 @@ def stored_payload_to_file(data):
             target, body = args[0], args[1]
             if _FLOW_NONEXEC.search(target.rstrip()):
                 continue    # a literal .json/.txt/... name: not code, whatever it holds
+            b0 = o + 2 + len(target)
+            raw = data[b0:b0 + len(body)]
+            if _flow_exec(raw):
+                body = code_n[b0:b0 + len(body)]    # serialisers embed, not neutralise
+            body = _flow_unquote(body, raw)
             dv = refs(body, o + 1)
             tv = refs(target, o + 1)
             dec = _FLOW_DECODE.search(body) is not None or bool(dv & decoded)
@@ -1122,10 +1197,7 @@ def stored_payload_to_file(data):
                 continue
             if dec:
                 return True
-            # Undecoded: PHP-shaped only when the data is not an edit of a
-            # file read back in (a plugin adding a define() to wp-config.php).
-            if _FLOW_FILE_READ.search(body) is None and not dv & from_file and (
-                    _FLOW_PHP_SRC.search(body) is not None
+            if (_FLOW_PHP_SRC.search(body) is not None
                     or _FLOW_PHP_PATH.search(target) is not None
                     or dv & php_src or tv & php_path):
                 return True

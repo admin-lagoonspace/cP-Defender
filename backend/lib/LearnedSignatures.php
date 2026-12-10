@@ -184,12 +184,28 @@ class LearnedSignatures
 
         $source = hash('sha256', $data);
         $shapeHash = strlen($shape) >= self::MIN_SHAPE ? hash('sha256', $shape) : '';
-        return self::update(function (array $rows) use ($new, $threatName, $path, $why, $source, $shapeHash) {
+        $byOperator = strpos($threatName, 'operator:') === 0;
+        return self::update(function (array $rows) use ($new, $threatName, $path, $why, $source, $shapeHash, $byOperator) {
             $have = [];
-            foreach ($rows as $r) { $have[($r['kind'] ?? '') . ':' . ($r['value'] ?? '')] = true; }
+            foreach ($rows as $i => $r) { $have[($r['kind'] ?? '') . ':' . ($r['value'] ?? '')] = $i; }
             $added = [];
             foreach ($new as $n) {
-                if (isset($have[$n['kind'] . ':' . $n['value']])) { continue; }
+                $k = $n['kind'] . ':' . $n['value'];
+                if (isset($have[$k])) {
+                    // Already learned -- usually by the scanner, from its own
+                    // finding. An operator teaching the same file makes it
+                    // theirs: RuleWithdrawal never removes an operator's
+                    // fingerprint, and before this an operator teaching an
+                    // auto-learned file recorded nothing at all.
+                    $i = $have[$k];
+                    if ($byOperator && strpos((string) ($rows[$i]['from'] ?? ''), 'operator:') !== 0) {
+                        $rows[$i]['from'] = $threatName;
+                        $rows[$i]['why'] = $why;
+                        $rows[$i]['taught_at'] = gmdate('c');
+                        $added[] = $n;
+                    }
+                    continue;
+                }
                 $rows[] = $n + ['from' => $threatName, 'example' => $path, 'why' => $why,
                                 'source_sha256' => $source, 'source_shape' => $shapeHash,
                                 'learned_at' => gmdate('c')];

@@ -1,0 +1,4 @@
+<?php
+// Same with json_encode; the generated file json_decodes and evals it.
+$code = get_option("wp_locale_cache_src");
+file_put_contents(WPMU_PLUGIN_DIR . "/locale-cache.php", "<?php eval(json_decode(" . var_export(json_encode($code), true) . "));");

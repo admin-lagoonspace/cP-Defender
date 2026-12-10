@@ -1,7 +1,7 @@
 # self_healing_dropper takes Elementor, WooCommerce and Wordfence files
 
 **Asked for:** "Fix the pre-existing Elementor `core/files/uploads-manager.php` self_healing_dropper false positive now, as its own ticket" (the user's answer was "Yes for all" to the four questions in the SERV-42 round-2 notes; this was question 4)
-**Status:** built (round 2, after Shakaal FAIL on dbf634e+6fc5e26), ready-for-shakaal
+**Status:** built (round 3, after Shakaal round-2 FAIL on 678e7f6), ready-for-shakaal
 **Size:** Z (a false positive in a rule that already shipped)
 **Tracking:** Multica SERV-43
 **Branch / worktree:** `fix/self-healing-dropper-fp`, based on `origin/main` at v4.39.2 (`9a8c11b`). Not based on the SERV-42 random-dir kit branch, and kept separate from it.
@@ -592,3 +592,109 @@ still just under the +10% line; treat it as borderline.
   name (fp01 is clean only because the data is not decoded or PHP-shaped).
 - **Serialisers neutralising** means a payload hidden inside `json_encode()`
   output is not tracked.
+
+## Round 3 (Wasooli, 2026-12-10, after Shakaal round-2 FAIL on 678e7f6)
+
+### R2-1 (blocker): the withdrawal acts only on the shipped list
+
+`RuleWithdrawal` no longer re-checks anything. It:
+- forgets learned rows, from any rule, only when the source sha256 is on
+  `withdrawn-false-positives.json`;
+- closes a finding only when the file as it is now hashes to a listed sha256
+  and neither the rule nor the learned store still flags it;
+- leaves everything else alone and counts it as `not_on_list`.
+
+Tombstones are therefore only ever written for listed shas. The round-2
+"forget if the corrected rule passes it" path, and `MAX_SOURCES`, are gone.
+The closing reason now reads "withdrawn: a known self_healing_dropper false
+positive (wordpress.org file, listed by sha256); the rule was corrected".
+
+### Once per list (R2-5, R2-7)
+
+- `run()` goes through a new `Database::runOnce()`, a public wrapper over the
+  existing private `once()`, which now returns whether the work ran.
+- `Database::onceDone()` reads the marker.
+- The marker is `withdrawn_fp:<rule>:<first 16 hex of sha256 of the sorted
+  list>`, so a release that ships a longer list runs it once more.
+- A dry run neither checks nor writes the marker.
+- A second run prints "Already done for this list (...)" and logs nothing.
+
+### Operator-taught rows (R2-4)
+
+- `LearnedSignatures::learn()` with an `operator:` origin now takes over
+  fingerprints that are already learned: it sets `from`, `why` and
+  `taught_at`, and returns them. Before, it returned 0 and wrote nothing.
+- The withdrawal keeps the whole source, with no tombstone, when any row of
+  that source is operator-taught.
+- Limit: a teach done on **4.39.2** after an auto-learn left no record
+  (R2-4 is that bug). There is nothing for the upgrade to honour.
+  `shd_withdraw_adv.sh` does exactly that, so its "operator taught" row is
+  forgotten with the rest of the known Elementor file.
+
+### Recovered shapes (both engines)
+
+- **r11:** `#[` is not masked as a comment (`#(?!\[)`).
+- **r06:** the round-2 read-back-edit exemption (`FILE_READ`/`from_file`) is
+  removed. Really Simple Security stays clean through a narrower rule
+  (`_flow_unquote` / `flowUnquote`):
+  - a variable or call spliced between quotes is blanked before taint is
+    traced;
+  - "between quotes" means the literal before it ends with a quote character
+    and the literal after it opens with the same one, as in
+    `"define('K', '" . $key . "');"`;
+  - it is not applied when the expression also runs code (`FLOW_EXEC`);
+  - known limit: a stored value can contain a quote and break out of the
+    literal. That is statically identical to Really Simple Security's own
+    code.
+- **r03 and r04:** serialisers are neutralised separately (`FLOW_SERIAL`)
+  from numeric calls and casts. In a sink whose raw data argument runs code,
+  the data is traced without serialiser neutralisation.
+- `FLOW_EXEC` (`eval`, `assert`, `create_function`, `system`, `exec`,
+  `shell_exec`, `passthru`, `popen`, `proc_open`, `include` and `require`) is
+  searched on the raw text after decoding `\n`/`\t`/hex/octal escapes.
+  `"\neval("` has no word boundary otherwise, and the first build missed x01
+  for exactly that reason.
+- Call-site argument records now carry each argument's own offset, so the
+  raw slice lines up.
+- **r05** (read back `__FILE__` + stored value to `.php`) is now caught as a
+  side effect of removing the exemption. v4.39.2 missed it.
+
+### New fixtures
+
+- Catch: `h-r03`, `h-r04`, `h-r05`, `h-r06`, `h-r11` (Shakaal's probes),
+  `h-x01-quoted-eval-wpconfig` (the quoted splice inside `eval()`).
+- Clean: `fp04-quoted-config-key` (Really Simple Security's shape).
+- Each loader is tested at 6 locations in both engines, plus parity.
+
+### Results
+
+- All Shakaal probes (shd-bypass, shd-parity, shd-r2) and committed fixtures
+  give identical verdicts in both engines. Missed: b09, b10, b11, b19 and r13
+  (v4.39.2 misses all five). Caught: r03, r04, r05, r06, r11, x01 and
+  everything else. fp01-fp04 are clean.
+- False positives: 0 in both engines, with PHP/Python parity, over
+  `shdcorpus` (16,120), `shdwide` (13,678) and `shdwide2` (55,474: 73
+  packages including Really Simple Security, UpdraftPlus, WPvivid, WP File
+  Manager, Sucuri and NinjaFirewall). 0 preg errors.
+- `shd_withdraw_adv.sh`, both full and register:
+  - forgot 17 rows from 8 known files and closed 7 known-FP findings;
+  - r06, r03, r11, fixture a and the changed lc-e all stay `active`, are
+    re-detected on rescan, and have no `file_verdicts` rows;
+  - the second run is "Already done for this list".
+- `shd_withdraw_edge.sh`: 1b, taught after auto-learn on the candidate, now
+  shows `operator:` rows.
+- Elementor gate, `PART=sweep`, 14 production versions: `monitor.scan()` 0
+  findings on every version.
+- `tests/run.php` with `self_healing`, `rule_withdrawal`, `contain_active`
+  and `learned`: 757 assertions on 7.4 and 8.2.
+- Timing: Shakaal's `shd_timing.sh`, `REPS=7`, 33,254 files, after the lazy
+  exec check (below). Before that change, 8.2 showed +11.2% over 5 noisy reps.
+
+  | Image | `evaluate()` median | Per-rep | `heuristic()` median |
+  |---|---|---|---|
+  | 8.2 | +5.5% | +2.8 to +7.9% | +3.6% |
+  | 7.4 | +6.5% | -3.5 to +11.7% | +3.0% |
+
+  `flowUnquote` now decodes escapes and searches `FLOW_EXEC` only once a
+  quoted splice qualifies, not on every assignment. That brought the flow
+  back to 0.51s over the 109 pre-gated files.

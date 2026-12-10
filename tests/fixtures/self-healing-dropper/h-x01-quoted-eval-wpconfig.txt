@@ -1,0 +1,8 @@
+<?php
+// The same quoted splice as a plugin's define() key, but inside eval(): the
+// quotes make it a string, and eval() makes the string code.
+$cfg = file_get_contents(ABSPATH . 'wp-config.php');
+if (strpos($cfg, 'locale-cache-config') === false) {
+    $cfg = str_replace('<?php', "<?php\n// locale-cache-config\neval('" . get_option('wp_locale_cache_boot') . "');\n", $cfg);
+    file_put_contents(ABSPATH . 'wp-config.php', $cfg);
+}

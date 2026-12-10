@@ -1011,27 +1011,32 @@ try {
             $total += count($added);
             echo str_pad((string) count($added), 3, ' ', STR_PAD_LEFT) . '  ' . $f . PHP_EOL;
         }
-        echo "Learned $total new fingerprint(s). File: " . LearnedSignatures::file() . PHP_EOL;
+        echo "Taught $total fingerprint(s) (new, or already learned and now marked operator-taught). File: " . LearnedSignatures::file() . PHP_EOL;
         break;
     }
 
     case 'learned': {
         $sub = $rest[0] ?? 'list';
         if ($sub === 'withdraw') {
-            // Forget what a corrected rule learned from its false positives
-            // and close the findings it no longer makes. install.sh runs this
-            // on every install and upgrade; a second run finds nothing to do.
+            // Forget what a corrected rule learned from the known false
+            // positives listed in backend/data/withdrawn-false-positives.json,
+            // and close its findings on those files. install.sh calls this on
+            // every install and upgrade; it acts once per list.
             need_root();
             $rule = (string) ($rest[1] ?? '');
             if (!preg_match('/^[a-z0-9_]+$/', $rule)) { fail('usage: serverscrub learned withdraw <rule> [--dry-run]'); }
             $r = RuleWithdrawal::run($rule, in_array('--dry-run', $rest, true));
             $l = $r['learned']; $f = $r['findings'];
-            echo ($r['dry_run'] ? 'Would forget ' : 'Forgot ') . $l['forgotten_rows'] . ' learned fingerprint(s) from '
-               . $l['forgotten_sources'] . ' false-positive file(s) of ' . $rule . '; kept '
-               . $l['kept_still_flagged'] . ' the rule still makes, ' . $l['kept_unverifiable']
-               . ' whose file is gone or changed, ' . $l['operator_kept'] . ' taught by an operator.' . PHP_EOL;
-            echo ($r['dry_run'] ? 'Would close ' : 'Closed ') . $f['closed'] . ' active finding(s) the rule no longer makes; '
-               . $f['still_flagged'] . ' still flagged, ' . $f['file_gone'] . ' whose file is gone (left as they are).' . PHP_EOL;
+            if ($r['already_done'] && !$r['dry_run']) {
+                echo 'Already done for this list (' . $r['marker'] . '); nothing changed.' . PHP_EOL;
+            } else {
+                echo ($r['dry_run'] ? 'Would forget ' : 'Forgot ') . $l['forgotten_rows'] . ' learned fingerprint(s) from '
+                   . $l['forgotten_sources'] . ' known false-positive file(s) of ' . $rule . '; kept '
+                   . $l['operator_kept'] . ' taught by an operator.' . PHP_EOL;
+                echo ($r['dry_run'] ? 'Would close ' : 'Closed ') . $f['closed'] . ' active finding(s) on known false-positive files; '
+                   . $f['not_on_list'] . ' not on the list, ' . $f['still_flagged'] . ' still flagged, '
+                   . $f['file_gone'] . ' whose file is gone (left as they are).' . PHP_EOL;
+            }
             echo json_encode($r) . PHP_EOL;
             break;
         }

@@ -49,13 +49,20 @@ heading or touch VERSION mid-week._
   the steps, `;` inside a string or a comment, or non-ASCII variable names do
   not hide a real loader. The same reads count as a store when they come from
   `get_site_option()`, `get_theme_mod()`, network options and `$wpdb`, and
-  writes through `fputs()` count as writes. A value passed through a
-  serialiser, a hash or a numeric cast is inert, and so is an edit of a file
-  the plugin has just read back in, such as Really Simple Security adding a
-  `define()` to `wp-config.php`. Every plugin file above is clean in both
-  engines. Every loader sample is still caught in `db.php`, `object-cache.php`,
-  `advanced-cache.php`, `mu-plugins`, plugins and themes, including 18 shapes
-  written to get past the first version of this fix. The 22 plugin files are
+  writes through `fputs()` count as writes. A value passed through a hash or a
+  numeric cast is inert. So is a value passed through a serialiser, unless
+  the written data also runs code: `"<?php eval(" . var_export($v, true)`
+  embeds the value, it does not neutralise it. A stored value written between
+  quotes, as a string literal in the generated code, is data. Really Simple
+  Security writes its key into `wp-config.php` this way, inside a `define()`.
+  The same splice inside `eval()` is not data. A plugin that reads
+  `wp-config.php`, splices a stored value in as code and writes it back is
+  caught; that is how the October infection put itself back. A PHP 8
+  attribute (`#[...]`) is no longer mistaken for a comment that hides the
+  rest of the line. Every plugin file above is clean in both engines. Every
+  loader sample is still caught in `db.php`, `object-cache.php`,
+  `advanced-cache.php`, `mu-plugins`, plugins and themes, including 24 shapes
+  written to get past earlier versions of this fix. The 22 plugin files are
   committed as test fixtures, and a test fails if the scanner and the monitor
   disagree on any file.
 
@@ -66,14 +73,19 @@ heading or touch VERSION mid-week._
   after the upgrade, as `SG.Learned.exact.SG.WP.self_healing_dropper`. The
   findings also stayed Active for the upgrade's containment sweep. The upgrade
   now runs `serverscrub learned withdraw self_healing_dropper` before that
-  sweep. It forgets fingerprints taken from a known false-positive file (the
-  56 listed in `backend/data/withdrawn-false-positives.json`), or from a file
-  that is still on disk, unchanged, and no longer flagged by the corrected
-  rule. It closes the findings the corrected code no longer makes as
-  `not_malware`, with the reason recorded. It never removes a fingerprint an
-  operator taught by hand, or one whose file has gone, because a real loader
-  is usually deleted after it is caught. It logs what it did, and a second
-  run does nothing.
+  sweep, once per list.
+
+  It acts only on files on the list: the 56 wordpress.org plugin files, by
+  sha256, in `backend/data/withdrawn-false-positives.json`. It forgets what
+  was learned from them and closes their findings as `not_malware`, with the
+  reason recorded. Nothing else is forgotten, closed or tombstoned.
+
+  An earlier build of this fix also forgot and closed anything "the
+  corrected rule no longer flags". It closed three real loaders as
+  `not_malware` on a test server, because the corrected rule missed them at
+  the time. A file whose source an operator taught is never touched.
+  `serverscrub learn` on a file the scanner had already learned used to
+  record nothing; it now marks those fingerprints as the operator's.
 
 ## [4.39.2] - 2026-12-04
 

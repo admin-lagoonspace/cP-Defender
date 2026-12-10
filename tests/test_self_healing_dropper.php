@@ -149,6 +149,14 @@ $fixtures = [
     'h-b20-sprintf-target-raw.txt'       => 'raw stored PHP to a sprintf(...%s.php) target',
     'h-p01-utf8-varname.txt'             => 'a UTF-8 variable name',
     'h-p02-latin1-varname.txt'           => 'a Latin-1 variable name',
+    // Round 3: shapes v4.39.2 caught that round 2 missed -- and that round 2's
+    // upgrade step then closed as not_malware on a test server (Shakaal R2-1).
+    'h-r03-var-export-eval.txt'          => 'the stored value var_export()ed into an eval() in a generated mu-plugin',
+    'h-r04-json-encode-eval.txt'         => 'the same through json_encode()/json_decode()',
+    'h-r05-readback-self.txt'            => 'a file read back, the stored value appended, written as .php (missed by v4.39.2 too)',
+    'h-r06-wpconfig-reinject.txt'        => 'wp-config.php read, the stored loader spliced in, written back -- the October reinfection',
+    'h-r11-php8-attribute-oneline.txt'   => "a PHP 8 attribute on the same line as the code ('#[' is not a comment)",
+    'h-x01-quoted-eval-wpconfig.txt'     => 'a stored value quoted like a define() key, but inside eval(), spliced into wp-config.php',
 ];
 $locations = [
     'wp-content/db.php',
@@ -195,7 +203,8 @@ t_ok(!shd_php('/home/acct/public_html/wp-content/uploads/2026/x.txt',
 $cleanDir = $repo . '/tests/fixtures/self-healing-dropper-clean';
 foreach (['fp01-shared-data-name.txt' => 'the same variable name in two unrelated methods',
           'fp02-config-writer.txt'    => 'settings written as a PHP config through var_export()',
-          'fp03-license-cache.txt'    => 'a stored blob decoded into a .json file'] as $file => $what) {
+          'fp03-license-cache.txt'    => 'a stored blob decoded into a .json file',
+          'fp04-quoted-config-key.txt' => 'a stored key written into wp-config.php inside a define() string, as Really Simple Security does'] as $file => $what) {
     if (!is_file("$cleanDir/$file")) { t_ok(false, "clean fixture $file is on disk"); continue; }
     $vpath = '/home/acct/public_html/wp-content/plugins/acme/acme.php';
     t_ok(!shd_php($vpath, (string)file_get_contents("$cleanDir/$file")), "scanner: $what is not a loader");

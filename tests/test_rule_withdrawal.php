@@ -1,39 +1,45 @@
 <?php
 /**
- * Upgrading past a corrected rule forgets what the rule learned when it was wrong.
+ * Upgrading past a corrected rule forgets what the rule learned from KNOWN
+ * false positives, once, and nothing else.
  *
- * v4.39.2's self_healing_dropper matched 13 ordinary files in Elementor,
- * WooCommerce and Wordfence. Every critical finding is fingerprinted
- * (LearnedSignatures::learn()) before the threat policy runs, even with
- * auto-quarantine off. Shakaal ran v4.39.2 against those plugins once and
- * then upgraded to the corrected rule. The server held 7 exact and 7 variant
- * fingerprints taken from them. The corrected rule said "clean", but the
- * learned store still flagged the same 7 files as
- * SG.Learned.exact.SG.WP.self_healing_dropper and quarantined them,
- * Elementor's core/files/uploads-manager.php among them. The findings also
- * stayed Active, and install.sh runs contain-active on Active findings at
- * every upgrade.
+ * v4.39.2's self_healing_dropper matched ordinary files in Elementor,
+ * WooCommerce, Wordfence and 16 other plugins. Every critical finding is
+ * fingerprinted before the threat policy runs, so after upgrading, the
+ * learned store kept flagging 7 of them as
+ * SG.Learned.exact.SG.WP.self_healing_dropper, and the findings stayed Active
+ * for contain-active to quarantine. So the upgrade forgets them.
  *
- * RuleWithdrawal runs from install.sh (the NEW copy; update.sh is the old
- * one) above contain-active. It forgets a rule's rows when the source file is
- * a known false positive, or when the file is still there, unchanged, and the
- * corrected rule passes it. It closes findings the corrected code no longer
- * makes. It must never remove:
+ * Round 2 of this fix also forgot and closed anything "the corrected rule no
+ * longer flags". Shakaal planted three loaders that v4.39.2 caught and round
+ * 2 missed: the wp-config re-injection, var_export() into eval(), and a PHP 8
+ * attribute line. He scanned them on 4.39.2 with auto-quarantine off (the
+ * default), then upgraded. The upgrade closed all three as not_malware,
+ * forgot their fingerprints, and wrote tombstones that would also have hidden
+ * a vendor signature shipped later for the same bytes. "The new rule passes
+ * it" is only as safe as the new rule.
  *
- *   - a fingerprint an operator taught by hand;
- *   - a fingerprint of a file the rule still flags (a real loader);
- *   - a fingerprint whose file is gone. A real loader is usually deleted
- *     after it is caught, and its fingerprint is what should survive.
+ * Now:
+ *   - only files whose sha256 is on backend/data/withdrawn-false-positives.json
+ *     (wordpress.org plugin files) are forgotten, closed or tombstoned;
+ *   - a source an operator taught is never touched, including when the scanner
+ *     learned it first (round 2: `serverscrub learn` on an auto-learned file
+ *     recorded nothing, so the withdrawal removed it -- Shakaal R2-4);
+ *   - it runs once per list (Database::runOnce, marker from a hash of the
+ *     list). Round 2 re-ran on every upgrade and churned other rules' rows
+ *     (R2-5, R2-7).
  */
 
 require_once __DIR__ . '/assert.php';
 $ctx = require __DIR__ . '/bootstrap.php';
 define('SG_LEARNED_FILE', $ctx['sandbox'] . '/learned/learned-signatures.json');
 define('SG_LEARNED_SEED', $ctx['sandbox'] . '/learned/no-seed.json');
+define('SG_WITHDRAWN_FP_FILE', $ctx['sandbox'] . '/learned/withdrawn.json');
 require_once $ctx['repo'] . '/backend/lib/RuleWithdrawal.php';
 
 const RULE = 'self_healing_dropper';
 @mkdir(dirname(SG_LEARNED_FILE), 0777, true);
+copy($ctx['repo'] . '/backend/data/withdrawn-false-positives.json', SG_WITHDRAWN_FP_FILE);
 
 $web = $ctx['sandbox'] . '/home/acct/public_html';
 function put_file(string $rel, string $data): string {
@@ -50,6 +56,9 @@ function write_learned(array $rows): void {
     touch(SG_LEARNED_FILE, time() + 10 + ++$t);
     clearstatcache(true, SG_LEARNED_FILE);
 }
+function read_learned(): array {
+    return (array) json_decode((string) file_get_contents(SG_LEARNED_FILE), true);
+}
 function rows_for(string $data, string $from, string $example, string $why = ''): array {
     $sha = hash('sha256', $data);
     $shape = LearnedSignatures::shape($data);
@@ -58,143 +67,154 @@ function rows_for(string $data, string $from, string $example, string $why = '')
     return [['kind' => 'exact', 'value' => $sha] + $base,
             ['kind' => 'variant', 'value' => hash('sha256', $shape)] + $base];
 }
+function fixture(string $rel): string {
+    global $ctx;
+    return (string) gzdecode((string) file_get_contents($ctx['repo'] . '/tests/fixtures/plugin-fp/' . $rel . '.gz'));
+}
+function tombstoned(string $sha): bool {
+    foreach (read_learned() as $r) {
+        if (($r['kind'] ?? '') === 'forgotten' && ($r['source_sha256'] ?? '') === $sha) return true;
+    }
+    return false;
+}
 
-$elementor = gzdecode(file_get_contents($ctx['repo'] . '/tests/fixtures/plugin-fp/elementor-4.4.2/core/files/uploads-manager.php.gz'));
-$woo_rel   = 'tests/fixtures/plugin-fp/MANIFEST.tsv';
+$woo   = fixture('woocommerce-11.3.1/includes/emails/class-wc-email.php');
+$el    = fixture('elementor-4.4.2/core/files/uploads-manager.php');
+$wf    = fixture('wordfence-9.2.0/lib/wfConfig.php');
 $known = RuleWithdrawal::knownFalsePositives(RULE);
-t_ok(isset($known[hash('sha256', $elementor)]),
-     "Elementor 4.4.2's uploads-manager.php is a known false positive of the rule, so its "
-   . 'fingerprints are forgotten even on a server where the file has since been updated');
+foreach (['WooCommerce class-wc-email.php' => $woo, 'Elementor uploads-manager.php' => $el,
+          'Wordfence wfConfig.php' => $wf] as $what => $d) {
+    t_ok(isset($known[hash('sha256', $d)]), "$what is on the shipped known-false-positive list");
+}
 
-// A: the known false positive, learned on v4.39.2. The file the row points at
-//    has since been replaced by a newer Elementor, so it cannot be re-read.
-$elPath = put_file('wp-content/plugins/elementor/core/files/uploads-manager.php', $elementor);
-$elGone = $web . '/wp-content/plugins/elementor-old/core/files/uploads-manager.php';
-// B: a plugin file the old rule flagged and the corrected one does not, still on disk.
-$cfg     = file_get_contents($ctx['repo'] . '/tests/fixtures/self-healing-dropper-clean/fp02-config-writer.txt');
-$cfgPath = put_file('wp-content/plugins/cfg/cfg.php', $cfg);
-// C: the real loader, still on disk. The corrected rule still flags it.
-$loader  = file_get_contents($ctx['repo'] . '/tests/fixtures/self-healing-dropper/a-db-dropin.txt');
-$ldPath  = put_file('wp-content/db.php', $loader);
-// D: a loader learned from, then deleted. Nothing to re-check.
+// On the list:
+$wooPath = put_file('wp-content/plugins/woocommerce/includes/emails/class-wc-email.php', $woo);
+$elPath  = put_file('wp-content/plugins/elementor/core/files/uploads-manager.php', $el);
+$wfPath  = put_file('wp-content/plugins/wordfence/lib/wfConfig.php', $wf);
+// Not on the list: a real loader the corrected rule still catches; one it
+// does not (hex2bin into a non-.php name, missed by v4.39.2 as well -- the
+// R2-1 situation); and a deleted loader.
+$loader   = file_get_contents($ctx['repo'] . '/tests/fixtures/self-healing-dropper/a-db-dropin.txt');
+$ldPath   = put_file('wp-content/db.php', $loader);
+$missed   = "<?php\n// stands in for a loader the corrected rule does not see\n"
+          . "\$p = get_option('wp_locale_cache_hex');\n"
+          . "file_put_contents(WP_CONTENT_DIR . '/cache/lc.bin', hex2bin(\$p));\n"
+          . str_repeat("// padding so the file is learnable\n", 8);
+$msPath   = put_file('wp-content/mu-plugins/lc.php', $missed);
 $goneData = $loader . "\n// a different copy\n";
 $gonePath = $web . '/wp-content/mu-plugins/deleted.php';
-// E: an operator taught the Elementor file by hand. Their call, not ours.
-// F: another rule learned from the same known false positive.
-// G: another rule, another file: none of this rule's business.
-$other = "<?php\n" . str_repeat("echo 'unrelated';\n", 40);
 
-t_eq(null, Heuristics::evaluate($cfgPath, $cfg),
-     'the re-check case is a file the corrected rule passes; otherwise this test proves nothing');
-$h = Heuristics::evaluate($ldPath, $loader);
-t_eq(RULE, $h['name'] ?? null, 'the loader fixture is still flagged by the corrected rule');
+t_eq(null, Heuristics::evaluate($msPath, $missed),
+     'the "missed loader" case is one the corrected rule passes; otherwise this test proves nothing');
 
-$rows = array_merge(
-    rows_for($elementor, 'SG.WP.' . RULE, $elGone),
-    rows_for($cfg, 'SG.WP.' . RULE, $cfgPath),
+write_learned(array_merge(
+    rows_for($woo, 'SG.WP.' . RULE, $wooPath),
+    rows_for($woo, 'SG.WP.login_password_capture', $wooPath),     // another rule, same known file
+    rows_for($el, 'SG.WP.' . RULE, $elPath),
+    rows_for($el, 'operator:uploads-manager.php', $elPath, 'taught by an operator'),
     rows_for($loader, 'SG.WP.' . RULE, $ldPath),
-    rows_for($goneData, 'SG.WP.' . RULE, $gonePath),
-    rows_for($elementor, 'operator:root', $elPath, 'taught by an operator'),
-    rows_for($elementor, 'SG.WP.some_other_rule', $elPath),
-    rows_for($other, 'SG.WP.some_other_rule', '/nonexistent/other.php')
-);
-write_learned($rows);
-t_eq(14, count(LearnedSignatures::all()), 'the fixture learned store holds every row it was given');
-t_ok(LearnedSignatures::match($elementor) !== null,
-     'before the withdrawal the learned store flags Elementor -- the reported defect');
+    rows_for($missed, 'SG.WP.' . RULE, $msPath),
+    rows_for($goneData, 'SG.WP.' . RULE, $gonePath)
+));
 
-// Findings v4.39.2 left Active.
+// Wordfence: learned by the scanner first, then taught by an operator through
+// the real learn() path -- the case that recorded nothing in round 2.
+$first = LearnedSignatures::learn($wfPath, 'SG.WP.' . RULE);
+t_eq(2, count($first), 'the scanner learns two fingerprints from the Wordfence file');
+$taught = LearnedSignatures::learn($wfPath, 'operator:wfConfig.php', 'taught by an operator');
+t_eq(2, count($taught),
+     'AN OPERATOR TEACHING A FILE THE SCANNER ALREADY LEARNED IS RECORDED: before, this returned 0 and '
+   . 'wrote nothing, so the withdrawal treated the rows as the rule\'s and removed them');
+$wfRows = array_values(array_filter(read_learned(), fn($r) => ($r['source_sha256'] ?? '') === hash('sha256', $wf)));
+t_eq(['operator:wfConfig.php', 'operator:wfConfig.php'], array_column($wfRows, 'from'),
+     'and those rows now say an operator taught them');
+
 $ins = function (string $path, string $name) {
     Database::query("INSERT INTO threats (file_path, threat_name, threat_type, severity, status, cpanel_user, detected_at)"
                   . " VALUES (?, ?, 'malware', 'critical', 'active', 'acct', ?)", [$path, $name, time()]);
     return (int) Database::fetchOne('SELECT MAX(id) AS id FROM threats')['id'];
 };
-$tCfg    = $ins($cfgPath, 'SG.WP.' . RULE);
+$tWoo    = $ins($wooPath, 'SG.Learned.exact.SG.WP.' . RULE);
+$tEl     = $ins($elPath, 'SG.WP.' . RULE);
 $tLoader = $ins($ldPath, 'SG.WP.' . RULE);
+$tMissed = $ins($msPath, 'SG.WP.' . RULE);
 $tGone   = $ins($gonePath, 'SG.WP.' . RULE);
-$tOther  = $ins($cfgPath, 'SG.WP.some_other_rule');
-$tEl     = $ins($elPath, 'SG.Learned.exact.SG.WP.' . RULE);
+$tOther  = $ins($wooPath, 'SG.WP.some_other_rule');
+$st = fn(int $id) => Database::fetchOne('SELECT status, action_taken FROM threats WHERE id = ?', [$id]);
 
-// ── Dry run changes nothing ─────────────────────────────────────────────────
+// ── Dry run ─────────────────────────────────────────────────────────────────
 $before = file_get_contents(SG_LEARNED_FILE);
 $dry = RuleWithdrawal::run(RULE, true);
 t_eq($before, file_get_contents(SG_LEARNED_FILE), '--dry-run does not write the learned store');
-t_eq('active', Database::fetchOne('SELECT status FROM threats WHERE id = ?', [$tCfg])['status'],
-     '--dry-run does not close findings');
+t_eq('active', $st($tWoo)['status'], '--dry-run does not close findings');
+t_ok(!Database::onceDone(RuleWithdrawal::marker(RULE)), '--dry-run does not use up the once-marker');
+t_eq(4, $dry['learned']['forgotten_rows'], '--dry-run reports what a real run would forget');
 
 // ── The run ─────────────────────────────────────────────────────────────────
 $r = RuleWithdrawal::run(RULE);
 $l = $r['learned']; $f = $r['findings'];
+t_ok(!$r['already_done'], 'the first run does the work');
+t_eq(1, $l['forgotten_sources'], 'one source forgotten: the WooCommerce file, the only known file no operator taught');
+t_eq(4, $l['forgotten_rows'], 'its four rows: this rule\'s, and another rule\'s fingerprints of the same known file');
+t_eq(6, $l['operator_kept'],
+     'Elementor (2 rule rows + 2 operator rows) and Wordfence (2 rows the operator took over) are kept whole');
 
-t_eq(2, $l['forgotten_sources'],
-     'two source files forgotten: Elementor by its known sha256 (this rule\'s and another '
-   . 'rule\'s rows) and the config writer by re-check');
-t_eq(6, $l['forgotten_rows'], 'two rows each from the Elementor rule rows, the other rule\'s Elementor rows and the config writer');
-t_eq(2, $l['kept_still_flagged'], 'the real loader\'s fingerprints are kept: the corrected rule still flags it');
-t_eq(2, $l['kept_unverifiable'], 'a deleted loader\'s fingerprints are kept: there is nothing to re-check');
-t_eq(2, $l['operator_kept'], 'rows an operator taught are counted and kept');
-
-$left = LearnedSignatures::all();
-$fromOf = function (string $sha) use ($left) {
-    return array_values(array_map(fn($r) => $r['from'], array_filter($left, fn($r) => ($r['source_sha256'] ?? '') === $sha)));
+$bySrc = function (string $data): array {
+    return array_values(array_filter(LearnedSignatures::all(), fn($x) => ($x['source_sha256'] ?? '') === hash('sha256', $data)));
 };
-t_eq(['operator:root', 'operator:root'], $fromOf(hash('sha256', $elementor)),
-     'only the operator-taught rows for Elementor survive -- a corrected rule never overrides an operator');
-t_eq(2, count($fromOf(hash('sha256', $loader))), 'the loader is still learned');
-t_eq(2, count($fromOf(hash('sha256', $goneData))), 'the deleted loader is still learned');
-t_eq(2, count($fromOf(hash('sha256', $other))), 'another rule\'s fingerprints of another file are untouched');
-t_eq([], $fromOf(hash('sha256', $cfg)), 'the re-checked plugin file is forgotten');
-t_eq(null, LearnedSignatures::match($cfg), 'the re-checked plugin file no longer matches anything learned');
+t_eq(0, count($bySrc($woo)), 'nothing learned from the WooCommerce false positive survives');
+t_eq(4, count($bySrc($el)), 'an operator taught the Elementor file, so none of its rows is removed, the rule\'s included');
+t_eq(2, count($bySrc($wf)), 'the Wordfence rows the operator took over are kept');
+t_eq(2, count($bySrc($loader)), 'a loader the rule still catches is still learned');
+t_eq(2, count($bySrc($missed)),
+     'A LOADER THE CORRECTED RULE MISSES IS STILL LEARNED: it is not on the list, so no rule change can forget it');
+t_eq(2, count($bySrc($goneData)), 'a deleted loader is still learned');
 
-// Findings.
-$st = fn(int $id) => Database::fetchOne('SELECT status, action_taken FROM threats WHERE id = ?', [$id]);
-t_eq('not_malware', $st($tCfg)['status'], 'the finding on the file the rule no longer flags is closed');
-t_contains((string) $st($tCfg)['action_taken'], 'withdrawn: self_healing_dropper',
-           'the closed finding says why, so an operator reading it later is not left guessing');
-t_eq('active', $st($tLoader)['status'], 'the real loader stays Active for containment');
+t_ok(tombstoned(hash('sha256', $woo)), 'the known false positive is tombstoned, so it is not re-shipped as a seed');
+foreach (['the missed loader' => $missed, 'the loader' => $loader, 'the deleted loader' => $goneData,
+          'the operator-taught Elementor file' => $el, 'the operator-taught Wordfence file' => $wf] as $what => $d) {
+    t_ok(!tombstoned(hash('sha256', $d)),
+         "NO TOMBSTONE for $what: a tombstone hides any shipped seed signature for those bytes");
+}
+
+t_eq('not_malware', $st($tWoo)['status'], 'the finding on the known false positive is closed');
+t_contains((string) $st($tWoo)['action_taken'], 'known self_healing_dropper false positive',
+           'and says why, so an operator reading it later is not left guessing');
+t_eq('active', $st($tMissed)['status'],
+     'THE FINDING ON A LOADER THE CORRECTED RULE MISSES STAYS ACTIVE: round 2 closed it as not_malware');
+t_eq('active', $st($tLoader)['status'], 'the loader the rule still catches stays Active');
 t_eq('active', $st($tGone)['status'], 'a finding whose file is gone is left alone');
+t_eq('active', $st($tEl)['status'], 'a known file an operator still has learned is still flagged and stays Active');
 t_eq('active', $st($tOther)['status'], 'another rule\'s finding is not this withdrawal\'s business');
-// The Elementor exact match: an operator still has it learned, so it still matches and stays.
-t_eq('active', $st($tEl)['status'],
-     'a finding the learned store still makes (here, from an operator-taught row) is not closed');
-t_ok($f['closed'] === 1 && $f['still_flagged'] === 2 && $f['file_gone'] === 1,
-     'findings: one closed, the loader and the operator-backed Elementor match still flagged, one file gone (got '
-   . json_encode($f) . ')');
+t_eq(['closed' => 1, 'still_flagged' => 1, 'not_on_list' => 2, 'file_gone' => 1], $f,
+     'findings: the WooCommerce one closed; Elementor still flagged; the two loaders not on the list; one file gone');
 
 $ev = Database::fetchAll("SELECT description FROM security_events WHERE type = 'rule_withdrawn'");
 t_eq(1, count($ev), 'the withdrawal is logged once');
-t_contains((string) ($ev[0]['description'] ?? ''), 'forgot 6 learned fingerprint(s)', 'the log says how many were forgotten');
+t_contains((string) ($ev[0]['description'] ?? ''), 'forgot 4 learned fingerprint(s)', 'the log says how many were forgotten');
 
-// ── Idempotent ──────────────────────────────────────────────────────────────
+// ── Once per list ───────────────────────────────────────────────────────────
+// The scanner re-learns from the WooCommerce file (another rule still fires
+// on some of these files). Round 2 forgot those rows again at every upgrade.
+write_learned(array_merge(read_learned(), rows_for($woo, 'SG.WP.login_password_capture', $wooPath)));
 $r2 = RuleWithdrawal::run(RULE);
-t_eq(0, $r2['learned']['forgotten_rows'], 'a second run (the next upgrade) forgets nothing more');
-t_eq(0, $r2['findings']['closed'], 'a second run closes nothing more');
+t_ok($r2['already_done'], 'a second run (the next upgrade) knows this list was handled');
+t_eq(2, count($bySrc($woo)), 'and changes nothing: no forget/re-learn churn of another rule\'s rows at every upgrade');
 t_eq(1, count(Database::fetchAll("SELECT id FROM security_events WHERE type = 'rule_withdrawn'")),
-     'a run with nothing to do does not log, so every upgrade does not add a line');
+     'and logs nothing');
 
-// Without the operator row the Elementor match goes on the next run.
-$keep = array_values(array_filter(json_decode(file_get_contents(SG_LEARNED_FILE), true),
-                                  fn($r) => ($r['from'] ?? '') !== 'operator:root'));
-write_learned($keep);
-t_eq(null, LearnedSignatures::match($elementor), 'with no operator row, nothing learned matches Elementor');
+// A new release ships a longer list: a new marker, one more run.
+$list = json_decode((string) file_get_contents(SG_WITHDRAWN_FP_FILE), true);
+$list[RULE]['files'][] = ['plugin' => 'example', 'version' => '1', 'path' => 'x.php', 'sha256' => str_repeat('ab', 32)];
+file_put_contents(SG_WITHDRAWN_FP_FILE, json_encode($list));
+t_ok(RuleWithdrawal::marker(RULE) !== $r['marker'], 'a changed list has a new marker');
 $r3 = RuleWithdrawal::run(RULE);
-t_eq('not_malware', $st($tEl)['status'],
-     'and the SG.Learned.exact.SG.WP.self_healing_dropper finding on Elementor is closed, '
-   . 'so contain-active does not quarantine it at upgrade');
-
-// A row learned again later from the same false positive (a v4.39.2 scanner
-// still running mid-upgrade) is forgotten by the next run, not left behind by a marker.
-write_learned(array_merge($keep, rows_for($elementor, 'SG.WP.' . RULE, $elGone)));
-$r4 = RuleWithdrawal::learned(RULE);
-t_eq(2, $r4['forgotten_rows'], 'fingerprints re-learned from a known false positive are forgotten again');
+t_ok(!$r3['already_done'], 'so the release that changes the list runs it once more');
+t_eq(2, $r3['learned']['forgotten_rows'], 'and forgets what was re-learned from known files since');
+t_ok(RuleWithdrawal::run(RULE)['already_done'], 'and not again after that');
 
 // ── Wiring ──────────────────────────────────────────────────────────────────
 $sh = file_get_contents($ctx['repo'] . '/install.sh');
-// The first build put the step above the INSTALL-ONLY span. On a full install
-// the CLI is not there yet at that point, the guard was false, and Shakaal's
-// upgrade harness still found all 7 SG.Learned.exact.SG.WP.self_healing_dropper
-// rows afterwards. It is now called twice: before contain-active (register-only)
-// and just past the span (full install); the function runs at most once.
 t_ok(strpos($sh, 'learned withdraw self_healing_dropper 2>&1') !== false, 'install.sh runs the withdrawal');
 preg_match_all('/^_sg_withdraw_learned$/m', $sh, $calls, PREG_OFFSET_CAPTURE);
 $calls = array_column($calls[0], 1);
@@ -207,11 +227,12 @@ t_ok(isset($calls[0]) && $ca !== false && $io !== false && $calls[0] < $ca && $c
    . 'contain-active, or the upgrade quarantines Elementor from the learned store before it is cleaned');
 t_ok(isset($calls[1]) && $end !== false && $calls[1] > $end,
      'on a full install it runs after the span that copies the CLI in, not before it in silence');
-t_contains(t_fn_body($sh, '_sg_withdraw_learned', 'php') ?: (string) substr($sh, (int) strpos($sh, '_sg_withdraw_learned() {'), 400),
-           '$_SG_WD_RAN && return 0', 'and the second call is a no-op when the first one ran');
 $upd = (string) @file_get_contents($ctx['repo'] . '/update.sh');
 t_ok(strpos($upd, 'learned withdraw') === false,
      'update.sh does not carry the step: it runs as the OLD copy and would first act one release late');
 $cli = t_code($ctx['repo'] . '/backend/cli/serverscrub.php');
 t_ok((bool) preg_match('/^require_once[^\n]*RuleWithdrawal\.php/m', $cli),
      'the CLI requires RuleWithdrawal at the top of the file, as every cron-reachable class must be');
+$src = (string) file_get_contents($ctx['repo'] . '/backend/lib/RuleWithdrawal.php');
+t_ok(strpos(t_fn_body($src, 'run', 'php'), 'Database::runOnce(') !== false,
+     'the withdrawal goes through Database::runOnce(), not a check-marker/do-work/write-marker of its own');

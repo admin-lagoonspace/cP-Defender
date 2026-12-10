@@ -933,17 +933,40 @@ class Heuristics
                             . '|\'[^\'\\\\]{0,65535}(?:\\\\[\s\S][^\'\\\\]{0,65535})*\''
                             . '|"[^"\\\\]{0,65535}(?:\\\\[\s\S][^"\\\\]{0,65535})*"'
                             . '|\/\*[\s\S]{0,65535}?\*\/'
-                            . '|(?:\/\/|#)[^\n]{0,65535}'
+                            . '|(?:\/\/|#(?!\[))[^\n]{0,65535}'
                             . '|\?>[\s\S]{0,65535}?(?:<\?php|<\?=|\z)/';
 
     /**
-     * Serialisers, and calls that return a number or a hash. A stored value
-     * passed through one is written as inert data: Sucuri keeps its settings as "<?php exit(0); ?>" . json_encode(...)
-     * and NinjaFirewall exports json_encode($nfw_options). Their arguments are
-     * blanked before any flow is traced.
+     * Serialisers. A stored value passed through one is written as inert
+     * data: Sucuri keeps its settings as "<?php exit(0); ?>" . json_encode(...)
+     * and NinjaFirewall exports json_encode($nfw_options). Their arguments
+     * are blanked before any flow is traced -- except in written data that
+     * also runs code (FLOW_EXEC), where `"<?php eval(" . var_export($v, true)`
+     * is a way of embedding the stored value, not of making it inert.
      */
-    private const FLOW_NEUTRAL = '/\b(?:json_encode|wp_json_encode|var_export|serialize|maybe_serialize'
-                               . '|intval|absint|floatval|boolval|count|strlen|crc32|md5|sha1|hash|hash_hmac|wp_hash)\s*\(/i';
+    private const FLOW_SERIAL = '/\b(?:json_encode|wp_json_encode|var_export|serialize|maybe_serialize)\s*\(/i';
+
+    /** Calls that return a number or a hash: their arguments are blanked. */
+    private const FLOW_NUMERIC = '/\b(?:intval|absint|floatval|boolval|count|strlen|crc32|md5|sha1|hash|hash_hmac|wp_hash)\s*\(/i';
+
+    /**
+     * Code that runs what it is given, searched in the RAW text (string
+     * contents included).
+     */
+    private const FLOW_EXEC = '/\b(?:eval|assert|create_function|system|exec|shell_exec|passthru|popen|proc_open)\s*\('
+                            . '|\b(?:include|require)(?:_once)?\s*[(\'"$]/i';
+
+    /**
+     * A stored value spliced between quotes into generated code:
+     * "define('RSSSL_KEY', '" . $key . "');" writes a string literal holding
+     * the value, not code. See flowUnquote().
+     */
+    private const FLOW_SPLICE      = '/([\'"])\s*\.\s*/';
+    private const FLOW_ESC         = '/\\\\(?:x([0-9A-Fa-f]{1,2})|([0-7]{1,3})|[nrtvef])/';
+    private const FLOW_SPLICE_VAR  = '/\G\$(?:this->)?[A-Za-z_\x80-\xff][\w\x80-\xff]*(?![\w\x80-\xff])'
+                                   . '(?:\s{0,16}->\s{0,16}[A-Za-z_\x80-\xff][\w\x80-\xff]*)?(?:\[[^\[\]\n]{0,128}\]){0,3}/';
+    private const FLOW_SPLICE_CALL = '/\G([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s{0,16}\(/';
+    private const FLOW_SPLICE_END  = '/\G\s*\.\s*([\'"])/';
 
     /**
      * A scalar cast and its operand: `(int) get_site_option(...)`,
@@ -955,12 +978,6 @@ class Heuristics
                             . '(?:([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s{0,16}\(|\$(?:this->)?[A-Za-z_\x80-\xff][\w\x80-\xff]*(?![\w\x80-\xff])'
                             . '(?:\s{0,16}->\s{0,16}[A-Za-z_\x80-\xff][\w\x80-\xff]*)?)/i';
 
-    /**
-     * Reading a file back in. Data built from one is an edit of that file
-     * (Really Simple Security inserting a define() into wp-config.php), and
-     * is only a loader if it was also decoded.
-     */
-    private const FLOW_FILE_READ = '/\b(?:file_get_contents|file|fread|fgets|stream_get_contents)\s*\(/i';
 
     /** A function or method declaration, named or not. */
     private const FLOW_FN = '/\bfunction\b\s*&?\s*([A-Za-z_\x80-\xff][\w\x80-\xff]*)?\s*\(/i';
@@ -1033,7 +1050,8 @@ class Heuristics
     {
         $code = self::flowMask($content);
         if ($code === null) return false;
-        $code = self::flowNeutralize($code);
+        $codeN = self::flowNeutralize($code);
+        $code = self::flowBlankArgs($codeN, self::FLOW_SERIAL);
         $n = strlen($code);
 
         // Function bodies: pair the braces.
@@ -1107,13 +1125,13 @@ class Heuristics
             foreach ($cm[1] as $c) $out['R:' . $c] = true;
             return $out;
         };
-        $rec = function (string $lhs, string $text, int $at) use ($refs): array {
-            return [$lhs, $refs($text, $at),
-                    preg_match(self::FLOW_SRC, $text) === 1,
+        $rec = function (string $lhs, string $text, int $at) use ($refs, $content): array {
+            $u = self::flowUnquote($text, (string) substr($content, $at, strlen($text)));
+            return [$lhs, $refs($u, $at),
+                    preg_match(self::FLOW_SRC, $u) === 1,
                     preg_match(self::FLOW_DECODE, $text) === 1,
                     preg_match(self::FLOW_PHP_SRC, $text) === 1,
-                    preg_match(self::FLOW_PHP_PATH, $text) === 1,
-                    preg_match(self::FLOW_FILE_READ, $text) === 1];
+                    preg_match(self::FLOW_PHP_PATH, $text) === 1];
         };
 
         $recs = [];
@@ -1160,30 +1178,28 @@ class Heuristics
             $c = self::flowClose($code, $o, self::FLOW_ARGS_MAX);
             if ($c < 0) continue;
             $args = self::flowSplit(substr($code, $o + 1, $c - $o - 1));
+            $offs = []; $at = $o + 1;
+            foreach ($args as $a) { $offs[] = $at; $at += strlen($a) + 1; }
             foreach ($targets as $fi) {
                 foreach ($fns[$fi][3] as $pi => $pname) {
                     if ($pname !== null && $pi < count($args) && trim($args[$pi], self::FLOW_WS) !== '') {
-                        $recs[] = $rec('s' . $fi . ':' . $pname, $args[$pi], $o + 1);
+                        $recs[] = $rec('s' . $fi . ':' . $pname, $args[$pi], $offs[$pi]);
                     }
                 }
             }
         }
 
-        $tainted = []; $phpSrc = []; $phpPath = []; $fromFile = []; $decoded = [];
+        $tainted = []; $phpSrc = []; $phpPath = []; $decoded = [];
         foreach ($recs as $r) {
-            if ($r[2]) $tainted[$r[0]]  = true;
-            if ($r[4]) $phpSrc[$r[0]]   = true;
-            if ($r[5]) $phpPath[$r[0]]  = true;
-            if ($r[6]) $fromFile[$r[0]] = true;
+            if ($r[2]) $tainted[$r[0]] = true;
+            if ($r[4]) $phpSrc[$r[0]]  = true;
+            if ($r[5]) $phpPath[$r[0]] = true;
         }
         for ($pass = 0; $pass < self::FLOW_MAX_PASSES; $pass++) {
             $changed = false;
             foreach ($recs as [$lhs, $rf, $src, $dec]) {
                 if (!isset($phpPath[$lhs]) && array_intersect_key($rf, $phpPath)) {
                     $phpPath[$lhs] = true; $changed = true;
-                }
-                if (!isset($fromFile[$lhs]) && array_intersect_key($rf, $fromFile)) {
-                    $fromFile[$lhs] = true; $changed = true;
                 }
                 if (!($src || array_intersect_key($rf, $tainted))) continue;
                 if (!isset($tainted[$lhs])) { $tainted[$lhs] = true; $changed = true; }
@@ -1203,18 +1219,21 @@ class Heuristics
             if (count($args) < 2) continue;
             [$target, $body] = [$args[0], $args[1]];
             if (preg_match(self::FLOW_NONEXEC, rtrim($target, self::FLOW_WS))) continue;
+            $b0 = $o + 2 + strlen($target);
+            $raw = (string) substr($content, $b0, strlen($body));
+            if (self::flowExec($raw)) {
+                $body = (string) substr($codeN, $b0, strlen($body));   // serialisers embed, not neutralise
+            }
+            $body = self::flowUnquote($body, $raw);
             $dv = $refs($body, $o + 1);
             $tv = $refs($target, $o + 1);
             $dec = preg_match(self::FLOW_DECODE, $body) === 1 || (bool)array_intersect_key($dv, $decoded);
             if ($dec && preg_match(self::FLOW_MU, $target)) return true;
             if (!(preg_match(self::FLOW_SRC, $body) === 1 || array_intersect_key($dv, $tainted))) continue;
             if ($dec) return true;
-            // Undecoded: PHP-shaped only when the data is not an edit of a
-            // file read back in (a plugin adding a define() to wp-config.php).
-            if (preg_match(self::FLOW_FILE_READ, $body) !== 1 && !array_intersect_key($dv, $fromFile)
-                && (preg_match(self::FLOW_PHP_SRC, $body) === 1
-                    || preg_match(self::FLOW_PHP_PATH, $target) === 1
-                    || array_intersect_key($dv, $phpSrc) || array_intersect_key($tv, $phpPath))) {
+            if (preg_match(self::FLOW_PHP_SRC, $body) === 1
+                || preg_match(self::FLOW_PHP_PATH, $target) === 1
+                || array_intersect_key($dv, $phpSrc) || array_intersect_key($tv, $phpPath)) {
                 return true;
             }
         }
@@ -1235,19 +1254,80 @@ class Heuristics
     }
 
     /**
-     * Blank what cannot carry a payload: serialiser and numeric-call
-     * arguments, and a cast with its operand.
+     * Does this raw text run code? String escapes are decoded first:
+     * "\neval(" and "\x65val(" are eval( in the generated file.
      */
-    private static function flowNeutralize(string $code): string
+    private static function flowExec(string $raw): bool
+    {
+        $d = preg_replace_callback(self::FLOW_ESC, function (array $m): string {
+            if (isset($m[1]) && $m[1] !== '') return chr(hexdec($m[1]));
+            if (isset($m[2]) && $m[2] !== '') return chr(octdec($m[2]) & 0xff);
+            return ' ';
+        }, $raw);
+        return preg_match(self::FLOW_EXEC, is_string($d) ? $d : $raw) === 1;
+    }
+
+    /** Blank the arguments of every call matching $rx. */
+    private static function flowBlankArgs(string $code, string $rx): string
     {
         $b = $code;
-        if (preg_match_all(self::FLOW_NEUTRAL, $code, $m, PREG_OFFSET_CAPTURE)) {
+        if (preg_match_all($rx, $code, $m, PREG_OFFSET_CAPTURE)) {
             foreach ($m[0] as [$txt, $off]) {
                 $o = $off + strlen($txt) - 1;
                 $c = self::flowClose($code, $o, 4096);
                 if ($c > $o) $b = substr_replace($b, str_repeat(' ', $c - $o - 1), $o + 1, $c - $o - 1);
             }
         }
+        return $b;
+    }
+
+    /**
+     * Blank a stored value spliced between quotes into generated code. The
+     * quote closing the literal before the value must itself follow a quote
+     * character, and the literal after it must open with the same one. Not
+     * applied when the expression also runs code (FLOW_EXEC on the raw text):
+     * "eval('" . $v . "');" is code, quoted or not.
+     *
+     * Known limit: a stored value can contain a quote and break out of the
+     * literal. That is indistinguishable, statically, from Really Simple
+     * Security writing its key into wp-config.php, which is this exact code.
+     */
+    private static function flowUnquote(string $text, string $raw): string
+    {
+        if (!preg_match_all(self::FLOW_SPLICE, $text, $sm, PREG_SET_ORDER | PREG_OFFSET_CAPTURE)) return $text;
+        $b = $text; $checked = false;
+        foreach ($sm as $m) {
+            $q1 = $m[1][1];
+            $qc = $q1 >= 1 ? ($raw[$q1 - 1] ?? '') : '';
+            if ($qc !== "'" && $qc !== '"') continue;
+            $pos = $m[0][1] + strlen($m[0][0]);
+            if (preg_match(self::FLOW_SPLICE_VAR, $text, $v, 0, $pos)) {
+                $end = $pos + strlen($v[0]);
+            } elseif (preg_match(self::FLOW_SPLICE_CALL, $text, $cm, 0, $pos)) {
+                $close = self::flowClose($text, $pos + strlen($cm[0]) - 1, self::FLOW_ARGS_MAX);
+                if ($close < 0) continue;
+                $end = $close + 1;
+            } else {
+                continue;
+            }
+            if (!preg_match(self::FLOW_SPLICE_END, $text, $e, PREG_OFFSET_CAPTURE, $end)) continue;
+            if (($raw[$e[1][1] + 1] ?? '') !== $qc) continue;
+            if (!$checked) {                    // checked only once a splice qualifies
+                if (self::flowExec($raw)) return $text;
+                $checked = true;
+            }
+            $b = substr_replace($b, str_repeat(' ', $end - $pos), $pos, $end - $pos);
+        }
+        return $b;
+    }
+
+    /**
+     * Blank what cannot carry a payload: numeric-call arguments, and a cast
+     * with its operand. Serialisers are blanked separately (FLOW_SERIAL).
+     */
+    private static function flowNeutralize(string $code): string
+    {
+        $b = self::flowBlankArgs($code, self::FLOW_NUMERIC);
         if (preg_match_all(self::FLOW_CAST, $code, $m, PREG_SET_ORDER | PREG_OFFSET_CAPTURE)) {
             foreach ($m as $x) {
                 $start = $x[0][1];

@@ -108,7 +108,11 @@ FIXTURES = ['a-db-dropin.txt', 'c-transient-gzinflate-fwrite.txt', 'd-postmeta-b
             'h-b07-site-option.txt', 'h-b08-wpdb-get-var.txt', 'h-b12-fputs.txt', 'h-b13-copy-tmp.txt',
             'h-b14-raw-php-via-path-var.txt', 'h-b15-wrapper-get-meta.txt', 'h-b16-static-prop.txt',
             'h-b17-helper-other-file-writer.txt', 'h-b18-comment-semicolon.txt',
-            'h-b20-sprintf-target-raw.txt', 'h-p01-utf8-varname.txt', 'h-p02-latin1-varname.txt']
+            'h-b20-sprintf-target-raw.txt', 'h-p01-utf8-varname.txt', 'h-p02-latin1-varname.txt',
+            # Round 3: v4.39.2 caught these, round 2 missed them, and round 2's
+            # upgrade step closed them as not_malware (Shakaal R2-1).
+            'h-r03-var-export-eval.txt', 'h-r04-json-encode-eval.txt', 'h-r05-readback-self.txt',
+            'h-r06-wpconfig-reinject.txt', 'h-r11-php8-attribute-oneline.txt', 'h-x01-quoted-eval-wpconfig.txt']
 LOCATIONS = ['wp-content/db.php', 'wp-content/mu-plugins/locale-cache.php', 'wp-content/object-cache.php',
              'wp-content/advanced-cache.php', 'wp-content/plugins/locale-cache/locale-cache.php',
              'wp-content/themes/twentyx/functions.php']
@@ -128,7 +132,8 @@ for name in FIXTURES:
 
 # -- Plugin shapes that read a stored value and write a file, legitimately ----
 
-for name in ['fp01-shared-data-name.txt', 'fp02-config-writer.txt', 'fp03-license-cache.txt']:
+for name in ['fp01-shared-data-name.txt', 'fp02-config-writer.txt', 'fp03-license-cache.txt',
+             'fp04-quoted-config-key.txt']:
     src = os.path.join(CLEAN_DIR, name)
     if not os.path.isfile(src):
         check(False, 'clean fixture %s is on disk -- without it this false positive is untested' % name)
