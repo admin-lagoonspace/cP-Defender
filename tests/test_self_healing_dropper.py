@@ -75,10 +75,11 @@ try:
         rows = [l.rstrip('\n').split('\t') for l in fh if l.strip() and not l.startswith('#')]
 except OSError:
     pass
-check(len(rows) == 22, 'all 22 plugin files (13 from v4.39.2, 7 from the first correction, 2 Really Simple '
-      'Security files the round-2 rework flagged) are in the manifest (found %d)' % len(rows))
+check(len(rows) == 23, 'all 23 plugin files (13 from v4.39.2, 7 from the first correction, 2 Really Simple '
+      'Security files the round-2 rework flagged, Hyper Cache\'s main file the round-3 rework flagged) are in '
+      'the manifest (found %d)' % len(rows))
 
-for slug, ver, rel, sha, _size in rows:
+for slug, ver, rel, sha, _size in (r[:5] for r in rows):
     label = '%s %s %s' % (slug, ver, rel)
     gz = os.path.join(FP_DIR, '%s-%s' % (slug, ver), *(rel + '.gz').split('/'))
     if not os.path.isfile(gz):
@@ -112,7 +113,9 @@ FIXTURES = ['a-db-dropin.txt', 'c-transient-gzinflate-fwrite.txt', 'd-postmeta-b
             # Round 3: v4.39.2 caught these, round 2 missed them, and round 2's
             # upgrade step closed them as not_malware (Shakaal R2-1).
             'h-r03-var-export-eval.txt', 'h-r04-json-encode-eval.txt', 'h-r05-readback-self.txt',
-            'h-r06-wpconfig-reinject.txt', 'h-r11-php8-attribute-oneline.txt', 'h-x01-quoted-eval-wpconfig.txt']
+            'h-r06-wpconfig-reinject.txt', 'h-r11-php8-attribute-oneline.txt', 'h-x01-quoted-eval-wpconfig.txt',
+            # Round 4 (Shakaal R3-1): quoted splices round 3 exempted.
+            'h-r4-c01-eval-quoted.txt', 'h-r4-c02-hex-escaped-eval.txt', 'h-r4-c03-include-quote.txt', 'h-r4-q01-breakout-assign-mu.txt', 'h-r4-q02-define-template-mu.txt', 'h-r4-q03-varfunc.txt', 'h-r4-q04-split-token.txt', 'h-r4-q05-call-user-func.txt', 'h-r4-q06-backtick.txt', 'h-r4-q07-assert-varfunc.txt', 'h-r4-q08-unicode-escape.txt', 'h-r4-q09-comment-gap.txt', 'h-r4-q10-include-dir.txt', 'h-r4-q11-decoder-in-splice.txt', 'h-r4-q12-decoder-in-splice-assign.txt', 'h-r4-q13-wpconfig-breakout.txt']
 LOCATIONS = ['wp-content/db.php', 'wp-content/mu-plugins/locale-cache.php', 'wp-content/object-cache.php',
              'wp-content/advanced-cache.php', 'wp-content/plugins/locale-cache/locale-cache.php',
              'wp-content/themes/twentyx/functions.php']
@@ -144,6 +147,31 @@ for name in ['fp01-shared-data-name.txt', 'fp02-config-writer.txt', 'fp03-licens
     r = mon.scan(p)
     check(r is None or r[0] != 'SG.WP.' + SHD,
           'monitor: clean %s is not quarantined as a self-healing loader (got %r)' % (name, r))
+
+# -- Round 4: the one exempt quoted shape, and the own-template exemption -----
+
+R4 = [
+    (b'<?php function k(){ $key = get_site_option(\'k\'); $p = ABSPATH . \'wp-config.php\'; $rule = "define(\'K_KEY\', \'" . $key . "\');\\n"; $c = file_get_contents($p); $c = substr_replace($c, $rule, 6, 0); file_put_contents($p, $c, LOCK_EX); }',
+     False, 'a stored key in a define() line written into wp-config.php is data (the one exempt quoted shape: Really Simple Security)'),
+    (b'<?php function k(){ $key = get_site_option(\'k\'); $rule = "define(\'K_KEY\', \'" . $key . "\');\\n"; file_put_contents(WP_CONTENT_DIR . \'/mu-plugins/k.php\', "<?php\\n" . $rule); }',
+     True, 'the same define() line written into a mu-plugin is a loader: the exemption is wp-config.php only'),
+    (b'<?php function k(){ $key = get_site_option(\'k\'); $p = ABSPATH . \'wp-config.php\'; $rule = "define(\'K_KEY\', \'" . $key . "\'); $k = \'" . $key . "\';\\n"; $c = file_get_contents($p); $c = substr_replace($c, $rule, 6, 0); file_put_contents($p, $c); }',
+     True, 'a define() line plus a second quoted splice into wp-config.php is not the exempt shape'),
+    (b"<?php function b(){ $t = file_get_contents(dirname(__FILE__) . '/advanced-cache.php'); $t = str_replace('X_TTL', get_option('x_ttl'), $t); return file_put_contents(WP_CONTENT_DIR . '/advanced-cache.php', $t); }",
+     False, "a plugin's own template with a setting str_replace()d in, written as a drop-in, is not a loader (Hyper Cache)"),
+    (b"<?php function b(){ $t = file_get_contents(__DIR__ . '/advanced-cache.php'); $t = str_replace('X_TTL', base64_decode(get_option('x_ttl')), $t); return file_put_contents(WP_CONTENT_DIR . '/advanced-cache.php', $t); }",
+     True, 'the same template filled with a DECODED stored value is a loader'),
+    (b"<?php function b(){ $t = file_get_contents(__DIR__ . '/stub.txt'); $t = get_option('x_p'); file_put_contents(WP_CONTENT_DIR . '/mu-plugins/x.php', $t); }",
+     True, 'a template variable then overwritten by a stored value is not the template any more'),
+    (b"<?php function b(){ $t = file_get_contents(__DIR__ . '/stub.txt'); $t .= get_option('x_p'); file_put_contents(WP_CONTENT_DIR . '/mu-plugins/x.php', $t); }",
+     True, 'a stored value appended to a template (.=) is not a settings fill'),
+    (b"<?php function b(){ $t = file_get_contents(__DIR__ . '/stub.txt'); $t = str_replace('X', 'y', $t); file_put_contents(WP_CONTENT_DIR . '/mu-plugins/x.php', $t . get_option('x_p')); }",
+     True, 'a stored value concatenated onto the template at the write is not the template'),
+    (b"<?php function b(){ $t = file_get_contents(__FILE__); $t = str_replace('X', get_option('x_p'), $t); file_put_contents(WP_CONTENT_DIR . '/mu-plugins/x.php', $t); }",
+     True, "the file's own source (__FILE__) is not a template: that is r05, re-writing itself"),
+]
+for src, exp, why in R4:
+    check(FLOW is not None and FLOW(src) is exp, 'monitor: ' + why)
 
 # -- Failure behaviour: never raise in the monitor loop -----------------------
 

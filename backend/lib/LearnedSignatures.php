@@ -193,14 +193,21 @@ class LearnedSignatures
                 $k = $n['kind'] . ':' . $n['value'];
                 if (isset($have[$k])) {
                     // Already learned -- usually by the scanner, from its own
-                    // finding. An operator teaching the same file makes it
-                    // theirs: RuleWithdrawal never removes an operator's
-                    // fingerprint, and before this an operator teaching an
-                    // auto-learned file recorded nothing at all.
+                    // finding. An operator teaching a file with the same
+                    // fingerprint makes the row theirs: RuleWithdrawal never
+                    // removes an operator's fingerprint, and before this an
+                    // operator teaching an auto-learned file recorded nothing
+                    // at all. The row is re-pointed at the TAUGHT file: left
+                    // on its old source, a shared IOC host made the operator
+                    // the owner of a known false positive's whole source, and
+                    // withdrawal kept all of it (24 Wordfence files flagged).
                     $i = $have[$k];
                     if ($byOperator && strpos((string) ($rows[$i]['from'] ?? ''), 'operator:') !== 0) {
                         $rows[$i]['from'] = $threatName;
                         $rows[$i]['why'] = $why;
+                        $rows[$i]['example'] = $path;
+                        $rows[$i]['source_sha256'] = $source;
+                        $rows[$i]['source_shape'] = $shapeHash;
                         $rows[$i]['taught_at'] = gmdate('c');
                         $added[] = $n;
                     }
@@ -313,15 +320,21 @@ class LearnedSignatures
     }
 
     /**
-     * Does this content match something learned? Null when not.
+     * Does this content match something learned? Null when not. $withoutSources
+     * (sha256 => true) answers as if those sources had been forgotten.
      * @return array{name:string,severity:string,why:string}|null
      */
-    public static function match(string $data): ?array
+    public static function match(string $data, array $withoutSources = []): ?array
     {
         $rows = self::all();
         if (!$rows) { return null; }
         $exact = $variant = $ioc = [];
         foreach ($rows as $r) {
+            // As if forgetSources($withoutSources) had run: their rows gone,
+            // an operator's kept. RuleWithdrawal's plan, before the write.
+            if ($withoutSources && isset($withoutSources[strtolower((string) ($r['source_sha256'] ?? ''))])
+                && strpos((string) ($r['from'] ?? ''), 'operator:') !== 0
+                && (string) ($r['why'] ?? '') !== 'taught by an operator') { continue; }
             if ($r['kind'] === 'exact')   { $exact[$r['value']]   = $r; }
             if ($r['kind'] === 'variant') { $variant[$r['value']] = $r; }
             if ($r['kind'] === 'ioc')     { $ioc[$r['value']]     = $r; }

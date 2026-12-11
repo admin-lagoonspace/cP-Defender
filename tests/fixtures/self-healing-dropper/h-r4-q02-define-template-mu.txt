@@ -1,0 +1,9 @@
+<?php
+// fp04's exact template (define with a quoted key), but writing a new mu-plugin.
+function q02_heal() {
+    $key = get_site_option('q02_key');
+    $out = "<?php\n";
+    $out .= "define('Q02_KEY', '" . $key . "');\n";
+    file_put_contents(WP_CONTENT_DIR . '/mu-plugins/q02.php', $out, LOCK_EX);
+}
+add_action('init', 'q02_heal');

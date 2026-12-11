@@ -36,10 +36,13 @@
  * rule passes it" is only as safe as the new rule. A sha256 of a known
  * wordpress.org file is not a judgement at all.
  *
- * What it never touches: anything not on the list; any source file with a
- * fingerprint an operator taught by hand (`serverscrub learn`), even when the
- * scanner had learned the same file first -- no row of that source is
- * removed and no tombstone is written for it.
+ * What it never touches: anything not on the list; any listed file an
+ * operator taught by hand (`serverscrub learn`), even when the scanner had
+ * learned it first -- no row of that source is removed and no tombstone is
+ * written for it. An operator teaching a DIFFERENT file that shares a
+ * fingerprint with a listed one (an IOC host, say) takes that row over and
+ * re-points it at the taught file (LearnedSignatures::learn()), so the
+ * listed file's other rows are still forgotten.
  *
  * ONCE per list. run() goes through Database::runOnce() with a marker made
  * from the rule and a hash of its list, so it runs at the first install or
@@ -47,6 +50,12 @@
  * cannot reach findings through this path, and the forget/re-learn churn of
  * other rules' rows (they still fire on some of these files) happens once,
  * not at every upgrade. A new list (a new hash) runs once more.
+ *
+ * THE WRITE LOCK. plan() reads the files and re-runs the rule outside any
+ * transaction; only the UPDATEs, the forgetting and the marker run inside
+ * runOnce()'s BEGIN IMMEDIATE. Done the other way, 2,000 findings held the
+ * lock for 11 s, past the 10 s busy timeout, and a concurrent scanner insert
+ * failed with "database is locked".
  */
 
 declare(strict_types=1);
@@ -102,16 +111,24 @@ class RuleWithdrawal
     }
 
     /**
-     * Forget learned rows taken from files on the list.
-     * @return array{forgotten_sources:int, forgotten_rows:int, operator_kept:int}
+     * What a run would do, computed WITHOUT writing and outside any
+     * transaction: the learned sources to forget and the Active findings to
+     * close. Reading the files and re-running the rule is the slow part (11 s
+     * for 2,000 findings), so it must not sit inside the write lock.
+     * @return array{learned:array, findings:array, forget:string[], close:array}
      */
-    public static function learned(string $rule, bool $dry = false): array
+    public static function plan(string $rule): array
     {
         $known = self::knownFalsePositives($rule);
-        $res = ['forgotten_sources' => 0, 'forgotten_rows' => 0, 'operator_kept' => 0];
-        if (!$known) { return $res; }
+        $learned = ['forgotten_sources' => 0, 'forgotten_rows' => 0, 'operator_kept' => 0];
+        $findings = ['closed' => 0, 'still_flagged' => 0, 'not_on_list' => 0, 'file_gone' => 0];
+        $out = ['learned' => $learned, 'findings' => $findings, 'forget' => [], 'close' => []];
+        if (!$known) { return $out; }
 
-        // This server's own rows (not the shipped seed), by source file.
+        // This server's own rows (not the shipped seed), by source file. A
+        // source with a row an operator taught by hand is the operator's:
+        // kept whole. Since learn() re-points a taken-over row at the taught
+        // file, that only happens when they taught this very file.
         $groups = $operator = [];
         foreach (LearnedSignatures::all() as $r) {
             if (!empty($r['seed'])) { continue; }
@@ -120,31 +137,17 @@ class RuleWithdrawal
             if (self::operatorTaught($r)) { $operator[$src] = true; }
             $groups[$src] = ($groups[$src] ?? 0) + 1;
         }
-        // An operator taught this file: the whole source stays, untombstoned.
         foreach (array_keys($operator) as $src) {
-            $res['operator_kept'] += $groups[$src];
+            $learned['operator_kept'] += $groups[$src];
             unset($groups[$src]);
         }
+        $learned['forgotten_sources'] = count($groups);
+        $learned['forgotten_rows'] = array_sum($groups);
+        $out['forget'] = array_keys($groups);
+        $without = $groups ? array_fill_keys($out['forget'], true) : [];
 
-        $res['forgotten_sources'] = count($groups);
-        $res['forgotten_rows'] = array_sum($groups);
-        if (!$dry && $groups) {
-            LearnedSignatures::forgetSources(array_keys($groups));
-        }
-        return $res;
-    }
-
-    /**
-     * Close Active findings of $rule on files that are on the list and that
-     * nothing flags any more.
-     * @return array{closed:int, still_flagged:int, not_on_list:int, file_gone:int}
-     */
-    public static function findings(string $rule, bool $dry = false): array
-    {
-        $known = self::knownFalsePositives($rule);
-        $res = ['closed' => 0, 'still_flagged' => 0, 'not_on_list' => 0, 'file_gone' => 0];
         $rows = Database::fetchAll(
-            "SELECT id, file_path, threat_name FROM threats
+            "SELECT id, file_path FROM threats
               WHERE status = 'active' AND (threat_name = ? OR threat_name LIKE ?)
               ORDER BY id LIMIT " . self::MAX_FINDINGS,
             ['SG.WP.' . $rule, 'SG.Learned.%.SG.WP.' . $rule]
@@ -153,28 +156,30 @@ class RuleWithdrawal
             $path = (string) $t['file_path'];
             $data = ($path !== '' && is_file($path) && !is_link($path) && (int) @filesize($path) <= SCAN_MAX_SIZE)
                   ? @file_get_contents($path) : false;
-            if (!is_string($data)) { $res['file_gone']++; continue; }
+            if (!is_string($data)) { $findings['file_gone']++; continue; }
             $sha = hash('sha256', $data);
-            if (!isset($known[$sha])) { $res['not_on_list']++; continue; }   // never judged here
-            if (self::ruleFlags($rule, $path, $data) || LearnedSignatures::match($data) !== null) {
-                $res['still_flagged']++;
+            if (!isset($known[$sha])) { $findings['not_on_list']++; continue; }   // never judged here
+            // Checked against the learned store AS IT WILL BE after the
+            // forgetting: a dry run used to see the rows the run removes and
+            // report "would close 0" where the run then closed 7.
+            if (self::ruleFlags($rule, $path, $data) || LearnedSignatures::match($data, $without) !== null) {
+                $findings['still_flagged']++;
                 continue;
             }
-            $res['closed']++;
-            if ($dry) { continue; }
-            Database::query(
-                "UPDATE threats SET status = 'not_malware', resolved_at = strftime('%s','now'),"
-              . " action_taken = ?, hash = ? WHERE id = ? AND status = 'active'",
-                ['withdrawn: a known ' . $rule . ' false positive (wordpress.org file, listed by sha256); the rule was corrected',
-                 $sha, (int) $t['id']]
-            );
+            $out['close'][] = [(int) $t['id'], $path, $sha];
         }
-        return $res;
+        $findings['closed'] = count($out['close']);
+        $out['learned'] = $learned;
+        $out['findings'] = $findings;
+        return $out;
     }
 
     /**
-     * Both, once per list, logged once. A dry run ignores and does not write
-     * the marker. already_done is true when this list was handled before.
+     * Run once per list, logged once. The plan is made outside the write
+     * lock; only the UPDATEs, the forgetting and the marker run inside it
+     * (Database::runOnce()). A dry run returns the same plan and writes
+     * nothing -- after the real run it reports already_done and no counts,
+     * because the real run would do nothing.
      */
     public static function run(string $rule, bool $dry = false): array
     {
@@ -182,18 +187,36 @@ class RuleWithdrawal
         $out = ['rule' => $rule, 'dry_run' => $dry, 'marker' => $marker, 'already_done' => false,
                 'learned' => ['forgotten_sources' => 0, 'forgotten_rows' => 0, 'operator_kept' => 0],
                 'findings' => ['closed' => 0, 'still_flagged' => 0, 'not_on_list' => 0, 'file_gone' => 0]];
-        if ($dry) {
+        if (Database::onceDone($marker)) { $out['already_done'] = true; return $out; }
+        $plan = self::plan($rule);
+        $out['learned'] = $plan['learned'];
+        $out['findings'] = $plan['findings'];
+        if ($dry) { return $out; }
+
+        $closed = 0;
+        $ran = Database::runOnce($marker, function () use ($rule, $plan, &$closed) {
+            $why = 'withdrawn: a known ' . $rule . ' false positive (wordpress.org file, listed by sha256); the rule was corrected';
+            foreach ($plan['close'] as [$id, $path, $sha]) {
+                // Still Active and still the same file: anything that changed
+                // since the plan was made is left as it is.
+                $closed += Database::query(
+                    "UPDATE threats SET status = 'not_malware', resolved_at = strftime('%s','now'),"
+                  . " action_taken = ?, hash = ? WHERE id = ? AND file_path = ? AND status = 'active'",
+                    [$why, $sha, $id, $path]
+                )->rowCount();
+            }
+            // Last: the learned store is a file outside the transaction. If
+            // anything above throws, the closures roll back and nothing has
+            // been forgotten; if this throws, they roll back too.
+            if ($plan['forget']) { LearnedSignatures::forgetSources($plan['forget']); }
+        });
+        if (!$ran) {
             $out['already_done'] = Database::onceDone($marker);
-            $out['learned'] = self::learned($rule, true);
-            $out['findings'] = self::findings($rule, true);
+            $out['learned'] = ['forgotten_sources' => 0, 'forgotten_rows' => 0, 'operator_kept' => 0];
+            $out['findings'] = ['closed' => 0, 'still_flagged' => 0, 'not_on_list' => 0, 'file_gone' => 0];
             return $out;
         }
-        if (Database::onceDone($marker)) { $out['already_done'] = true; return $out; }
-        $ran = Database::runOnce($marker, function () use ($rule, &$out) {
-            $out['learned'] = self::learned($rule);
-            $out['findings'] = self::findings($rule);
-        });
-        if (!$ran) { $out['already_done'] = Database::onceDone($marker); return $out; }
+        $out['findings']['closed'] = $closed;
         $l = $out['learned']; $f = $out['findings'];
         Logger::event('rule_withdrawn', 'low', '', $rule,
             'Corrected rule ' . $rule . ' (list ' . $marker . '): forgot ' . $l['forgotten_rows']

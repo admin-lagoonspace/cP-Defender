@@ -52,18 +52,27 @@ heading or touch VERSION mid-week._
   writes through `fputs()` count as writes. A value passed through a hash or a
   numeric cast is inert. So is a value passed through a serialiser, unless
   the written data also runs code: `"<?php eval(" . var_export($v, true)`
-  embeds the value, it does not neutralise it. A stored value written between
-  quotes, as a string literal in the generated code, is data. Really Simple
-  Security writes its key into `wp-config.php` this way, inside a `define()`.
-  The same splice inside `eval()` is not data. A plugin that reads
-  `wp-config.php`, splices a stored value in as code and writes it back is
-  caught; that is how the October infection put itself back. A PHP 8
+  embeds the value, it does not neutralise it. Exactly one quoted shape is
+  data: a whole `define('NAME', '" . $value . "');` line written into
+  `wp-config.php`, which is how Really Simple Security stores its key. The
+  same line written anywhere else, or with anything more in it, counts as
+  payload, as does any other stored value spliced between quotes into
+  generated code, whether it runs through `eval()`, a variable function,
+  `call_user_func()`, backticks or `include`. Splitting the word across two
+  strings, `\u{..}` escapes and comments do not hide it. One limit remains: a
+  value that contains a quote can break out of that `define()` line, and
+  statically that is Really Simple Security's code. A plugin that fills its
+  own shipped template with its settings and writes it as a drop-in is not a
+  loader, unless a setting is decoded on the way. Hyper Cache builds
+  `advanced-cache.php` this way. A plugin that reads `wp-config.php`, splices
+  a stored value in as code and writes it back is caught; that is how the
+  October infection put itself back. A PHP 8
   attribute (`#[...]`) is no longer mistaken for a comment that hides the
   rest of the line. Every plugin file above is clean in both engines. Every
   loader sample is still caught in `db.php`, `object-cache.php`,
-  `advanced-cache.php`, `mu-plugins`, plugins and themes, including 24 shapes
-  written to get past earlier versions of this fix. The 22 plugin files are
-  committed as test fixtures, and a test fails if the scanner and the monitor
+  `advanced-cache.php`, `mu-plugins`, plugins and themes, including 40 shapes
+  written to get past earlier versions of this fix. The 22 plugin files, and
+  Hyper Cache's `plugin.php`, are committed as test fixtures, and a test fails if the scanner and the monitor
   disagree on any file.
 
   Fixing the rule was not enough on a server that had already run 4.39.2.
@@ -73,19 +82,22 @@ heading or touch VERSION mid-week._
   after the upgrade, as `SG.Learned.exact.SG.WP.self_healing_dropper`. The
   findings also stayed Active for the upgrade's containment sweep. The upgrade
   now runs `serverscrub learned withdraw self_healing_dropper` before that
-  sweep, once per list.
+  sweep. It does the work the first time a given list ships, and every later
+  upgrade prints "Already done". The files are read and re-checked before the
+  database write lock is taken, so a server with thousands of findings does
+  not lock out the scanner during the upgrade.
 
   It acts only on files on the list: the 56 wordpress.org plugin files, by
   sha256, in `backend/data/withdrawn-false-positives.json`. It forgets what
   was learned from them and closes their findings as `not_malware`, with the
-  reason recorded. Nothing else is forgotten, closed or tombstoned.
-
-  An earlier build of this fix also forgot and closed anything "the
-  corrected rule no longer flags". It closed three real loaders as
-  `not_malware` on a test server, because the corrected rule missed them at
-  the time. A file whose source an operator taught is never touched.
-  `serverscrub learn` on a file the scanner had already learned used to
-  record nothing; it now marks those fingerprints as the operator's.
+  reason recorded. Nothing else is forgotten, closed or tombstoned. It does
+  not judge files by whether the corrected rule still flags them: a loader
+  the rule misses must not be closed as `not_malware` by an upgrade. A
+  listed file an operator taught by hand is never touched. `serverscrub
+  learn` on a file whose fingerprints were already learned used to record
+  nothing. Those fingerprints now become the operator's and point at the file
+  they taught, so a shared fingerprint cannot keep a false positive learned.
+  `--dry-run` reports what the real run will do.
 
 ## [4.39.2] - 2026-12-04
 

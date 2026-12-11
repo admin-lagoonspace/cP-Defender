@@ -13,6 +13,13 @@ WP File Manager (5) and NinjaFirewall. Those are here too (Shakaal, round 2),
 with two Really Simple Security files that v4.39.2 also matched and the
 round-2 rework briefly matched again.
 
+One file here was never matched by a shipped version: Hyper Cache's main
+`plugin.php`, which builds its `advanced-cache.php` drop-in from the template
+in its own directory with its settings filled in. The round-3 rework flagged
+it (Shakaal, round 3), and with auto-quarantine on that is the plugin's main
+file gone on install. It is marked `unreleased` in `MANIFEST.tsv`, and it is
+not on the withdrawal list: no shipped version learned anything from it.
+
 `tests/test_self_healing_dropper.php` and `tests/test_self_healing_dropper.py`
 hand each file to the engines at
 `/home/acct/public_html/wp-content/plugins/<slug>/<relative path>` and assert
@@ -21,9 +28,9 @@ all": other rules fire on some of these files, and that is a separate ticket.
 
 ## Why the files are gzipped
 
-The 22 files total 1,663,304 bytes uncompressed, over the 1 MB budget for
+The 23 files total 1,687,247 bytes uncompressed, over the 1 MB budget for
 committed fixtures; `wordfenceClass.php` alone is 419 KB. Compressed they are
-363,593 bytes. The content is byte-for-byte the file from the wordpress.org zip:
+368,904 bytes. The content is byte-for-byte the file from the wordpress.org zip:
 `gzip -9 -n`, nothing else. The tests decompress each one and check its sha256
 against `MANIFEST.tsv` before using it, so an edited fixture fails rather than
 quietly testing something else. Do not edit them; replace them from the zip.
@@ -54,6 +61,7 @@ zip of 8.0.7, so it came from `wp-file-manager.zip`, which was 8.0.7 that day.
 | WPvivid Backup (`wpvivid-backuprestore`) | 0.9.140 | GPLv3 or later | `includes/customclass/class-wpvivid-one-drive.php`, `includes/customclass/class-wpvivid-send-to-site.php` |
 | NinjaFirewall (`ninjafirewall`) | 4.11 | GPLv3 or later | `lib/class-import-export.php`, `lib/settings_security_rules_update.php` |
 | Really Simple Security (`really-simple-ssl`) | 9.8.5 | GPLv2 | `functions.php`, `security/firewall-manager.php` |
+| Hyper Cache (`hyper-cache`) | 3.4.4 (current) | GPLv2 or later | `plugin.php` (downloaded 2026-12-10) |
 
 The sha256 and size of each file are in `MANIFEST.tsv`. The files are
 redistributed unmodified under their own licences, which permit verbatim

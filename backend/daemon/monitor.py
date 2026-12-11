@@ -883,14 +883,40 @@ _FLOW_NUMERIC = re.compile(rb'\b(?:intval|absint|floatval|boolval|count|strlen|c
 # Code that runs what it is given, read on the RAW text (string contents
 # included): the written data is about to be executed, so a serialiser in it
 # is a way of embedding the stored value, not of making it inert.
-_FLOW_EXEC = re.compile(rb'\b(?:eval|assert|create_function|system|exec|shell_exec|passthru|popen|proc_open)\s*\('
-                        rb'|\b(?:include|require)(?:_once)?\s*[(\'"$]', re.I)
-_FLOW_ESC = re.compile(rb'\\(?:x([0-9A-Fa-f]{1,2})|([0-7]{1,3})|[nrtvef])')
-_FLOW_SPLICE = re.compile(rb'([\'"])\s*\.\s*')
-_FLOW_SPLICE_VAR = re.compile(rb'\$(?:this->)?' + _N + rb'(?![\w\x80-\xff])(?:\s{0,16}->\s{0,16}' + _N
-                              + rb')?(?:\[[^\[\]\n]{0,128}\]){0,3}')
-_FLOW_SPLICE_CALL = re.compile(rb'(' + _N + rb')\s{0,16}\(')
-_FLOW_SPLICE_END = re.compile(rb'\s*\.\s*([\'"])')
+# Code that runs what it is given: searched in an approximation of the
+# GENERATED code (see _flow_exec), because the written data is about to be
+# executed and a serialiser in it embeds the stored value rather than making
+# it inert.
+_FLOW_EXEC = re.compile(
+    rb'\b(?:eval|assert|create_function|system|exec|shell_exec|passthru|popen|proc_open|pcntl_exec'
+    rb'|call_user_func(?:_array)?|forward_static_call(?:_array)?|array_map|array_filter|array_walk'
+    rb'|usort|uasort|uksort|preg_replace_callback|register_shutdown_function|register_tick_function'
+    rb'|iterator_apply)\s*\('
+    rb'|\b(?:include|require)(?:_once)?\b'
+    rb'|\bnew\s+Reflection(?:Function|Method)\b'
+    rb'|\$' + _N + rb'\s*\('
+    rb'|`', re.I)
+_FLOW_ESC = re.compile(rb'\\(?:x([0-9A-Fa-f]{1,2})|u\{([0-9A-Fa-f]{1,6})\}|([0-7]{1,3})|([$\\\'"])|[nrtvef])')
+_FLOW_JOIN = re.compile(rb'[\'"]\s*\.\s*[\'"]')
+_FLOW_CCOMMENT = re.compile(rb'/\*[\s\S]{0,4096}?\*/')
+# The one quoted splice that is data: a whole expression that is exactly a
+# define('NAME', '<variable>'); line. Only exempt where the write's target is
+# wp-config.php (Really Simple Security's key); anywhere else it is payload.
+_FLOW_DEFINE_LINE = re.compile(
+    rb'\s*(["\'])\s*define\s*\(\s*\\?["\'][A-Za-z_][A-Za-z0-9_]*\\?["\']\s*,\s*\\?["\']\1'
+    rb'\s*\.\s*\$[A-Za-z_\x80-\xff][\w\x80-\xff]*\s*\.\s*'
+    rb'(["\'])\\?["\']\s*\)\s*;(?:\s|\\[nrt])*\2\s*\Z')
+_FLOW_CFG_PATH = re.compile(rb'wp-config\.php[\'"]', re.I)
+# A template shipped in the plugin's own directory, read whole: Hyper Cache
+# reads dirname(__FILE__) . '/advanced-cache.php' and str_replace()s its
+# settings into it. Not __FILE__ itself (r05), not ABSPATH (r06).
+_FLOW_OWN_TPL = re.compile(
+    rb'\s*file_get_contents\s*\(\s*(?:__DIR__|dirname\s*\(\s*__FILE__\s*\)|plugin_dir_path\s*\(\s*__FILE__\s*\))'
+    rb'\s*\.\s*[\'"][^\'"]{1,200}[\'"]\s*\)\s*\Z', re.I)
+# Filling that template: str_replace(A, B, $same) -- the variable's only other
+# assignments. Anything else assigned to it (.=, a plain read) ends the exemption.
+_FLOW_TPL_FILL = re.compile(rb'\A\s*str_i?replace\s*\([\s\S]*,\s*\$([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s*\)\s*\Z')
+_FLOW_ONLY_VAR = re.compile(rb'\A\s*\$([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s*\Z')
 _FLOW_CAST = re.compile(rb'\(\s*(?:int|integer|bool|boolean|float|double)\s*\)\s*'
                         rb'(?:(' + _N + rb')\s{0,16}\(|\$(?:this->)?' + _N + rb'(?![\w\x80-\xff])(?:\s{0,16}->\s{0,16}' + _N + rb')?)', re.I)
 _FLOW_FN = re.compile(rb'\bfunction\b\s*&?\s*(' + _N + rb')?\s*\(', re.I)
@@ -979,51 +1005,28 @@ def _flow_esc(m):
     if m.group(1) is not None:
         return bytes((int(m.group(1), 16),))
     if m.group(2) is not None:
-        return bytes((int(m.group(2), 8) & 0xff,))
+        c = int(m.group(2), 16)
+        return bytes((c,)) if c < 0x80 else b'?'
+    if m.group(3) is not None:
+        return bytes((int(m.group(3), 8) & 0xff,))
+    if m.group(4) is not None:
+        return m.group(4)
     return b' '
 
 
 def _flow_exec(raw):
-    """Does this raw text run code? String escapes are decoded first:
-    "\neval(" and "\x65val(" are eval( in the generated file."""
-    return _FLOW_EXEC.search(_FLOW_ESC.sub(_flow_esc, raw)) is not None
+    r"""Does the code this expression generates run something? An
+    approximation of the generated text: string escapes decoded (\x, \u{},
+    octal, \$, \\, \n...), adjacent literals joined ("ev" . "al("), and
+    /* comments */ dropped, then searched for code-running forms."""
+    t = _FLOW_ESC.sub(_flow_esc, raw)
+    t = _FLOW_JOIN.sub(b'', t)
+    t = _FLOW_CCOMMENT.sub(b' ', t)
+    return _FLOW_EXEC.search(t) is not None
 
 
 def _flow_serial(code):
     return _flow_blank_args(code, _FLOW_SERIAL)
-
-
-def _flow_unquote(text, raw):
-    """Blank a stored value spliced between quotes into generated code:
-    "define('KEY', '" . $key . "');" writes a string literal holding the
-    value, not code (Really Simple Security's wp-config key). Not applied when
-    the expression also runs code (raw has eval/include/...)."""
-    b = None
-    for m in _FLOW_SPLICE.finditer(text):
-        q1 = m.start(1)
-        if q1 < 1 or raw[q1 - 1:q1] not in (b"'", b'"'):
-            continue
-        pos = m.end()
-        v = _FLOW_SPLICE_VAR.match(text, pos)
-        if v is not None:
-            end = v.end()
-        else:
-            c = _FLOW_SPLICE_CALL.match(text, pos)
-            if c is None:
-                continue
-            close = _flow_close(text, c.end() - 1, _FLOW_ARGS_MAX)
-            if close < 0:
-                continue
-            end = close + 1
-        e = _FLOW_SPLICE_END.match(text, end)
-        if e is None or raw[e.start(1) + 1:e.start(1) + 2] != raw[q1 - 1:q1]:
-            continue
-        if b is None:
-            if _flow_exec(raw):     # checked only once a splice qualifies
-                return text
-            b = bytearray(text)
-        b[pos:end] = b' ' * (end - pos)
-    return text if b is None else bytes(b)
 
 
 def stored_payload_to_file(data):
@@ -1106,17 +1109,23 @@ def stored_payload_to_file(data):
                 out.add((b'R', c))
             return out
 
-        def rec(lhs, text, at):
-            u = _flow_unquote(text, data[at:at + len(text)])
-            return (lhs, refs(u, at), _FLOW_SRC.search(u) is not None,
+        def rec(lhs, text, at, name=None):
+            raw = data[at:at + len(text)]
+            f = _FLOW_TPL_FILL.match(raw) if name is not None else None
+            return (lhs, refs(text, at), _FLOW_SRC.search(text) is not None,
                     _FLOW_DECODE.search(text) is not None,
                     _FLOW_PHP_SRC.search(text) is not None,
-                    _FLOW_PHP_PATH.search(text) is not None)
+                    _FLOW_PHP_PATH.search(text) is not None,
+                    _FLOW_CFG_PATH.search(text) is not None,
+                    _FLOW_OWN_TPL.match(raw) is not None,
+                    _FLOW_DEFINE_LINE.match(raw) is not None,
+                    f is not None and f.group(1) == name)
 
         recs = []
         for m in _FLOW_ASSIGN.finditer(code):
             prop = m.group(1) == b'$this->' or (m.start() >= 2 and code[m.start() - 2:m.start()] == b'::')
-            recs.append(rec(key(scope_of(m.start()), m.group(2), prop), m.group(3), m.start(3)))
+            recs.append(rec(key(scope_of(m.start()), m.group(2), prop), m.group(3), m.start(3),
+                            None if prop else m.group(2)))
         for m in _FLOW_LIST.finditer(code):
             s = scope_of(m.start())
             for v in _FLOW_PLAIN_VAR.findall(m.group(1)):
@@ -1157,12 +1166,22 @@ def stored_payload_to_file(data):
         tainted = set(r[0] for r in recs if r[2])
         php_src = set(r[0] for r in recs if r[4])
         php_path = set(r[0] for r in recs if r[5])
+        cfg_path = set(r[0] for r in recs if r[6])
+        # tpl: every assignment is the own-template read or a fill of itself.
+        tpl = set(r[0] for r in recs if r[7]) - set(r[0] for r in recs if not (r[7] or r[9]))
+        # tainted_cfg: the same, except that a define('NAME', '$v'); line
+        # carries nothing -- used only where the target is wp-config.php.
+        tainted_cfg = set(r[0] for r in recs if r[2] and not r[8])
         decoded = set()
         for _p in range(_FLOW_MAX_PASSES):
             changed = False
-            for lhs, rf, src, dec, _s, _pp in recs:
+            for lhs, rf, src, dec, _s, _pp, _c, _t, dline, _f in recs:
                 if rf & php_path and lhs not in php_path:
                     php_path.add(lhs); changed = True
+                if rf & cfg_path and lhs not in cfg_path:
+                    cfg_path.add(lhs); changed = True
+                if not dline and (src or rf & tainted_cfg) and lhs not in tainted_cfg:
+                    tainted_cfg.add(lhs); changed = True
                 if not (src or rf & tainted):
                     continue
                 if lhs not in tainted:
@@ -1187,16 +1206,21 @@ def stored_payload_to_file(data):
             raw = data[b0:b0 + len(body)]
             if _flow_exec(raw):
                 body = code_n[b0:b0 + len(body)]    # serialisers embed, not neutralise
-            body = _flow_unquote(body, raw)
             dv = refs(body, o + 1)
             tv = refs(target, o + 1)
             dec = _FLOW_DECODE.search(body) is not None or bool(dv & decoded)
             if dec and _FLOW_MU.search(target):
                 return True
-            if not (_FLOW_SRC.search(body) is not None or dv & tainted):
+            to_cfg = _FLOW_CFG_PATH.search(target) is not None or bool(tv & cfg_path)
+            if to_cfg and _FLOW_DEFINE_LINE.match(raw) is not None:
+                continue    # define('NAME', '$v'); written into wp-config.php
+            if not (_FLOW_SRC.search(body) is not None or dv & (tainted_cfg if to_cfg else tainted)):
                 continue
             if dec:
                 return True
+            ov = _FLOW_ONLY_VAR.match(body)
+            if ov is not None and key(scope_of(o), ov.group(1), False) in tpl:
+                continue    # exactly the plugin's own template, settings filled in, not decoded
             if (_FLOW_PHP_SRC.search(body) is not None
                     or _FLOW_PHP_PATH.search(target) is not None
                     or dv & php_src or tv & php_path):

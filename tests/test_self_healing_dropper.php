@@ -63,13 +63,14 @@ foreach ((array)$manifest as $line) {
     if ($line === '' || $line[0] === '#') continue;
     $rows[] = explode("\t", $line);
 }
-t_eq(22, count($rows), 'all 22 plugin files are listed in the corpus manifest: the 13 the ticket named, 7 from '
-     . 'Sucuri, UpdraftPlus, WPvivid, WP File Manager and NinjaFirewall that the first fix still flagged, and 2 '
-     . 'from Really Simple Security that the round-2 rework flagged in a 73-package run');
+t_eq(23, count($rows), 'all 23 plugin files are listed in the corpus manifest: the 13 the ticket named, 7 from '
+     . 'Sucuri, UpdraftPlus, WPvivid, WP File Manager and NinjaFirewall that the first fix still flagged, 2 '
+     . 'from Really Simple Security that the round-2 rework flagged in a 73-package run, and Hyper Cache\'s '
+     . 'main file, which the round-3 rework flagged');
 
 $slugs = [];
 foreach ($rows as $i => $r) {
-    [$slug, $ver, $rel, $sha] = $r;
+    [$slug, $ver, $rel, $sha] = $r;   // a 6th column, "unreleased", is read below
     $slugs[$slug] = true;
     $gz = "$fpDir/$slug-$ver/$rel.gz";
     $label = "$slug $ver $rel";
@@ -91,16 +92,24 @@ foreach ($rows as $i => $r) {
     $cases[] = [$label, $vpath, $real, false];
 }
 foreach (['elementor', 'woocommerce', 'wordfence', 'sucuri-scanner', 'updraftplus', 'wpvivid-backuprestore',
-          'wp-file-manager', 'ninjafirewall', 'really-simple-ssl'] as $s) {
+          'wp-file-manager', 'ninjafirewall', 'really-simple-ssl', 'hyper-cache'] as $s) {
     t_ok(isset($slugs[$s]), "the corpus includes $s, a plugin this rule has wrongly flagged");
 }
 
-// Every committed false positive is one the upgrade forgets: if a fingerprint
-// was learned from it on v4.39.2, RuleWithdrawal removes it by this sha256.
+// Every committed false positive a SHIPPED version flagged is one the upgrade
+// forgets: if a fingerprint was learned from it on v4.39.2, RuleWithdrawal
+// removes it by this sha256. A row marked "unreleased" (Hyper Cache) was only
+// ever flagged by an unreleased build, so nothing was learned from it and it
+// stays off the list.
 $withdrawn = json_decode((string)@file_get_contents($repo . '/backend/data/withdrawn-false-positives.json'), true);
 $wsha = array_flip(array_column((array)($withdrawn['self_healing_dropper']['files'] ?? []), 'sha256'));
 $missingW = [];
-foreach ($rows as $r) { if (!isset($wsha[$r[3]])) $missingW[] = "$r[0] $r[1] $r[2]"; }
+$unreleased = 0;
+foreach ($rows as $r) {
+    if (($r[5] ?? '') === 'unreleased') { $unreleased++; t_ok(!isset($wsha[$r[3]]), "$r[0] $r[2] is not on the withdrawal list: no shipped version flagged it"); continue; }
+    if (!isset($wsha[$r[3]])) $missingW[] = "$r[0] $r[1] $r[2]";
+}
+t_eq(1, $unreleased, 'exactly one fixture (Hyper Cache) is marked as flagged only by an unreleased build');
 t_eq([], $missingW, 'every corpus fixture is in backend/data/withdrawn-false-positives.json, so fingerprints '
      . 'v4.39.2 learned from it are forgotten on upgrade');
 
@@ -157,6 +166,24 @@ $fixtures = [
     'h-r06-wpconfig-reinject.txt'        => 'wp-config.php read, the stored loader spliced in, written back -- the October reinfection',
     'h-r11-php8-attribute-oneline.txt'   => "a PHP 8 attribute on the same line as the code ('#[' is not a comment)",
     'h-x01-quoted-eval-wpconfig.txt'     => 'a stored value quoted like a define() key, but inside eval(), spliced into wp-config.php',
+    // Round 4 (Shakaal R3-1): quoted splices round 3 exempted. Only a whole
+    // define('NAME', '" . $v . "'); expression written to wp-config.php is data now.
+    'h-r4-c01-eval-quoted.txt'                 => 'a stored value quoted inside eval(), written to a mu-plugin',
+    'h-r4-c02-hex-escaped-eval.txt'            => 'the same with eval written as hex escapes',
+    'h-r4-c03-include-quote.txt'               => 'a quoted stored value include()d, with the $ escaped in the generating string',
+    'h-r4-q01-breakout-assign-mu.txt'          => 'a quoted assignment the stored value can break out of, in a new mu-plugin',
+    'h-r4-q02-define-template-mu.txt'          => 'Really Simple Security\'s define() template, written into a mu-plugin instead of wp-config.php',
+    'h-r4-q03-varfunc.txt'                     => 'the quoted value run through a variable function',
+    'h-r4-q04-split-token.txt'                 => 'an exec token split across two string literals',
+    'h-r4-q05-call-user-func.txt'              => 'the quoted value as a call_user_func() callback',
+    'h-r4-q06-backtick.txt'                    => 'the quoted value run with backticks',
+    'h-r4-q07-assert-varfunc.txt'              => 'assert reached through a variable function',
+    'h-r4-q08-unicode-escape.txt'              => 'an exec token written with a \\u{..} escape',
+    'h-r4-q09-comment-gap.txt'                 => 'a comment between the exec token and its \'(\'',
+    'h-r4-q10-include-dir.txt'                 => 'an include of __DIR__ . \'/\' . the stored value',
+    'h-r4-q11-decoder-in-splice.txt'           => 'base64_decode(get_option()) spliced between quotes, in the write',
+    'h-r4-q12-decoder-in-splice-assign.txt'    => 'the same through an assignment',
+    'h-r4-q13-wpconfig-breakout.txt'           => 'a define() line built inside str_replace() into wp-config.php',
 ];
 $locations = [
     'wp-content/db.php',
@@ -210,6 +237,28 @@ foreach (['fp01-shared-data-name.txt' => 'the same variable name in two unrelate
     t_ok(!shd_php($vpath, (string)file_get_contents("$cleanDir/$file")), "scanner: $what is not a loader");
     $cases[] = ["clean $file", $vpath, "$cleanDir/$file", false];
 }
+
+// Round 4: the one exempt quoted shape, and the own-template exemption with
+// what does NOT get through it (Shakaal R3-1, R3-2).
+$P = '/home/acct/public_html/wp-content/plugins/acme/acme.php';
+t_eq(false, shd_php($P, '<?php function k(){ $key = get_site_option(\'k\'); $p = ABSPATH . \'wp-config.php\'; $rule = "define(\'K_KEY\', \'" . $key . "\');\\n"; $c = file_get_contents($p); $c = substr_replace($c, $rule, 6, 0); file_put_contents($p, $c, LOCK_EX); }'),
+     'a stored key in a define() line written into wp-config.php is data (the one exempt quoted shape: Really Simple Security)');
+t_eq(true, shd_php($P, '<?php function k(){ $key = get_site_option(\'k\'); $rule = "define(\'K_KEY\', \'" . $key . "\');\\n"; file_put_contents(WP_CONTENT_DIR . \'/mu-plugins/k.php\', "<?php\\n" . $rule); }'),
+     'the same define() line written into a mu-plugin is a loader: the exemption is wp-config.php only');
+t_eq(true, shd_php($P, '<?php function k(){ $key = get_site_option(\'k\'); $p = ABSPATH . \'wp-config.php\'; $rule = "define(\'K_KEY\', \'" . $key . "\'); $k = \'" . $key . "\';\\n"; $c = file_get_contents($p); $c = substr_replace($c, $rule, 6, 0); file_put_contents($p, $c); }'),
+     'a define() line plus a second quoted splice into wp-config.php is not the exempt shape');
+t_eq(false, shd_php($P, '<?php function b(){ $t = file_get_contents(dirname(__FILE__) . \'/advanced-cache.php\'); $t = str_replace(\'X_TTL\', get_option(\'x_ttl\'), $t); return file_put_contents(WP_CONTENT_DIR . \'/advanced-cache.php\', $t); }'),
+     'a plugin\'s own template with a setting str_replace()d in, written as a drop-in, is not a loader (Hyper Cache)');
+t_eq(true, shd_php($P, '<?php function b(){ $t = file_get_contents(__DIR__ . \'/advanced-cache.php\'); $t = str_replace(\'X_TTL\', base64_decode(get_option(\'x_ttl\')), $t); return file_put_contents(WP_CONTENT_DIR . \'/advanced-cache.php\', $t); }'),
+     'the same template filled with a DECODED stored value is a loader');
+t_eq(true, shd_php($P, '<?php function b(){ $t = file_get_contents(__DIR__ . \'/stub.txt\'); $t = get_option(\'x_p\'); file_put_contents(WP_CONTENT_DIR . \'/mu-plugins/x.php\', $t); }'),
+     'a template variable then overwritten by a stored value is not the template any more');
+t_eq(true, shd_php($P, '<?php function b(){ $t = file_get_contents(__DIR__ . \'/stub.txt\'); $t .= get_option(\'x_p\'); file_put_contents(WP_CONTENT_DIR . \'/mu-plugins/x.php\', $t); }'),
+     'a stored value appended to a template (.=) is not a settings fill');
+t_eq(true, shd_php($P, '<?php function b(){ $t = file_get_contents(__DIR__ . \'/stub.txt\'); $t = str_replace(\'X\', \'y\', $t); file_put_contents(WP_CONTENT_DIR . \'/mu-plugins/x.php\', $t . get_option(\'x_p\')); }'),
+     'a stored value concatenated onto the template at the write is not the template');
+t_eq(true, shd_php($P, '<?php function b(){ $t = file_get_contents(__FILE__); $t = str_replace(\'X\', get_option(\'x_p\'), $t); file_put_contents(WP_CONTENT_DIR . \'/mu-plugins/x.php\', $t); }'),
+     'the file\'s own source (__FILE__) is not a template: that is r05, re-writing itself');
 
 $P = '/home/acct/public_html/wp-content/plugins/acme/acme.php';
 t_ok(!shd_php($P, '<?php $on = get_option("acme_on"); $x = base64_decode($_POST["f"]); file_put_contents("/tmp/u", $x);'),

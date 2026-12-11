@@ -1,4 +1,4 @@
-# slug	version	relative path in the plugin	sha256 of the uncompressed file	bytes
+# slug	version	relative path in the plugin	sha256 of the uncompressed file	bytes	[optional: "unreleased" = flagged only by an unreleased build of the fix, never by a shipped version]
 elementor	4.4.2	core/files/uploads-manager.php	b7ac7ef1882b5b1a69501b69e9dd5043c0742b0280ab2a729f7155b1f20dd5f7	21623
 elementor	3.25.11	core/files/uploads-manager.php	a4a5429351bf4803e13a243825de6de62c8469c376269b03c5482c2c6097b954	18594
 elementor	3.5.6	core/files/uploads-manager.php	50ab2cd8d8ffe39fef0cc2c0d6ceeb0c62d3c55e9aac73a677f09190880d0e3e	16798
@@ -21,3 +21,4 @@ ninjafirewall	4.11	lib/class-import-export.php	8c16b68ed3928e6f0dbffe24b7974411c
 ninjafirewall	4.11	lib/settings_security_rules_update.php	aa51b7322a6128453a8f01d903134b03f250891382e326bfa067866350bee2c3	19551
 really-simple-ssl	9.8.5	functions.php	961c78c85ba75de13a15b018ae5809888936dc5b28712f64d53693124aae37fb	24638
 really-simple-ssl	9.8.5	security/firewall-manager.php	e08f2fe38088d957da943fc7df4e0d46f66eabe9db8aaef5b9c0e4cd875bc3df	30822
+hyper-cache	3.4.4	plugin.php	796f00345ceb071546b452441babdab4b371cedd43938daf839f3eecda366340	23943	unreleased
