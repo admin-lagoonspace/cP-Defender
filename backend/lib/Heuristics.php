@@ -986,14 +986,31 @@ class Heuristics
      * its settings into it. Not __FILE__ itself (r05), not ABSPATH (r06).
      */
     private const FLOW_OWN_TPL = '/\A\s*file_get_contents\s*\(\s*(?:__DIR__|dirname\s*\(\s*__FILE__\s*\)|plugin_dir_path\s*\(\s*__FILE__\s*\))'
-        . '\s*\.\s*[\'"][^\'"]{1,200}[\'"]\s*\)\s*\z/i';
+        . '\s*\.\s*[\'"](?![^\'"]*\.\.)[^\'"]{1,200}[\'"]\s*\)\s*\z/i';   // no '..' out of the plugin
 
     /**
      * Filling that template: str_replace(A, B, $same) -- the variable's only
      * other assignments. Anything else assigned to it (.=, a plain read) ends
      * the exemption, and the write must be exactly that variable.
      */
-    private const FLOW_TPL_FILL = '/\A\s*str_i?replace\s*\([\s\S]*,\s*\$([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s*\)\s*\z/';
+    private const FLOW_TPL_FILL = '/\A\s*str_i?replace\s*\(\s*(?:\'[^\'\\\\]*\'|"[^"\\\\$]*")\s*,'
+        . '[\s\S]*,\s*\$([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s*\)\s*\z/';
+
+    /**
+     * ... and written whole to the advanced-cache.php drop-in with
+     * file_put_contents(): what Hyper Cache writes, nothing else. The search
+     * argument must be one literal string: an array, or array_keys() of a
+     * stored map, is not a settings fill.
+     */
+    private const FLOW_ADV_CACHE = '/[\'"]\/?advanced-cache\.php[\'"]\s*\z/';
+
+    /**
+     * A file read back from a path that is then written: file_get_contents($p).
+     * What it returns is that file's content, not the stored value that named
+     * it (WP Time Capsule rewriting a staging index.php in place).
+     */
+    private const FLOW_READBACK   = '/\A\s*@?\s*file_get_contents\s*\(\s*\$(this->)?([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s*\)\s*\z/';
+    private const FLOW_TARGET_VAR = '/\A\s*\$(this->)?([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s*\z/';
     private const FLOW_ONLY_VAR = '/\A\s*\$([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s*\z/';
 
     /**
@@ -1153,9 +1170,10 @@ class Heuristics
             foreach ($cm[1] as $c) $out['R:' . $c] = true;
             return $out;
         };
-        $rec = function (string $lhs, string $text, int $at, ?string $name = null) use ($refs, $content): array {
+        $rec = function (string $lhs, string $text, int $at, ?string $name = null) use ($refs, $content, $key, $scopeOf): array {
             $raw = (string) substr($content, $at, strlen($text));
             $fill = $name !== null && preg_match(self::FLOW_TPL_FILL, $raw, $fm) === 1 && $fm[1] === $name;
+            $rbk = preg_match(self::FLOW_READBACK, $raw, $rm) === 1 ? $key($scopeOf($at), $rm[2], $rm[1] !== '') : null;
             return [$lhs, $refs($text, $at),
                     preg_match(self::FLOW_SRC, $text) === 1,
                     preg_match(self::FLOW_DECODE, $text) === 1,
@@ -1164,7 +1182,7 @@ class Heuristics
                     preg_match(self::FLOW_CFG_PATH, $text) === 1,
                     preg_match(self::FLOW_OWN_TPL, $raw) === 1,
                     preg_match(self::FLOW_DEFINE_LINE, $raw) === 1,
-                    $fill];
+                    $fill, $rbk];
         };
 
         $recs = [];
@@ -1224,38 +1242,59 @@ class Heuristics
 
         // $taintedCfg: as $tainted, except that a define('NAME', '$v'); line
         // carries nothing. Used only where the target is wp-config.php.
-        $tainted = []; $phpSrc = []; $phpPath = []; $decoded = [];
-        $cfgPath = []; $tpl = []; $taintedCfg = [];
+        $phpSrc = []; $phpPath = []; $cfgPath = []; $tpl = []; $readbacks = [];
         foreach ($recs as $r) {
-            if ($r[2]) $tainted[$r[0]] = true;
             if ($r[4]) $phpSrc[$r[0]]  = true;
             if ($r[5]) $phpPath[$r[0]] = true;
             if ($r[6]) $cfgPath[$r[0]] = true;
             if ($r[7]) $tpl[$r[0]]     = true;
-            if ($r[2] && !$r[8]) $taintedCfg[$r[0]] = true;
+            if ($r[10] !== null) $readbacks[$r[10]] = true;
         }
         // $tpl: every assignment is the own-template read or a fill of itself.
         foreach ($recs as $r) { if (!$r[7] && !$r[9]) unset($tpl[$r[0]]); }
         for ($pass = 0; $pass < self::FLOW_MAX_PASSES; $pass++) {
             $changed = false;
-            foreach ($recs as [$lhs, $rf, $src, $dec, , , , , $dline]) {
+            foreach ($recs as [$lhs, $rf]) {
                 if (!isset($phpPath[$lhs]) && array_intersect_key($rf, $phpPath)) {
                     $phpPath[$lhs] = true; $changed = true;
                 }
                 if (!isset($cfgPath[$lhs]) && array_intersect_key($rf, $cfgPath)) {
                     $cfgPath[$lhs] = true; $changed = true;
                 }
-                if (!$dline && !isset($taintedCfg[$lhs]) && ($src || array_intersect_key($rf, $taintedCfg))) {
-                    $taintedCfg[$lhs] = true; $changed = true;
-                }
-                if (!($src || array_intersect_key($rf, $tainted))) continue;
-                if (!isset($tainted[$lhs])) { $tainted[$lhs] = true; $changed = true; }
-                if (($dec || array_intersect_key($rf, $decoded)) && !isset($decoded[$lhs])) {
-                    $decoded[$lhs] = true; $changed = true;
-                }
             }
             if (!$changed) break;
         }
+
+        // [tainted, decoded, taintedCfg]. taintedCfg is tainted except that a
+        // define('NAME', '$v'); line carries nothing (used only where the
+        // target is wp-config.php). $readbackOf: the target variable of an
+        // in-place rewrite; file_get_contents() of it carries none of its
+        // path's taint.
+        $propagate = function (?string $readbackOf) use ($recs): array {
+            $t = []; $d = []; $tc = []; $rs = [];
+            foreach ($recs as $r) {
+                if ($readbackOf !== null && $r[10] === $readbackOf) continue;
+                $rs[] = $r;
+                if ($r[2]) $t[$r[0]] = true;
+                if ($r[2] && !$r[8]) $tc[$r[0]] = true;
+            }
+            for ($pass = 0; $pass < self::FLOW_MAX_PASSES; $pass++) {
+                $changed = false;
+                foreach ($rs as [$lhs, $rf, $src, $dec, , , , , $dline]) {
+                    if (!$dline && !isset($tc[$lhs]) && ($src || array_intersect_key($rf, $tc))) {
+                        $tc[$lhs] = true; $changed = true;
+                    }
+                    if (!($src || array_intersect_key($rf, $t))) continue;
+                    if (!isset($t[$lhs])) { $t[$lhs] = true; $changed = true; }
+                    if (($dec || array_intersect_key($rf, $d)) && !isset($d[$lhs])) {
+                        $d[$lhs] = true; $changed = true;
+                    }
+                }
+                if (!$changed) break;
+            }
+            return [$t, $d, $tc];
+        };
+        $base = $propagate(null);
 
         if (preg_match_all(self::FLOW_SINK, $code, $sm, PREG_OFFSET_CAPTURE) === false) return false;
         foreach ($sm[0] as [$txt, $off]) {
@@ -1273,6 +1312,11 @@ class Heuristics
             }
             $dv = $refs($body, $o + 1);
             $tv = $refs($target, $o + 1);
+            $tk = preg_match(self::FLOW_TARGET_VAR, $target, $tm) === 1
+                ? $key($scopeOf($o), $tm[2], $tm[1] !== '') : null;
+            [$tainted, $decoded, $taintedCfg] = ($tk !== null && isset($readbacks[$tk]))
+                ? $propagate($tk)       // rewriting the file it read
+                : $base;
             $dec = preg_match(self::FLOW_DECODE, $body) === 1 || (bool)array_intersect_key($dv, $decoded);
             if ($dec && preg_match(self::FLOW_MU, $target)) return true;
             $toCfg = preg_match(self::FLOW_CFG_PATH, $target) === 1 || (bool)array_intersect_key($tv, $cfgPath);
@@ -1281,7 +1325,9 @@ class Heuristics
                   || array_intersect_key($dv, $toCfg ? $taintedCfg : $tainted))) continue;
             if ($dec) return true;
             if (preg_match(self::FLOW_ONLY_VAR, $body, $ov) === 1
-                && isset($tpl[$key($scopeOf($o), $ov[1], false)])) continue;   // exactly the plugin's own template, filled in, not decoded
+                && isset($tpl[$key($scopeOf($o), $ov[1], false)])
+                && stripos($txt, 'file_put_contents') === 0
+                && preg_match(self::FLOW_ADV_CACHE, $target) === 1) continue;   // exactly the plugin's own template, filled in, not decoded
             if (preg_match(self::FLOW_PHP_SRC, $body) === 1
                 || preg_match(self::FLOW_PHP_PATH, $target) === 1
                 || array_intersect_key($dv, $phpSrc) || array_intersect_key($tv, $phpPath)) {

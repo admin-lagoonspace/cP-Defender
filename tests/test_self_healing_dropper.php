@@ -63,10 +63,10 @@ foreach ((array)$manifest as $line) {
     if ($line === '' || $line[0] === '#') continue;
     $rows[] = explode("\t", $line);
 }
-t_eq(23, count($rows), 'all 23 plugin files are listed in the corpus manifest: the 13 the ticket named, 7 from '
+t_eq(24, count($rows), 'all 24 plugin files are listed in the corpus manifest: the 13 the ticket named, 7 from '
      . 'Sucuri, UpdraftPlus, WPvivid, WP File Manager and NinjaFirewall that the first fix still flagged, 2 '
      . 'from Really Simple Security that the round-2 rework flagged in a 73-package run, and Hyper Cache\'s '
-     . 'main file, which the round-3 rework flagged');
+     . 'main file and WP Time Capsule\'s staging init.php, which the round-3 rework flagged');
 
 $slugs = [];
 foreach ($rows as $i => $r) {
@@ -92,7 +92,7 @@ foreach ($rows as $i => $r) {
     $cases[] = [$label, $vpath, $real, false];
 }
 foreach (['elementor', 'woocommerce', 'wordfence', 'sucuri-scanner', 'updraftplus', 'wpvivid-backuprestore',
-          'wp-file-manager', 'ninjafirewall', 'really-simple-ssl', 'hyper-cache'] as $s) {
+          'wp-file-manager', 'ninjafirewall', 'really-simple-ssl', 'hyper-cache', 'wp-time-capsule'] as $s) {
     t_ok(isset($slugs[$s]), "the corpus includes $s, a plugin this rule has wrongly flagged");
 }
 
@@ -109,7 +109,7 @@ foreach ($rows as $r) {
     if (($r[5] ?? '') === 'unreleased') { $unreleased++; t_ok(!isset($wsha[$r[3]]), "$r[0] $r[2] is not on the withdrawal list: no shipped version flagged it"); continue; }
     if (!isset($wsha[$r[3]])) $missingW[] = "$r[0] $r[1] $r[2]";
 }
-t_eq(1, $unreleased, 'exactly one fixture (Hyper Cache) is marked as flagged only by an unreleased build');
+t_eq(2, $unreleased, 'exactly two fixtures (Hyper Cache, WP Time Capsule) are marked as flagged only by an unreleased build');
 t_eq([], $missingW, 'every corpus fixture is in backend/data/withdrawn-false-positives.json, so fingerprints '
      . 'v4.39.2 learned from it are forgotten on upgrade');
 
@@ -183,6 +183,18 @@ $fixtures = [
     'h-r4-q10-include-dir.txt'                 => 'an include of __DIR__ . \'/\' . the stored value',
     'h-r4-q11-decoder-in-splice.txt'           => 'base64_decode(get_option()) spliced between quotes, in the write',
     'h-r4-q12-decoder-in-splice-assign.txt'    => 'the same through an assignment',
+    // Round 5 (Shakaal R4-2): template fills the own-template exemption let through.
+    'h-r5-t01-tpl-stored-fill-mu.txt'          => 'own template filled with a raw stored value, written into a mu-plugin',
+    'h-r5-t02-tpl-strtr-map.txt'               => 'own template filled through strtr() with a stored map',
+    'h-r5-t03-tpl-array-key-fill.txt'          => 'own template filled with array_keys()/array_values() of a stored map',
+    'h-r5-t04-tpl-helper-decoded-fill.txt'     => 'own template filled with a value decoded in a helper',
+    'h-r5-t05-tpl-path-traversal.txt'          => 'a "template" path climbing out of the plugin with \'..\'',
+    'h-r5-t06-tpl-constant-path.txt'           => 'a template read through a plugin constant, not __DIR__',
+    'h-r5-t07-tpl-inline-decoded-fill.txt'     => 'own template filled with an inline-decoded stored value',
+    'h-r5-t08-tpl-wpdb-fill.txt'               => 'own template filled from $wpdb->get_var()',
+    'h-r5-t09-tpl-fill-var.txt'                => 'own template filled through an intermediate variable',
+    'h-r5-t10-tpl-fopen-fwrite.txt'            => 'own template filled and written with fopen()/fwrite()',
+    'h-r5-t11-tpl-subject-array.txt'           => 'search and replace both taken from a stored array',
     'h-r4-q13-wpconfig-breakout.txt'           => 'a define() line built inside str_replace() into wp-config.php',
 ];
 $locations = [
@@ -259,6 +271,22 @@ t_eq(true, shd_php($P, '<?php function b(){ $t = file_get_contents(__DIR__ . \'/
      'a stored value concatenated onto the template at the write is not the template');
 t_eq(true, shd_php($P, '<?php function b(){ $t = file_get_contents(__FILE__); $t = str_replace(\'X\', get_option(\'x_p\'), $t); file_put_contents(WP_CONTENT_DIR . \'/mu-plugins/x.php\', $t); }'),
      'the file\'s own source (__FILE__) is not a template: that is r05, re-writing itself');
+
+// Round 5: in-place rewrites (WP Time Capsule, R4-1) and the narrowed template
+// exemption (R4-2).
+$P = '/home/acct/public_html/wp-content/plugins/acme/acme.php';
+t_eq(false, shd_php($P, '<?php class S { function r(){ $this->dir = get_option(\'st_dir\'); $path = $this->dir . \'index.php\'; $c = file_get_contents($path); $c = preg_replace(\'/x/\', \'y\', $c); file_put_contents($path, $c); } }'),
+     'a file read from a stored path and rewritten in place is that file\'s content, not the stored value (WP Time Capsule)');
+t_eq(true, shd_php($P, '<?php function d(){ $u = get_option(\'dl_url\'); $c = file_get_contents($u); file_put_contents(WP_CONTENT_DIR . \'/mu-plugins/x.php\', $c); }'),
+     'content fetched from a stored address and written to a DIFFERENT .php file is still a loader');
+t_eq(true, shd_php($P, '<?php function r(){ $path = get_option(\'st_dir\') . \'index.php\'; $c = file_get_contents($path); $c .= get_option(\'st_code\'); file_put_contents($path, $c); }'),
+     'an in-place rewrite that splices a stored value into the file is still a loader (r06\'s shape)');
+t_eq(true, shd_php($P, '<?php function b(){ $t = file_get_contents(__DIR__ . \'/advanced-cache.php\'); $t = str_replace(\'X_TTL\', get_option(\'x_ttl\'), $t); file_put_contents(WP_CONTENT_DIR . \'/mu-plugins/x.php\', $t); }'),
+     'the Hyper Cache fill aimed anywhere but advanced-cache.php is a loader');
+t_eq(true, shd_php($P, '<?php function b(){ $t = file_get_contents(__DIR__ . \'/../../uploads/a.txt\'); $t = str_replace(\'X\', get_option(\'x_p\'), $t); file_put_contents(WP_CONTENT_DIR . \'/advanced-cache.php\', $t); }'),
+     'a \'template\' reached with \'..\' out of the plugin is not the plugin\'s own');
+t_eq(true, shd_php($P, '<?php function b(){ $m = get_option(\'x_map\'); $t = file_get_contents(__DIR__ . \'/advanced-cache.php\'); $t = str_replace(array_keys($m), array_values($m), $t); file_put_contents(WP_CONTENT_DIR . \'/advanced-cache.php\', $t); }'),
+     'a fill whose search argument comes from a stored map is not a settings fill');
 
 $P = '/home/acct/public_html/wp-content/plugins/acme/acme.php';
 t_ok(!shd_php($P, '<?php $on = get_option("acme_on"); $x = base64_decode($_POST["f"]); file_put_contents("/tmp/u", $x);'),

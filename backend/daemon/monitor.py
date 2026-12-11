@@ -912,10 +912,21 @@ _FLOW_CFG_PATH = re.compile(rb'wp-config\.php[\'"]', re.I)
 # settings into it. Not __FILE__ itself (r05), not ABSPATH (r06).
 _FLOW_OWN_TPL = re.compile(
     rb'\s*file_get_contents\s*\(\s*(?:__DIR__|dirname\s*\(\s*__FILE__\s*\)|plugin_dir_path\s*\(\s*__FILE__\s*\))'
-    rb'\s*\.\s*[\'"][^\'"]{1,200}[\'"]\s*\)\s*\Z', re.I)
-# Filling that template: str_replace(A, B, $same) -- the variable's only other
-# assignments. Anything else assigned to it (.=, a plain read) ends the exemption.
-_FLOW_TPL_FILL = re.compile(rb'\A\s*str_i?replace\s*\([\s\S]*,\s*\$([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s*\)\s*\Z')
+    rb'\s*\.\s*[\'"](?![^\'"]*\.\.)[^\'"]{1,200}[\'"]\s*\)\s*\Z', re.I)   # no '..' out of the plugin
+# Filling that template: str_replace('LITERAL', B, $same) -- the variable's
+# only other assignments. A search argument that is not one literal string (an
+# array, array_keys() of a stored map) or anything else assigned to the
+# variable (.=, a plain read) ends the exemption.
+_FLOW_TPL_FILL = re.compile(rb'\A\s*str_i?replace\s*\(\s*(?:\'[^\'\\]*\'|"[^"\\$]*")\s*,'
+                            rb'[\s\S]*,\s*\$([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s*\)\s*\Z')
+# ... and written whole to the advanced-cache.php drop-in with
+# file_put_contents(): what Hyper Cache writes, nothing else.
+_FLOW_ADV_CACHE = re.compile(rb'[\'"]/?advanced-cache\.php[\'"]\s*\Z')
+# A file read back from a path that is then written: file_get_contents($p).
+# What it returns is that file's content, not the stored value that named it
+# (WP Time Capsule rewriting a staging index.php in place).
+_FLOW_READBACK = re.compile(rb'\A\s*@?\s*file_get_contents\s*\(\s*\$(this->)?([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s*\)\s*\Z')
+_FLOW_TARGET_VAR = re.compile(rb'\A\s*\$(this->)?([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s*\Z')
 _FLOW_ONLY_VAR = re.compile(rb'\A\s*\$([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s*\Z')
 _FLOW_CAST = re.compile(rb'\(\s*(?:int|integer|bool|boolean|float|double)\s*\)\s*'
                         rb'(?:(' + _N + rb')\s{0,16}\(|\$(?:this->)?' + _N + rb'(?![\w\x80-\xff])(?:\s{0,16}->\s{0,16}' + _N + rb')?)', re.I)
@@ -1112,6 +1123,8 @@ def stored_payload_to_file(data):
         def rec(lhs, text, at, name=None):
             raw = data[at:at + len(text)]
             f = _FLOW_TPL_FILL.match(raw) if name is not None else None
+            rb_ = _FLOW_READBACK.match(raw)
+            rbk = key(scope_of(at), rb_.group(2), rb_.group(1) is not None) if rb_ is not None else None
             return (lhs, refs(text, at), _FLOW_SRC.search(text) is not None,
                     _FLOW_DECODE.search(text) is not None,
                     _FLOW_PHP_SRC.search(text) is not None,
@@ -1119,7 +1132,8 @@ def stored_payload_to_file(data):
                     _FLOW_CFG_PATH.search(text) is not None,
                     _FLOW_OWN_TPL.match(raw) is not None,
                     _FLOW_DEFINE_LINE.match(raw) is not None,
-                    f is not None and f.group(1) == name)
+                    f is not None and f.group(1) == name,
+                    rbk)
 
         recs = []
         for m in _FLOW_ASSIGN.finditer(code):
@@ -1163,33 +1177,47 @@ def stored_payload_to_file(data):
                     if pname is not None and pi < len(args) and args[pi].strip():
                         recs.append(rec((fi, pname), args[pi], offs[pi]))
 
-        tainted = set(r[0] for r in recs if r[2])
         php_src = set(r[0] for r in recs if r[4])
         php_path = set(r[0] for r in recs if r[5])
         cfg_path = set(r[0] for r in recs if r[6])
         # tpl: every assignment is the own-template read or a fill of itself.
         tpl = set(r[0] for r in recs if r[7]) - set(r[0] for r in recs if not (r[7] or r[9]))
-        # tainted_cfg: the same, except that a define('NAME', '$v'); line
-        # carries nothing -- used only where the target is wp-config.php.
-        tainted_cfg = set(r[0] for r in recs if r[2] and not r[8])
-        decoded = set()
         for _p in range(_FLOW_MAX_PASSES):
             changed = False
-            for lhs, rf, src, dec, _s, _pp, _c, _t, dline, _f in recs:
-                if rf & php_path and lhs not in php_path:
-                    php_path.add(lhs); changed = True
-                if rf & cfg_path and lhs not in cfg_path:
-                    cfg_path.add(lhs); changed = True
-                if not dline and (src or rf & tainted_cfg) and lhs not in tainted_cfg:
-                    tainted_cfg.add(lhs); changed = True
-                if not (src or rf & tainted):
-                    continue
-                if lhs not in tainted:
-                    tainted.add(lhs); changed = True
-                if (dec or rf & decoded) and lhs not in decoded:
-                    decoded.add(lhs); changed = True
+            for r in recs:
+                if r[1] & php_path and r[0] not in php_path:
+                    php_path.add(r[0]); changed = True
+                if r[1] & cfg_path and r[0] not in cfg_path:
+                    cfg_path.add(r[0]); changed = True
             if not changed:
                 break
+
+        def propagate(readback_of):
+            # tainted, decoded, and tainted_cfg (the same, except that a
+            # define('NAME', '$v'); line carries nothing -- used only where
+            # the target is wp-config.php). readback_of: the target variable
+            # of an in-place rewrite; file_get_contents() of it carries none
+            # of its path's taint.
+            rs = [r for r in recs if readback_of is None or r[10] != readback_of]
+            t = set(r[0] for r in rs if r[2])
+            tc = set(r[0] for r in rs if r[2] and not r[8])
+            d = set()
+            for _q in range(_FLOW_MAX_PASSES):
+                ch = False
+                for lhs, rf, src, dec, _s, _pp, _c, _t, dline, _f, _rb in rs:
+                    if not dline and (src or rf & tc) and lhs not in tc:
+                        tc.add(lhs); ch = True
+                    if not (src or rf & t):
+                        continue
+                    if lhs not in t:
+                        t.add(lhs); ch = True
+                    if (dec or rf & d) and lhs not in d:
+                        d.add(lhs); ch = True
+                if not ch:
+                    break
+            return t, d, tc
+        base = tainted, decoded, tainted_cfg = propagate(None)
+        readbacks = set(r[10] for r in recs if r[10] is not None)
 
         for m in _FLOW_SINK.finditer(code):
             o = m.end() - 1
@@ -1208,6 +1236,12 @@ def stored_payload_to_file(data):
                 body = code_n[b0:b0 + len(body)]    # serialisers embed, not neutralise
             dv = refs(body, o + 1)
             tv = refs(target, o + 1)
+            tm = _FLOW_TARGET_VAR.match(target)
+            tk = key(scope_of(o), tm.group(2), tm.group(1) is not None) if tm is not None else None
+            if tk is not None and tk in readbacks:
+                tainted, decoded, tainted_cfg = propagate(tk)    # rewriting the file it read
+            else:
+                tainted, decoded, tainted_cfg = base
             dec = _FLOW_DECODE.search(body) is not None or bool(dv & decoded)
             if dec and _FLOW_MU.search(target):
                 return True
@@ -1219,7 +1253,9 @@ def stored_payload_to_file(data):
             if dec:
                 return True
             ov = _FLOW_ONLY_VAR.match(body)
-            if ov is not None and key(scope_of(o), ov.group(1), False) in tpl:
+            if (ov is not None and key(scope_of(o), ov.group(1), False) in tpl
+                    and m.group(0).lower().startswith(b'file_put_contents')
+                    and _FLOW_ADV_CACHE.search(target) is not None):
                 continue    # exactly the plugin's own template, settings filled in, not decoded
             if (_FLOW_PHP_SRC.search(body) is not None
                     or _FLOW_PHP_PATH.search(target) is not None

@@ -22,3 +22,4 @@ ninjafirewall	4.11	lib/settings_security_rules_update.php	aa51b7322a6128453a8f01
 really-simple-ssl	9.8.5	functions.php	961c78c85ba75de13a15b018ae5809888936dc5b28712f64d53693124aae37fb	24638
 really-simple-ssl	9.8.5	security/firewall-manager.php	e08f2fe38088d957da943fc7df4e0d46f66eabe9db8aaef5b9c0e4cd875bc3df	30822
 hyper-cache	3.4.4	plugin.php	796f00345ceb071546b452441babdab4b371cedd43938daf839f3eecda366340	23943	unreleased
+wp-time-capsule	1.22.30	Pro/Staging/init.php	e5892b204de3d6b0f65a2ac0df1858048c2179fcb9d9059d5a9eb42525ef131e	52266	unreleased

@@ -75,8 +75,9 @@ try:
         rows = [l.rstrip('\n').split('\t') for l in fh if l.strip() and not l.startswith('#')]
 except OSError:
     pass
-check(len(rows) == 23, 'all 23 plugin files (13 from v4.39.2, 7 from the first correction, 2 Really Simple '
-      'Security files the round-2 rework flagged, Hyper Cache\'s main file the round-3 rework flagged) are in '
+check(len(rows) == 24, 'all 24 plugin files (13 from v4.39.2, 7 from the first correction, 2 Really Simple '
+      'Security files the round-2 rework flagged, Hyper Cache\'s main file and WP Time Capsule\'s staging init.php, which the '
+      'round-3 rework flagged) are in '
       'the manifest (found %d)' % len(rows))
 
 for slug, ver, rel, sha, _size in (r[:5] for r in rows):
@@ -114,6 +115,8 @@ FIXTURES = ['a-db-dropin.txt', 'c-transient-gzinflate-fwrite.txt', 'd-postmeta-b
             # upgrade step closed them as not_malware (Shakaal R2-1).
             'h-r03-var-export-eval.txt', 'h-r04-json-encode-eval.txt', 'h-r05-readback-self.txt',
             'h-r06-wpconfig-reinject.txt', 'h-r11-php8-attribute-oneline.txt', 'h-x01-quoted-eval-wpconfig.txt',
+            # Round 5 (Shakaal R4-2): template fills the own-template exemption let through.
+            'h-r5-t01-tpl-stored-fill-mu.txt', 'h-r5-t02-tpl-strtr-map.txt', 'h-r5-t03-tpl-array-key-fill.txt', 'h-r5-t04-tpl-helper-decoded-fill.txt', 'h-r5-t05-tpl-path-traversal.txt', 'h-r5-t06-tpl-constant-path.txt', 'h-r5-t07-tpl-inline-decoded-fill.txt', 'h-r5-t08-tpl-wpdb-fill.txt', 'h-r5-t09-tpl-fill-var.txt', 'h-r5-t10-tpl-fopen-fwrite.txt', 'h-r5-t11-tpl-subject-array.txt',
             # Round 4 (Shakaal R3-1): quoted splices round 3 exempted.
             'h-r4-c01-eval-quoted.txt', 'h-r4-c02-hex-escaped-eval.txt', 'h-r4-c03-include-quote.txt', 'h-r4-q01-breakout-assign-mu.txt', 'h-r4-q02-define-template-mu.txt', 'h-r4-q03-varfunc.txt', 'h-r4-q04-split-token.txt', 'h-r4-q05-call-user-func.txt', 'h-r4-q06-backtick.txt', 'h-r4-q07-assert-varfunc.txt', 'h-r4-q08-unicode-escape.txt', 'h-r4-q09-comment-gap.txt', 'h-r4-q10-include-dir.txt', 'h-r4-q11-decoder-in-splice.txt', 'h-r4-q12-decoder-in-splice-assign.txt', 'h-r4-q13-wpconfig-breakout.txt']
 LOCATIONS = ['wp-content/db.php', 'wp-content/mu-plugins/locale-cache.php', 'wp-content/object-cache.php',
@@ -171,6 +174,25 @@ R4 = [
      True, "the file's own source (__FILE__) is not a template: that is r05, re-writing itself"),
 ]
 for src, exp, why in R4:
+    check(FLOW is not None and FLOW(src) is exp, 'monitor: ' + why)
+
+# -- Round 5: in-place rewrites and the narrowed template exemption ----------
+
+R5 = [
+    (b"<?php class S { function r(){ $this->dir = get_option('st_dir'); $path = $this->dir . 'index.php'; $c = file_get_contents($path); $c = preg_replace('/x/', 'y', $c); file_put_contents($path, $c); } }",
+     False, "a file read from a stored path and rewritten in place is that file's content, not the stored value (WP Time Capsule)"),
+    (b"<?php function d(){ $u = get_option('dl_url'); $c = file_get_contents($u); file_put_contents(WP_CONTENT_DIR . '/mu-plugins/x.php', $c); }",
+     True, 'content fetched from a stored address and written to a DIFFERENT .php file is still a loader'),
+    (b"<?php function r(){ $path = get_option('st_dir') . 'index.php'; $c = file_get_contents($path); $c .= get_option('st_code'); file_put_contents($path, $c); }",
+     True, "an in-place rewrite that splices a stored value into the file is still a loader (r06's shape)"),
+    (b"<?php function b(){ $t = file_get_contents(__DIR__ . '/advanced-cache.php'); $t = str_replace('X_TTL', get_option('x_ttl'), $t); file_put_contents(WP_CONTENT_DIR . '/mu-plugins/x.php', $t); }",
+     True, 'the Hyper Cache fill aimed anywhere but advanced-cache.php is a loader'),
+    (b"<?php function b(){ $t = file_get_contents(__DIR__ . '/../../uploads/a.txt'); $t = str_replace('X', get_option('x_p'), $t); file_put_contents(WP_CONTENT_DIR . '/advanced-cache.php', $t); }",
+     True, "a 'template' reached with '..' out of the plugin is not the plugin's own"),
+    (b"<?php function b(){ $m = get_option('x_map'); $t = file_get_contents(__DIR__ . '/advanced-cache.php'); $t = str_replace(array_keys($m), array_values($m), $t); file_put_contents(WP_CONTENT_DIR . '/advanced-cache.php', $t); }",
+     True, 'a fill whose search argument comes from a stored map is not a settings fill'),
+]
+for src, exp, why in R5:
     check(FLOW is not None and FLOW(src) is exp, 'monitor: ' + why)
 
 # -- Failure behaviour: never raise in the monitor loop -----------------------

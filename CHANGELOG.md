@@ -61,18 +61,25 @@ heading or touch VERSION mid-week._
   `call_user_func()`, backticks or `include`. Splitting the word across two
   strings, `\u{..}` escapes and comments do not hide it. One limit remains: a
   value that contains a quote can break out of that `define()` line, and
-  statically that is Really Simple Security's code. A plugin that fills its
-  own shipped template with its settings and writes it as a drop-in is not a
-  loader, unless a setting is decoded on the way. Hyper Cache builds
-  `advanced-cache.php` this way. A plugin that reads `wp-config.php`, splices
+  statically that is Really Simple Security's code. A plugin that fills the
+  `advanced-cache.php` template shipped in its own directory with
+  `str_replace()` and writes it to `advanced-cache.php` is not a loader,
+  unless a setting is decoded on the way. Hyper Cache does this. The same fill
+  aimed at any other file, a template path with `..` in it, a search taken
+  from a stored map, or a write through `fwrite()` is still caught. A plugin
+  that reads a file from a path held in a setting and writes it back to the
+  same path is editing that file, not writing the setting. WP Time Capsule
+  rewrites a staging site's `index.php` this way. Splicing a stored value in
+  on the way is still caught. A plugin that reads `wp-config.php`, splices
   a stored value in as code and writes it back is caught; that is how the
   October infection put itself back. A PHP 8
   attribute (`#[...]`) is no longer mistaken for a comment that hides the
   rest of the line. Every plugin file above is clean in both engines. Every
   loader sample is still caught in `db.php`, `object-cache.php`,
-  `advanced-cache.php`, `mu-plugins`, plugins and themes, including 40 shapes
-  written to get past earlier versions of this fix. The 22 plugin files, and
-  Hyper Cache's `plugin.php`, are committed as test fixtures, and a test fails if the scanner and the monitor
+  `advanced-cache.php`, `mu-plugins`, plugins and themes, including 51 shapes
+  written to get past earlier versions of this fix. The 22 plugin files,
+  Hyper Cache's `plugin.php` and WP Time Capsule's `Pro/Staging/init.php` are
+  committed as test fixtures, and a test fails if the scanner and the monitor
   disagree on any file.
 
   Fixing the rule was not enough on a server that had already run 4.39.2.

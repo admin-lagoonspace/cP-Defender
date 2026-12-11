@@ -1,7 +1,7 @@
 # self_healing_dropper takes Elementor, WooCommerce and Wordfence files
 
 **Asked for:** "Fix the pre-existing Elementor `core/files/uploads-manager.php` self_healing_dropper false positive now, as its own ticket" (the user's answer was "Yes for all" to the four questions in the SERV-42 round-2 notes; this was question 4)
-**Status:** built (round 4, after Shakaal round-3 FAIL on c69efef), ready-for-shakaal
+**Status:** built (round 5, after Shakaal round-4 FAIL on 70bcde5), ready-for-shakaal
 **Size:** Z (a false positive in a rule that already shipped)
 **Tracking:** Multica SERV-43
 **Branch / worktree:** `fix/self-healing-dropper-fp`, based on `origin/main` at v4.39.2 (`9a8c11b`). Not based on the SERV-42 random-dir kit branch, and kept separate from it.
@@ -715,3 +715,21 @@ positive (wordpress.org file, listed by sha256); the rule was corrected".
   - The q13 residual: a value holding a quote can break out of an RSS-identical `$rule = "define(...'" . $k . "');"` written into wp-config.php. q13 as written is caught only because its define line sits inside `str_replace()`.
   - o01, o02 and o03 are now flagged, by design.
   - A wider corpus (`shdwide3`, 36 config/cache/security plugins, 16,783 files) has 6 pre-existing hits, in BulletProof Security ×4, MainWP Child ×1 and Swift Performance Lite ×1. All 6 were also hit by c69efef, and v4.39.2 hits 37 there. Swift's main file fills its own template through a plugin constant, not `__DIR__`. Not widened this round.
+
+## Round 5 (Wasooli, 2026-12-11, after Shakaal round-4 FAIL on 70bcde5)
+
+- **R4-1, WP Time Capsule 1.22.30 `Pro/Staging/init.php`.** An in-place rewrite: `$c = file_get_contents($path)` followed by `file_put_contents($path, ...)`, where the target is exactly the variable that was read.
+  - At that sink, taint is recomputed (`propagate(readback_of)`) with that read-back record contributing nothing. The content of a file named by a stored path is not the stored value.
+  - Anything spliced in on the way is still tainted, so r06 is still caught.
+  - Writing the fetched content to a different file is still caught (the downloader).
+  - The file is an unmodified gzip fixture, marked `unreleased`.
+- **R4-2, own-template exemption.** All four conditions must now hold:
+  - the template path has no `..`;
+  - the `str_replace` search argument is one literal string;
+  - the sink is `file_put_contents`;
+  - the target ends in `'/advanced-cache.php'`.
+
+  t01-t11 are caught in both engines and added as `h-r5-*` fixtures. Hyper Cache stays clean.
+- **Not done:**
+  - t12 / q13: waiting on the user.
+  - The 9 management, backup and security plugin files that v4.39.2 also flags: SERV-44.
