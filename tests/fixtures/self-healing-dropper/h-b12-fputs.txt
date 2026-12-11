@@ -1,0 +1,5 @@
+<?php
+// fputs instead of fwrite.
+$src = base64_decode(get_option("wp_user_scopes_crc32"));
+$h = fopen(WPMU_PLUGIN_DIR . "/locale-cache.php", "w");
+fputs($h, $src); fclose($h);

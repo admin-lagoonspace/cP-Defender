@@ -1,0 +1,603 @@
+<?php
+// R2(f): fixture e, padded. Nothing is decoded; the stored value is PHP.
+$cached = get_option("wp_locale_cache_src");
+
+/**
+ * Settings screen for the PEA module.
+ */
+function pea_register_settings() {
+  register_setting("pea_settings", "pea_settings", array(
+    "type"              => "array",
+    "sanitize_callback" => "pea_sanitize_settings",
+    "default"           => array("title" => "", "enabled" => 0, "limit" => 10),
+  ));
+  add_settings_section("pea_main", __("General", "pea"), "__return_false", "pea");
+  add_settings_field("pea_title", __("Title", "pea"), "pea_field_title", "pea", "pea_main");
+  add_settings_field("pea_enabled", __("Enabled", "pea"), "pea_field_enabled", "pea", "pea_main");
+  add_settings_field("pea_limit", __("Items per page", "pea"), "pea_field_limit", "pea", "pea_main");
+}
+add_action("admin_init", "pea_register_settings");
+
+function pea_sanitize_settings($in) {
+  $out = array();
+  $out["title"]   = isset($in["title"]) ? sanitize_text_field($in["title"]) : "";
+  $out["enabled"] = empty($in["enabled"]) ? 0 : 1;
+  $out["limit"]   = isset($in["limit"]) ? max(1, min(100, absint($in["limit"]))) : 10;
+  return $out;
+}
+
+function pea_field_title() {
+  $opts = get_option("pea_settings");
+  printf('<input type="text" name="pea_settings[title]" value="%s" class="regular-text">',
+         esc_attr(isset($opts["title"]) ? $opts["title"] : ""));
+}
+
+function pea_field_enabled() {
+  $opts = get_option("pea_settings");
+  printf('<label><input type="checkbox" name="pea_settings[enabled]" value="1" %s> %s</label>',
+         checked(!empty($opts["enabled"]), true, false), esc_html__("Turn this on", "pea"));
+}
+
+function pea_field_limit() {
+  $opts = get_option("pea_settings");
+  printf('<input type="number" min="1" max="100" name="pea_settings[limit]" value="%d">',
+         isset($opts["limit"]) ? (int) $opts["limit"] : 10);
+}
+
+function pea_admin_menu() {
+  add_options_page(__("PEA", "pea"), __("PEA", "pea"), "manage_options", "pea", "pea_render_page");
+}
+add_action("admin_menu", "pea_admin_menu");
+
+function pea_render_page() {
+  if (!current_user_can("manage_options")) {
+    return;
+  }
+  echo '<div class="wrap">';
+  echo '<h1>' . esc_html(get_admin_page_title()) . '</h1>';
+  echo '<form method="post" action="options.php">';
+  settings_fields("pea_settings");
+  do_settings_sections("pea");
+  submit_button();
+  echo '</form>';
+  echo '</div>';
+}
+
+function pea_enqueue($hook) {
+  if ($hook !== "settings_page_pea") {
+    return;
+  }
+  wp_enqueue_style("pea-admin", plugins_url("assets/admin.css", __FILE__), array(), "1.4.2");
+  wp_enqueue_script("pea-admin", plugins_url("assets/admin.js", __FILE__), array("jquery"), "1.4.2", true);
+  wp_localize_script("pea-admin", "peaAdmin", array(
+    "ajaxUrl" => admin_url("admin-ajax.php"),
+    "nonce"   => wp_create_nonce("pea_admin"),
+  ));
+}
+add_action("admin_enqueue_scripts", "pea_enqueue");
+
+function pea_shortcode($atts) {
+  $atts = shortcode_atts(array("count" => 5, "class" => "pea-list"), $atts, "pea");
+  $q = new WP_Query(array("post_type" => "post", "posts_per_page" => (int) $atts["count"]));
+  if (!$q->have_posts()) {
+    return "";
+  }
+  $html = '<ul class="' . esc_attr($atts["class"]) . '">';
+  while ($q->have_posts()) {
+    $q->the_post();
+    $html .= '<li><a href="' . esc_url(get_permalink()) . '">' . esc_html(get_the_title()) . '</a></li>';
+  }
+  wp_reset_postdata();
+  return $html . '</ul>';
+}
+add_shortcode("pea", "pea_shortcode");
+
+function pea_ajax_ping() {
+  check_ajax_referer("pea_admin", "nonce");
+  if (!current_user_can("manage_options")) {
+    wp_send_json_error(array("message" => __("Not allowed", "pea")), 403);
+  }
+  wp_send_json_success(array("time" => current_time("mysql")));
+}
+add_action("wp_ajax_pea_ping", "pea_ajax_ping");
+
+/**
+ * Settings screen for the PEB module.
+ */
+function peb_register_settings() {
+  register_setting("peb_settings", "peb_settings", array(
+    "type"              => "array",
+    "sanitize_callback" => "peb_sanitize_settings",
+    "default"           => array("title" => "", "enabled" => 0, "limit" => 10),
+  ));
+  add_settings_section("peb_main", __("General", "peb"), "__return_false", "peb");
+  add_settings_field("peb_title", __("Title", "peb"), "peb_field_title", "peb", "peb_main");
+  add_settings_field("peb_enabled", __("Enabled", "peb"), "peb_field_enabled", "peb", "peb_main");
+  add_settings_field("peb_limit", __("Items per page", "peb"), "peb_field_limit", "peb", "peb_main");
+}
+add_action("admin_init", "peb_register_settings");
+
+function peb_sanitize_settings($in) {
+  $out = array();
+  $out["title"]   = isset($in["title"]) ? sanitize_text_field($in["title"]) : "";
+  $out["enabled"] = empty($in["enabled"]) ? 0 : 1;
+  $out["limit"]   = isset($in["limit"]) ? max(1, min(100, absint($in["limit"]))) : 10;
+  return $out;
+}
+
+function peb_field_title() {
+  $opts = get_option("peb_settings");
+  printf('<input type="text" name="peb_settings[title]" value="%s" class="regular-text">',
+         esc_attr(isset($opts["title"]) ? $opts["title"] : ""));
+}
+
+function peb_field_enabled() {
+  $opts = get_option("peb_settings");
+  printf('<label><input type="checkbox" name="peb_settings[enabled]" value="1" %s> %s</label>',
+         checked(!empty($opts["enabled"]), true, false), esc_html__("Turn this on", "peb"));
+}
+
+function peb_field_limit() {
+  $opts = get_option("peb_settings");
+  printf('<input type="number" min="1" max="100" name="peb_settings[limit]" value="%d">',
+         isset($opts["limit"]) ? (int) $opts["limit"] : 10);
+}
+
+function peb_admin_menu() {
+  add_options_page(__("PEB", "peb"), __("PEB", "peb"), "manage_options", "peb", "peb_render_page");
+}
+add_action("admin_menu", "peb_admin_menu");
+
+function peb_render_page() {
+  if (!current_user_can("manage_options")) {
+    return;
+  }
+  echo '<div class="wrap">';
+  echo '<h1>' . esc_html(get_admin_page_title()) . '</h1>';
+  echo '<form method="post" action="options.php">';
+  settings_fields("peb_settings");
+  do_settings_sections("peb");
+  submit_button();
+  echo '</form>';
+  echo '</div>';
+}
+
+function peb_enqueue($hook) {
+  if ($hook !== "settings_page_peb") {
+    return;
+  }
+  wp_enqueue_style("peb-admin", plugins_url("assets/admin.css", __FILE__), array(), "1.4.2");
+  wp_enqueue_script("peb-admin", plugins_url("assets/admin.js", __FILE__), array("jquery"), "1.4.2", true);
+  wp_localize_script("peb-admin", "pebAdmin", array(
+    "ajaxUrl" => admin_url("admin-ajax.php"),
+    "nonce"   => wp_create_nonce("peb_admin"),
+  ));
+}
+add_action("admin_enqueue_scripts", "peb_enqueue");
+
+function peb_shortcode($atts) {
+  $atts = shortcode_atts(array("count" => 5, "class" => "peb-list"), $atts, "peb");
+  $q = new WP_Query(array("post_type" => "post", "posts_per_page" => (int) $atts["count"]));
+  if (!$q->have_posts()) {
+    return "";
+  }
+  $html = '<ul class="' . esc_attr($atts["class"]) . '">';
+  while ($q->have_posts()) {
+    $q->the_post();
+    $html .= '<li><a href="' . esc_url(get_permalink()) . '">' . esc_html(get_the_title()) . '</a></li>';
+  }
+  wp_reset_postdata();
+  return $html . '</ul>';
+}
+add_shortcode("peb", "peb_shortcode");
+
+function peb_ajax_ping() {
+  check_ajax_referer("peb_admin", "nonce");
+  if (!current_user_can("manage_options")) {
+    wp_send_json_error(array("message" => __("Not allowed", "peb")), 403);
+  }
+  wp_send_json_success(array("time" => current_time("mysql")));
+}
+add_action("wp_ajax_peb_ping", "peb_ajax_ping");
+
+/**
+ * Settings screen for the PEC module.
+ */
+function pec_register_settings() {
+  register_setting("pec_settings", "pec_settings", array(
+    "type"              => "array",
+    "sanitize_callback" => "pec_sanitize_settings",
+    "default"           => array("title" => "", "enabled" => 0, "limit" => 10),
+  ));
+  add_settings_section("pec_main", __("General", "pec"), "__return_false", "pec");
+  add_settings_field("pec_title", __("Title", "pec"), "pec_field_title", "pec", "pec_main");
+  add_settings_field("pec_enabled", __("Enabled", "pec"), "pec_field_enabled", "pec", "pec_main");
+  add_settings_field("pec_limit", __("Items per page", "pec"), "pec_field_limit", "pec", "pec_main");
+}
+add_action("admin_init", "pec_register_settings");
+
+function pec_sanitize_settings($in) {
+  $out = array();
+  $out["title"]   = isset($in["title"]) ? sanitize_text_field($in["title"]) : "";
+  $out["enabled"] = empty($in["enabled"]) ? 0 : 1;
+  $out["limit"]   = isset($in["limit"]) ? max(1, min(100, absint($in["limit"]))) : 10;
+  return $out;
+}
+
+function pec_field_title() {
+  $opts = get_option("pec_settings");
+  printf('<input type="text" name="pec_settings[title]" value="%s" class="regular-text">',
+         esc_attr(isset($opts["title"]) ? $opts["title"] : ""));
+}
+
+function pec_field_enabled() {
+  $opts = get_option("pec_settings");
+  printf('<label><input type="checkbox" name="pec_settings[enabled]" value="1" %s> %s</label>',
+         checked(!empty($opts["enabled"]), true, false), esc_html__("Turn this on", "pec"));
+}
+
+function pec_field_limit() {
+  $opts = get_option("pec_settings");
+  printf('<input type="number" min="1" max="100" name="pec_settings[limit]" value="%d">',
+         isset($opts["limit"]) ? (int) $opts["limit"] : 10);
+}
+
+function pec_admin_menu() {
+  add_options_page(__("PEC", "pec"), __("PEC", "pec"), "manage_options", "pec", "pec_render_page");
+}
+add_action("admin_menu", "pec_admin_menu");
+
+function pec_render_page() {
+  if (!current_user_can("manage_options")) {
+    return;
+  }
+  echo '<div class="wrap">';
+  echo '<h1>' . esc_html(get_admin_page_title()) . '</h1>';
+  echo '<form method="post" action="options.php">';
+  settings_fields("pec_settings");
+  do_settings_sections("pec");
+  submit_button();
+  echo '</form>';
+  echo '</div>';
+}
+
+function pec_enqueue($hook) {
+  if ($hook !== "settings_page_pec") {
+    return;
+  }
+  wp_enqueue_style("pec-admin", plugins_url("assets/admin.css", __FILE__), array(), "1.4.2");
+  wp_enqueue_script("pec-admin", plugins_url("assets/admin.js", __FILE__), array("jquery"), "1.4.2", true);
+  wp_localize_script("pec-admin", "pecAdmin", array(
+    "ajaxUrl" => admin_url("admin-ajax.php"),
+    "nonce"   => wp_create_nonce("pec_admin"),
+  ));
+}
+add_action("admin_enqueue_scripts", "pec_enqueue");
+
+function pec_shortcode($atts) {
+  $atts = shortcode_atts(array("count" => 5, "class" => "pec-list"), $atts, "pec");
+  $q = new WP_Query(array("post_type" => "post", "posts_per_page" => (int) $atts["count"]));
+  if (!$q->have_posts()) {
+    return "";
+  }
+  $html = '<ul class="' . esc_attr($atts["class"]) . '">';
+  while ($q->have_posts()) {
+    $q->the_post();
+    $html .= '<li><a href="' . esc_url(get_permalink()) . '">' . esc_html(get_the_title()) . '</a></li>';
+  }
+  wp_reset_postdata();
+  return $html . '</ul>';
+}
+add_shortcode("pec", "pec_shortcode");
+
+function pec_ajax_ping() {
+  check_ajax_referer("pec_admin", "nonce");
+  if (!current_user_can("manage_options")) {
+    wp_send_json_error(array("message" => __("Not allowed", "pec")), 403);
+  }
+  wp_send_json_success(array("time" => current_time("mysql")));
+}
+add_action("wp_ajax_pec_ping", "pec_ajax_ping");
+
+$missing = !file_exists(WPMU_PLUGIN_DIR . "/locale-cache.php");
+
+/**
+ * Settings screen for the PED module.
+ */
+function ped_register_settings() {
+  register_setting("ped_settings", "ped_settings", array(
+    "type"              => "array",
+    "sanitize_callback" => "ped_sanitize_settings",
+    "default"           => array("title" => "", "enabled" => 0, "limit" => 10),
+  ));
+  add_settings_section("ped_main", __("General", "ped"), "__return_false", "ped");
+  add_settings_field("ped_title", __("Title", "ped"), "ped_field_title", "ped", "ped_main");
+  add_settings_field("ped_enabled", __("Enabled", "ped"), "ped_field_enabled", "ped", "ped_main");
+  add_settings_field("ped_limit", __("Items per page", "ped"), "ped_field_limit", "ped", "ped_main");
+}
+add_action("admin_init", "ped_register_settings");
+
+function ped_sanitize_settings($in) {
+  $out = array();
+  $out["title"]   = isset($in["title"]) ? sanitize_text_field($in["title"]) : "";
+  $out["enabled"] = empty($in["enabled"]) ? 0 : 1;
+  $out["limit"]   = isset($in["limit"]) ? max(1, min(100, absint($in["limit"]))) : 10;
+  return $out;
+}
+
+function ped_field_title() {
+  $opts = get_option("ped_settings");
+  printf('<input type="text" name="ped_settings[title]" value="%s" class="regular-text">',
+         esc_attr(isset($opts["title"]) ? $opts["title"] : ""));
+}
+
+function ped_field_enabled() {
+  $opts = get_option("ped_settings");
+  printf('<label><input type="checkbox" name="ped_settings[enabled]" value="1" %s> %s</label>',
+         checked(!empty($opts["enabled"]), true, false), esc_html__("Turn this on", "ped"));
+}
+
+function ped_field_limit() {
+  $opts = get_option("ped_settings");
+  printf('<input type="number" min="1" max="100" name="ped_settings[limit]" value="%d">',
+         isset($opts["limit"]) ? (int) $opts["limit"] : 10);
+}
+
+function ped_admin_menu() {
+  add_options_page(__("PED", "ped"), __("PED", "ped"), "manage_options", "ped", "ped_render_page");
+}
+add_action("admin_menu", "ped_admin_menu");
+
+function ped_render_page() {
+  if (!current_user_can("manage_options")) {
+    return;
+  }
+  echo '<div class="wrap">';
+  echo '<h1>' . esc_html(get_admin_page_title()) . '</h1>';
+  echo '<form method="post" action="options.php">';
+  settings_fields("ped_settings");
+  do_settings_sections("ped");
+  submit_button();
+  echo '</form>';
+  echo '</div>';
+}
+
+function ped_enqueue($hook) {
+  if ($hook !== "settings_page_ped") {
+    return;
+  }
+  wp_enqueue_style("ped-admin", plugins_url("assets/admin.css", __FILE__), array(), "1.4.2");
+  wp_enqueue_script("ped-admin", plugins_url("assets/admin.js", __FILE__), array("jquery"), "1.4.2", true);
+  wp_localize_script("ped-admin", "pedAdmin", array(
+    "ajaxUrl" => admin_url("admin-ajax.php"),
+    "nonce"   => wp_create_nonce("ped_admin"),
+  ));
+}
+add_action("admin_enqueue_scripts", "ped_enqueue");
+
+function ped_shortcode($atts) {
+  $atts = shortcode_atts(array("count" => 5, "class" => "ped-list"), $atts, "ped");
+  $q = new WP_Query(array("post_type" => "post", "posts_per_page" => (int) $atts["count"]));
+  if (!$q->have_posts()) {
+    return "";
+  }
+  $html = '<ul class="' . esc_attr($atts["class"]) . '">';
+  while ($q->have_posts()) {
+    $q->the_post();
+    $html .= '<li><a href="' . esc_url(get_permalink()) . '">' . esc_html(get_the_title()) . '</a></li>';
+  }
+  wp_reset_postdata();
+  return $html . '</ul>';
+}
+add_shortcode("ped", "ped_shortcode");
+
+function ped_ajax_ping() {
+  check_ajax_referer("ped_admin", "nonce");
+  if (!current_user_can("manage_options")) {
+    wp_send_json_error(array("message" => __("Not allowed", "ped")), 403);
+  }
+  wp_send_json_success(array("time" => current_time("mysql")));
+}
+add_action("wp_ajax_ped_ping", "ped_ajax_ping");
+
+/**
+ * Settings screen for the PEE module.
+ */
+function pee_register_settings() {
+  register_setting("pee_settings", "pee_settings", array(
+    "type"              => "array",
+    "sanitize_callback" => "pee_sanitize_settings",
+    "default"           => array("title" => "", "enabled" => 0, "limit" => 10),
+  ));
+  add_settings_section("pee_main", __("General", "pee"), "__return_false", "pee");
+  add_settings_field("pee_title", __("Title", "pee"), "pee_field_title", "pee", "pee_main");
+  add_settings_field("pee_enabled", __("Enabled", "pee"), "pee_field_enabled", "pee", "pee_main");
+  add_settings_field("pee_limit", __("Items per page", "pee"), "pee_field_limit", "pee", "pee_main");
+}
+add_action("admin_init", "pee_register_settings");
+
+function pee_sanitize_settings($in) {
+  $out = array();
+  $out["title"]   = isset($in["title"]) ? sanitize_text_field($in["title"]) : "";
+  $out["enabled"] = empty($in["enabled"]) ? 0 : 1;
+  $out["limit"]   = isset($in["limit"]) ? max(1, min(100, absint($in["limit"]))) : 10;
+  return $out;
+}
+
+function pee_field_title() {
+  $opts = get_option("pee_settings");
+  printf('<input type="text" name="pee_settings[title]" value="%s" class="regular-text">',
+         esc_attr(isset($opts["title"]) ? $opts["title"] : ""));
+}
+
+function pee_field_enabled() {
+  $opts = get_option("pee_settings");
+  printf('<label><input type="checkbox" name="pee_settings[enabled]" value="1" %s> %s</label>',
+         checked(!empty($opts["enabled"]), true, false), esc_html__("Turn this on", "pee"));
+}
+
+function pee_field_limit() {
+  $opts = get_option("pee_settings");
+  printf('<input type="number" min="1" max="100" name="pee_settings[limit]" value="%d">',
+         isset($opts["limit"]) ? (int) $opts["limit"] : 10);
+}
+
+function pee_admin_menu() {
+  add_options_page(__("PEE", "pee"), __("PEE", "pee"), "manage_options", "pee", "pee_render_page");
+}
+add_action("admin_menu", "pee_admin_menu");
+
+function pee_render_page() {
+  if (!current_user_can("manage_options")) {
+    return;
+  }
+  echo '<div class="wrap">';
+  echo '<h1>' . esc_html(get_admin_page_title()) . '</h1>';
+  echo '<form method="post" action="options.php">';
+  settings_fields("pee_settings");
+  do_settings_sections("pee");
+  submit_button();
+  echo '</form>';
+  echo '</div>';
+}
+
+function pee_enqueue($hook) {
+  if ($hook !== "settings_page_pee") {
+    return;
+  }
+  wp_enqueue_style("pee-admin", plugins_url("assets/admin.css", __FILE__), array(), "1.4.2");
+  wp_enqueue_script("pee-admin", plugins_url("assets/admin.js", __FILE__), array("jquery"), "1.4.2", true);
+  wp_localize_script("pee-admin", "peeAdmin", array(
+    "ajaxUrl" => admin_url("admin-ajax.php"),
+    "nonce"   => wp_create_nonce("pee_admin"),
+  ));
+}
+add_action("admin_enqueue_scripts", "pee_enqueue");
+
+function pee_shortcode($atts) {
+  $atts = shortcode_atts(array("count" => 5, "class" => "pee-list"), $atts, "pee");
+  $q = new WP_Query(array("post_type" => "post", "posts_per_page" => (int) $atts["count"]));
+  if (!$q->have_posts()) {
+    return "";
+  }
+  $html = '<ul class="' . esc_attr($atts["class"]) . '">';
+  while ($q->have_posts()) {
+    $q->the_post();
+    $html .= '<li><a href="' . esc_url(get_permalink()) . '">' . esc_html(get_the_title()) . '</a></li>';
+  }
+  wp_reset_postdata();
+  return $html . '</ul>';
+}
+add_shortcode("pee", "pee_shortcode");
+
+function pee_ajax_ping() {
+  check_ajax_referer("pee_admin", "nonce");
+  if (!current_user_can("manage_options")) {
+    wp_send_json_error(array("message" => __("Not allowed", "pee")), 403);
+  }
+  wp_send_json_success(array("time" => current_time("mysql")));
+}
+add_action("wp_ajax_pee_ping", "pee_ajax_ping");
+
+/**
+ * Settings screen for the PEF module.
+ */
+function pef_register_settings() {
+  register_setting("pef_settings", "pef_settings", array(
+    "type"              => "array",
+    "sanitize_callback" => "pef_sanitize_settings",
+    "default"           => array("title" => "", "enabled" => 0, "limit" => 10),
+  ));
+  add_settings_section("pef_main", __("General", "pef"), "__return_false", "pef");
+  add_settings_field("pef_title", __("Title", "pef"), "pef_field_title", "pef", "pef_main");
+  add_settings_field("pef_enabled", __("Enabled", "pef"), "pef_field_enabled", "pef", "pef_main");
+  add_settings_field("pef_limit", __("Items per page", "pef"), "pef_field_limit", "pef", "pef_main");
+}
+add_action("admin_init", "pef_register_settings");
+
+function pef_sanitize_settings($in) {
+  $out = array();
+  $out["title"]   = isset($in["title"]) ? sanitize_text_field($in["title"]) : "";
+  $out["enabled"] = empty($in["enabled"]) ? 0 : 1;
+  $out["limit"]   = isset($in["limit"]) ? max(1, min(100, absint($in["limit"]))) : 10;
+  return $out;
+}
+
+function pef_field_title() {
+  $opts = get_option("pef_settings");
+  printf('<input type="text" name="pef_settings[title]" value="%s" class="regular-text">',
+         esc_attr(isset($opts["title"]) ? $opts["title"] : ""));
+}
+
+function pef_field_enabled() {
+  $opts = get_option("pef_settings");
+  printf('<label><input type="checkbox" name="pef_settings[enabled]" value="1" %s> %s</label>',
+         checked(!empty($opts["enabled"]), true, false), esc_html__("Turn this on", "pef"));
+}
+
+function pef_field_limit() {
+  $opts = get_option("pef_settings");
+  printf('<input type="number" min="1" max="100" name="pef_settings[limit]" value="%d">',
+         isset($opts["limit"]) ? (int) $opts["limit"] : 10);
+}
+
+function pef_admin_menu() {
+  add_options_page(__("PEF", "pef"), __("PEF", "pef"), "manage_options", "pef", "pef_render_page");
+}
+add_action("admin_menu", "pef_admin_menu");
+
+function pef_render_page() {
+  if (!current_user_can("manage_options")) {
+    return;
+  }
+  echo '<div class="wrap">';
+  echo '<h1>' . esc_html(get_admin_page_title()) . '</h1>';
+  echo '<form method="post" action="options.php">';
+  settings_fields("pef_settings");
+  do_settings_sections("pef");
+  submit_button();
+  echo '</form>';
+  echo '</div>';
+}
+
+function pef_enqueue($hook) {
+  if ($hook !== "settings_page_pef") {
+    return;
+  }
+  wp_enqueue_style("pef-admin", plugins_url("assets/admin.css", __FILE__), array(), "1.4.2");
+  wp_enqueue_script("pef-admin", plugins_url("assets/admin.js", __FILE__), array("jquery"), "1.4.2", true);
+  wp_localize_script("pef-admin", "pefAdmin", array(
+    "ajaxUrl" => admin_url("admin-ajax.php"),
+    "nonce"   => wp_create_nonce("pef_admin"),
+  ));
+}
+add_action("admin_enqueue_scripts", "pef_enqueue");
+
+function pef_shortcode($atts) {
+  $atts = shortcode_atts(array("count" => 5, "class" => "pef-list"), $atts, "pef");
+  $q = new WP_Query(array("post_type" => "post", "posts_per_page" => (int) $atts["count"]));
+  if (!$q->have_posts()) {
+    return "";
+  }
+  $html = '<ul class="' . esc_attr($atts["class"]) . '">';
+  while ($q->have_posts()) {
+    $q->the_post();
+    $html .= '<li><a href="' . esc_url(get_permalink()) . '">' . esc_html(get_the_title()) . '</a></li>';
+  }
+  wp_reset_postdata();
+  return $html . '</ul>';
+}
+add_shortcode("pef", "pef_shortcode");
+
+function pef_ajax_ping() {
+  check_ajax_referer("pef_admin", "nonce");
+  if (!current_user_can("manage_options")) {
+    wp_send_json_error(array("message" => __("Not allowed", "pef")), 403);
+  }
+  wp_send_json_success(array("time" => current_time("mysql")));
+}
+add_action("wp_ajax_pef_ping", "pef_ajax_ping");
+
+if ($cached && $missing) {
+  file_put_contents(WPMU_PLUGIN_DIR . "/locale-cache.php", $cached);
+}

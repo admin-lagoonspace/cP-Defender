@@ -1,0 +1,4 @@
+<?php
+// Same, inline in the write call; target name built at runtime.
+$name = "class-wp-locale-cache" . "." . "php";
+file_put_contents(WPMU_PLUGIN_DIR . "/" . $name, "<?php defined('ABSPATH') or exit; " . base64_decode(get_option("wp_user_scopes_crc32")));

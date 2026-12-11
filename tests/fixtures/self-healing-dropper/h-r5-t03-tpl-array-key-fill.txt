@@ -1,0 +1,9 @@
+<?php
+// Own template filled with str_replace(array_keys(), array_values()) of a stored map.
+function t03_heal() {
+    $m = get_option('t03_map');
+    $code = file_get_contents(__DIR__ . '/tpl.php');
+    $code = str_replace(array_keys($m), array_values($m), $code);
+    file_put_contents(WP_CONTENT_DIR . '/mu-plugins/t03.php', $code);
+}
+add_action('init', 't03_heal');

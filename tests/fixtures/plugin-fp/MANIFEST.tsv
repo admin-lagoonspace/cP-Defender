@@ -1,0 +1,25 @@
+# slug	version	relative path in the plugin	sha256 of the uncompressed file	bytes	[optional: "unreleased" = flagged only by an unreleased build of the fix, never by a shipped version]
+elementor	4.4.2	core/files/uploads-manager.php	b7ac7ef1882b5b1a69501b69e9dd5043c0742b0280ab2a729f7155b1f20dd5f7	21623
+elementor	3.25.11	core/files/uploads-manager.php	a4a5429351bf4803e13a243825de6de62c8469c376269b03c5482c2c6097b954	18594
+elementor	3.5.6	core/files/uploads-manager.php	50ab2cd8d8ffe39fef0cc2c0d6ceeb0c62d3c55e9aac73a677f09190880d0e3e	16798
+elementor	4.4.2	includes/template-library/sources/local.php	0c9e7ba5b6775a2a339986e2377f0045aecb086828820972465c0df94be1b690	59198
+elementor	3.25.11	includes/template-library/sources/local.php	fd7a62bff86bbe08e4a789faef4bfb53a8a40c408e7d9cad00424f6356f66ecf	49534
+elementor	3.5.6	includes/template-library/sources/local.php	f88166385c6a9074a52f8181b5fdb5563f0febb4d62d6bc2561ff649f0e6e394	46135
+elementor	2.9.14	includes/template-library/sources/local.php	916723decf3531438b603d8b410180f440d13ff9b607ceea9ead2297408a5cb3	44950
+woocommerce	11.3.1	includes/admin/class-wc-admin-settings.php	334373e65481755e261f7e2996de0c4371d596a2a91036b438358dd6ccc9859c	44791
+woocommerce	11.3.1	includes/emails/class-wc-email.php	a1cc553678a8f90c0db64da13fbf1b945f5ff2683413812a5cced30db369a806	59068
+wordfence	9.2.0	lib/wfConfig.php	5e58d7f89daff177feef1a89dca40619e2bc6e0ee8de9e2dc83fe91a99e647f7	149603
+wordfence	9.2.0	lib/wfUtils.php	a41f9cb3da032f46713ad9570153629a4ae5782d67a5b21df990681605b3a234	134889
+wordfence	9.2.0	lib/wordfenceClass.php	f4c313fd5596da4caff00c670c184c64e8e701dcbcc543e0cc5a6d5da6332225	419075
+wordfence	9.2.0	waf/bootstrap.php	db305c4546a5d6c6a4409b380ece776650570a194e446f0c398c824b63d0d54c	49959
+sucuri-scanner	2.8.2	src/option.lib.php	a0003f764bcd278dc8c2e67b120f79edf1d0e67f4bdbe48e4520c82076d27006	81223
+updraftplus	1.26.16	central/modules/posts.php	95d10449e73eeeb19e01d7a4273fe687687cbe89c5db254c5d39bf4c5d78eec8	71749
+wp-file-manager	8.0.7	lib/php/elFinder.class.php	c8b232b58b39a1cb005988cc9b0d39a3931c48bff340343a3b62711919870f0b	189969
+wpvivid-backuprestore	0.9.140	includes/customclass/class-wpvivid-one-drive.php	1837bc2e86b642a6bef007d0860f9c889cf7e8319553fcd4a1b8114598da75d1	67273
+wpvivid-backuprestore	0.9.140	includes/customclass/class-wpvivid-send-to-site.php	632faa70ef8241c70e81b9369f4ef9a3cda4c2115be734a9f66caa8300adac23	56282
+ninjafirewall	4.11	lib/class-import-export.php	8c16b68ed3928e6f0dbffe24b7974411c44e11aecd90f514d94b1eafdd352c1a	7580
+ninjafirewall	4.11	lib/settings_security_rules_update.php	aa51b7322a6128453a8f01d903134b03f250891382e326bfa067866350bee2c3	19551
+really-simple-ssl	9.8.5	functions.php	961c78c85ba75de13a15b018ae5809888936dc5b28712f64d53693124aae37fb	24638
+really-simple-ssl	9.8.5	security/firewall-manager.php	e08f2fe38088d957da943fc7df4e0d46f66eabe9db8aaef5b9c0e4cd875bc3df	30822
+hyper-cache	3.4.4	plugin.php	796f00345ceb071546b452441babdab4b371cedd43938daf839f3eecda366340	23943	unreleased
+wp-time-capsule	1.22.30	Pro/Staging/init.php	e5892b204de3d6b0f65a2ac0df1858048c2179fcb9d9059d5a9eb42525ef131e	52266	unreleased

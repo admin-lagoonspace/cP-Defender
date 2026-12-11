@@ -49,3 +49,6 @@ _wtest.txt
 
 # Repo-local PHP used by the build syntax gate (36MB, not source)
 php/
+
+# Plugin fixtures keep their upstream paths, some of which contain lib/php/.
+!/tests/fixtures/plugin-fp/**/php/

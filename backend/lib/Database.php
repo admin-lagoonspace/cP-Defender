@@ -109,11 +109,29 @@ class Database {
      * front instead of discovering the conflict at COMMIT, when the work is
      * already done and has to be thrown away.
      */
-    private static function once(PDO $db, string $marker, callable $work): void
+    /**
+     * once() for code outside this class: a one-time step (an upgrade-time
+     * clean-up) gets the same check-inside-the-lock as a schema migration.
+     * Returns true only when the work ran now and its marker was written.
+     */
+    public static function runOnce(string $marker, callable $work): bool
+    {
+        return self::once(self::get(), $marker, $work);
+    }
+
+    /** Has a once() marker been written? */
+    public static function onceDone(string $marker): bool
+    {
+        $st = self::get()->prepare("SELECT 1 FROM settings WHERE key = ?");
+        $st->execute([$marker]);
+        return (bool) $st->fetchColumn();
+    }
+
+    private static function once(PDO $db, string $marker, callable $work): bool
     {
         $st = $db->prepare("SELECT 1 FROM settings WHERE key = ?");
         $st->execute([$marker]);
-        if ($st->fetchColumn()) { return; }
+        if ($st->fetchColumn()) { return false; }
 
         try {
             $db->exec('BEGIN IMMEDIATE');
@@ -121,17 +139,19 @@ class Database {
             // Checked again INSIDE the lock. Between the read above and the
             // lock, another process may have done the whole thing.
             $st->execute([$marker]);
-            if ($st->fetchColumn()) { $db->exec('COMMIT'); return; }
+            if ($st->fetchColumn()) { $db->exec('COMMIT'); return false; }
 
             $work($db);
             $ins = $db->prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, '1')");
             $ins->execute([$marker]);
             $db->exec('COMMIT');
+            return true;
         } catch (Throwable $e) {
             try { $db->exec('ROLLBACK'); } catch (Throwable $ignored) { }
             // Not rethrown: one migration that cannot run must not stop the
             // product from starting. It is logged and retried next time.
             error_log('ServerScrub: migration ' . $marker . ' failed: ' . $e->getMessage());
+            return false;
         }
     }
 

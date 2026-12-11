@@ -1,0 +1,16 @@
+<?php
+// Really Simple Security's shape: a stored key written into wp-config.php as
+// the contents of a string literal in a define(). Data, not code.
+function my_plugin_set_key() {
+    $key  = get_site_option('my_plugin_main_key');
+    $path = ABSPATH . 'wp-config.php';
+    $rule = "//Begin My Plugin key\n";
+    $rule .= "define('MY_PLUGIN_KEY', '" . $key . "');\n";
+    $rule .= "//END My Plugin key\n";
+    $contents = file_get_contents($path);
+    $pos = strpos($contents, '<?php');
+    if (false !== $pos && strpos($contents, 'MY_PLUGIN_KEY') === false) {
+        $contents = substr_replace($contents, $rule, $pos + 1 + strlen('<?php'), 0);
+        file_put_contents($path, $contents, LOCK_EX);
+    }
+}

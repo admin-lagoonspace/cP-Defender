@@ -198,12 +198,35 @@ class LearnedSignatures
 
         $source = hash('sha256', $data);
         $shapeHash = strlen($shape) >= self::MIN_SHAPE ? hash('sha256', $shape) : '';
-        return self::update(function (array $rows) use ($new, $threatName, $path, $why, $source, $shapeHash) {
+        $byOperator = strpos($threatName, 'operator:') === 0;
+        return self::update(function (array $rows) use ($new, $threatName, $path, $why, $source, $shapeHash, $byOperator) {
             $have = [];
-            foreach ($rows as $r) { $have[($r['kind'] ?? '') . ':' . ($r['value'] ?? '')] = true; }
+            foreach ($rows as $i => $r) { $have[($r['kind'] ?? '') . ':' . ($r['value'] ?? '')] = $i; }
             $added = [];
             foreach ($new as $n) {
-                if (isset($have[$n['kind'] . ':' . $n['value']])) { continue; }
+                $k = $n['kind'] . ':' . $n['value'];
+                if (isset($have[$k])) {
+                    // Already learned -- usually by the scanner, from its own
+                    // finding. An operator teaching a file with the same
+                    // fingerprint makes the row theirs: RuleWithdrawal never
+                    // removes an operator's fingerprint, and before this an
+                    // operator teaching an auto-learned file recorded nothing
+                    // at all. The row is re-pointed at the TAUGHT file: left
+                    // on its old source, a shared IOC host made the operator
+                    // the owner of a known false positive's whole source, and
+                    // withdrawal kept all of it (24 Wordfence files flagged).
+                    $i = $have[$k];
+                    if ($byOperator && strpos((string) ($rows[$i]['from'] ?? ''), 'operator:') !== 0) {
+                        $rows[$i]['from'] = $threatName;
+                        $rows[$i]['why'] = $why;
+                        $rows[$i]['example'] = $path;
+                        $rows[$i]['source_sha256'] = $source;
+                        $rows[$i]['source_shape'] = $shapeHash;
+                        $rows[$i]['taught_at'] = gmdate('c');
+                        $added[] = $n;
+                    }
+                    continue;
+                }
                 $rows[] = $n + ['from' => $threatName, 'example' => $path, 'why' => $why,
                                 'source_sha256' => $source, 'source_shape' => $shapeHash,
                                 'learned_at' => gmdate('c')];
@@ -226,6 +249,36 @@ class LearnedSignatures
                 fn($r) => ($r['source_sha256'] ?? '') !== $sourceSha256));
             $n = count($rows) - count($keep);
             $keep[] = ['kind' => 'forgotten', 'source_sha256' => $sourceSha256, 'at' => gmdate('c')];
+            return [$keep, $n];
+        });
+    }
+
+    /**
+     * Forget every fingerprint taken from these source files, except ones an
+     * operator taught by hand. Used by RuleWithdrawal when a rule that taught
+     * them is corrected. Returns how many rows were removed.
+     *
+     * @param string[] $sourceSha256s
+     */
+    public static function forgetSources(array $sourceSha256s): int
+    {
+        $dead = [];
+        foreach ($sourceSha256s as $s) {
+            $s = strtolower(trim((string) $s));
+            if ($s !== '') { $dead[$s] = true; }
+        }
+        if (!$dead) { return 0; }
+        return (int) self::update(function (array $rows) use ($dead) {
+            $keep = array_values(array_filter($rows, fn($r) =>
+                ($r['kind'] ?? '') === 'forgotten'
+                || !isset($dead[strtolower((string) ($r['source_sha256'] ?? ''))])
+                || strpos((string) ($r['from'] ?? ''), 'operator:') === 0
+                || (string) ($r['why'] ?? '') === 'taught by an operator'));
+            $n = count($rows) - count($keep);
+            $at = gmdate('c');
+            foreach (array_keys($dead) as $src) {
+                $keep[] = ['kind' => 'forgotten', 'source_sha256' => $src, 'at' => $at];
+            }
             return [$keep, $n];
         });
     }
@@ -281,14 +334,32 @@ class LearnedSignatures
     }
 
     /**
-     * Does this content match something learned? Null when not.
+     * Does this content match something learned? Null when not. $withoutSources
+     * (sha256 => true) answers as if those sources had been forgotten.
      * @return array{name:string,severity:string,why:string}|null
      */
-    public static function match(string $data): ?array
+    public static function match(string $data, array $withoutSources = []): ?array
     {
-        $ix = self::index();
-        if (!$ix['exact'] && !$ix['variant'] && !$ix['ioc']) { return null; }
-        [$exact, $variant, $ioc] = [$ix['exact'], $ix['variant'], $ix['ioc']];
+        if (!$withoutSources) {
+            // The common case: SERV-39's cached index, built once per load.
+            $ix = self::index();
+            if (!$ix['exact'] && !$ix['variant'] && !$ix['ioc']) { return null; }
+            [$exact, $variant, $ioc] = [$ix['exact'], $ix['variant'], $ix['ioc']];
+        } else {
+            $rows = self::all();
+            if (!$rows) { return null; }
+            $exact = $variant = $ioc = [];
+            foreach ($rows as $r) {
+                // As if forgetSources($withoutSources) had run: their rows gone,
+                // an operator's kept. RuleWithdrawal's plan, before the write.
+                if ($withoutSources && isset($withoutSources[strtolower((string) ($r['source_sha256'] ?? ''))])
+                    && strpos((string) ($r['from'] ?? ''), 'operator:') !== 0
+                    && (string) ($r['why'] ?? '') !== 'taught by an operator') { continue; }
+                if ($r['kind'] === 'exact')   { $exact[$r['value']]   = $r; }
+                if ($r['kind'] === 'variant') { $variant[$r['value']] = $r; }
+                if ($r['kind'] === 'ioc')     { $ioc[$r['value']]     = $r; }
+            }
+        }
         $sha = hash('sha256', $data);
         if (isset($exact[$sha])) { return self::hit('exact', $exact[$sha]); }
         $shape = self::shape($data);

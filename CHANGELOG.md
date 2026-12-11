@@ -120,6 +120,93 @@ heading or touch VERSION mid-week._
   remove 499 and flag the rest, as the bound already did for every other
   signature.
 
+- **The self-healing loader rule no longer takes Elementor, WooCommerce,
+  Wordfence, UpdraftPlus, WPvivid, WP File Manager, Sucuri, NinjaFirewall or
+  Really Simple Security files, and an upgrade forgets what it learned from
+  them.** The `self_healing_dropper` rule was written for a malware framework
+  that kept its code in the database and wrote it back to disk whenever it was
+  deleted. The rule fired on any plugin file that read a setting, wrote a file,
+  and decoded something or printed `<?php`, even when those three things had
+  nothing to do with each other. Most large plugins do all three. On 16,120
+  files from nine popular plugins it flagged 13 ordinary files as critical, in
+  both the scanner and the real-time monitor: Elementor's
+  `core/files/uploads-manager.php` (4.4.2, 3.25.11, 3.5.6) and
+  `includes/template-library/sources/local.php` (those three and 2.9.14),
+  WooCommerce's `includes/admin/class-wc-admin-settings.php` and
+  `includes/emails/class-wc-email.php`, and Wordfence's `lib/wfConfig.php`,
+  `lib/wfUtils.php`, `lib/wordfenceClass.php` and `waf/bootstrap.php`. Across
+  73 popular plugins and themes it flagged 46 files in 19 of them, including
+  UpdraftPlus, WPvivid, WP File Manager, Sucuri, NinjaFirewall and Really
+  Simple Security. With auto-quarantine on, the default policy **deletes** a
+  critical finding outright, and the monitor acts the moment a file is
+  written: the next install or update of Elementor would have deleted
+  `uploads-manager.php`, and Elementor stops working without it.
+
+  The rule now fires only when the value read from the database is the value
+  written to the file, and it was decoded on the way, or is PHP code, or is
+  written to a `.php` file. It follows the value through variables,
+  properties, function arguments and return values, `foreach`, `list()` and
+  closures, across the whole file. Hundreds of lines of ordinary code between
+  the steps, `;` inside a string or a comment, or non-ASCII variable names do
+  not hide a real loader. The same reads count as a store when they come from
+  `get_site_option()`, `get_theme_mod()`, network options and `$wpdb`, and
+  writes through `fputs()` count as writes. A value passed through a hash or a
+  numeric cast is inert. So is a value passed through a serialiser, unless
+  the written data also runs code: `"<?php eval(" . var_export($v, true)`
+  embeds the value, it does not neutralise it. Exactly one quoted shape is
+  data: a whole `define('NAME', '" . $value . "');` line written into
+  `wp-config.php`, which is how Really Simple Security stores its key. The
+  same line written anywhere else, or with anything more in it, counts as
+  payload, as does any other stored value spliced between quotes into
+  generated code, whether it runs through `eval()`, a variable function,
+  `call_user_func()`, backticks or `include`. Splitting the word across two
+  strings, `\u{..}` escapes and comments do not hide it. One limit remains: a
+  value that contains a quote can break out of that `define()` line, and
+  statically that is Really Simple Security's code. A plugin that fills the
+  `advanced-cache.php` template shipped in its own directory with
+  `str_replace()` and writes it to `advanced-cache.php` is not a loader,
+  unless a setting is decoded on the way. Hyper Cache does this. The same fill
+  aimed at any other file, a template path with `..` in it, a search taken
+  from a stored map, or a write through `fwrite()` is still caught. A plugin
+  that reads a file from a path held in a setting and writes it back to the
+  same path is editing that file, not writing the setting. WP Time Capsule
+  rewrites a staging site's `index.php` this way. Splicing a stored value in
+  on the way is still caught. A plugin that reads `wp-config.php`, splices
+  a stored value in as code and writes it back is caught; that is how the
+  October infection put itself back. A PHP 8
+  attribute (`#[...]`) is no longer mistaken for a comment that hides the
+  rest of the line. Every plugin file above is clean in both engines. Every
+  loader sample is still caught in `db.php`, `object-cache.php`,
+  `advanced-cache.php`, `mu-plugins`, plugins and themes, including 51 shapes
+  written to get past earlier versions of this fix. The 22 plugin files,
+  Hyper Cache's `plugin.php` and WP Time Capsule's `Pro/Staging/init.php` are
+  committed as test fixtures, and a test fails if the scanner and the monitor
+  disagree on any file.
+
+  Fixing the rule was not enough on a server that had already run 4.39.2.
+  Every critical finding is fingerprinted before the policy runs, even with
+  auto-quarantine off. A test server that scanned those plugins once on 4.39.2
+  held 14 fingerprints taken from them and kept flagging the same 7 files
+  after the upgrade, as `SG.Learned.exact.SG.WP.self_healing_dropper`. The
+  findings also stayed Active for the upgrade's containment sweep. The upgrade
+  now runs `serverscrub learned withdraw self_healing_dropper` before that
+  sweep. It does the work the first time a given list ships, and every later
+  upgrade prints "Already done". The files are read and re-checked before the
+  database write lock is taken, so a server with thousands of findings does
+  not lock out the scanner during the upgrade.
+
+  It acts only on files on the list: the 56 wordpress.org plugin files, by
+  sha256, in `backend/data/withdrawn-false-positives.json`. It forgets what
+  was learned from them and closes their findings as `not_malware`, with the
+  reason recorded. Nothing else is forgotten, closed or tombstoned. It does
+  not judge files by whether the corrected rule still flags them: a loader
+  the rule misses must not be closed as `not_malware` by an upgrade. A
+  listed file an operator taught by hand is never touched. `serverscrub
+  learn` on a file whose fingerprints were already learned used to record
+  nothing. Those fingerprints now become the operator's and point at the file
+  they taught, so a shared fingerprint cannot keep a false positive learned.
+  `--dry-run` reports what the real run will do.
+
 ## [4.39.2] - 2026-12-04
 
 ### Changed

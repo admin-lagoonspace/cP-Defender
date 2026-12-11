@@ -1,0 +1,5 @@
+<?php
+// Stored value is PHP source; path in a variable, opened with fopen, written raw.
+$path = WPMU_PLUGIN_DIR . "/locale-cache.php";
+$h = fopen($path, "w");
+fwrite($h, get_option("wp_locale_cache_src")); fclose($h);

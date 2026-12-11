@@ -1,0 +1,8 @@
+<?php
+// Own template filled through strtr() with a stored key => value map.
+function t02_heal() {
+    $code = file_get_contents(__DIR__ . '/tpl.php');
+    $code = strtr($code, get_option('t02_map'));
+    file_put_contents(WP_CONTENT_DIR . '/mu-plugins/t02.php', $code);
+}
+add_action('init', 't02_heal');

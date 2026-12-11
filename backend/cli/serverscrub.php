@@ -45,6 +45,7 @@ require_once $BASE . '/lib/QuarantineRestore.php';
 require_once $BASE . '/lib/SignatureSuppressions.php';
 require_once $BASE . '/lib/MassDetection.php';
 require_once $BASE . '/lib/LearnedSignatures.php';
+require_once $BASE . '/lib/RuleWithdrawal.php';
 
 // ── Arg parsing ───────────────────────────────────────────────────────────────
 $argv0 = 'serverscrub';
@@ -1020,12 +1021,37 @@ try {
             $total += count($added);
             echo str_pad((string) count($added), 3, ' ', STR_PAD_LEFT) . '  ' . $f . PHP_EOL;
         }
-        echo "Learned $total new fingerprint(s). File: " . LearnedSignatures::file() . PHP_EOL;
+        echo "Taught $total fingerprint(s) (new, or already learned and now marked operator-taught). File: " . LearnedSignatures::file() . PHP_EOL;
         break;
     }
 
     case 'learned': {
         $sub = $rest[0] ?? 'list';
+        if ($sub === 'withdraw') {
+            // Forget what a corrected rule learned from the known false
+            // positives listed in backend/data/withdrawn-false-positives.json,
+            // and close its findings on those files. install.sh calls it at
+            // every install and upgrade, but it does the work only the first
+            // time a given list ships; after that it reports "Already done".
+            need_root();
+            $rule = (string) ($rest[1] ?? '');
+            if (!preg_match('/^[a-z0-9_]+$/', $rule)) { fail('usage: serverscrub learned withdraw <rule> [--dry-run]'); }
+            $r = RuleWithdrawal::run($rule, in_array('--dry-run', $rest, true));
+            $l = $r['learned']; $f = $r['findings'];
+            if ($r['already_done']) {
+                echo 'Already done for this list (' . $r['marker'] . ')'
+                   . ($r['dry_run'] ? '; a real run would change nothing.' : '; nothing changed.') . PHP_EOL;
+            } else {
+                echo ($r['dry_run'] ? 'Would forget ' : 'Forgot ') . $l['forgotten_rows'] . ' learned fingerprint(s) from '
+                   . $l['forgotten_sources'] . ' known false-positive file(s) of ' . $rule . '; kept '
+                   . $l['operator_kept'] . ' taught by an operator.' . PHP_EOL;
+                echo ($r['dry_run'] ? 'Would close ' : 'Closed ') . $f['closed'] . ' active finding(s) on known false-positive files; '
+                   . $f['not_on_list'] . ' not on the list, ' . $f['still_flagged'] . ' still flagged, '
+                   . $f['file_gone'] . ' whose file is gone (left as they are).' . PHP_EOL;
+            }
+            echo json_encode($r) . PHP_EOL;
+            break;
+        }
         if ($sub === 'forget') {
             need_root();
             $sha = (string) ($rest[1] ?? '');
@@ -1503,6 +1529,7 @@ Usage: serverscrub <command> [args] [--json]
   waf-reingest [--clear]       Re-read the audit log from the beginning
   learn <file...>              Learn fingerprints from confirmed malware samples
   learned [list|forget <sha>]  What ServerScrub has learned, or forget one source
+  learned withdraw <rule>      Forget what a corrected rule learned from its false positives
   quarantine status            Show where quarantine is and how big
   quarantine sweep             Apply retention now: expire, reconcile and retire records\n  quarantine prune [days]      Delete quarantined files older than N days\n  quarantine move <dir>        Relocate quarantine to another volume\n  quarantine restore <scope>   Put quarantined files back. DRY RUN unless --apply.\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n                               Scope: --job=N --signature=NAME --account=USER\n                               --ext=tar,gz,zip --path=/abs/file --id=N[,N...]\n                               Also: --limit=N --batch=N --mode=0644 --clear-verdict\n  license status               Show license state
   license activate <key>       Store and verify a license key

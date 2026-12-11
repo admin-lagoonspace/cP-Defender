@@ -1,0 +1,7 @@
+<?php
+// Legitimate shape: a premium plugin caches a base64 licence blob from its option to a .json file.
+function my_lic_cache() {
+  $lic = get_option("my_lic_blob");
+  $json = base64_decode($lic);
+  file_put_contents(WP_CONTENT_DIR . "/uploads/my-lic.json", $json);
+}

