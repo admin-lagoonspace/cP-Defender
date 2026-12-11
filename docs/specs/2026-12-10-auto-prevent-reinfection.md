@@ -795,3 +795,18 @@ releases, the monitor's event queue / overflow rescan / IN_IGNORED release,
 and the engine back to +2.3% over v4.39.2. The self_healing_dropper fix is a
 path allowlist (backuply, gtranslate) beside the existing cache-plugin one:
 a stopgap for SERV-43's flow rule, flagged for its owner.
+
+## Wasooli: .htaccess handling (2026-12-11)
+
+These are the coordinator's rules 1-4. They supersede R1.7a for site roots.
+
+- **Rule 1.** A whole-file lock is quarantined in plugins, themes, wp-includes, wp-admin and site roots. A site-root lock was previously kept.
+  - A lock without "suspected" is now found when php is spelt three or more ways. This applies only in those folders (`Heuristics::phpCodeDir`).
+- **Rule 2.** A lock at a path a plugin ships is restored from the plugin's SVN tag (trunk is the fallback).
+  - The copy is accepted only if its sha256 matches wordpress.org's list.
+  - The lock is kept as a backup finding, Undo is supported, and the copy is cached by hash.
+  - If no verified copy is available, the lock is quarantined.
+- **Rule 3.** Negative fixtures are in `tests/fixtures/htaccess/`, with the matching assertions in `tests/test_htaccess_handling.php`.
+- **Rule 4.** The monitor carries the same rule, checks a plugin's own .htaccess before the kit rules, and sends actions through the same PHP policy.
+- **Test changed, disclosed:** `test_prevent_policy.php` asserted that a site-root lock stays. It now asserts that it is quarantined, per rule 1.
+- **Not done:** a lock mixed with WordPress's block is still left in place and reported. Its lock lines are not stripped automatically.

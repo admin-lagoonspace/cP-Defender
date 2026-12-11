@@ -1,0 +1,8 @@
+<FilesMatch "\.(php|PHP)$">
+Order allow,deny
+Deny from all
+</FilesMatch>
+<FilesMatch "^(ajax-handler)\.php$">
+Order allow,deny
+Allow from all
+</FilesMatch>

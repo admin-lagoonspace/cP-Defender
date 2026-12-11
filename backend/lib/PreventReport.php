@@ -60,6 +60,7 @@ class PreventReport
             }
             switch ($r['kind']) {
                 case 'quarantine':      $cls[$r['rule'] === 'lock_htaccess' ? 'locks' : 'quarantined'][] = $r; break;
+                case 'official_restore': $cls['locks'][] = $r; break;
                 case 'core_restore':    $cls['core'][] = $r; break;
                 case 'core_extra':      $cls['core_extra'][] = $r; break;
                 case 'wpconfig_repair': $cls['wpconfig'][] = $r; break;

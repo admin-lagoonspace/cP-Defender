@@ -3614,7 +3614,7 @@ class Scanner {
      * setting that cannot be read means no action; the mass bound applies
      * except to screened exact hashes and whole-file lock .htaccess (R1.12);
      * a .htaccess is moved only when it is the lock kit and nothing else, and
-     * never from a document root (R1.7a). Every outcome is one prevent_actions
+     * a lock over a plugin's own .htaccess is replaced with the official file. Every outcome is one prevent_actions
      * row, and a failure is recorded as a failure with its reason.
      */
     private function applyPreventPolicy(string $filePath, int $threatId, string $severity,
@@ -3658,6 +3658,15 @@ class Scanner {
             }
         }
 
+        // A lock written over a plugin's OWN .htaccess (akismet 5.7.2 on
+        // production): put wordpress.org's file back rather than leave the
+        // plugin with none. No verified official copy: contained below as any
+        // other lock.
+        if (basename($filePath) === '.htaccess' && ($s = OfficialChecksums::shipped($filePath)) !== null) {
+            $done = $this->restoreOfficialHtaccess($filePath, $threatId, $s, $base, $leave);
+            if ($done !== null) { return $done; }
+        }
+
         if (HtaccessGuard::covers($filePath)) {
             $row  = Database::fetchOne('SELECT hash FROM threats WHERE id=?', [$threatId]);
             $keep = Prevent::htaccessKeep($filePath, $rule, strtolower(trim((string) ($row['hash'] ?? ''))));
@@ -3685,6 +3694,49 @@ class Scanner {
         Prevent::record($base + ['action' => 'quarantined', 'status' => 'done',
                                  'detail' => 'quarantined by Stop reinfection automatically (' . $rule . ')']);
         return ['action' => 'quarantined', 'expires_at' => $r['expires_at'] ?? null];
+    }
+
+    /**
+     * Replace an indicator .htaccess at a path a plugin ships with the
+     * official file for the installed version. The bytes found are kept as a
+     * backup finding first (undo puts them back). Null: no verified official
+     * copy, or the file is not as detected -- the caller's ordinary handling
+     * decides, and says why.
+     */
+    private function restoreOfficialHtaccess(string $path, int $threatId, array $s, array $base, callable $leave): ?array
+    {
+        if (is_link($path) || !is_file($path)) { return null; }
+        $size = @filesize($path);
+        if ($size === false || $size > Heuristics::KIT_CONFIG_MAX) { return null; }
+        $now = @hash_file('sha256', $path);
+        if ($now === false) { return null; }
+        $row = Database::fetchOne('SELECT hash FROM threats WHERE id=?', [$threatId]);
+        $rec = strtolower(trim((string) ($row['hash'] ?? '')));
+        if ($rec !== '' && !hash_equals($rec, $now)) { return null; }
+        $bytes = OfficialChecksums::officialBytes($s);
+        if ($bytes === null) { return null; }
+        $src = 'wordpress.org ' . $s['slug'] . ' ' . $s['version'];
+        $b = Prevent::backup($path, 'htaccess', '.htaccess replaced with the official ' . $src . ' copy');
+        if (!$b['ok']) { return $leave('not restored: ' . ($b['error'] ?? 'no backup'), 'failed'); }
+        Prevent::unlockParents($path, 'the official restore');
+        if (!Prevent::atomicWrite($path, $bytes, 0644) || !in_array(@hash_file('sha256', $path), $s['sha256'], true)) {
+            Prevent::record(['kind' => 'official_restore', 'path' => $path, 'rule' => $base['rule'],
+                             'action' => 'not restored', 'status' => 'failed',
+                             'detail' => 'the write failed or did not verify', 'threat_id' => $b['threat_id']]);
+            Database::query('UPDATE threats SET action_taken=? WHERE id=?',
+                            ['failed: the official ' . $src . ' .htaccess could not be written', $threatId]);
+            return ['action' => 'failed', 'error' => 'official restore failed', 'reason' => 'official restore failed'];
+        }
+        Database::query("UPDATE threats SET status='resolved', action_taken=? WHERE id=?",
+                        ['restored: the official ' . $src . ' .htaccess was written back; what was there is kept as finding #'
+                         . $b['threat_id'], $threatId]);
+        Prevent::record(['kind' => 'official_restore', 'path' => $path, 'rule' => $base['rule'],
+                         'action' => 'restored from ' . $src, 'status' => 'done',
+                         'detail' => 'the lock is kept as finding #' . $b['threat_id'],
+                         'threat_id' => $b['threat_id'], 'new_hash' => hash('sha256', $bytes)]);
+        Logger::event('prevent_restored', 'high', '', $path,
+                      'Lock .htaccess replaced with the official ' . $src . ' file');
+        return ['action' => 'restored'];
     }
 
     /** How action_taken begins on a kit php.ini left in place. */

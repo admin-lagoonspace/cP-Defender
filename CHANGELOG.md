@@ -67,6 +67,41 @@ heading or touch VERSION mid-week._
 
 ### Changed
 
+- **A lock .htaccess is now handled on its own, and a legitimate one is never
+  touched.** Production carried 13,185 lock files, 12,907 of them one
+  237-byte file written on December 8-9 into plugin, theme and wp-includes
+  folders. One of them was written over akismet 5.7.2's own .htaccess. Before
+  this change, a lock in a site root was always left in place, and a lock
+  that spelt php several ways without the word "suspected" was not found at
+  all. Now:
+  - A lock that is a whole file in any folder whose PHP the site runs is
+    quarantined. That covers plugins, themes, wp-includes, wp-admin and site
+    roots.
+  - A lock written over a file a plugin ships is replaced with
+    wordpress.org's file for the installed version. The file is accepted only
+    if it matches the published sha256. The lock is kept as a backup and Undo
+    puts it back. If no verified copy can be fetched, the lock is quarantined
+    like any other.
+  - A lock that shares its file with WordPress's block or a plugin's section
+    is still left in place and reported.
+  - A plugin's own .htaccess is never a finding, in the scanner or the live
+    monitor.
+  - A deny-all in an uploads, log, cache or backup folder is never a finding,
+    and neither are Wordfence, AIOS, iThemes, LiteSpeed or W3TC rules. Each
+    of these has a fixture in `tests/fixtures/htaccess/`.
+
+- **Checksum suppression now covers more of a busy server in its first scan.**
+  The December 11 production rescan still reported 46 hits on files identical
+  to wordpress.org's releases. These were in backup-backup, copy-delete-posts,
+  backuply, google-sitemap-generator, kivicare-clinic-management-system,
+  wp-travel-engine and cookie-law-info.
+  - Each of those seven plugins is now in the plugin gate. On every one of
+    them, every gated-rule match is suppressed by checksum.
+  - A single run may now fetch 1,000 checksum lists instead of 300. The likely
+    cause of the 46 hits is that 300 is fewer than the slug and version pairs
+    on a server with 174 WordPress sites, but this has not been confirmed on
+    the server.
+
 - **Official wordpress.org files are no longer heuristic findings.** A
   read-only production dry run of this week's build found 1,392 high and
   critical hits on plugin files byte-identical to wordpress.org's releases

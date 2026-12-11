@@ -26,8 +26,14 @@ class OfficialChecksums
 {
     /** wordpress.org lookups per day, separate from the core check's budget. */
     public const REQ_PER_DAY = 1000;
-    /** Lookups one process may make; the rest wait for the next scan. */
-    public const REQ_PER_RUN = 300;
+    /**
+     * Lookups one process may make; the rest wait for the next scan. Was 300:
+     * a server with more installed slug@version pairs than that (production
+     * has 174 WordPress sites) left the rest unsuppressed for a whole night,
+     * which is the likely source of the 46 official-file hits on the
+     * December 11 rescan. Each list is cached, so this is a first-run cost.
+     */
+    public const REQ_PER_RUN = 1000;
     /** A version wordpress.org had no list for is asked again after this. */
     public const MISS_TTL = 86400;
     /** Top-level PHP files read to find a plugin's header, at most. */
@@ -146,6 +152,66 @@ class OfficialChecksums
             @touch($miss);
         }
         return self::$lists[$key] = $list;
+    }
+
+    /** Largest official file fetched for a restore. A shipped .htaccess is under 2 KB. */
+    public const OFFICIAL_FILE_MAX = 65536;
+
+    /**
+     * The wordpress.org entry for a file inside an installed plugin, whatever
+     * the file holds now: ['slug','version','rel','sha256' => [..]], or null
+     * when the plugin, its version or its list is unknown or the path is not
+     * one it ships. On production the attacker wrote its lock over akismet
+     * 5.7.2's own .htaccess; this is how that is told apart from a lock in a
+     * folder no plugin ships an .htaccess for (SERV-46 .htaccess handling).
+     */
+    public static function shipped(string $path): ?array
+    {
+        $p = str_replace('\\', '/', $path);
+        if (!preg_match('#^(.*/wp-content/plugins/)([A-Za-z0-9._-]+)/(.+)$#', $p, $m)) { return null; }
+        $v = self::pluginVersion($m[1] . $m[2], $m[2]);
+        if ($v === null) { return null; }
+        $list = self::pluginList($m[2], $v);
+        if (!isset($list[$m[3]])) { return null; }
+        return ['slug' => $m[2], 'version' => $v, 'rel' => $m[3], 'sha256' => $list[$m[3]]];
+    }
+
+    /**
+     * The official bytes for a shipped() entry, or null. Fetched as one small
+     * file from the plugin's SVN tag (then trunk, which some plugins release
+     * from), and accepted ONLY when its sha256 is the one wordpress.org lists
+     * for this path and version -- nothing else is ever written to a site.
+     * Cached by hash, so 13,000 copies of one plugin's file cost one request.
+     * Shares the per-run and per-day request budgets with the checksum lists.
+     */
+    public static function officialBytes(array $s): ?string
+    {
+        $want = (array) ($s['sha256'] ?? []);
+        if (!$want || !isset($s['slug'], $s['version'], $s['rel'])) { return null; }
+        $d = self::cacheDir() . '/' . $s['slug'] . '/' . $s['version'] . '.files';
+        foreach ($want as $h) {
+            $f = $d . '/' . $h;
+            if (is_file($f) && !is_link($f)) {
+                $b = (string) @file_get_contents($f);
+                if (hash('sha256', $b) === $h) { return $b; }
+            }
+        }
+        $base = rtrim(getenv('SG_WPORG_SVN') ?: 'https://plugins.svn.wordpress.org', '/');
+        $rel  = implode('/', array_map('rawurlencode', explode('/', (string) $s['rel'])));
+        foreach (['tags/' . rawurlencode((string) $s['version']), 'trunk'] as $where) {
+            if (self::$runReqs >= self::REQ_PER_RUN) { return null; }
+            self::$runReqs++;
+            $r = CoreIntegrity::fetch($base . '/' . rawurlencode((string) $s['slug']) . '/' . $where . '/' . $rel,
+                                      'plugin_sums_http', self::REQ_PER_DAY);
+            $b = $r['body'];
+            if ($b === null || strlen($b) > self::OFFICIAL_FILE_MAX) { continue; }
+            $h = hash('sha256', $b);
+            if (!in_array($h, $want, true)) { continue; }
+            if (!is_dir($d)) { @mkdir($d, 0700, true); }
+            @file_put_contents($d . '/' . $h, $b);
+            return $b;
+        }
+        return null;
     }
 
     /** ['version'=>..., 'sums'=>rel=>md5] for a WordPress root, or null. */

@@ -13,6 +13,7 @@
  */
 require __DIR__ . '/../bootstrap.php';
 require_once dirname(__DIR__, 2) . '/backend/lib/Prevent.php';
+require_once dirname(__DIR__, 2) . '/backend/lib/OfficialChecksums.php';
 
 $root = rtrim(str_replace('\\', '/', (string) ($argv[1] ?? '')), '/');
 if ($root === '' || !is_dir($root)) { fwrite(STDERR, "usage: gate_php.php <tree>\n"); exit(2); }
@@ -45,10 +46,15 @@ foreach ($it as $f) {
         $k = Heuristics::evaluate($p, $c, true);
         if ($k) { $names['SG.WP.' . $k['name']] = $k['severity']; }
     }
+    // Is this wordpress.org's own file for the release? Scanner::runPatternScan()
+    // then records fingerprints only, so a heuristic name here is suppressed
+    // in the product. Fetched live, as the zip was; offline means null.
+    $official = $names ? OfficialChecksums::verify($p, $c) : null;
     foreach ($names as $n => $sev) {
         $short = preg_replace('/^SG\.WP\./', '', $n);
         echo json_encode(['engine' => 'scanner', 'path' => substr($p, strlen($root) + 1), 'rule' => $n, 'severity' => $sev,
-                          'serv45' => Prevent::isIndicator($n) || in_array($short, Heuristics::PREVENT_REPORT, true)],
+                          'serv45' => Prevent::isIndicator($n) || in_array($short, Heuristics::PREVENT_REPORT, true),
+                          'official' => $official],
                          JSON_UNESCAPED_SLASHES) . "\n";
     }
 }

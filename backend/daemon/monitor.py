@@ -1596,8 +1596,25 @@ def kit_php_ini(data):
     return {'whole': whole}
 
 
-def kit_htaccess(data):
+_P_PHPFORM = re.compile(r'(?<![A-Za-z])[Pp][Hh][Pp](?![A-Za-z0-9])')
+_P_DATADIR = re.compile(r'/wp-content/(?:uploads|cache|upgrade|backup[^/]*|updraft|wflogs|ai1wm-backups|wpvividbackups)/', re.I)
+_P_CODEDIR = re.compile(r'/wp-content/(?:plugins|themes|mu-plugins)/|/wp-(?:includes|admin)/')
+
+
+def php_code_dir(path):
+    """Heuristics::phpCodeDir(): a folder whose PHP the site runs."""
+    p = path.replace('\\', '/')
+    if _P_DATADIR.search(p):
+        return False
+    if _P_CODEDIR.search(p):
+        return True
+    d = p.rsplit('/', 1)[0]
+    return os.path.isfile(d + '/wp-load.php') and os.path.isdir(d + '/wp-includes')
+
+
+def kit_htaccess(data, path=''):
     """'kit_htaccess', 'lock_htaccess' or None. Same rule as Heuristics::kitHtaccess()."""
+    code_dir = bool(path) and php_code_dir(path)
     php_granted = scripts_allowed = lock_deny = index_only = False
     for m in _FILESMATCH.finditer(data):
         pat = (m.group(1) or m.group(2) or m.group(3) or b'').decode('latin-1')
@@ -1611,6 +1628,9 @@ def kit_htaccess(data):
         if 'php' in ext and allow_all and ext & {'sh', 'pl', 'bash', 'perl'}:
             scripts_allowed = True
         if 'php' in ext and 'suspected' in ext and denied:
+            lock_deny = True
+        # php spelt three or more ways, denied where the site runs PHP.
+        if code_dir and denied and len(set(_P_PHPFORM.findall(pat))) >= 3:
             lock_deny = True
         if re.sub(r'[\s^$()\\]', '', pat).lower() == 'index.php' and (allow_all or granted):
             index_only = True
@@ -1729,7 +1749,7 @@ def kit_config(path, data):
         return None
     if kit_config_name(path) == 'php.ini':
         return 'kit_php_ini' if kit_php_ini(data) is not None else None
-    return kit_htaccess(data)
+    return kit_htaccess(data, path)
 
 
 # Heuristics::fakeWellKnown(). A directory name alone is not evidence:
@@ -2052,6 +2072,10 @@ def scan(path, max_size=None):
             if sz > KIT_CONFIG_MAX: return None
             with open(path, 'rb') as fh:
                 data = fh.read()
+            # A plugin's own .htaccess, byte for byte: never a finding
+            # (Scanner::kitInspect() checks OfficialChecksums first too).
+            if official_file(path, data):
+                return learned_exact(data)
             k = kit_config(path, data)
             if k: return ('SG.WP.' + k, 'high')
             return learned_exact(data)

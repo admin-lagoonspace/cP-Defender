@@ -84,6 +84,10 @@ $auto = [
     // SERV-39 left this in place (a learned match is not a whole-file {MD5});
     // with auto_prevent on, an exact kit hash is the whole file, so it goes.
     'hash_ht' => $put("$W/assets/y/.htaccess", $SHELL),
+    // SERV-46 .htaccess handling REVERSED R1.7a here: a site root runs PHP, so
+    // a lock there that is the lock and nothing else is the attack and goes.
+    // It used to be left in place; see test_htaccess_handling.php.
+    'docroot' => $put("$W/.htaccess", $LOCK),
 ];
 $bytes = [];
 foreach ($auto as $k => $p) { $bytes[$k] = file_get_contents($p); @chmod($p, 0640); }
@@ -92,7 +96,6 @@ $report = [
     'bare'    => $put("$W/wp-content/fa8d21/index.php", t_inert_payload('bare hex')),
     'typo'    => $put("$W/wper.php", t_inert_payload('typosquat, content clean')),
     'mixed'   => $put("$W/wp-content/uploads/.htaccess", $LOCK . "# BEGIN WordPress\nRewriteEngine On\n# END WordPress\n"),
-    'docroot' => $put("$W/.htaccess", $LOCK),
 ];
 $priv = $put("$W/wp-admin/.htaccess", "AuthType Basic\nAuthName \"Restricted\"\nAuthUserFile \"/home/acct/.htpasswds/public_html/wp-admin/passwd\"\nRequire valid-user\n");
 $privHash = hash_file('sha256', $priv);
@@ -131,8 +134,6 @@ foreach ($report as $k => $p) {
 }
 t_ok(strpos((string) ($row($j, $report['mixed'])['action_taken'] ?? ''), 'not the lock') !== false,
      'the lock inside a WordPress .htaccess says why it stayed: it also holds rules that are not the lock\'s');
-t_ok(strpos((string) ($row($j, $report['docroot'])['action_taken'] ?? ''), 'document root') !== false,
-     'the lock in a document root says why it stayed');
 t_eq([], $row($j, $priv), 'wp-admin/.htaccess with AuthType Basic produces no finding at all');
 t_eq($privHash, hash_file('sha256', $priv), 'and is untouched');
 

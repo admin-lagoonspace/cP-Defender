@@ -1034,7 +1034,7 @@ class Heuristics
                 // file as it is then: see Scanner::applyThreatPolicy().
             ]];
         }
-        $h = self::kitHtaccess($content);
+        $h = self::kitHtaccess($content, $path);
         if ($h === 'kit_htaccess') {
             return [[
                 'name'     => 'kit_htaccess',
@@ -1139,8 +1139,9 @@ class Heuristics
      * so that requirement let every copy of it through. Whether a match may be
      * moved is a separate question: lockHtaccessWhole().
      */
-    public static function kitHtaccess(string $content): ?string
+    public static function kitHtaccess(string $content, string $path = ''): ?string
     {
+        $codeDir = $path !== '' && self::phpCodeDir($path);
         if (!preg_match_all('/<FilesMatch\s+(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))\s*>(.*?)<\/FilesMatch\s*>/is',
                             $content, $m, PREG_SET_ORDER)) {
             return null;
@@ -1160,6 +1161,11 @@ class Heuristics
                 $scriptsAllowed = true;
             }
             if (isset($ext['php']) && isset($ext['suspected']) && $denied) $lockDeny = true;
+            // The same lock without "suspected": php spelt three or more ways
+            // (php|PHP|Php...) is written to beat a case-sensitive match, which
+            // no plugin's own rule needs, and it denies PHP where the site runs
+            // PHP. Only there: a data folder's deny is the customer's.
+            if ($codeDir && $denied && self::phpCaseForms($pat) >= 3) $lockDeny = true;
             if (strtolower(preg_replace('/[\s^$()\\\\]/', '', $pat)) === 'index.php' && ($allowAll || $granted)) {
                 $indexOnly = true;
             }
@@ -1167,6 +1173,29 @@ class Heuristics
         if ($phpGranted && $scriptsAllowed) return 'kit_htaccess';
         if ($lockDeny)                      return 'lock_htaccess';
         return null;
+    }
+
+    /** How many different spellings of "php" (php, PHP, Php...) an extension list holds. */
+    private static function phpCaseForms(string $pat): int
+    {
+        preg_match_all('/(?<![A-Za-z])[Pp][Hh][Pp](?![A-Za-z0-9])/', $pat, $m);
+        return count(array_unique($m[0]));
+    }
+
+    /**
+     * Is $path's folder one whose PHP the site runs: a plugin or theme, core's
+     * wp-includes or wp-admin, or a WordPress root? Uploads, caches, logs and
+     * backups are not, and a deny on PHP there is ordinary hardening.
+     */
+    public static function phpCodeDir(string $path): bool
+    {
+        $p = str_replace('\\', '/', $path);
+        if (preg_match('#/wp-content/(?:uploads|cache|upgrade|backup[^/]*|updraft|wflogs|ai1wm-backups|wpvividbackups)/#i', $p)) {
+            return false;
+        }
+        if (preg_match('#/wp-content/(?:plugins|themes|mu-plugins)/|/wp-(?:includes|admin)/#', $p)) return true;
+        $d = dirname($p);
+        return @is_file($d . '/wp-load.php') && @is_dir($d . '/wp-includes');
     }
 
     /**
@@ -1179,9 +1208,9 @@ class Heuristics
      * section, a php_value, a Header -- and the file holds something the
      * customer needs, so it is reported and left where it is.
      */
-    public static function lockHtaccessWhole(string $content): bool
+    public static function lockHtaccessWhole(string $content, string $path = ''): bool
     {
-        if (self::kitHtaccess($content) !== 'lock_htaccess') return false;
+        if (self::kitHtaccess($content, $path) !== 'lock_htaccess') return false;
         foreach (preg_split('/\r\n|\r|\n/', $content) ?: [] as $line) {
             $l = trim($line);
             if ($l === '') continue;

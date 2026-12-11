@@ -109,14 +109,18 @@ class Prevent
     /**
      * Why an indicator .htaccess must stay where it is, or null when it may be
      * quarantined (R1.7a). Read again here, on the file as it is now.
+     *
+     * A document root is no longer a reason on its own. A site root holds PHP
+     * the site runs, so a lock there is the attack, not the customer's
+     * configuration; what protects the customer's own rules is the test
+     * below -- a lock that shares its file with WordPress's block, Directory
+     * Privacy or a plugin's section is left and reported, and only a file that
+     * is the lock and nothing else is moved (SERV-46 .htaccess handling).
      */
     public static function htaccessKeep(string $path, string $rule, string $recordedHash): ?string
     {
         if (is_link($path))  { return 'it is a symbolic link'; }
         if (!is_file($path)) { return 'it is not a regular file'; }
-        if (self::isDocroot(dirname($path))) {
-            return 'it is in a site\'s document root, where removing it would change how the whole site is served';
-        }
         $size = @filesize($path);
         if ($size === false || $size > Heuristics::KIT_CONFIG_MAX) { return 'it is too large to check'; }
         $c = @file_get_contents($path);
@@ -124,7 +128,7 @@ class Prevent
         if ($recordedHash !== '' && !hash_equals(strtolower($recordedHash), hash('sha256', $c))) {
             return 'it has changed since detection';
         }
-        if ($rule === 'lock_htaccess' && !Heuristics::lockHtaccessWhole($c)) {
+        if ($rule === 'lock_htaccess' && !Heuristics::lockHtaccessWhole($c, $path)) {
             return 'it also holds rules that are not the lock\'s (WordPress, Directory Privacy or a plugin); '
                  . 'removing it would remove those too, so review it and remove the lock lines by hand';
         }
@@ -420,7 +424,7 @@ class Prevent
         } else {
             $tid = (int) ($a['threat_id'] ?? 0);
             if ($tid <= 0) { return ['success' => false, 'error' => 'this action kept no copy'];  }
-            if (in_array($a['kind'], ['core_restore', 'wpconfig_repair'], true)) {
+            if (in_array($a['kind'], ['core_restore', 'wpconfig_repair', 'official_restore'], true)) {
                 $now = is_file($path) ? @hash_file('sha256', $path) : false;
                 if ($now === false || !hash_equals((string) $a['new_hash'], $now)) {
                     return ['success' => false, 'error' => 'the file has changed since the repair; restore the backup by hand (finding #' . $tid . ')'];

@@ -61,6 +61,7 @@ backend/lib/MailQueue.php	localDomains	1
 backend/lib/MailQueue.php	snapshot	2
 backend/lib/NetworkGuard.php	procNet	1
 backend/lib/OfficialChecksums.php	cacheDir	1
+backend/lib/OfficialChecksums.php	officialBytes	2
 backend/lib/OfficialChecksums.php	pluginList	3
 backend/lib/Prevent.php	atomicWrite	11
 backend/lib/Prevent.php	backup	4

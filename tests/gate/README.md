@@ -57,3 +57,11 @@ used for this.
 
 Install-and-update behaviour (WordPress writing these files through the
 monitor, with auto_prevent on) is exercised in docker, not here.
+
+## Official files (SERV-46)
+
+Gated-rule matches on a file that is byte-identical to wordpress.org's release are counted and printed. They do not fail the gate, because the product suppresses them by checksum and records fingerprints only (`OfficialChecksums`).
+
+The scanner engine fetches the live checksum list, and the monitor engine reads the same cache. If the gate runs offline, nothing is suppressed and the gate fails. That matches the product, which also does not suppress when it is offline.
+
+Use `--only slug,slug` while you are adding rows. The run that counts is the full one.

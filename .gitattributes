@@ -18,3 +18,4 @@ website/htaccess.site text eol=lf
 # name); no line-ending conversion.
 tests/fixtures/self-healing-dropper/** -text
 tests/fixtures/self-healing-dropper-clean/** -text
+tests/fixtures/htaccess/** -text

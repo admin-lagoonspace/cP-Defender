@@ -23,7 +23,7 @@ environment variable that skips it.
 Elementor Pro is not covered by this gate; its coverage comes from a read-only
 dry run on production, done outside the repo (see tests/gate/README.md).
 
-Usage: python scripts/plugin_gate.py [--php PATH] [--pin]
+Usage: python scripts/plugin_gate.py [--php PATH] [--pin] [--only slug,slug]
   --pin   fill in sha256 values the manifest leaves as '-' (when adding a row)
 """
 import hashlib
@@ -159,7 +159,13 @@ def main():
     fails = []
     pinned = {}
     other = 0
+    suppressed = 0
+    # --only a,b: those slugs alone (a quick check while adding rows; the
+    # gate that counts is the run with no --only).
+    only = set(args[args.index('--only') + 1].split(',')) if '--only' in args else None
     for row in rows():
+        if only is not None and row['slug'] not in only:
+            continue
         label = '%s %s' % (row['slug'], row['version'])
         zp, err = fetch(row)
         if zp is None:
@@ -176,6 +182,10 @@ def main():
             fails.append('%s: sha256 %s does not match the manifest %s' % (label, got, row['sha256']))
             continue
         work = tempfile.mkdtemp(prefix='sg-gate-')
+        # One checksum cache for both engines: the scanner fetches the
+        # wordpress.org list, the monitor reads it as it does on a server.
+        sums = tempfile.mkdtemp(prefix='sg-gate-sums-')
+        os.environ['SG_PLUGIN_SUMS_CACHE'] = sums
         try:
             n = extract(zp, row, work)
             res = {}
@@ -187,6 +197,13 @@ def main():
                     continue
                 res[eng] = out
                 for f in out[0]:
+                    if (not f.get('serv45') and str(f.get('rule', '')).split('.')[-1] in GATED
+                            and f.get('official')):
+                        # wordpress.org's own file: the product records it as a
+                        # fingerprint check only (OfficialChecksums). Counted,
+                        # so a rule that regresses on official code stays visible.
+                        suppressed += 1
+                        continue
                     if f.get('serv45') or str(f.get('rule', '')).split('.')[-1] in GATED:
                         fails.append('%s, %s, %s, %s, %s' % (eng, label, f['path'], f['rule'], f['severity']))
                     else:
@@ -199,6 +216,7 @@ def main():
                     if f.get('serv45') or str(f.get('rule', '')).split('.')[-1] in GATED)))
         finally:
             shutil.rmtree(work, ignore_errors=True)
+            shutil.rmtree(sums, ignore_errors=True)
     if pinned:
         with open(MANIFEST, encoding='utf-8') as fh:
             lines = fh.read().split('\n')
@@ -211,6 +229,9 @@ def main():
         print('  pinned %d row(s) in plugin-gate.tsv' % len(pinned))
     print('  Elementor Pro is not covered by this gate; its coverage comes from a read-only dry run on '
           'production, done outside the repo.')
+    if suppressed:
+        print('  %d gated-rule match(es) on files byte-identical to wordpress.org\'s release: '
+              'suppressed by checksum, as the product does' % suppressed)
     if other:
         print('  %d finding(s) from rules outside SERV-45 (SERV-44 scope, not gated here yet)' % other)
     if fails:
