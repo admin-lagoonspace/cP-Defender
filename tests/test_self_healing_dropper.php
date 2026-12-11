@@ -183,6 +183,9 @@ $fixtures = [
     'h-r4-q10-include-dir.txt'                 => 'an include of __DIR__ . \'/\' . the stored value',
     'h-r4-q11-decoder-in-splice.txt'           => 'base64_decode(get_option()) spliced between quotes, in the write',
     'h-r4-q12-decoder-in-splice-assign.txt'    => 'the same through an assignment',
+    // Round 6 (Shakaal round 5): in-place rewrites that are not.
+    'h-r6-i02-inplace-decode-step.txt'         => 'a file read from a stored path, decoded in a separate statement, written back (v4.39.2 caught it)',
+    'h-r6-i06-path-reassigned.txt'             => 'the path variable reassigned to a mu-plugin path between the read and the write: a copy',
     // Round 5 (Shakaal R4-2): template fills the own-template exemption let through.
     'h-r5-t01-tpl-stored-fill-mu.txt'          => 'own template filled with a raw stored value, written into a mu-plugin',
     'h-r5-t02-tpl-strtr-map.txt'               => 'own template filled through strtr() with a stored map',

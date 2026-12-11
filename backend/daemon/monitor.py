@@ -1249,6 +1249,21 @@ def stored_payload_to_file(data):
         base = tainted, decoded, tainted_cfg = propagate(None)
         readbacks = set(r[10] for r in recs if r[10] is not None)
 
+        def in_place(tk):
+            # An in-place rewrite only if the path variable is assigned once
+            # (i06: reassigned to a mu-plugin path, it is a copy) and nothing
+            # assigned along the read content's flow decodes (i02: decoded in
+            # a separate statement and written back).
+            if sum(1 for r in recs if r[0] == tk) > 1:
+                return False
+            content = set(r[0] for r in recs if r[10] == tk)
+            for _q in range(_FLOW_MAX_PASSES):
+                more = set(r[0] for r in recs if r[1] & content) - content
+                if not more:
+                    break
+                content |= more
+            return not any(r[3] for r in recs if r[0] in content)
+
         for m in _FLOW_SINK.finditer(code):
             o = m.end() - 1
             c = _flow_close(code, o, _FLOW_ARGS_MAX)
@@ -1268,7 +1283,7 @@ def stored_payload_to_file(data):
             tv = refs(target, o + 1)
             tm = _FLOW_TARGET_VAR.match(target)
             tk = key(scope_of(o), tm.group(2), tm.group(1) is not None) if tm is not None else None
-            if tk is not None and tk in readbacks:
+            if tk is not None and tk in readbacks and in_place(tk):
                 tainted, decoded, tainted_cfg = propagate(tk)    # rewriting the file it read
             else:
                 tainted, decoded, tainted_cfg = base
