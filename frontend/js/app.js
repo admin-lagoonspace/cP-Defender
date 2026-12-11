@@ -4723,7 +4723,7 @@ async function loadPreventPanel(page) {
     const st = a.reverted_at ? 'undone' : a.status;
     const badge = st === 'done' ? 'badge-green' : (st === 'failed' ? 'badge-red' : 'badge-gray');
     const undo = (a.status === 'done' && !a.reverted_at)
-      ? `<button class="btn btn-ghost btn-xs" onclick="undoPrevent(${+a.id})">Undo</button>` : '';
+      ? `<button class="btn btn-ghost btn-xs" onclick="undoPrevent(${Number(a.id)})">Undo</button>` : '';
     return `<tr><td>${esc(when)}</td><td><span class="badge ${badge}">${esc(st)}</span></td>`
       + `<td>${esc(a.kind)}</td><td class="mono" style="word-break:break-all">${esc(a.path)}</td>`
       + `<td>${esc(a.rule)}</td><td>${esc(a.action)}${a.detail ? '<br><span style="color:var(--txt3)">' + esc(a.detail) + '</span>' : ''}</td><td>${undo}</td></tr>`;

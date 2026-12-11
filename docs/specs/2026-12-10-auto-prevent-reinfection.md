@@ -771,4 +771,15 @@ the clamp assertion was `<= 500000`; the bound is now 2,000,000 by request,
 so it says `<= 2000000`. `tests/test_kit_scan.php`: now sets
 `auto_prevent=0`, because it pins SERV-39's policy and SERV-45 deliberately
 quarantines a kit-hash copy named `.htaccess` (asserted in
-`test_prevent_policy.php`, `hash_ht`). No assertion text was weakened.
+`test_prevent_policy.php`, `hash_ht`). `tests/test_kit_rules.php`: the
+seed ceiling was 1,000 rows and the 126 new fingerprints make 1,023; it is
+now 1,200, with a comment. `tests/account_writes_declared.txt`: the new
+file-changing functions (core restore, backup, undo, permission repair,
+wp-config lint) are declared. Shakaal should judge whether those four are
+legitimate changes or weakening.
+
+**Found, not fixed (out of scope).** In the monitor's set-up walk the
+anomaly cut can land on an account directory that is not under `/home/<x>`
+(so `_HOME_DIR` does not protect it) and then drops the high-risk watches
+already placed below it. Production accounts are all `/home/<x>`, so this
+does not bite there; the 600k docker run uses `/home` and passes.

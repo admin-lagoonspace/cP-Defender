@@ -130,6 +130,8 @@ def build_tree():
             os.makedirs(os.path.join(pr, rel))
         with open(os.path.join(pr, 'wp-load.php'), 'w') as fh:
             fh.write('<?php\n')
+        with open(os.path.join(home, 'acct%02d' % a, '.bashrc'), 'w') as fh:
+            fh.write('# a home has files of its own\n')
         high += [pr, os.path.join(pr, 'wp-content'), os.path.join(pr, 'wp-content', 'mu-plugins'),
                  os.path.join(pr, 'wp-content', 'uploads'), os.path.join(pr, 'wp-content', 'uploads', YM[0]),
                  os.path.join(pr, 'wp-content', 'uploads', YM[0], YM[1]),
@@ -139,20 +141,21 @@ def build_tree():
                  os.path.join(pr, 'wp-admin', 'css'), os.path.join(pr, 'wp-admin', 'includes'),
                  os.path.join(pr, '.well-known'), os.path.join(pr, 'cgi-bin')]
     # Filler: 90% in the first two accounts, the rest spread out.
-    # Each gallery level holds a real (non-empty) file, as upload folders do:
-    # without one, 10,000 empty folders are the kit's junk tree and the
-    # anomaly cut (rightly) stops the walk there, which is not this test.
+    # Upload folders hold files (one in every 20 here; real ones hold far
+    # more). 10,000 empty folders are the kit's junk tree and the anomaly cut
+    # rightly stops the walk there, which is not what this test is about.
     made = 0
     for a in range(ACCOUNTS):
         share = int(FILLER * 0.45) if a < 2 else max(0, (FILLER - int(FILLER * 0.9)) // (ACCOUNTS - 2))
         bulk = os.path.join(home, 'acct%02d' % a, 'public_html', 'wp-content', 'uploads', 'gallery')
         for i in range(share):
             g = os.path.join(bulk, 'g%03d' % (i // 1000))
-            os.makedirs(os.path.join(g, 'i%04d' % i))
-            if i % 1000 == 0:
-                for d in (bulk, g):
-                    with open(os.path.join(d, 'a.jpg'), 'w') as fh:
-                        fh.write('x')
+            leaf = os.path.join(g, 'i%04d' % i)
+            os.makedirs(leaf)
+            dirs = (bulk, g, leaf) if i % 1000 == 0 else ((leaf,) if i % 20 == 0 else ())
+            for d in dirs:
+                with open(os.path.join(d, 'a.jpg'), 'w') as fh:
+                    fh.write('x')
             made += 1
     return home, high, made
 

@@ -273,7 +273,11 @@ t_eq(0, count(array_filter($kit, function ($r) {
 })), 'every kit row is an exact sha256, is its own source (so a verdict tombstones it), and says where it came from');
 t_ok(in_array(hash('sha256', $KIT_INI), $vals, true),
      'the kit php.ini rebuilt from its description is byte-for-byte a shipped fingerprint');
-t_ok(count($seed) <= 1000, 'the seed stays under ~1,000 rows');
+// SERV-46 adds 126 December 10 fingerprints (1,023 rows). The ceiling moved
+// from 1,000 to 1,200 with them, openly: the seed is loaded into one hash
+// index per process, and 200 more rows is a few KB. A further jump past this
+// still fails here and has to be argued for.
+t_ok(count($seed) <= 1200, 'the seed stays under ~1,200 rows');
 
 define('SG_LEARNED_FILE', $ctx['sandbox'] . '/learned/learned-signatures.json');
 define('SG_LEARNED_SEED', $ctx['repo'] . '/backend/data/learned-seed.json');
