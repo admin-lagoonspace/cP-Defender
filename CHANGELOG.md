@@ -70,13 +70,14 @@ heading or touch VERSION mid-week._
   that reads a file from a path held in a setting and writes it back to the
   same path is editing that file, not writing the setting. WP Time Capsule
   rewrites a staging site's `index.php` this way. Splicing a stored value in
-  on the way is still caught. A plugin that reads `wp-config.php`, splices
+  or decoding the content on the way, or pointing the path somewhere else
+  before the write, is still caught. A plugin that reads `wp-config.php`, splices
   a stored value in as code and writes it back is caught; that is how the
   October infection put itself back. A PHP 8
   attribute (`#[...]`) is no longer mistaken for a comment that hides the
   rest of the line. Every plugin file above is clean in both engines. Every
   loader sample is still caught in `db.php`, `object-cache.php`,
-  `advanced-cache.php`, `mu-plugins`, plugins and themes, including 51 shapes
+  `advanced-cache.php`, `mu-plugins`, plugins and themes, including 53 shapes
   written to get past earlier versions of this fix. The 22 plugin files,
   Hyper Cache's `plugin.php` and WP Time Capsule's `Pro/Staging/init.php` are
   committed as test fixtures, and a test fails if the scanner and the monitor

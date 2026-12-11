@@ -115,6 +115,8 @@ FIXTURES = ['a-db-dropin.txt', 'c-transient-gzinflate-fwrite.txt', 'd-postmeta-b
             # upgrade step closed them as not_malware (Shakaal R2-1).
             'h-r03-var-export-eval.txt', 'h-r04-json-encode-eval.txt', 'h-r05-readback-self.txt',
             'h-r06-wpconfig-reinject.txt', 'h-r11-php8-attribute-oneline.txt', 'h-x01-quoted-eval-wpconfig.txt',
+            # Round 6 (Shakaal round 5): in-place rewrites that are not.
+            'h-r6-i02-inplace-decode-step.txt', 'h-r6-i06-path-reassigned.txt',
             # Round 5 (Shakaal R4-2): template fills the own-template exemption let through.
             'h-r5-t01-tpl-stored-fill-mu.txt', 'h-r5-t02-tpl-strtr-map.txt', 'h-r5-t03-tpl-array-key-fill.txt', 'h-r5-t04-tpl-helper-decoded-fill.txt', 'h-r5-t05-tpl-path-traversal.txt', 'h-r5-t06-tpl-constant-path.txt', 'h-r5-t07-tpl-inline-decoded-fill.txt', 'h-r5-t08-tpl-wpdb-fill.txt', 'h-r5-t09-tpl-fill-var.txt', 'h-r5-t10-tpl-fopen-fwrite.txt', 'h-r5-t11-tpl-subject-array.txt',
             # Round 4 (Shakaal R3-1): quoted splices round 3 exempted.

@@ -1,7 +1,7 @@
 # self_healing_dropper takes Elementor, WooCommerce and Wordfence files
 
 **Asked for:** "Fix the pre-existing Elementor `core/files/uploads-manager.php` self_healing_dropper false positive now, as its own ticket" (the user's answer was "Yes for all" to the four questions in the SERV-42 round-2 notes; this was question 4)
-**Status:** built (round 5, after Shakaal round-4 FAIL on 70bcde5), ready-for-shakaal
+**Status:** built (round 6, after Shakaal round-5 FAIL on ec928db), ready-for-shakaal
 **Size:** Z (a false positive in a rule that already shipped)
 **Tracking:** Multica SERV-43
 **Branch / worktree:** `fix/self-healing-dropper-fp`, based on `origin/main` at v4.39.2 (`9a8c11b`). Not based on the SERV-42 random-dir kit branch, and kept separate from it.
@@ -733,3 +733,11 @@ positive (wordpress.org file, listed by sha256); the rule was corrected".
 - **Not done:**
   - t12 / q13: waiting on the user.
   - The 9 management, backup and security plugin files that v4.39.2 also flags: SERV-44.
+
+## Round 6 (Wasooli, 2026-12-11, after Shakaal round-5 FAIL on ec928db)
+
+- The in-place exemption now applies only when both conditions hold:
+  - the path variable is assigned once (i06);
+  - no assignment along the read content's flow decodes (i02).
+- Both probes are caught in both engines and are `h-r6-*` fixtures. WP Time Capsule stays clean.
+- Accepted residuals (coordinator decision, SERV-44): t13 and t15, and the six minors every build misses.

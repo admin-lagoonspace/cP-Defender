@@ -1296,6 +1296,28 @@ class Heuristics
         };
         $base = $propagate(null);
 
+        // An in-place rewrite only if the path variable is assigned once (i06:
+        // reassigned to a mu-plugin path, it is a copy) and nothing assigned
+        // along the read content's flow decodes (i02: decoded in a separate
+        // statement and written back).
+        $inPlace = function (string $tk) use ($recs): bool {
+            $n = 0; $content = [];
+            foreach ($recs as $r) {
+                if ($r[0] === $tk) $n++;
+                if ($r[10] === $tk) $content[$r[0]] = true;
+            }
+            if ($n > 1) return false;
+            for ($pass = 0; $pass < self::FLOW_MAX_PASSES; $pass++) {
+                $more = false;
+                foreach ($recs as $r) {
+                    if (!isset($content[$r[0]]) && array_intersect_key($r[1], $content)) { $content[$r[0]] = true; $more = true; }
+                }
+                if (!$more) break;
+            }
+            foreach ($recs as $r) { if ($r[3] && isset($content[$r[0]])) return false; }
+            return true;
+        };
+
         if (preg_match_all(self::FLOW_SINK, $code, $sm, PREG_OFFSET_CAPTURE) === false) return false;
         foreach ($sm[0] as [$txt, $off]) {
             $o = $off + strlen($txt) - 1;
@@ -1314,7 +1336,7 @@ class Heuristics
             $tv = $refs($target, $o + 1);
             $tk = preg_match(self::FLOW_TARGET_VAR, $target, $tm) === 1
                 ? $key($scopeOf($o), $tm[2], $tm[1] !== '') : null;
-            [$tainted, $decoded, $taintedCfg] = ($tk !== null && isset($readbacks[$tk]))
+            [$tainted, $decoded, $taintedCfg] = ($tk !== null && isset($readbacks[$tk]) && $inPlace($tk))
                 ? $propagate($tk)       // rewriting the file it read
                 : $base;
             $dec = preg_match(self::FLOW_DECODE, $body) === 1 || (bool)array_intersect_key($dv, $decoded);
