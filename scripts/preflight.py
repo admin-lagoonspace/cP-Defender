@@ -425,6 +425,26 @@ def main():
         else:
             ok("every lib loads standalone and declares its class")
 
+    # 2c-gate. the plugin gate (SERV-45 R6): no December rule may fire on the
+    # plugins 130 of 174 production sites run. Fails closed: a download that
+    # cannot be made, or a zip whose sha256 differs from the pin, fails here.
+    # It is not skipped by SG_SKIP_DOCKER -- it needs no docker.
+    if php:
+        r = subprocess.run([sys.executable, os.path.join(REPO, "scripts", "plugin_gate.py"),
+                            "--php", php], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+        if r.returncode != 0:
+            fail("plugin gate failed (a SERV-45 rule fires on a gated plugin, or the corpus could not be read):")
+            for line in (r.stdout + r.stderr).strip().splitlines()[-12:]:
+                if line.strip():
+                    print("        " + line.strip())
+            problems += 1
+        else:
+            ok("plugin gate: no SERV-45 finding on the gated plugin and core releases")
+    else:
+        fail("plugin gate: no PHP interpreter -- the gate did not run")
+        problems += 1
+
     # 2d. every read-only route actually executes
     if php:
         r = subprocess.run([php, os.path.join(REPO, "scripts", "smoke.php")],

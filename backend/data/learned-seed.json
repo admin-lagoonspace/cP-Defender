@@ -7174,5 +7174,1013 @@
   "source_sha256": "ffb229eaa845975a3a095dff428ef940e919408f710bfd19042d442abb027b02",
   "example": "a web-shell kit removed from a production cPanel server, December 2026",
   "learned_at": "2026-12-05"
+ },
+ {
+  "kind": "exact",
+  "value": "f47df6d9794641625fdd0d416426e7f62638657e1876659dac3e78a2b7aa9426",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "f47df6d9794641625fdd0d416426e7f62638657e1876659dac3e78a2b7aa9426",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "88539865c6244b80e2acb91ac81f27c6091fc693a6b49c6f890bcacb101ddb1a",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "88539865c6244b80e2acb91ac81f27c6091fc693a6b49c6f890bcacb101ddb1a",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "e7d51691e197983cef7ed0222345df5e92e1448a3cbe02e88f25ddeeaabe4747",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "e7d51691e197983cef7ed0222345df5e92e1448a3cbe02e88f25ddeeaabe4747",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "0b57c98837366690af443612655a112a726eddb7d5c7ee27b2316bf964f4577a",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "0b57c98837366690af443612655a112a726eddb7d5c7ee27b2316bf964f4577a",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "d6c3f0c65339c045cc94a0c7b0090ede6c93b218cdd5eae770413dea533a9032",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "d6c3f0c65339c045cc94a0c7b0090ede6c93b218cdd5eae770413dea533a9032",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "92a104ad8f05f9acaec54c9ae9c9f45689c63029d83cccf5fb6ddf841ca35f27",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "92a104ad8f05f9acaec54c9ae9c9f45689c63029d83cccf5fb6ddf841ca35f27",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "c3c5bbfff0da2a674991070efc9f737b16966311933d50198baddbcd26b40164",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "c3c5bbfff0da2a674991070efc9f737b16966311933d50198baddbcd26b40164",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "b93912220b88791069e107849ee2bf791b92052ca86060b2cbc0149edecdf4eb",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "b93912220b88791069e107849ee2bf791b92052ca86060b2cbc0149edecdf4eb",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "4f4c5b7b9955479c9e88ea71a99d7e84e008087d00c9a3a7dc9046affb6d3658",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "4f4c5b7b9955479c9e88ea71a99d7e84e008087d00c9a3a7dc9046affb6d3658",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "b92405d8ff16beecdb00c1ab234b00cf73af3258e29400e09d0d0f149c1aad3a",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "b92405d8ff16beecdb00c1ab234b00cf73af3258e29400e09d0d0f149c1aad3a",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "d5021d07c7a21a8733d88c0776c155f0995c0992d8e931331a6430b29e347db9",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "d5021d07c7a21a8733d88c0776c155f0995c0992d8e931331a6430b29e347db9",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "3002c6b7f06b23d89dd5edece27e0159d1f8608b218f97ddaa64ac270e9e07b1",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "3002c6b7f06b23d89dd5edece27e0159d1f8608b218f97ddaa64ac270e9e07b1",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "ed80b42e1465319dc083cc28ac990c8cd127b6e5e8d8a28c412dfa1b251045d5",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "ed80b42e1465319dc083cc28ac990c8cd127b6e5e8d8a28c412dfa1b251045d5",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "df9f7112644e611048688b1fd8b7027f0c9aaf56b111cc1cd6559eb71c9cddce",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "df9f7112644e611048688b1fd8b7027f0c9aaf56b111cc1cd6559eb71c9cddce",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "d367d98d30c26c63df7ce335ac1eb03421289c555da3988e5654a45fcc627311",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "d367d98d30c26c63df7ce335ac1eb03421289c555da3988e5654a45fcc627311",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "121e09f987a7ba2473af6393cf090466ffa0c7095798f55b15adb87889692fd7",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "121e09f987a7ba2473af6393cf090466ffa0c7095798f55b15adb87889692fd7",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "638df959b00448a4fcbd7071b8072dc17f238833f05d806aa379a2d1007fcaf1",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "638df959b00448a4fcbd7071b8072dc17f238833f05d806aa379a2d1007fcaf1",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "56e0285ef43fff2b8895d8b36830e78386933fd976abd632c2badf6bafc9368f",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "56e0285ef43fff2b8895d8b36830e78386933fd976abd632c2badf6bafc9368f",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "dfbc026ca2dbd09464020dd1c26d2179fe2dfb014c6d18e6f03e830db87508a9",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "dfbc026ca2dbd09464020dd1c26d2179fe2dfb014c6d18e6f03e830db87508a9",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "c85e60ce777e692748ec097b3369530b1284f0e78345578b39aabcf75b0133af",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "c85e60ce777e692748ec097b3369530b1284f0e78345578b39aabcf75b0133af",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "c09cc261c4716e41610688bc4ba8cee6f81b1c37bf6b14a99e5d3f3acca3dfea",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "c09cc261c4716e41610688bc4ba8cee6f81b1c37bf6b14a99e5d3f3acca3dfea",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "9eef4263377efa907cf4ebe4e5bd0ad6f947aee7494de786bfbde058e0b48af5",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "9eef4263377efa907cf4ebe4e5bd0ad6f947aee7494de786bfbde058e0b48af5",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "8c292c099b0d8733a4211b9ca07963073e855fee525a0c5db17ff2d78ec7963c",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "8c292c099b0d8733a4211b9ca07963073e855fee525a0c5db17ff2d78ec7963c",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "705c7a47cd730a308d167e0a786389ba4f8f2509c100d28c46679508393b76a8",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "705c7a47cd730a308d167e0a786389ba4f8f2509c100d28c46679508393b76a8",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "6fc09007003af6a12561eb77776acfe945657d6ece4002c608e5eaf47f631f99",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "6fc09007003af6a12561eb77776acfe945657d6ece4002c608e5eaf47f631f99",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "6b935a9aa6af7c5cccfd9ec957e2add3455a56d31deb1ed7fb40509f89917c21",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "6b935a9aa6af7c5cccfd9ec957e2add3455a56d31deb1ed7fb40509f89917c21",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "68a34141bfc149e6ada847898602d19232a7b00f35f1cd4aa4b4ccbc2b6d0b0a",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "68a34141bfc149e6ada847898602d19232a7b00f35f1cd4aa4b4ccbc2b6d0b0a",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "5b63b534dd08c6d05fb79a83fe420a5e1240ebd828ccae32e16f1fe17ad11265",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "5b63b534dd08c6d05fb79a83fe420a5e1240ebd828ccae32e16f1fe17ad11265",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "45e7c56ddbfa704b4c0464a253ff8e9f269f1a0ebf414009b49536ea9bd09b88",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "45e7c56ddbfa704b4c0464a253ff8e9f269f1a0ebf414009b49536ea9bd09b88",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "3b1fcd14f585b84608fea8fa9930f3c005e18f02830422aa33d7aab73e5f62e9",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "3b1fcd14f585b84608fea8fa9930f3c005e18f02830422aa33d7aab73e5f62e9",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "38c52a4caeb027a3b8456d9c0f5aeb231038c63b2031219cdd9c2a682557eb54",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "38c52a4caeb027a3b8456d9c0f5aeb231038c63b2031219cdd9c2a682557eb54",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "2bdede0fedcc16993fca3551552a54ed65bc532f0acbbd1213982f6c8d34b252",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "2bdede0fedcc16993fca3551552a54ed65bc532f0acbbd1213982f6c8d34b252",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "1a3445516cea275b9fed55d36250e8e057e679cfcb91411167fce7cb25afa6f9",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "1a3445516cea275b9fed55d36250e8e057e679cfcb91411167fce7cb25afa6f9",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "fe9ecdde5a3ffa71c83babac03457ebb0d81ea94b0b9f9b4a34edad8c748730a",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "fe9ecdde5a3ffa71c83babac03457ebb0d81ea94b0b9f9b4a34edad8c748730a",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "f6b30a539e7e1f69cd6c034af9e200f48634bf238b933895ffece581012492a3",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "f6b30a539e7e1f69cd6c034af9e200f48634bf238b933895ffece581012492a3",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "eac303374a9b24d0e241c2ce726304d09c6f1fecd20f883b59c03bcea60dcf40",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "eac303374a9b24d0e241c2ce726304d09c6f1fecd20f883b59c03bcea60dcf40",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "e63f384ad3d434d0fafd1a2f9c83c6a47b64381f4b15430190d18f085fb60933",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "e63f384ad3d434d0fafd1a2f9c83c6a47b64381f4b15430190d18f085fb60933",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "e5c46766b1f199805df77e2d71f4dbe53df617e4c8fcf71fe7ce43a138d396be",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "e5c46766b1f199805df77e2d71f4dbe53df617e4c8fcf71fe7ce43a138d396be",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "e0d737d81910c41f5359119b7e23bb730becbfbbf5b250e6ec6eddb527cc536e",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "e0d737d81910c41f5359119b7e23bb730becbfbbf5b250e6ec6eddb527cc536e",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "c754c7a890c8763c85fe5ad6b84829ec674690434157fd31da227d4f68c8b3ec",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "c754c7a890c8763c85fe5ad6b84829ec674690434157fd31da227d4f68c8b3ec",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "c24cf8444655b402da651008d2fd62ab9b31740c42e60e01c6ca489a8cbead2c",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "c24cf8444655b402da651008d2fd62ab9b31740c42e60e01c6ca489a8cbead2c",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "b059e8d941dc11da8f993cfbfafb60ea70369aacfa608864d2d14c3e9976383f",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "b059e8d941dc11da8f993cfbfafb60ea70369aacfa608864d2d14c3e9976383f",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "97cefd7342f75b8c0e726cc72ec9c761cf1472e42ed6e4f703682514731dddc8",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "97cefd7342f75b8c0e726cc72ec9c761cf1472e42ed6e4f703682514731dddc8",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "941a1b733259e31ae7233c6efde0c53b1bcfc48bf7e3974c9988586aeb3fa1b9",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "941a1b733259e31ae7233c6efde0c53b1bcfc48bf7e3974c9988586aeb3fa1b9",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "6f5c62ed91264cb44e717b3928155826a779637173f563fe436e3f5efbefffd1",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "6f5c62ed91264cb44e717b3928155826a779637173f563fe436e3f5efbefffd1",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "6b174cdc22b92e1b8d42f16b293b0de7860372c1c74ab0d891ff1e9b6abaddc4",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "6b174cdc22b92e1b8d42f16b293b0de7860372c1c74ab0d891ff1e9b6abaddc4",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "6a299e93c1a69c4b5a9cb13e28a33abfe1f4d5a61c4ad8a5bba7d3eb0cde2bdd",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "6a299e93c1a69c4b5a9cb13e28a33abfe1f4d5a61c4ad8a5bba7d3eb0cde2bdd",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "6a125de59c007a56429bd46f6f8c3b7c9e1293f5da058bf483471e8d4e4d2699",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "6a125de59c007a56429bd46f6f8c3b7c9e1293f5da058bf483471e8d4e4d2699",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "68597c0b3f561c5fd39a70d0654d846509dcb9c7d52460bc97a21d096e8784e1",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "68597c0b3f561c5fd39a70d0654d846509dcb9c7d52460bc97a21d096e8784e1",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "5ef9a9feac7b58c5acb8f97a126b145fad244690862dae616a0714243c873ea9",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "5ef9a9feac7b58c5acb8f97a126b145fad244690862dae616a0714243c873ea9",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "522bf7045c39fbb65d2f478be66b10d7f3a738f8a72529531e1ceb071043c6f9",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "522bf7045c39fbb65d2f478be66b10d7f3a738f8a72529531e1ceb071043c6f9",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "42597f556ceb6b017fb689fc981934b03dd833a3b170b9f57c87696d738a844d",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "42597f556ceb6b017fb689fc981934b03dd833a3b170b9f57c87696d738a844d",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "37156fe196bca7b77f1632a26b7c962e9e3cc0731a614ccca32bbe46a776ac1d",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "37156fe196bca7b77f1632a26b7c962e9e3cc0731a614ccca32bbe46a776ac1d",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "3656463556a4f165adc95063ab9f34799d14969da0ad6e8506d462c9422b3ed0",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "3656463556a4f165adc95063ab9f34799d14969da0ad6e8506d462c9422b3ed0",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "2a2fca48d7d44c2e48a495886e5f3daa3712515586792df583af634214ecc055",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "2a2fca48d7d44c2e48a495886e5f3daa3712515586792df583af634214ecc055",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "1d56b53abf19854cecacad53230057f9258ae784969ef975f5d54e08494b7c3c",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "1d56b53abf19854cecacad53230057f9258ae784969ef975f5d54e08494b7c3c",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "0c17898aae3805076b5d7c94c84448c33896205ca8e2ade1c4606816fd0a591d",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "0c17898aae3805076b5d7c94c84448c33896205ca8e2ade1c4606816fd0a591d",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "01ee02fb46a09ec5ae31502a674e8e57987af40d4d6254ab727d9a1ba42d1359",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "01ee02fb46a09ec5ae31502a674e8e57987af40d4d6254ab727d9a1ba42d1359",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "fcb24fd3d8df661426868159bc797a1b072b4e7eb993521e323a3974be5fa7ae",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "fcb24fd3d8df661426868159bc797a1b072b4e7eb993521e323a3974be5fa7ae",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "f3bd29df5eb344543c55d302495dfc8481e246661b5259e4219a3751e2a8e140",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "f3bd29df5eb344543c55d302495dfc8481e246661b5259e4219a3751e2a8e140",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "edcbc49f3551616232baa4cef347680e6c9af71c4d9f3efd150d7455b960b814",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "edcbc49f3551616232baa4cef347680e6c9af71c4d9f3efd150d7455b960b814",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "ead5532773f9b1de8e685e0459d7c8d3dc84d8d6a9bf3c46ce94b1028b4f412d",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "ead5532773f9b1de8e685e0459d7c8d3dc84d8d6a9bf3c46ce94b1028b4f412d",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "ead2ad795ecbad56bb8e8da913c694ffd24fa4b6a9cd72f81dbe1e86c8261c8c",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "ead2ad795ecbad56bb8e8da913c694ffd24fa4b6a9cd72f81dbe1e86c8261c8c",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "eac780fe069275b848ac9db8066a8449f86acb33202503ec5496bb341e1ced87",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "eac780fe069275b848ac9db8066a8449f86acb33202503ec5496bb341e1ced87",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "e33d60c71cc02fac65efafe8f2b44b48b8a6d556e1549e1e967230405246c38f",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "e33d60c71cc02fac65efafe8f2b44b48b8a6d556e1549e1e967230405246c38f",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "d961537d4d886e1577177e7175b0a59ad35b3f3cbdc0c87661de8c0d0074df20",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "d961537d4d886e1577177e7175b0a59ad35b3f3cbdc0c87661de8c0d0074df20",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "d4f1fad68cef49105e8b67fa9b29c984d00b4dfdf2b8e6d9b996692d5b2f606b",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "d4f1fad68cef49105e8b67fa9b29c984d00b4dfdf2b8e6d9b996692d5b2f606b",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "cec3e599e5eff0ee8772bba2297b4091774093602dadb707558e68067754cfaf",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "cec3e599e5eff0ee8772bba2297b4091774093602dadb707558e68067754cfaf",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "c7c32bef62315bebf8c832acf48aee98be7cec040b876ad0220531161b9978f8",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "c7c32bef62315bebf8c832acf48aee98be7cec040b876ad0220531161b9978f8",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "c1eda8add9fe6cf5e1be92c89d30bdadb169fe2476f12e937c0cace4c3f0ea1d",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "c1eda8add9fe6cf5e1be92c89d30bdadb169fe2476f12e937c0cace4c3f0ea1d",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "befb35732c1b0e719cc02645ecbb212447dd9ca6e72a6000402da55f9e5f4445",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "befb35732c1b0e719cc02645ecbb212447dd9ca6e72a6000402da55f9e5f4445",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "be457ed1cec932802439ad91b7be2102e40aa4b8b77324bdce3ccd30dcddf7fd",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "be457ed1cec932802439ad91b7be2102e40aa4b8b77324bdce3ccd30dcddf7fd",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "b75434e467a1aa65aae7f206463ba8a2621b6183fd17f42a19a51da3620754f7",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "b75434e467a1aa65aae7f206463ba8a2621b6183fd17f42a19a51da3620754f7",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "b6fbafe738e933779eae41d0a65ddfb880608c6679c6ab1732e058afc08eee88",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "b6fbafe738e933779eae41d0a65ddfb880608c6679c6ab1732e058afc08eee88",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "b63bd73d5afd84925519127ddddee8856eafd8a30e264cf3983ca829cf909de5",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "b63bd73d5afd84925519127ddddee8856eafd8a30e264cf3983ca829cf909de5",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "a9c9fa72076531963192ad3da9425fe3b3fdd8eb46d1cedad2e63416af2c6e57",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "a9c9fa72076531963192ad3da9425fe3b3fdd8eb46d1cedad2e63416af2c6e57",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "a499528400b1fac44dce3bb5d15e2ed414acd9e49fb4bdb2f167a1c5b8da1ca1",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "a499528400b1fac44dce3bb5d15e2ed414acd9e49fb4bdb2f167a1c5b8da1ca1",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "a2384d09e6b0be74af0a7633abac2a8d5d72266ad95a79442f46b78572c54ce1",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "a2384d09e6b0be74af0a7633abac2a8d5d72266ad95a79442f46b78572c54ce1",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "9bdd3f726f880e83e07357e69336cba568f5d8bf09d69589115e3ececab579fe",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "9bdd3f726f880e83e07357e69336cba568f5d8bf09d69589115e3ececab579fe",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "9a9254f1086a19888fa86d94555dadcfdd07da5d3186d0efabf8bd39ea41bc47",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "9a9254f1086a19888fa86d94555dadcfdd07da5d3186d0efabf8bd39ea41bc47",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "9a036a99915d7708b6be30ff9caa0c77ad977cfc19776cfb8171bd19b42e7ec2",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "9a036a99915d7708b6be30ff9caa0c77ad977cfc19776cfb8171bd19b42e7ec2",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "96bffa329bbfb99bcdaf29783216fd9cdca3bae6981711df200dea4e22723288",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "96bffa329bbfb99bcdaf29783216fd9cdca3bae6981711df200dea4e22723288",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "933237b8a6d8c5048d9592e2e2fac7895ceb16555591f6201807cea4d71f82b2",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "933237b8a6d8c5048d9592e2e2fac7895ceb16555591f6201807cea4d71f82b2",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "8eb753679eba1c8ed0aa82fbb3897419b73defdb54c0c0ec185453402bc8ce81",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "8eb753679eba1c8ed0aa82fbb3897419b73defdb54c0c0ec185453402bc8ce81",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "899d21bb2c584714a9211ce80f58e64fcad60361e7d68c4091ebd16d2d71213e",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "899d21bb2c584714a9211ce80f58e64fcad60361e7d68c4091ebd16d2d71213e",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "8735d60b014093b7fa0563663699bac6e6d9eb49df5fd4cacd60047fa7d97116",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "8735d60b014093b7fa0563663699bac6e6d9eb49df5fd4cacd60047fa7d97116",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "857e31ce73c3b85a58222d9347030c711a6d1374e0ed7bee5dbd1be10f629df4",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "857e31ce73c3b85a58222d9347030c711a6d1374e0ed7bee5dbd1be10f629df4",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "8378b89524559a6a4831431228a61c4e460712af96fd65866472c060e013afb5",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "8378b89524559a6a4831431228a61c4e460712af96fd65866472c060e013afb5",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "7faed433422726ae85733ae91cee2af0f25785a2ec5d9752ed6083960d6555a5",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "7faed433422726ae85733ae91cee2af0f25785a2ec5d9752ed6083960d6555a5",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "7a70c4840a228bb9c9f1779aeec0711ba3daf2a1654163f730c29029735011e8",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "7a70c4840a228bb9c9f1779aeec0711ba3daf2a1654163f730c29029735011e8",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "700300da42f0b40cc4c55113ea9c8d6b9398ea15b2b6342cc2081f62de48ad6f",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "700300da42f0b40cc4c55113ea9c8d6b9398ea15b2b6342cc2081f62de48ad6f",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "642a33d8023ca263d6da18f12ae3e1d01eb52b4c4758970571be009d3f53551c",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "642a33d8023ca263d6da18f12ae3e1d01eb52b4c4758970571be009d3f53551c",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "61495f75d78eda86460337c001e9bebed4007060456a0354c48a21b6f9cadc8a",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "61495f75d78eda86460337c001e9bebed4007060456a0354c48a21b6f9cadc8a",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "602e153abc1ce8998dea2748ea64714e41168e7bdac3755988c45413299df7b2",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "602e153abc1ce8998dea2748ea64714e41168e7bdac3755988c45413299df7b2",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "5cb95e80863f035a8b9caa1849c1b734df058e5651df7720fc79075dbd18c452",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "5cb95e80863f035a8b9caa1849c1b734df058e5651df7720fc79075dbd18c452",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "5ab219c11ed6b2389e8523de818c1c666f440502a29d6fa73eec9f9076c1fcac",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "5ab219c11ed6b2389e8523de818c1c666f440502a29d6fa73eec9f9076c1fcac",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "5a238d60022b67a112e5f480aebd9f8afdd0fdf0500b27e3a76adbfcb120282b",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "5a238d60022b67a112e5f480aebd9f8afdd0fdf0500b27e3a76adbfcb120282b",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "57310c5feb35cbacc6b4154291ac275229af9c18eeba1b86b37109e6da3e6c27",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "57310c5feb35cbacc6b4154291ac275229af9c18eeba1b86b37109e6da3e6c27",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "55b80bf2bc0b973502c74b5dafc14e3c0398e1dd090ae590ac886fc47e3a6423",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "55b80bf2bc0b973502c74b5dafc14e3c0398e1dd090ae590ac886fc47e3a6423",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "547a50ae50fdd13464ab3b4bdaa75cd3bf1148f7449ad675f1ce97314faa6e70",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "547a50ae50fdd13464ab3b4bdaa75cd3bf1148f7449ad675f1ce97314faa6e70",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "4f75f79874e8210c8c52373f564484713f1a9faf818dd95cabdee86e8a24aa01",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "4f75f79874e8210c8c52373f564484713f1a9faf818dd95cabdee86e8a24aa01",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "4d6bf2e675c2c52f9f7961f4d6a87dc5ea6acbe7e1e4c18708221fbc92d35be7",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "4d6bf2e675c2c52f9f7961f4d6a87dc5ea6acbe7e1e4c18708221fbc92d35be7",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "4b596ea749e1645cb66c248637b32efe17a2777437571db3d570ecf2bc3c01aa",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "4b596ea749e1645cb66c248637b32efe17a2777437571db3d570ecf2bc3c01aa",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "470de79bbc428aa256bac66df135547dc1ec085f80023126aa7d3fda726e7d9e",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "470de79bbc428aa256bac66df135547dc1ec085f80023126aa7d3fda726e7d9e",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "451047d28f61ec0f95109ab334bb516e40d0871bfe773ae665f3caa11a7b0ae3",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "451047d28f61ec0f95109ab334bb516e40d0871bfe773ae665f3caa11a7b0ae3",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "411472ae10bc62dbfe3ac67bd19cb0cce52f20c76e9a74d3ba09acd79351d88d",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "411472ae10bc62dbfe3ac67bd19cb0cce52f20c76e9a74d3ba09acd79351d88d",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "3c54ae750494db9ece059cf7388eb536c185dae58e4c1668e19e3a76ea4b16da",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "3c54ae750494db9ece059cf7388eb536c185dae58e4c1668e19e3a76ea4b16da",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "36f76b6f2de280491c39490451deb1226778f35b53bb1e92f652062b4cf7c3db",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "36f76b6f2de280491c39490451deb1226778f35b53bb1e92f652062b4cf7c3db",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "34579637e7ca588574248c6e974ae6bb67f6746e6a16a4392bf1fcf1efec863d",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "34579637e7ca588574248c6e974ae6bb67f6746e6a16a4392bf1fcf1efec863d",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "299699e7fc26fd5aa282698500ee98dc2e974bcbebf3f8f9d055ac79d4e15039",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "299699e7fc26fd5aa282698500ee98dc2e974bcbebf3f8f9d055ac79d4e15039",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "2931048bd73f149d8ac1d355e5b6c3c1d2397ad2c53b33b6357a597641ebb324",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "2931048bd73f149d8ac1d355e5b6c3c1d2397ad2c53b33b6357a597641ebb324",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "2659749b3045dda2897abb943f37a6e7ae12ff77e217c41be642135b1583923f",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "2659749b3045dda2897abb943f37a6e7ae12ff77e217c41be642135b1583923f",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "22c144de907b9003e74204454696a82b5fdd983c76deedaf2b60b2cae9a3b4a0",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "22c144de907b9003e74204454696a82b5fdd983c76deedaf2b60b2cae9a3b4a0",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "21c4265cf8978488208f959d93b8539fc985bf150c9a2d6723e89f2b5581d1a7",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "21c4265cf8978488208f959d93b8539fc985bf150c9a2d6723e89f2b5581d1a7",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "1cc4642ce06e6ec9216fddcdb432df10caba9118327ce45d02000541d8023ed4",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "1cc4642ce06e6ec9216fddcdb432df10caba9118327ce45d02000541d8023ed4",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "1c44f2ce6ee179282fa5966eadede13724f15c36fd5b8a464188ecd4a5691247",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "1c44f2ce6ee179282fa5966eadede13724f15c36fd5b8a464188ecd4a5691247",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "1a688c3b6ebe803b5f73ccb1587986cf39221b5e303bb4f014fc6fe394cbe6dc",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "1a688c3b6ebe803b5f73ccb1587986cf39221b5e303bb4f014fc6fe394cbe6dc",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "1253abd2bcd4f0318c11db7fea6012df7e66546ad272e180ee6daa8187b78880",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "1253abd2bcd4f0318c11db7fea6012df7e66546ad272e180ee6daa8187b78880",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "0bd37fae14fdb69963b5ef314a23c06230f57266111dfa652820599e1aa54cff",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "0bd37fae14fdb69963b5ef314a23c06230f57266111dfa652820599e1aa54cff",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "083f5311d1cea5ab85c7752eaca766557196fe673b33e9efa28ab81f1e03407d",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "083f5311d1cea5ab85c7752eaca766557196fe673b33e9efa28ab81f1e03407d",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "0667cc2fb3535de488ad7a30b804564af98710f87b4508ebf4d3540e56e514ee",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "0667cc2fb3535de488ad7a30b804564af98710f87b4508ebf4d3540e56e514ee",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "0457cc9866add4849d9d899ae8e96c6b7b27fc652c3a7d211e83fb798e4125e7",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "0457cc9866add4849d9d899ae8e96c6b7b27fc652c3a7d211e83fb798e4125e7",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "0379f86588708561be28db770357b0fef19cdfddd53b37e65e943fc2c0f276ee",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "0379f86588708561be28db770357b0fef19cdfddd53b37e65e943fc2c0f276ee",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "02c1e5c5c384bbca2327ec1b5757ce73f711b4f574d876f584066ce552981114",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "02c1e5c5c384bbca2327ec1b5757ce73f711b4f574d876f584066ce552981114",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "0193419b87aa0c990e60bb441a11d8b6d64493d4a2b8bfbcd46d3ae205d029a9",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "0193419b87aa0c990e60bb441a11d8b6d64493d4a2b8bfbcd46d3ae205d029a9",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
+ },
+ {
+  "kind": "exact",
+  "value": "007b19c6dc47f411ccb2955661f1cfdebca3333ee2598dfafb1389db379e163c",
+  "from": "web-shell-kit-2026-12b",
+  "source_sha256": "007b19c6dc47f411ccb2955661f1cfdebca3333ee2598dfafb1389db379e163c",
+  "example": "a web shell or dropper removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-10"
  }
 ]

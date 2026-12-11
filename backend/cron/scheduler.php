@@ -72,6 +72,13 @@ require_once SG_ROOT . '/backend/lib/MailGuard.php';
 require_once SG_ROOT . '/backend/lib/MailQueue.php';
 // The fwprobe task measures iptables and CSF off the request path.
 require_once SG_ROOT . '/backend/lib/Firewall.php';
+// Stop reinfection automatically (SERV-45): the daily core check, the queued
+// targeted checks and the morning report. At the top, as every cron require
+// must be: a missing one fatals in cron where nobody sees it.
+require_once SG_ROOT . '/backend/lib/Prevent.php';
+require_once SG_ROOT . '/backend/lib/CoreIntegrity.php';
+require_once SG_ROOT . '/backend/lib/WpConfigRepair.php';
+require_once SG_ROOT . '/backend/lib/PreventReport.php';
 
 $force  = null;
 $dryRun = false;
@@ -838,6 +845,49 @@ $tasks = [
                 }
                 if ($n) { slog("  removed {$n} old scan log(s)"); }
             }
+        },
+    ],
+
+    // ── Stop reinfection automatically (SERV-45) ─────────────────────────────
+    //
+    // WordPress core against wordpress.org's checksums, after CMS discovery
+    // (04:00). Started as its own process at nice 19 / ionice idle: it can
+    // take up to 45 minutes and must not hold every other task behind it.
+    'corecheck' => [
+        'schedule' => setting('core_check_schedule', 'daily'),
+        'time'     => setting('core_check_time', '04:30'),
+        'day'      => 0,
+        'run'      => function () {
+            $cli = SG_ROOT . '/backend/cli/serverscrub.php';
+            $cmd = 'nice -n 19 ' . (is_executable('/usr/bin/ionice') ? '/usr/bin/ionice -c3 ' : '')
+                 . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($cli) . ' core-check > /dev/null 2>&1 &';
+            exec($cmd);
+            slog('  core check started in the background');
+        },
+    ],
+
+    // Installs the monitor saw core written to, once 15 minutes quiet. The
+    // monitor starts these itself; this catches what it left when stopped.
+    'coredue' => [
+        'schedule' => 'every',
+        'time'     => '00:00',
+        'day'      => 0,
+        'run'      => function () {
+            $r = CoreIntegrity::runDue();
+            if ($r['checked'] || $r['requeued']) {
+                slog('  core queue: ' . $r['checked'] . ' checked, ' . $r['requeued'] . ' still updating');
+            }
+        },
+    ],
+
+    // The morning report: every day, including days with nothing to say.
+    'preventreport' => [
+        'schedule' => setting('prevent_report', '1') === '1' ? 'daily' : 'off',
+        'time'     => setting('prevent_report_time', '07:00'),
+        'day'      => 0,
+        'run'      => function () {
+            $r = PreventReport::send();
+            slog('  morning report: ' . ($r['sent'] ? 'sent to ' . $r['to'] : 'NOT SENT - ' . $r['error']));
         },
     ],
 ];

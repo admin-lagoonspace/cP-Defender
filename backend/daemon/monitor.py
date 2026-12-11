@@ -138,6 +138,17 @@ PROFILES = {
 }
 DEFAULT_PROFILE = 'balanced'
 
+# The highest watch cap anything may set. Production has 639,742 folders under
+# /home/*/public_html; the old bound of 500,000 could not cover them even when
+# the kernel and memory could.
+WATCH_BOUND = 2000000
+WATCH_BYTES = 1024          # kernel memory per watch, roughly
+WATCH_RAM_SHARE = 0.10      # never more than this share of RAM on watches
+WATCH_KERNEL_HEADROOM = 8192  # left for other inotify users running as root
+WATCH_COUNT_MAX = 5000000   # folders counted for coverage, at most
+_autosize = [0]             # the cap auto-sizing settled on, 0 = none yet
+_ceiling = [0]              # kernel/memory ceiling found at startup
+
 DEFAULT_EXCLUDES = {'node_modules', '.git', '__pycache__', '.svn', 'cache',
                     '.cache', 'vendor', 'backup', 'backups', '.trash'}
 
@@ -159,8 +170,15 @@ def load_profile(conn):
         fps      = num('rt_max_files_per_sec', 25,  1, 1000)
         mb       = num('rt_max_file_size_mb',  16,  1, 512)
         poll     = num('rt_poll_interval',    300, 10, 86400)
-        watches  = num('rt_max_watches',    20000, 100, 500000)
+        watches  = num('rt_max_watches',    20000, 100, WATCH_BOUND)
         debounce = num('rt_debounce_seconds',   5,  0, 3600)
+
+    # Auto-sizing (on unless set to '0'): the cap found at startup -- the
+    # folder count plus 20%, inside what the kernel and memory allow -- is
+    # kept across reloads, or the 60-second reload would shrink it again.
+    autosize = (db_get(conn, 'rt_watch_autosize', '1') or '1').strip() != '0'
+    if autosize and _autosize[0]:
+        watches = max(watches, _autosize[0])
 
     extra = db_get(conn, 'rt_exclude_dirs', '') or ''
     excludes = set(DEFAULT_EXCLUDES)
@@ -173,6 +191,7 @@ def load_profile(conn):
         'max_file_size': mb * 1024 * 1024,
         'poll_interval': poll,
         'max_watches': watches,
+        'autosize': autosize,
         'debounce': debounce,
         'excludes': excludes,
     }
@@ -1411,6 +1430,10 @@ def interesting(path):
         return True
     if os.path.basename(low) in ('db.php', 'object-cache.php', 'advanced-cache.php'):
         return True
+    # Extensionless names, for the learned exact match only (SERV-45 R1.1).
+    # The size is checked in scan(); here only the name, so no syscall.
+    if '.' not in low.rsplit('/', 1)[-1] and not EXTLESS.search(low):
+        return True
     # Extensionless payloads in this attacker's random folders; same rule as
     # Heuristics::shouldInspect().
     if EXTLESS.search(low):
@@ -1443,12 +1466,16 @@ def heuristic(path, data):
         if name in HEUR_FLOW and not HEUR_FLOW[name](data):
             continue
         if (best is None or order[sev] > order[best[1]]
-                or (order[sev] == order[best[1]] and best[0] in REPORT_ONLY and name not in REPORT_ONLY)):
+                or (order[sev] == order[best[1]] and best[0] in REPORT_RULES and name not in REPORT_RULES)):
             best = (name, sev)
     if ((best is None or order[best[1]] < order['high']
-         or (best[1] == 'high' and best[0] in REPORT_ONLY))
+         or (best[1] == 'high' and best[0] in REPORT_RULES))
             and fake_well_known(path, data)):
         best = ('fake_well_known', 'high')
+    for name, sev in prevent_hits(path, data):
+        if (best is None or order[sev] > order[best[1]]
+                or (order[sev] == order[best[1]] and best[0] in REPORT_RULES and name not in REPORT_RULES)):
+            best = (name, sev)
     return best
 
 
@@ -1545,8 +1572,109 @@ def kit_htaccess(data):
             index_only = True
     if php_granted and scripts_allowed:
         return 'kit_htaccess'
-    if lock_deny and index_only:
+    # SERV-45: the December 10 variant allows .* instead of index.php only,
+    # so the deny on php + suspected decides alone (Heuristics::kitHtaccess()).
+    if lock_deny:
         return 'lock_htaccess'
+    return None
+
+
+# -- The December 10 reinfection (SERV-45) -----------------------------------
+#
+# Mirrors Heuristics::preventHits(), exactOnlyName() and lockHtaccessWhole().
+# None of these is a file-name rule on its own: edit.php, my-sites.php,
+# link-parse-opml.php and admin.php were all used by the attacker and are
+# all real WordPress file names.
+PREVENT_RULES = {'alfa_web_shell', 'file_manager_shell', 'fake_plugin_dropper',
+                 'hidden_numeric_mailer', 'hex_dropper_dir', 'mu_link_injector'}
+PREVENT_REPORT = {'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat'}
+# Every rule that reports and never acts: the SEO content rules and the
+# SERV-45 name-or-folder-only rules.
+REPORT_RULES = REPORT_ONLY | PREVENT_REPORT
+# Prevent::KIT_INDICATORS and Prevent::KIT_FROM.
+KIT_INDICATORS = {'random_dir_chain', 'kit_php_ini', 'lock_htaccess'}
+KIT_FROM = ('web-shell-kit-2026-12', 'web-shell-kit-2026-12b')
+WP_ROOT_CORE = {'wp-activate.php', 'wp-blog-header.php', 'wp-comments-post.php',
+                'wp-config-sample.php', 'wp-cron.php', 'wp-links-opml.php', 'wp-load.php',
+                'wp-login.php', 'wp-mail.php', 'wp-settings.php', 'wp-signup.php',
+                'wp-trackback.php', 'wp-config.php'}
+_P_ALFA = re.compile(rb'__ALFA_(?:SHELL_CODE|VERSION__|UPDATE__|SAFEMODE__|SECURE_LOGIN__)'
+                     rb'|\bALFA_DATA\b|alfacgiapi|\bAlfaTeam\b')
+_P_FM_SKIP = re.compile(r'/wp-content/(?:plugins|themes)/|/vendor/|/node_modules/')
+_P_FM = [re.compile(rb'\$_(?:POST|REQUEST|GET|COOKIE)\s*\['),
+         re.compile(rb'(?<![\w>:$])(?:shell_exec|passthru|proc_open|popen|system|exec)\s*\(', re.I),
+         re.compile(rb'(?<![\w>:$])move_uploaded_file\s*\(', re.I),
+         re.compile(rb'(?<![\w>:$])(?:scandir|opendir)\s*\(', re.I),
+         re.compile(rb'(?<![\w>:$])(?:php_uname|posix_getpwuid|get_current_user|disk_free_space)\s*\(', re.I),
+         re.compile(rb'(?<![\w>:$])(?:unlink|rmdir|chmod|rename)\s*\(', re.I)]
+_P_M3FD = re.compile(rb'Plugin\s+URI\s*:\s*\S*github\.com/m3fd/c332d', re.I)
+_P_WPSC = re.compile(rb'Plugin\s+Name\s*:\s*WP\s+Super\s+Cache\b', re.I)
+_P_NUMNAME = re.compile(r'^\.[0-9]{10,20}\.php$')
+_P_REQ = re.compile(rb'\$_(?:GET|POST|REQUEST)\s*\[')
+_P_SEND = re.compile(rb'(?<![\w>:$])mail\s*\(|fsockopen\s*\(|stream_socket_client\s*\(|\bSMTP\b|PHPMailer', re.I)
+_P_HEXDIR = re.compile(r'/wp-(?:content|includes)/(?:br|x)[0-9a-f]{5,6}/[^/]+$')
+_P_HEXBARE = re.compile(r'/(?:wp-content|public_html(?:/[^/]+)?)/(?=[0-9a-f]{0,5}[0-9])[0-9a-f]{5,6}/[^/]+$')
+_P_MU = re.compile(r'/wp-content/mu-plugins/[^/]+\.php$')
+_P_HOOK = re.compile(rb'add_(?:action|filter)\s*\(\s*[\'"](?:wp_footer|wp_head|wp_body_open|the_content|wp_meta|get_footer)[\'"]', re.I)
+_P_REMOTE = re.compile(rb'wp_remote_get\s*\(|wp_remote_retrieve_body\s*\(|file_get_contents\s*\(\s*[\'"]https?:|curl_init\s*\(', re.I)
+_P_ECHO = re.compile(rb'\b(?:echo|print|printf)\b', re.I)
+_P_LINK = re.compile(rb'<a\s[^>]*href\s*=\s*\\?[\'"]https?://', re.I)
+_P_HIDE = re.compile(rb'display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0|(?:left|top|text-indent)\s*:\s*-\d{3,}', re.I)
+_P_WPNAME = re.compile(r'^wp[\w.-]*\.php$', re.I)
+
+
+def prevent_hits(path, data):
+    """[(name, severity)] for the SERV-45 rules. Heuristics::preventHits()."""
+    p = path.replace('\\', '/')
+    base = p.rsplit('/', 1)[-1]
+    php = bool(_PHP_NAME.search(p))
+    opn = bool(_OPEN_TAG.search(data))
+    hits = []
+    if opn and _P_ALFA.search(data):
+        hits.append(('alfa_web_shell', 'critical'))
+    if opn and php and not _P_FM_SKIP.search(p) and all(r.search(data) for r in _P_FM):
+        hits.append(('file_manager_shell', 'critical'))
+    if opn and (_P_M3FD.search(data) or (base == 'connects.php' and _P_WPSC.search(data)
+                                         and '/wp-content/plugins/wp-super-cache/' not in p)):
+        hits.append(('fake_plugin_dropper', 'critical'))
+    if _P_NUMNAME.match(base):
+        if _P_REQ.search(data) and _P_SEND.search(data):
+            hits.append(('hidden_numeric_mailer', 'critical'))
+        else:
+            hits.append(('hidden_numeric_php', 'medium'))
+    if php and opn and _P_HEXDIR.search(p):
+        hits.append(('hex_dropper_dir', 'high'))
+    elif php and opn and _P_HEXBARE.search(p):
+        hits.append(('hex_dir_php', 'medium'))
+    if opn and _P_MU.search(p) and _P_HOOK.search(data) and (
+            (_P_REMOTE.search(data) and _P_ECHO.search(data))
+            or (_P_LINK.search(data) and _P_HIDE.search(data))):
+        hits.append(('mu_link_injector', 'high'))
+    if php and _P_WPNAME.match(base) and base.lower() not in WP_ROOT_CORE:
+        d = p.rsplit('/', 1)[0]
+        if os.path.isfile(d + '/wp-load.php') and os.path.isdir(d + '/wp-includes'):
+            hits.append(('wp_root_typosquat', 'medium'))
+    return hits
+
+
+def exact_only_name(path, size):
+    """Heuristics::exactOnlyName(): extensionless, up to 1 MiB, exact hash only."""
+    p = path.replace('\\', '/')
+    if size <= 0 or size > KIT_CONFIG_MAX:
+        return False
+    if '.' in p.rsplit('/', 1)[-1]:
+        return False
+    return not EXTLESS.search(p)
+
+
+def indicator_rule(name):
+    """Prevent::indicatorRule(): the SERV-45 rule a finding belongs to, or None."""
+    n = name[:-len('.recurring')] if name.endswith('.recurring') else name
+    if n.startswith('SG.WP.'):
+        r = n[6:]
+        return r if (r in PREVENT_RULES or r in KIT_INDICATORS) else None
+    if n.startswith('SG.Learned.exact.'):
+        return 'exact_hash' if n[len('SG.Learned.exact.'):] in KIT_FROM else None
     return None
 
 
@@ -1783,12 +1911,18 @@ def scan(path, max_size=None):
             k = kit_config(path, data)
             if k: return ('SG.WP.' + k, 'high')
             return learned_exact(data)
+        if exact_only_name(path, sz) or ('.' not in path.rsplit('/', 1)[-1] and not EXTLESS.search(path)):
+            # Extensionless: the learned exact match alone (SERV-45 R1.1).
+            if sz > KIT_CONFIG_MAX: return None
+            with open(path, 'rb') as fh:
+                data = fh.read()
+            return learned_exact(data)
         data = open(path,'rb').read()
         # Conjunction rules first. When both fire, the heuristic names
         # something the operator can act on ("an authenticated upload shell")
         # where the flat pattern says "long_b64".
         h = heuristic(path, data)
-        if h and h[0] not in REPORT_ONLY:
+        if h and h[0] not in REPORT_RULES:
             return ('SG.WP.' + h[0], h[1])
         # A report-only match (injected SEO) must not hide a backdoor in the
         # same file: check the fingerprints and patterns first, and report
@@ -1826,6 +1960,10 @@ def handle(conn, path, limits=None, limiter=None, debouncer=None):
     if why and not _seen_before(path):
         db_event(conn, 'wp_sentinel', '%s: %s' % (path, why))
         log.warning('SENTINEL %s -- %s', path, why)
+    # SERV-45: a wp-config.php write is checked for code after wp-settings
+    # within a minute (R4.4); a core write queues a targeted core check after
+    # 15 quiet minutes (R3.9).
+    prevent_note_write(path)
 
     if not hit: return
     t, sev = hit
@@ -1862,9 +2000,25 @@ def handle(conn, path, limits=None, limiter=None, debouncer=None):
 
     log.warning('THREAT %s -> %s (id=%s sev=%s)', path, t, tid, sev)
     db_event(conn, 'realtime_threat', '%s in %s' % (t, path))
+    rr = t.replace('.recurring', '').split('.')[-1]
+    if rr in PREVENT_REPORT:
+        # SERV-45 name-or-folder-only rules: the name is not proof (R1.4).
+        log.warning('THREAT id=%s LEFT IN PLACE at %s: report-only rule, review it', tid, path)
+        prevent_record(conn, 'quarantine', path, rr, 'left in place', 'report',
+                       'report-only rule: left for review', tid)
+        return
     if t.split('.')[-1] in REPORT_ONLY:
         # Content rules (injected SEO): alert only, same as the scanner.
         log.warning('THREAT id=%s LEFT IN PLACE at %s: report-only rule, review it', tid, path)
+        return
+    if indicator_rule(t):
+        # December indicators go to the policy in bursts: one PHP start for
+        # up to PREVENT_BATCH of them (R1.13), flushed within a second.
+        if not _prevent_pending:
+            _prevent_first[0] = time.time()
+        _prevent_pending.append((tid, path, sev))
+        if len(_prevent_pending) >= PREVENT_BATCH:
+            prevent_flush(conn)
         return
     apply_policy(conn, path, tid, sev)
 
@@ -1985,6 +2139,24 @@ def apply_policy(conn, path, tid, sev):
         quarantine(conn, path, tid)     # declines, and says so
         return 'flagged'
 
+    # A December indicator with "Stop reinfection automatically" on: the
+    # policy could not be reached, so quarantine it here -- never delete --
+    # and say so where the operator looks (SERV-45 failure behaviour).
+    rule = indicator_rule(_threat_name(conn, tid))
+    if rule:
+        on = prevent_enabled(conn)
+        if on:
+            ok = quarantine(conn, path, tid)
+            prevent_record(conn, 'quarantine', path, rule,
+                           'quarantined' if ok else 'left in place', 'done' if ok else 'failed',
+                           'quarantined by the monitor: the PHP policy could not be reached' if ok
+                           else 'the PHP policy could not be reached and the move failed', tid)
+            return 'quarantined' if ok else 'failed'
+        prevent_record(conn, 'quarantine', path, rule, 'left in place',
+                       'skipped' if on is None else 'report',
+                       'the auto_prevent setting could not be read' if on is None
+                       else 'Stop reinfection automatically is off', tid)
+
     # FALLBACK. The policy could not be consulted, so fall back to the
     # containment this code has always had rather than leave a known-malicious
     # file untouched. The operator's switch is still honoured -- quarantining
@@ -2013,7 +2185,7 @@ def quarantine(conn, path, tid):
     if is_htaccess(path):
         log.warning('THREAT id=%s LEFT IN PLACE at %s: .htaccess is not moved '
                     'automatically; review it and act on it individually', tid, path)
-        return
+        return False
     day  = datetime.date.today().strftime('%Y-%m-%d')
     base = db_get(conn,'quarantine_dir') or os.path.join(SG_ROOT,'quarantine')
     qd   = os.path.join(base, day)
@@ -2041,8 +2213,296 @@ def quarantine(conn, path, tid):
                          "resolved_at=strftime('%s','now') WHERE id=?", (tid,))
         conn.commit()
         log.info('Quarantined %s (id=%s) to %s', path, tid, dest)
+        return True
     except Exception as e:
         log.warning('Quarantine failed %s: %s', path, e)
+        return False
+
+# -- SERV-45: stop reinfection automatically ---------------------------------
+#
+# The policy itself stays in PHP (Scanner::applyPreventPolicy). What lives here
+# is what only a watcher can do: hand bursts of December indicators over in
+# batches, notice a burst of 555/444 permission locks, and notice writes to
+# wp-config.php and to WordPress core.
+PREVENT_BATCH = 50          # ids per apply-policy call
+PREVENT_WAIT = 1.0          # seconds a queued indicator may wait for company
+PERM_BURST = 20             # mode locks in one account ...
+PERM_WINDOW = 60            # ... within this many seconds is a burst (R2.2a)
+PERM_CAP = 5000             # mode repairs per account per day (R2.6)
+PERM_NEVER = {'wp-config.php', '.htaccess', '.user.ini', 'php.ini'}
+CORE_QUIET = 900            # quiet seconds before a targeted core check (R3.9)
+WPCFG_DELAY = 5             # let the writer finish before reading wp-config.php
+CORE_ROOT_FILES = WP_ROOT_CORE | {'index.php', 'xmlrpc.php'}
+_prevent_pending = []       # (tid, path, sev)
+_prevent_first = [0.0]
+_perm = {}                  # account -> state
+_wp_roots = {}              # dir -> WordPress root or ''
+_core_q = {}                # install -> [last_write, set(rel)]
+_wpcfg_q = {}               # path -> first seen
+_prevent_tick = [0.0, 0.0]  # last core flush, last heartbeat
+_core_proc = [None]
+
+
+def prevent_enabled(conn):
+    """auto_prevent as set: True/False, or None when it could not be read."""
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key='auto_prevent'").fetchone()
+    except Exception:
+        return None
+    if row is None:
+        return None
+    return str(row[0]).strip() == '1'
+
+
+def _threat_name(conn, tid):
+    try:
+        row = conn.execute('SELECT threat_name FROM threats WHERE id=?', (tid,)).fetchone()
+        return str(row[0]) if row else ''
+    except Exception:
+        return ''
+
+
+def _account(path):
+    m = re.match(r'^/(?:usr/)?home\d*/([^/]+)/', path)
+    return m.group(1) if m else ''
+
+
+def prevent_record(conn, kind, path, rule, action, status, detail, tid=None,
+                   old_mode=None, new_mode=None):
+    """One prevent_actions row (Prevent::record). Never raises."""
+    try:
+        conn.execute('INSERT INTO prevent_actions(at,kind,path,cpanel_user,rule,action,status,'
+                     'detail,threat_id,old_mode,new_mode) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                     (int(time.time()), kind, path, _account(path), rule, action, status,
+                      (detail or '')[:2000], tid, old_mode, new_mode))
+        conn.commit()
+    except Exception as e:
+        log.error('prevent: could not record %s on %s: %s', kind, path, e)
+
+
+def wp_root_of(path):
+    """Prevent::wpRoot(): the dir holding wp-load.php and wp-includes/, or None."""
+    d = path.rstrip('/')
+    if not os.path.isdir(d) or os.path.islink(d):
+        d = os.path.dirname(d)
+    seen = []
+    for _ in range(12):
+        if not d or d == '/' or d == '.':
+            break
+        if d in _wp_roots:
+            r = _wp_roots[d]
+            for x in seen:
+                _wp_roots[x] = r
+            return r or None
+        seen.append(d)
+        if os.path.isfile(d + '/wp-load.php') and os.path.isdir(d + '/wp-includes'):
+            if len(_wp_roots) > 8192:
+                _wp_roots.clear()
+            for x in seen:
+                _wp_roots[x] = d
+            return d
+        if re.match(r'^/home\d*/[^/]+$', d):
+            break
+        d = os.path.dirname(d)
+    for x in seen:
+        _wp_roots[x] = ''
+    return None
+
+
+def prevent_flush(conn, force=True):
+    """Hand queued December indicators to the PHP policy, in one call."""
+    if not _prevent_pending:
+        return
+    if not force and time.time() - _prevent_first[0] < PREVENT_WAIT:
+        return
+    batch = _prevent_pending[:PREVENT_BATCH]
+    del _prevent_pending[:PREVENT_BATCH]
+    _prevent_first[0] = time.time()
+    php = _php_binary()
+    cli = os.path.join(SG_ROOT, 'backend', 'cli', 'serverscrub.php')
+    done = set()
+    if php and os.path.isfile(cli):
+        try:
+            r = subprocess.run([php, cli, 'apply-policy'] + [str(b[0]) for b in batch],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               universal_newlines=True, timeout=300)
+            for line in (r.stdout or '').splitlines():
+                try:
+                    o = json.loads(line)
+                except ValueError:
+                    continue
+                done.add(int(o.get('id', 0)))
+                log.info('Policy applied to id=%s: %s%s', o.get('id'), o.get('action'),
+                         (' (%s)' % o['reason']) if o.get('reason') else '')
+        except Exception as e:
+            log.error('apply-policy batch could not run: %s', e)
+    for tid, path, sev in batch:
+        if tid not in done:
+            apply_policy(conn, path, tid, sev)     # one at a time, with its fallback
+    if _prevent_pending:
+        prevent_flush(conn)
+
+
+def perm_event(conn, path, now=None):
+    """An ATTRIB event: count 0555 dirs / 0444 files; repair in a burst (R2).
+
+    A stat and nothing else -- the file is never opened for this.
+    """
+    now = now if now is not None else time.time()
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        return
+    isdir = stat.S_ISDIR(st.st_mode)
+    mode = st.st_mode & 0o777
+    if (isdir and mode != 0o555) or (not isdir and (mode != 0o444 or not stat.S_ISREG(st.st_mode))):
+        return
+    base = path.rsplit('/', 1)[-1]
+    if base.lower() in PERM_NEVER or base in PERM_NEVER:
+        return
+    acct = _account(path)
+    if not acct or wp_root_of(path) is None:
+        return
+    day = time.strftime('%Y-%m-%d', time.localtime(now))
+    s = _perm.get(acct)
+    if s is None or s['day'] != day:
+        s = _perm[acct] = {'day': day, 'count': 0, 'capped': False, 'events': [], 'burst_until': 0.0}
+    s['events'] = [e for e in s['events'] if now - e[0] <= PERM_WINDOW]
+    s['events'].append((now, path))
+    if now >= s['burst_until'] and len(s['events']) < PERM_BURST:
+        return
+    s['burst_until'] = now + PERM_WINDOW
+    pending, s['events'] = s['events'], []
+    on = prevent_enabled(conn)
+    if not on:
+        prevent_record(conn, 'permission', pending[-1][1], 'permission_burst', 'left in place',
+                       'skipped' if on is None else 'report',
+                       '%d permission lock(s) in account %s left in place: %s'
+                       % (len(pending), acct, 'the auto_prevent setting could not be read' if on is None
+                          else 'Stop reinfection automatically is off'))
+        return
+    for _, p in pending:
+        if s['count'] >= PERM_CAP:
+            if not s['capped']:
+                s['capped'] = True
+                db_event(conn, 'prevent_perm_cap',
+                         'Permission repair stopped for account %s: %d changes today, the daily cap. '
+                         'Something is still locking files; look at this account by hand.'
+                         % (acct, PERM_CAP), 'critical')
+                prevent_record(conn, 'permission', p, 'permission_burst', 'stopped', 'skipped',
+                               'daily cap of %d mode repairs reached for this account' % PERM_CAP)
+            return
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        isdir = stat.S_ISDIR(st.st_mode)
+        old = st.st_mode & 0o777
+        want = 0o755 if isdir else 0o644
+        if old != (0o555 if isdir else 0o444):
+            continue
+        try:
+            os.chmod(p, want)
+            s['count'] += 1
+            prevent_record(conn, 'permission', p, 'permission_burst', 'mode %o -> %o' % (old, want),
+                           'done', 'part of a burst of permission locks in account %s' % acct,
+                           None, old, want)
+        except OSError as e:
+            prevent_record(conn, 'permission', p, 'permission_burst', 'mode %o -> %o' % (old, want),
+                           'failed', 'chmod failed: %s' % e)
+
+
+def prevent_note_write(path):
+    """Note a wp-config.php or core write for the periodic checks."""
+    p = path.replace('\\', '/')
+    base = p.rsplit('/', 1)[-1]
+    now = time.time()
+    if base == 'wp-config.php':
+        _wpcfg_q.setdefault(p, now)
+        return
+    root = None
+    for seg in ('/wp-admin/', '/wp-includes/'):
+        i = p.find(seg)
+        if i > 0:
+            root = p[:i]
+            break
+    if root is None and base in CORE_ROOT_FILES:
+        root = p.rsplit('/', 1)[0]
+    if root is None or wp_root_of(root + '/wp-load.php') != root:
+        return
+    q = _core_q.setdefault(root, [now, set()])
+    q[0] = now
+    if len(q[1]) < 2000:
+        q[1].add(p[len(root) + 1:])
+
+
+def prevent_tick(conn, now=None):
+    """Called from the event loop: flush batches, run due checks, heartbeat."""
+    now = now if now is not None else time.time()
+    prevent_flush(conn, force=False)
+    php = _php_binary()
+    cli = os.path.join(SG_ROOT, 'backend', 'cli', 'serverscrub.php')
+    for p, t in list(_wpcfg_q.items()):
+        if now - t < WPCFG_DELAY:
+            continue
+        del _wpcfg_q[p]
+        if php and os.path.isfile(cli):
+            try:
+                subprocess.run([php, cli, 'wpconfig-check', p], stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, universal_newlines=True, timeout=50)
+            except Exception as e:
+                log.error('wpconfig-check could not run for %s: %s', p, e)
+    if now - _prevent_tick[0] >= 30 and _core_q:
+        _prevent_tick[0] = now
+        for root, (t, rels) in list(_core_q.items()):
+            try:
+                row = conn.execute('SELECT paths FROM core_queue WHERE install_path=?', (root,)).fetchone()
+                have = set(json.loads(row[0])) if row and row[0] else set()
+                merged = sorted(have | rels)[:2000]
+                conn.execute('INSERT OR REPLACE INTO core_queue(install_path,last_write,paths) VALUES(?,?,?)',
+                             (root, int(t), json.dumps(merged)))
+                conn.commit()
+                del _core_q[root]
+            except Exception as e:
+                log.error('core queue write failed for %s: %s', root, e)
+    if now - _prevent_tick[1] >= 60:
+        _prevent_tick[1] = now
+        db_set(conn, 'rt_heartbeat', str(int(now)))
+        try:
+            due = conn.execute('SELECT 1 FROM core_queue WHERE last_write <= ? LIMIT 1',
+                               (int(now) - CORE_QUIET,)).fetchone()
+        except Exception:
+            due = None
+        running = _core_proc[0] is not None and _core_proc[0].poll() is None
+        if due and not running and php and os.path.isfile(cli):
+            try:
+                _core_proc[0] = subprocess.Popen(['nice', '-n', '19', php, cli, 'core-check', '--due'],
+                                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception as e:
+                log.error('core-check --due could not start: %s', e)
+
+
+def publish_accounts(conn, wds, paths):
+    """How many accounts have no watched directory at all (R1.14)."""
+    accts = set()
+    for base in paths:
+        try:
+            for n in os.listdir(base):
+                if os.path.isdir(os.path.join(base, n, 'public_html')):
+                    accts.add(os.path.join(base, n))
+        except OSError:
+            continue
+    watched = set()
+    for d in wds.values():
+        for a in accts:
+            if d == a or d.startswith(a + '/'):
+                watched.add(a)
+                break
+    db_set(conn, 'rt_accounts_total', str(len(accts)))
+    db_set(conn, 'rt_accounts_unwatched', str(len(accts - watched)))
+
 
 # -- System sweep ----------------------------------------------------------
 #
@@ -2511,9 +2971,16 @@ def add_watch_tree(conn, ino, wds, root, fl, limits, limiter, debouncer):
         ds[:] = [d for d in ds
                  if d not in limits['excludes'] and not d.startswith('.')
                  and not BUILTIN_SKIP.search(os.path.join(r, d))]
-        if len(wds) >= limits['max_watches']:
+        # A folder that appears while the server is running is the shape of
+        # every December drop (wp-content/<hex>/, wp-includes/<hex>/), so the
+        # new folder itself may go past the soft cap, up to what the kernel
+        # and memory allow. Its subfolders may not: that is the git-clone case.
+        lim = limits['max_watches']
+        if r == root:
+            lim = max(lim, _ceiling[0])
+        if len(wds) >= lim:
             log.warning('inotify: watch cap (%d) reached; not watching %s',
-                        limits['max_watches'], r)
+                        lim, r)
             record_watch_state(conn, len(wds), True, 'ceiling')
             break
         try:
@@ -2644,15 +3111,177 @@ def rewatch_to_cap(conn, ino, wds, paths, fl, limits):
     return added, capped, reason
 
 
-def run_inotify(conn, paths, limits):
-    import inotify_simple
-    fl = inotify_simple.flags.CREATE | inotify_simple.flags.MODIFY | inotify_simple.flags.MOVED_TO
-    ISDIR = inotify_simple.flags.ISDIR
-    ino = inotify_simple.INotify()
-    wds = {}
-    capped = False
-    cap_reason = ''
 
+# -- Watch coverage: size and priority (SERV-46) ------------------------------
+#
+# On production 639,742 folders sit under /home/*/public_html and the cap was
+# 100,000: about 84% of folders were only seen by the 900-second poll, and
+# because the set-up walk simply stopped at the cap, whole accounts walked
+# last had no watch at all. Now the cap is sized to the tree when the kernel
+# and memory allow it, and when it still binds, the folders attackers write to
+# are watched first, for every docroot, before any ordinary folder.
+
+def _read_int(path, rx=None):
+    try:
+        with open(path) as fh:
+            t = fh.read()
+    except OSError:
+        return None
+    m = re.search(rx, t) if rx else re.match(r'\s*(\d+)', t)
+    return int(m.group(1)) if m else None
+
+
+PROC_ROOT = os.environ.get('SG_PROC_ROOT', '')
+
+
+def watch_ceiling(limits, root=None):
+    """(ceiling, reason): the most watches auto-sizing may use, and what binds it.
+
+    The lowest of: WATCH_BOUND; the kernel's max_user_watches less headroom
+    for other root inotify users; and 10% of RAM at about 1 KB a watch.
+    """
+    root = PROC_ROOT if root is None else root
+    if not limits.get('autosize', True):
+        return limits['max_watches'], 'setting'
+    cands = [(WATCH_BOUND, 'bound')]
+    k = _read_int(root + '/proc/sys/fs/inotify/max_user_watches')
+    if k is not None:
+        cands.append((max(100, k - WATCH_KERNEL_HEADROOM), 'kernel'))
+    mem_kb = _read_int(root + '/proc/meminfo', r'MemTotal:\s+(\d+)\s*kB')
+    if mem_kb is not None:
+        cands.append((int(mem_kb * 1024 * WATCH_RAM_SHARE / WATCH_BYTES), 'memory'))
+    c, why = min(cands)
+    if limits['max_watches'] >= c:
+        return limits['max_watches'], 'setting'
+    return c, why
+
+
+def userdata_docroots(paths):
+    """documentroot of every vhost under the watched paths (addon and
+    subdomain roots outside public_html), from the reader the anomaly cut
+    already uses."""
+    out = []
+    for d in sorted(_docroot_set()):
+        if any(d == p.rstrip('/') or d.startswith(p.rstrip('/') + '/') for p in paths):
+            out.append(d)
+    return out
+
+
+HIGH_RISK_WP = ('', 'wp-content', 'wp-content/mu-plugins', 'wp-content/uploads', 'wp-content/plugins',
+                'wp-content/themes', 'wp-includes', 'wp-admin', '.well-known')
+HIGH_RISK_CHILDREN = 500    # top-level folders read per docroot, at most
+
+
+def high_risk_dirs(paths, excludes=()):
+    """The folders to watch before any other, in order.
+
+    Every docroot first, so none is ever skipped entirely; then each docroot's
+    top-level folders and its .well-known; then, for every WordPress root,
+    wp-content, mu-plugins, uploads (and this month's folder), plugins, themes,
+    wp-includes and wp-admin with their first-level folders. That is where
+    every December file landed: site roots, wp-content/<hex>/,
+    wp-includes/<hex>/, mu-plugins, .well-known, and the lock files in
+    wp-includes' own folders.
+    """
+    out, seen = [], set()
+
+    def add(d):
+        if d in seen:
+            return
+        if os.path.isdir(d) and not os.path.islink(d):
+            seen.add(d)
+            out.append(d)
+
+    docroots = []
+    for base in paths:
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            continue
+        found = False
+        for n in names:
+            pr = os.path.join(base, n, 'public_html')
+            if os.path.isdir(pr) and not os.path.islink(pr):
+                docroots.append(pr)
+                found = True
+        if not found:
+            docroots.append(base)
+    docroots += userdata_docroots(paths)
+    for d in docroots:
+        add(d)
+    tops = []
+    for d in docroots:
+        try:
+            kids = sorted(os.listdir(d))[:HIGH_RISK_CHILDREN]
+        except OSError:
+            continue
+        for k in kids:
+            if k in excludes or (k.startswith('.') and k != '.well-known'):
+                continue
+            c = os.path.join(d, k)
+            add(c)
+            tops.append(c)
+    ym = time.strftime('%Y/%m')
+    for root in docroots + tops:
+        if not os.path.isfile(os.path.join(root, 'wp-load.php')):
+            continue
+        for rel in HIGH_RISK_WP:
+            add(os.path.join(root, *rel.split('/')) if rel else root)
+        add(os.path.join(root, 'wp-content', 'uploads', ym.split('/')[0]))
+        add(os.path.join(root, 'wp-content', 'uploads', *ym.split('/')))
+        for top in ('wp-includes', 'wp-admin'):
+            try:
+                for k in sorted(os.listdir(os.path.join(root, top)))[:HIGH_RISK_CHILDREN]:
+                    add(os.path.join(root, top, k))
+            except OSError:
+                continue
+    return out
+
+
+def plan_and_watch(conn, ino, wds, paths, fl, limits):
+    """The set-up walk: high-risk folders first, then the rest, up to the cap.
+
+    Keeps counting after the cap so coverage can be stated as a percentage,
+    and sizes the cap to the folder count plus 20% when auto-sizing is on.
+    Returns (capped, reason).
+    """
+    ceiling, why = watch_ceiling(limits)
+    _ceiling[0] = ceiling
+    cap = ceiling
+    capped, reason = False, ''
+    have = set(wds.values())
+
+    def watch(d):
+        try:
+            wd = ino.add_watch(d, fl)
+            wds[wd] = d
+            have.add(d)
+            return ''
+        except (PermissionError, FileNotFoundError):
+            return ''
+        except OSError as e:
+            log.error('inotify: kernel refused a watch (%s) at %d dirs. Raise '
+                      'fs.inotify.max_user_watches on the host.', e, len(wds))
+            return 'kernel'
+
+    hr = high_risk_dirs(paths, limits['excludes'])
+    hr_ok = 0
+    for d in hr:
+        if len(wds) >= cap:
+            capped, reason = True, ('ceiling' if why == 'setting' else why)
+            break
+        r = watch(d)
+        if r:
+            capped, reason = True, r
+            break
+        if d in have:
+            hr_ok += 1
+
+    # .well-known is high-risk but hidden, so the walk below skips it; the
+    # tally adds the high-risk folders the walk does not reach.
+    hr_set = set(hr)
+    hr_walked = 0
+    total = 0
     for base in paths:
         cutter = AnomalyCut(base)
         for root, dirs, files in os.walk(base, followlinks=False):
@@ -2663,32 +3292,56 @@ def run_inotify(conn, paths, limits):
             dirs[:] = [d for d in dirs
                        if d not in limits['excludes'] and not d.startswith('.')
                        and not BUILTIN_SKIP.search(os.path.join(root, d))]
-            if len(wds) >= limits['max_watches']:
-                capped = True
-                cap_reason = 'ceiling'
+            total += 1
+            if total >= WATCH_COUNT_MAX:
                 break
-            try:
-                wd = ino.add_watch(root, fl)
-                wds[wd] = root
-            except (PermissionError, FileNotFoundError):
-                pass
-            except OSError as e:
-                # ENOSPC means the kernel's max_user_watches is exhausted. This
-                # used to be swallowed with everything else, leaving the monitor
-                # silently watching a fraction of the tree while reporting
-                # itself healthy.
-                log.error('inotify watch limit reached (%s). Watching %d dirs only. '
-                          'Raise fs.inotify.max_user_watches or lower rt_max_watches.',
-                          e, len(wds))
-                capped = True
-                cap_reason = 'kernel'
-                break
-        if capped:
+            if root in hr_set:
+                hr_walked += 1
+            if capped or root in have:
+                continue
+            if len(wds) >= cap:
+                capped, reason = True, ('ceiling' if why == 'setting' else why)
+                continue
+            r = watch(root)
+            if r:
+                capped, reason = True, r
+        if total >= WATCH_COUNT_MAX:
             break
+    total = max(total + len(hr) - hr_walked, len(wds))
+
+    if limits.get('autosize', True):
+        sized = max(limits['max_watches'], min(ceiling, int(total * 1.2)))
+        _autosize[0] = sized
+        limits['max_watches'] = sized
+    db_set(conn, 'rt_watch_total_dirs', str(total))
+    db_set(conn, 'rt_watch_highrisk', '%d/%d' % (hr_ok, len(hr)))
+    db_set(conn, 'rt_watch_ceiling_reason', why)
+    db_set(conn, 'rt_effective_max_watches', str(limits['max_watches']))
+    log.info('inotify: %d of %d folders watched (%d/%d high-risk), cap %d (bound by %s)%s',
+             len(wds), total, hr_ok, len(hr), limits['max_watches'], why,
+             ' - CAPPED by ' + reason if capped else '')
+    return capped, reason
+
+def run_inotify(conn, paths, limits):
+    import inotify_simple
+    # ATTRIB (SERV-45 R2): a chmod 555/444 lock is otherwise invisible. Those
+    # events cost a stat each and never open the file.
+    fl = (inotify_simple.flags.CREATE | inotify_simple.flags.MODIFY | inotify_simple.flags.MOVED_TO
+          | inotify_simple.flags.ATTRIB)
+    ATTRIB = inotify_simple.flags.ATTRIB
+    CONTENT = inotify_simple.flags.CREATE | inotify_simple.flags.MODIFY | inotify_simple.flags.MOVED_TO
+    ISDIR = inotify_simple.flags.ISDIR
+    ino = inotify_simple.INotify()
+    wds = {}
+    capped = False
+    cap_reason = ''
+
+    capped, cap_reason = plan_and_watch(conn, ino, wds, paths, fl, limits)
 
     log.info('inotify: %d dirs (cap %d)%s', len(wds), limits['max_watches'],
              ' - CAPPED by ' + cap_reason if capped else '')
     record_watch_state(conn, len(wds), capped, cap_reason)
+    publish_accounts(conn, wds, paths)
 
     limiter   = RateLimiter(limits['files_per_sec'])
     debouncer = Debouncer(limits['debounce'])
@@ -2719,6 +3372,7 @@ def run_inotify(conn, paths, limits):
         # server is under load should not have to restart the monitor to calm
         # it down.
         system_sweep(conn)
+        prevent_tick(conn)
         if time.time() - last_reload >= 60:
             fresh = load_profile(conn)
             if fresh != limits:
@@ -2748,6 +3402,13 @@ def run_inotify(conn, paths, limits):
             if not dp: continue
             fp = os.path.join(dp, ev.name)
 
+            # A mode change: counted for the permission-lock burst, and
+            # nothing else unless the content changed too.
+            if ev.mask & ATTRIB:
+                perm_event(conn, fp)
+                if not ev.mask & CONTENT:
+                    continue
+
             # A DIRECTORY THAT APPEARS AFTER STARTUP MUST BE WATCHED.
             #
             # The watch list was built once, by walking the tree at startup.
@@ -2773,6 +3434,8 @@ def run_inotify(conn, paths, limits):
             handle(conn, fp, limits, limiter, debouncer)
             tick += 1
             if tick >= 50: flush(conn); tick = 0
+        prevent_flush(conn, force=False)
+    prevent_flush(conn)
     ino.close()
 
 def run_polling(conn, paths, limits):

@@ -127,7 +127,9 @@ clamped = mon.load_profile(make_conn({
 }))
 ok(clamped['files_per_sec'] >= 1, 'a file rate of 0 is clamped to at least 1')
 ok(clamped['poll_interval'] >= 10, 'a 1-second poll interval is clamped upward')
-ok(clamped['max_watches'] <= 500000, 'an absurd watch cap is clamped')
+# SERV-46 raised the bound from 500,000 to 2,000,000 on request: production has
+# 639,742 folders under /home/*/public_html, which 500,000 could never cover.
+ok(clamped['max_watches'] <= 2000000, 'an absurd watch cap is clamped to the 2,000,000 bound')
 ok(0 <= clamped['nice'] <= 19, 'nice stays in range')
 
 garbage = mon.load_profile(make_conn({'rt_profile': 'custom',

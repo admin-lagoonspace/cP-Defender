@@ -69,6 +69,7 @@ require_once __DIR__ . '/../lib/RootkitEngine.php';
 require_once __DIR__ . '/../lib/BlocklistRegistry.php';
 require_once __DIR__ . '/../lib/WAFInstaller.php';
 require_once __DIR__ . '/../lib/SignatureSuppressions.php';
+require_once __DIR__ . '/../lib/Prevent.php';
 
 // ── CORS & Headers ────────────────────────────────────────────────────────────
 header('Content-Type: application/json');
@@ -261,6 +262,7 @@ try {
         case 'integrity':  $response = routeIntegrity($action, $method, $body, $query, $id, $user); break;
         case 'phphard':    $response = routePHPHard($action, $method, $body, $query, $user); break;
         case 'update':     $response = routeUpdate($action, $method, $body, $user); break;
+        case 'prevent':    $response = routePrevent($action, $method, $body, $query, $user); break;
         default:
             $response = ['success' => false, 'error' => "Unknown module: $module", 'code' => 404]; break;
     }
@@ -1273,6 +1275,46 @@ function routeSettings(string $action, string $method, array $body, ?array $user
                     return ['success' => true];
                 })()
                 : ['success' => false, 'code' => 405];
+        default: return ['success' => false, 'error' => 'Not found', 'code' => 404];
+    }
+}
+
+/**
+ * Stop reinfection automatically (SERV-45): what it did, what it left, where
+ * it cannot see, and an undo for each action.
+ */
+function routePrevent(string $action, string $method, array $body, array $q, ?array $user): array {
+    Auth::requireRole('admin', $user);
+    switch ($action) {
+        case 'status':
+            $since = time() - 86400;
+            $counts = [];
+            foreach (Database::fetchAll('SELECT kind, status, COUNT(*) AS c FROM prevent_actions WHERE at > ? GROUP BY kind, status', [$since]) as $r) {
+                $counts[$r['kind'] . ':' . $r['status']] = (int) $r['c'];
+            }
+            $page  = max(0, (int) ($q['page'] ?? 0));
+            $rows  = Database::fetchAll('SELECT id, at, kind, path, cpanel_user, rule, action, status, detail, threat_id, reverted_at
+                                           FROM prevent_actions ORDER BY id DESC LIMIT 50 OFFSET ' . ($page * 50));
+            $total = (int) (Database::fetchOne('SELECT COUNT(*) AS c FROM prevent_actions')['c'] ?? 0);
+            $nv    = Database::fetchAll("SELECT install_path, state, detail, checked_at FROM core_verify
+                                          WHERE state IN ('not_verified','skipped','too_many') ORDER BY install_path LIMIT 200");
+            return ['success' => true, 'data' => [
+                'auto_prevent'   => Database::setting('auto_prevent', '1'),
+                'prevent_report' => Database::setting('prevent_report', '1'),
+                'report_time'    => Database::setting('prevent_report_time', '07:00'),
+                'report_failed'  => Database::setting('prevent_report_failed', ''),
+                'report_sent'    => (int) Database::setting('prevent_report_last_sent', '0'),
+                'coverage'       => Prevent::coverage(),
+                'counts'         => $counts,
+                'actions'        => $rows,
+                'total'          => $total,
+                'not_verified'   => $nv,
+                'core_progress'  => json_decode((string) Database::setting('core_check_progress', 'null'), true),
+            ]];
+        case 'undo':
+            if ($method !== 'POST') { return ['success' => false, 'code' => 405]; }
+            $r = Prevent::undo((int) ($body['id'] ?? 0), 'panel:' . (string) ($user['username'] ?? 'admin'));
+            return !empty($r['success']) ? ['success' => true] : ['success' => false, 'error' => $r['error'] ?? 'undo failed'];
         default: return ['success' => false, 'error' => 'Not found', 'code' => 404];
     }
 }

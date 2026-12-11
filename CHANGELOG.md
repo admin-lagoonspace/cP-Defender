@@ -17,6 +17,72 @@ _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
+### Added
+
+- **Reinfection is now stopped automatically (SERV-45 phase 1).** The day
+  after a December 2026 compromise was cleaned by hand, the attacker came
+  back through files the clean-up had missed: an ALFA web shell under
+  `.well-known`, a fake "WP Super Cache" plugin, hidden fifteen-digit PHP
+  mailers in site roots, droppers in `br<hex>`/`x<hex>` folders under
+  wp-content and wp-includes, a link injector in mu-plugins, typosquatted
+  `wp-*.php` files beside wp-config, and 1,511 copies of a lock `.htaccess`
+  that ServerScrub found nowhere because the SERV-39 rule also required an
+  `index.php`-only allow. None of it was found, and nothing was contained
+  until a human looked.
+  - Six new rules (ALFA, unpacked file-manager shell, fake plugin dropper,
+    hidden numeric mailer, hex dropper folder, mu-plugins link injector)
+    and three report-only ones (numeric name alone, bare hex folder, root
+    typosquat), in the scanner, the ClamAV walk and the live monitor alike.
+    The lock `.htaccess` is found on its deny alone.
+  - 126 more file fingerprints from the December 10 clean-up
+    (`web-shell-kit-2026-12b`, hashes only; 16 of the 142 were already in
+    the SERV-39 list). Each was screened against the empty file, every
+    WordPress release from 6.0 to 7.2 and the plugin gate's corpus.
+    Extensionless files are now read for the exact hash, up to 1 MiB.
+  - **Stop reinfection automatically** (`auto_prevent`, on for new installs
+    and on upgrade): these indicators are quarantined, never deleted, and
+    kept at least 30 days. Exact fingerprints and whole-file lock
+    `.htaccess` files are not held back by the 499-file mass-detection
+    bound; a lock mixed with real rules is flagged and left. Every action is
+    a row in Settings with an Undo button. With the setting off, findings
+    are reported and the ordinary quarantine policy applies.
+  - WordPress core integrity: core files are compared with wordpress.org's
+    checksums after a write and daily; a modified core file is restored
+    from the official zip (the old one backed up), extra PHP in core
+    folders is quarantined, missing files are reported. Rate-limited and
+    disk-bounded; an install mid-update is skipped.
+  - `wp-config.php` repair: code appended after the `require_once` of
+    wp-settings.php is cut, with a backup, only when the result passes
+    `php -l`.
+  - Permission locks: a burst of 20+ files or folders set to 0444/0555 in
+    one account within a minute is put back to 0644/0755, capped at 5,000 a
+    day per account; wp-config.php and .htaccess are never touched.
+  - A morning email lists what was done, what was left in place, what came
+    back, and what is not protected, and says so when a report failed.
+  - The plugin gate: every SERV-45 rule runs over Elementor, WooCommerce,
+    WPForms, Jetpack, UpdraftPlus, WPvivid, WP File Manager and WordPress
+    core (27 pinned zips) and must find nothing. It is part of preflight and
+    fails closed. Elementor Pro is not on wordpress.org; see
+    `tests/gate/README.md`.
+
+### Changed
+
+- **The live monitor watches the folders that matter first, and as many as
+  the server allows.** Production has 639,742 folders under
+  `/home/*/public_html`; the watch cap was 100,000 and could not be set
+  above 500,000. The set-up walk took folders in directory order and
+  stopped at the cap, so about 84% of folders were only seen by the
+  900-second poll, and an account walked last could have no watch at all,
+  its site root included. Now the cap is sized to the folder count plus 20%
+  when the kernel's `max_user_watches` and memory allow it (about 1 KB a
+  watch, at most 10% of RAM; `rt_watch_autosize=0` turns this off), the
+  bound is 2,000,000, and when the cap still binds, every docroot, its
+  top-level folders, wp-content, mu-plugins, uploads, plugins, themes,
+  wp-includes and wp-admin are watched before anything else. A folder
+  created while running is watched even at the soft cap. The panel and the
+  morning report say what share of folders is watched and whether the
+  high-risk set is complete.
+
 ### Fixed
 
 - **The random-directory web-shell kit is now found.** In December 2026 a kit

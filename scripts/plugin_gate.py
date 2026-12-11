@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""The popular-plugin release gate (SERV-44 R7-R11, SERV-45 R6).
+
+WHY THIS EXISTS
+---------------
+Most WordPress sites on the production server run Elementor. A rule that
+removes an Elementor, WooCommerce or backup-plugin file takes a paying
+customer's site down with nobody watching, which is worse than the attack the
+rule was written for. It has happened: the first fake_well_known rule deleted
+eleven Elementor 4.4.2 files at high severity.
+
+So every file of every pinned plugin zip in tests/gate/plugin-gate.tsv is run
+through BOTH engines' own per-file verdicts (tests/gate/gate_php.php and
+tests/gate/gate_monitor.py), placed where WordPress puts it. Any finding from a
+SERV-45 rule fails the gate. Findings from other rules are printed as SERV-44's
+scope; SERV-44 turns them into failures when its fixes land (one manifest, one
+runner -- there must never be two).
+
+Fails CLOSED: no PHP, no Python, a download that fails, a zip whose sha256
+differs from the manifest -- each is a failure, never a skip. There is no
+environment variable that skips it.
+
+Elementor Pro is not covered by this gate; its coverage comes from a read-only
+dry run on production, done outside the repo (see tests/gate/README.md).
+
+Usage: python scripts/plugin_gate.py [--php PATH] [--pin]
+  --pin   fill in sha256 values the manifest leaves as '-' (when adding a row)
+"""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+import zipfile
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MANIFEST = os.path.join(REPO, 'tests', 'gate', 'plugin-gate.tsv')
+
+
+def cache_dir():
+    d = os.environ.get('SG_GATE_CACHE')
+    if not d:
+        base = os.environ.get('LOCALAPPDATA') or os.path.join(os.path.expanduser('~'), '.cache')
+        d = os.path.join(base, 'serverscrub-gate')
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def rows():
+    out = []
+    with open(MANIFEST, encoding='utf-8') as fh:
+        for n, line in enumerate(fh, 1):
+            line = line.rstrip('\n')
+            if not line.strip() or line.startswith('#'):
+                continue
+            f = line.split('\t')
+            if len(f) != 5:
+                raise SystemExit('plugin-gate.tsv line %d: expected 5 tab-separated fields' % n)
+            out.append({'slug': f[0], 'version': f[1], 'place': f[2], 'url': f[3], 'sha256': f[4], 'line': n})
+    return out
+
+
+def sha256_file(p):
+    h = hashlib.sha256()
+    with open(p, 'rb') as fh:
+        for b in iter(lambda: fh.read(1 << 20), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
+def fetch(row):
+    """The cached zip, downloaded once. (path, error)."""
+    p = os.path.join(cache_dir(), os.path.basename(row['url']))
+    if not os.path.isfile(p):
+        if not row['url'].startswith('https://'):
+            return None, 'only https downloads are allowed'
+        try:
+            req = urllib.request.Request(row['url'], headers={'User-Agent': 'ServerScrub plugin gate'})
+            data = urllib.request.urlopen(req, timeout=120).read()
+        except Exception as e:
+            return None, 'download failed: %s' % e
+        with open(p + '.part', 'wb') as fh:
+            fh.write(data)
+        os.replace(p + '.part', p)
+    return p, ''
+
+
+def extract(zp, row, dest):
+    """Into dest/home/gateacct/public_html/..., where WordPress puts it."""
+    site = os.path.join(dest, 'home', 'gateacct', 'public_html')
+    if row['place'] == 'core':
+        base, strip = site, 'wordpress/'
+    else:
+        base, strip = os.path.join(site, 'wp-content', 'plugins', row['slug']), row['slug'] + '/'
+    n = 0
+    with zipfile.ZipFile(zp) as z:
+        for info in z.infolist():
+            name = info.filename
+            if name.endswith('/') or not name.startswith(strip) or '..' in name.split('/'):
+                continue
+            rel = name[len(strip):]
+            out = os.path.join(base, *rel.split('/'))
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            with z.open(info) as src, open(out, 'wb') as dst:
+                shutil.copyfileobj(src, dst)
+            n += 1
+    return n
+
+
+def find_php(explicit):
+    if explicit:
+        return explicit
+    for c in (os.path.join(REPO, 'php', 'php.exe'), os.path.join(REPO, 'php', 'php'), 'php'):
+        try:
+            subprocess.run([c, '-v'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+            return c
+        except Exception:
+            continue
+    return None
+
+
+def run_engine(cmd):
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    lines = [l for l in (r.stdout or '').splitlines() if l.startswith('{')]
+    found, summary = [], None
+    for l in lines:
+        o = json.loads(l)
+        if o.get('summary'):
+            summary = o
+        else:
+            found.append(o)
+    if r.returncode != 0 or summary is None:
+        return None, (r.stderr or r.stdout or '').strip()[-400:]
+    return (found, summary), ''
+
+
+def main():
+    args = sys.argv[1:]
+    php = find_php(args[args.index('--php') + 1] if '--php' in args else None)
+    pin = '--pin' in args
+    if php is None:
+        print('GATE FAILED: no PHP interpreter to run the scanner verdict')
+        return 1
+    fails = []
+    pinned = {}
+    other = 0
+    for row in rows():
+        label = '%s %s' % (row['slug'], row['version'])
+        zp, err = fetch(row)
+        if zp is None:
+            fails.append('%s: %s' % (label, err))
+            continue
+        got = sha256_file(zp)
+        if row['sha256'] == '-':
+            if pin:
+                pinned[row['line']] = got
+            else:
+                fails.append('%s: not pinned in the manifest (run with --pin when adding a row)' % label)
+                continue
+        elif got != row['sha256']:
+            fails.append('%s: sha256 %s does not match the manifest %s' % (label, got, row['sha256']))
+            continue
+        work = tempfile.mkdtemp(prefix='sg-gate-')
+        try:
+            n = extract(zp, row, work)
+            res = {}
+            for eng, cmd in (('scanner', [php, os.path.join(REPO, 'tests', 'gate', 'gate_php.php'), work]),
+                             ('monitor', [sys.executable, os.path.join(REPO, 'tests', 'gate', 'gate_monitor.py'), work])):
+                out, err = run_engine(cmd)
+                if out is None:
+                    fails.append('%s: the %s verdict could not run: %s' % (label, eng, err))
+                    continue
+                res[eng] = out
+                for f in out[0]:
+                    if f.get('serv45'):
+                        fails.append('%s, %s, %s, %s, %s' % (eng, label, f['path'], f['rule'], f['severity']))
+                    else:
+                        other += 1
+            print('  %-34s %5d files  scanner read %s, monitor read %s, SERV-45 findings %d' % (
+                label, n,
+                res['scanner'][1]['read'] if 'scanner' in res else '-',
+                res['monitor'][1]['read'] if 'monitor' in res else '-',
+                sum(1 for e in res.values() for f in e[0] if f.get('serv45'))))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    if pinned:
+        with open(MANIFEST, encoding='utf-8') as fh:
+            lines = fh.read().split('\n')
+        for ln, h in pinned.items():
+            f = lines[ln - 1].split('\t')
+            f[4] = h
+            lines[ln - 1] = '\t'.join(f)
+        with open(MANIFEST, 'w', encoding='utf-8', newline='\n') as fh:
+            fh.write('\n'.join(lines))
+        print('  pinned %d row(s) in plugin-gate.tsv' % len(pinned))
+    print('  Elementor Pro is not covered by this gate; its coverage comes from a read-only dry run on '
+          'production, done outside the repo.')
+    if other:
+        print('  %d finding(s) from rules outside SERV-45 (SERV-44 scope, not gated here yet)' % other)
+    if fails:
+        print('GATE FAILED (%d):' % len(fails))
+        for f in fails[:200]:
+            print('    ' + f)
+        return 1
+    print('GATE PASSED: zero SERV-45 findings on every corpus file, both engines')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

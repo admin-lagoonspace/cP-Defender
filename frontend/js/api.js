@@ -402,6 +402,8 @@ const API = (() => {
     // Mail Queue. Search runs against a server-side snapshot, so refining a
     // filter or paging does not re-run  on a large queue.
     // HTTP flood / scanner detection. analyse() is read-only; run() blocks.
+    preventStatus: (page) => req('GET',  'prevent/status' + (page ? '?page=' + (+page) : '')),
+    preventUndo:   (id)   => req('POST', 'prevent/undo', { id }),
     hfStatus:  ()      => req('GET',  'httpflood/status'),
     hfAnalyse: ()      => req('GET',  'httpflood/analyse'),
     hfOffenders: ()    => req('GET',  'httpflood/offenders'),

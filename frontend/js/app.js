@@ -4671,6 +4671,10 @@ async function loadSettings() {
 
   syncScheduleFields();
   chk('set-auto-quar',     d.auto_quarantine);
+  // Stop reinfection automatically: on unless explicitly '0' (SERV-45).
+  chk('set-auto-prevent',   (d.auto_prevent ?? '1'));
+  chk('set-prevent-report', (d.prevent_report ?? '1'));
+  loadPreventPanel();
 
   // The scanner page used to state "auto-quarantine enabled" as static text,
   // which was wrong the moment the setting was off -- and it now ships off.
@@ -4699,6 +4703,49 @@ async function loadSettings() {
   selectPollInterval([60, 300, 900].includes(pollVal) ? pollVal : 300);
 }
 
+// ── Stop reinfection automatically (SERV-45) ────────────────────────────────
+// What it did, what it left for a person, and where it cannot see. The
+// coverage line is amber whenever files can land somewhere unwatched: a
+// green tick over a capped monitor is the claim this feature must not make.
+async function loadPreventPanel(page) {
+  const cov = document.getElementById('prevent-coverage');
+  const box = document.getElementById('prevent-actions');
+  if (!cov || !box) return;
+  if (Demo.active) { cov.textContent = 'Coverage: demo mode'; box.innerHTML = ''; return; }
+  const res = await API.preventStatus(page || 0);
+  if (!res?.success) { cov.textContent = 'Could not read the automatic-action log: ' + (res?.error || 'no answer'); cov.style.color = 'var(--danger)'; return; }
+  const d = res.data;
+  cov.textContent = 'Coverage: ' + d.coverage.line
+    + (d.report_failed ? '  Last morning report NOT sent: ' + d.report_failed : '');
+  cov.style.color = (d.coverage.amber || d.report_failed) ? 'var(--warn)' : 'var(--txt3)';
+  const rows = (d.actions || []).map(a => {
+    const when = new Date((+a.at) * 1000).toLocaleString();
+    const st = a.reverted_at ? 'undone' : a.status;
+    const badge = st === 'done' ? 'badge-green' : (st === 'failed' ? 'badge-red' : 'badge-gray');
+    const undo = (a.status === 'done' && !a.reverted_at)
+      ? `<button class="btn btn-ghost btn-xs" onclick="undoPrevent(${+a.id})">Undo</button>` : '';
+    return `<tr><td>${esc(when)}</td><td><span class="badge ${badge}">${esc(st)}</span></td>`
+      + `<td>${esc(a.kind)}</td><td class="mono" style="word-break:break-all">${esc(a.path)}</td>`
+      + `<td>${esc(a.rule)}</td><td>${esc(a.action)}${a.detail ? '<br><span style="color:var(--txt3)">' + esc(a.detail) + '</span>' : ''}</td><td>${undo}</td></tr>`;
+  }).join('');
+  const nv = (d.not_verified || []).length
+    ? `<div style="font-size:.75rem;color:var(--warn);margin-top:6px">${(d.not_verified || []).length} WordPress install(s) not verified or skipped: `
+      + (d.not_verified || []).slice(0, 5).map(v => esc(v.install_path) + ' (' + esc(v.detail) + ')').join('; ') + '</div>'
+    : '';
+  box.innerHTML = `<div style="font-size:.78rem;font-weight:600;margin-bottom:4px">Recent automatic actions (${+d.total})</div>`
+    + (rows ? `<div style="max-height:320px;overflow:auto"><table class="table" style="font-size:.72rem"><thead><tr><th>When</th><th>Status</th><th>Kind</th><th>Path</th><th>Rule</th><th>What</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+            : '<div style="font-size:.75rem;color:var(--txt3)">Nothing has been handled automatically yet.</div>')
+    + nv;
+}
+
+async function undoPrevent(id) {
+  if (!confirm('Undo automatic action #' + id + '? The file goes back exactly as it was found.')) return;
+  const res = await API.preventUndo(id);
+  if (res?.success) toast('Undone', 'success');
+  else toast(res?.error || 'Could not undo', 'error');
+  loadPreventPanel();
+}
+
 async function saveSettings() {
   const g = id => document.getElementById(id);
   const data = {
@@ -4719,6 +4766,8 @@ async function saveSettings() {
     rt_debounce_seconds:   g('set-rt-debounce')?.value || '5',
     rt_exclude_dirs:       g('set-rt-excludes')?.value || '',
     auto_quarantine:    g('set-auto-quar')?.checked ? '1' : '0',
+    auto_prevent:       g('set-auto-prevent')?.checked ? '1' : '0',
+    prevent_report:     g('set-prevent-report')?.checked ? '1' : '0',
     email_alerts:       g('set-email-alerts')?.checked ? '1' : '0',
     alert_email:        g('set-alert-email')?.value,
     php_disable_funcs:  g('set-php-disable')?.value,
@@ -4756,6 +4805,8 @@ async function saveScannerSettings() {
     sig_update_day:      g('set-sig-day')?.value,
     iprep_schedule:      g('set-iprep-schedule')?.value,
     auto_quarantine:     g('set-auto-quar')?.checked ? '1' : '0',
+    auto_prevent:       g('set-auto-prevent')?.checked ? '1' : '0',
+    prevent_report:     g('set-prevent-report')?.checked ? '1' : '0',
     rootkit_schedule:    g('set-rootkit-schedule')?.value,
     rootkit_time:        g('set-rootkit-time')?.value,
     rootkit_day:         g('set-rootkit-day')?.value,
@@ -5153,6 +5204,14 @@ function renderMonResources(d) {
     // In use OF the ceiling: the count alone cannot say whether it is close to
     // refusing more, which is the only thing this number is useful for.
     wEl.textContent = cap > 0 ? (fmtNum(n) + ' / ' + fmtNum(cap)) : fmtNum(n);
+    // Share of all folders, not of the cap: 100,000 of 100,000 read as full
+    // while 84% of production's 639,742 folders had no watch (SERV-46).
+    const tot = d.watch_total_dirs || 0;
+    if (tot > 0) {
+      const pc = Math.min(100, Math.floor(n * 1000 / tot) / 10);
+      wEl.textContent += ' (' + pc + '% of ' + fmtNum(tot) + ' folders'
+        + (d.watch_highrisk ? ', high-risk ' + d.watch_highrisk : '') + ')';
+    }
     wEl.style.color = d.watch_capped ? 'var(--red)' : '';
   }
 

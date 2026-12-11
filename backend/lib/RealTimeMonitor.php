@@ -217,6 +217,9 @@ class RealTimeMonitor {
             'cpu_cap_enabled'   => Database::setting('scan_cpu_hard_cap', '1') === '1',
             'watch_count'       => (int) (Database::setting('rt_watch_count', '0') ?? 0),
             'watch_capped'      => Database::setting('rt_watch_capped', '0') === '1',
+            // Folders the set-up walk found, watched or not (SERV-46).
+            'watch_total_dirs'  => (int) (Database::setting('rt_watch_total_dirs', '0') ?? 0),
+            'watch_highrisk'    => (string) (Database::setting('rt_watch_highrisk', '') ?? ''),
             // WHY it capped, because the remedy differs and the panel must
             // not send an operator to the wrong knob:
             //   'ceiling' -- our rt_max_watches setting; raising it here works

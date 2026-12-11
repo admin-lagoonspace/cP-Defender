@@ -1679,6 +1679,34 @@
               <label class="toggle"><input type="checkbox" id="set-auto-quar"><span class="toggle-slider"></span></label>
             </div>
 
+            <!-- Stop reinfection automatically (SERV-45). Beside Auto-Quarantine
+                 because it overrides it for one class of finding: the December
+                 2026 kit and reinfection files are contained whatever
+                 Auto-Quarantine says, and never deleted. -->
+            <div class="form-group" style="display:flex;align-items:center;justify-content:space-between">
+              <label class="form-label">Stop reinfection automatically
+                <span style="display:block;font-weight:400;font-size:.72rem;color:var(--txt3);margin-top:3px">
+                  Quarantines the December 2026 web-shell kit and reinfection files as they appear, puts back
+                  changed WordPress core files and strips code appended to wp-config.php. Never deletes; every
+                  action is listed below with an Undo.
+                </span>
+              </label>
+              <label class="toggle"><input type="checkbox" id="set-auto-prevent"><span class="toggle-slider"></span></label>
+            </div>
+            <div class="form-group" style="display:flex;align-items:center;justify-content:space-between">
+              <label class="form-label">Morning report email
+                <span style="display:block;font-weight:400;font-size:.72rem;color:var(--txt3);margin-top:3px">
+                  One email a day to the alert address listing what was done, what was left for you and what
+                  is not covered. Sent every day, so a missing one means something is wrong.
+                </span>
+              </label>
+              <label class="toggle"><input type="checkbox" id="set-prevent-report"><span class="toggle-slider"></span></label>
+            </div>
+            <div class="form-group">
+              <div id="prevent-coverage" style="font-size:.78rem;color:var(--txt3)">Coverage: loading</div>
+              <div id="prevent-actions" style="margin-top:8px"></div>
+            </div>
+
             <!-- The quarantine location, shown and editable.
                  This label used to hard-code /usr/local/serverscrub/quarantine
                  as fact. That is on the root partition, and quarantine MOVES

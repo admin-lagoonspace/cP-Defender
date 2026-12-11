@@ -30,6 +30,7 @@ require_once __DIR__ . '/LearnedSignatures.php';
 require_once __DIR__ . '/MassDetection.php';
 // The only place a quarantined file is deleted or dated.
 require_once __DIR__ . '/Quarantine.php';
+require_once __DIR__ . '/Prevent.php';
 require_once __DIR__ . '/AccountFiles.php';
 
 class Scanner {
@@ -2771,6 +2772,18 @@ class Scanner {
             $content = @file_get_contents($file);
             if ($content === false) continue;
 
+            // An extensionless file is admitted for the learned exact match and
+            // nothing else (SERV-45 R1.1): the December list holds payloads
+            // with no extension, and no PHP rule was written for them.
+            if (Heuristics::exactOnlyName($file, strlen($content))) {
+                $l = LearnedSignatures::matchExact($content);
+                if ($l !== null) {
+                    $t = $this->recordLearned($file, $l, $jobId);
+                    if ($t !== null) { $threats[] = $t; }
+                }
+                continue;
+            }
+
             // A php.ini or .htaccess is admitted for the kit's rules and the
             // learned exact match, and for nothing else: the flat patterns and
             // custom signatures were written for PHP and never see these.
@@ -2919,7 +2932,18 @@ class Scanner {
     private function kitCheck(string $file, int $jobId): ?array
     {
         $isConfig = Heuristics::kitConfigName($file) !== null;
-        if (!$isConfig && !preg_match('/\.(?:php[3-7]?|phtml|phps)$/i', $file)) { return null; }
+        if (!$isConfig && !preg_match('/\.(?:php[3-7]?|phtml|phps)$/i', $file)) {
+            // Extensionless, up to 1 MiB: the learned exact match alone
+            // (SERV-45 R1.1), on the file list clamscan gets anyway.
+            if (strpos(basename($file), '.') !== false) { return null; }
+            $size = @filesize($file);
+            if ($size === false || !Heuristics::exactOnlyName($file, (int) $size)
+                || Heuristics::isExcluded($file)) { return null; }
+            $content = @file_get_contents($file);
+            if ($content === false) { return null; }
+            $l = LearnedSignatures::matchExact($content);
+            return $l !== null ? $this->recordLearned($file, $l, $jobId) : null;
+        }
         $size = @filesize($file);
         if ($size === false || $size <= 0
             || $size > ($isConfig ? Heuristics::KIT_CONFIG_MAX : SCAN_MAX_SIZE)) { return null; }
@@ -2941,7 +2965,32 @@ class Scanner {
         if ($h !== null && empty($h['report_only'])) {
             return $this->recordHeuristic($file, $h, $jobId, $l);
         }
-        return $l !== null ? $this->recordLearned($file, $l, $jobId) : null;
+        if ($l !== null) { return $this->recordLearned($file, $l, $jobId); }
+        // A report-only rule (SERV-45 1.4 name only, 1.5b, 1.10) is a finding
+        // in this walk too, left in place, as runPatternScan() records it.
+        return $h !== null ? $this->recordReportOnly($file, $h, $jobId) : null;
+    }
+
+    /** Record a report-only heuristic finding: flagged, alerted, never acted on. */
+    private function recordReportOnly(string $file, array $h, int $jobId): ?array
+    {
+        $threatId = ThreatStore::record([
+            'scan_job_id' => $jobId,
+            'file_path'   => $file,
+            'threat_name' => 'SG.WP.' . $h['name'],
+            'threat_type' => 'backdoor',
+            'severity'    => $h['severity'],
+            'hash'        => @hash_file('sha256', $file) ?: null,
+            'size'        => (int) @filesize($file),
+            'status'      => 'active',
+            'cpanel_user' => self::getCpanelUser($file),
+            'detail'      => $h['why'],
+        ]);
+        if ($threatId === null) { return null; }
+        Database::query('UPDATE threats SET action_taken=? WHERE id=?', ['flagged: report only', $threatId]);
+        Logger::event('malware_detected', $h['severity'], '', $file,
+                      'Suspected ' . $h['name'] . ' - left in place for review: ' . $h['why']);
+        return ['id' => $threatId, 'file' => $file, 'name' => $h['name'], 'why' => $h['why']];
     }
 
     /**
@@ -3072,7 +3121,10 @@ class Scanner {
                 if (!$this->boundAllowsAnother($n)) { return; }
                 $n++;
 
-                if (Heuristics::shouldInspect($p, (int)$file->getSize())) {
+                // Extensionless files ride along for the exact fingerprint
+                // only (SERV-45 R1.1); runPatternScan() routes them there.
+                $sz = (int)$file->getSize();
+                if (Heuristics::shouldInspect($p, $sz) || Heuristics::exactOnlyName($p, $sz)) {
                     yield $p;
                 }
             }
@@ -3391,6 +3443,19 @@ class Scanner {
             }
         }
 
+        /* THE DECEMBER INDICATORS (SERV-45) have their own policy: quarantined
+         * whatever auto_quarantine says, never deleted whatever
+         * policy_high_action says, and every outcome is written where the
+         * operator can see it. See applyPreventPolicy(). */
+        if (Prevent::isIndicator($threatName)) {
+            $r = $this->applyPreventPolicy($filePath, $threatId, $severity, $threatName, $jobId);
+            // Off: reported (R0.5), and the finding gets exactly the policy it
+            // had before SERV-45 -- auto_quarantine and policy_high_action
+            // decide, as they did. Turning this off must not make a server
+            // with auto-quarantine on do less than it used to.
+            if (empty($r['fall_through'])) { return $r; }
+        }
+
         /* A KIT php.ini THAT ALSO HOLDS THE CUSTOMER'S OWN SETTINGS stays. The
          * kit's six lines alone are removed like any high finding; the same
          * lines added to a php.ini the customer wrote are flagged, alerted and
@@ -3522,6 +3587,84 @@ class Scanner {
         }
         // expires_at is null when retention is 0 or unusable: kept.
         return ['action' => 'quarantined', 'days' => $days, 'expires_at' => $r['expires_at'] ?? null];
+    }
+
+    /**
+     * Contain a SERV-45 indicator (R0). Quarantine only, never delete; a
+     * setting that cannot be read means no action; the mass bound applies
+     * except to screened exact hashes and whole-file lock .htaccess (R1.12);
+     * a .htaccess is moved only when it is the lock kit and nothing else, and
+     * never from a document root (R1.7a). Every outcome is one prevent_actions
+     * row, and a failure is recorded as a failure with its reason.
+     */
+    private function applyPreventPolicy(string $filePath, int $threatId, string $severity,
+                                        string $threatName, int $jobId): array
+    {
+        $rule = (string) Prevent::indicatorRule($threatName);
+        $base = ['kind' => 'quarantine', 'path' => $filePath, 'rule' => $rule, 'threat_id' => $threatId];
+        $leave = function (string $why, string $status = 'report') use ($base, $threatId): array {
+            Database::query('UPDATE threats SET action_taken=? WHERE id=?',
+                            [($status === 'failed' ? 'failed: ' : 'flagged: ') . $why, $threatId]);
+            Prevent::record($base + ['action' => 'left in place', 'status' => $status, 'detail' => $why]);
+            return $status === 'failed'
+                ? ['action' => 'failed', 'error' => $why, 'reason' => $why]
+                : ['action' => $status === 'report' ? 'flagged' : 'none', 'reason' => $why];
+        };
+
+        $on = Prevent::enabled();
+        if ($on === null) {
+            return $leave('the auto_prevent setting could not be read, so nothing was changed', 'skipped');
+        }
+        if (!$on) {
+            Prevent::record($base + ['action' => 'reported', 'status' => 'report',
+                                     'detail' => 'Stop reinfection automatically is off: the ordinary policy applies']);
+            return ['fall_through' => true];
+        }
+
+        if ($rule === 'kit_php_ini' && ($keep = Heuristics::kitPhpIniKeep($filePath)) !== null) {
+            Prevent::record($base + ['action' => 'left in place', 'status' => 'report', 'detail' => $keep]);
+            return self::flagKitPhpIni($filePath, $threatId, $threatName, $keep);
+        }
+
+        if (!Prevent::massExempt($threatName)) {
+            if ($jobId <= 0 && $threatId > 0) {
+                $jr = Database::fetchOne('SELECT scan_job_id FROM threats WHERE id=?', [$threatId]);
+                $jobId = (int) ($jr['scan_job_id'] ?? 0);
+            }
+            $bound = MassDetection::allow($jobId, $threatName);
+            if (!$bound['act']) {
+                return $leave('mass detection bound (' . $bound['limit'] . ' from one signature'
+                    . ($bound['verdict'] !== '' ? ', ' . $bound['verdict'] : '') . ')', 'skipped');
+            }
+        }
+
+        if (HtaccessGuard::covers($filePath)) {
+            $row  = Database::fetchOne('SELECT hash FROM threats WHERE id=?', [$threatId]);
+            $keep = Prevent::htaccessKeep($filePath, $rule, strtolower(trim((string) ($row['hash'] ?? ''))));
+            if ($keep !== null) {
+                Logger::event('malware_detected', 'high', '', $filePath,
+                    'Malware detected: ' . $threatName . ' - .htaccess left in place (' . $keep . ')');
+                $r = $leave('.htaccess left in place: ' . $keep);
+                $r['alerted'] = true;
+                return $r;
+            }
+        }
+
+        if (($p = Prevent::storeProblem()) !== null) {
+            return $leave('not quarantined: ' . $p, 'failed');
+        }
+        if (!file_exists($filePath) && !is_link($filePath)) {
+            return $leave('not quarantined: the file is no longer on disk', 'failed');
+        }
+
+        Prevent::unlockParents($filePath, 'its quarantine');
+        $r = $this->quarantine($filePath, $threatId, $severity);
+        if (empty($r['success'])) {
+            return $leave('quarantine failed: ' . ($r['error'] ?? 'unknown reason'), 'failed');
+        }
+        Prevent::record($base + ['action' => 'quarantined', 'status' => 'done',
+                                 'detail' => 'quarantined by Stop reinfection automatically (' . $rule . ')']);
+        return ['action' => 'quarantined', 'expires_at' => $r['expires_at'] ?? null];
     }
 
     /** How action_taken begins on a kit php.ini left in place. */
@@ -3724,9 +3867,9 @@ class Scanner {
         $exp = null;
         $why = '';
         try {
-            $det = Database::fetchOne('SELECT detected_at FROM threats WHERE id=?', [$threatId]);
+            $det = Database::fetchOne('SELECT detected_at, threat_name FROM threats WHERE id=?', [$threatId]);
             $bad = Quarantine::problemWithNow($at, (int) ($det['detected_at'] ?? 0));
-            $exp = $bad === '' ? Quarantine::deadline($at, $autoSeverity) : null;
+            $exp = $bad === '' ? Quarantine::deadline($at, $autoSeverity, (string) ($det['threat_name'] ?? '')) : null;
             $n = Database::query(
                 "UPDATE threats SET status='quarantined', action_taken='quarantine', resolved_at=?,
                         quarantined_at=?, quarantine_path=?, quarantine_expires_at=?,

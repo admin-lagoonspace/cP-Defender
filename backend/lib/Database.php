@@ -998,6 +998,58 @@ class Database {
             $db->exec("INSERT OR REPLACE INTO settings (key,value) "
                     . "VALUES ('sg_mig_scan_concurrency_1','1')");
         }
+
+        // "Stop reinfection automatically" (SERV-45). On for new installs AND
+        // on upgrade: an INSERT OR IGNORE writes it on both, because no
+        // earlier version had the row. Every action it takes is a quarantine
+        // or a repair with a backup, never a delete, and each one is listed
+        // with an undo. An operator who turns it off keeps it off.
+        $db->exec("INSERT OR IGNORE INTO settings (key, value) VALUES
+                   ('auto_prevent', '1'),
+                   ('prevent_report', '1'),
+                   ('prevent_report_time', '07:00'),
+                   ('core_check_schedule', 'daily'),
+                   ('core_check_time', '04:30')");
+
+        // One row per automatic action, done, failed or reported (R0.6).
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS prevent_actions (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                at          INTEGER NOT NULL,
+                kind        TEXT    NOT NULL,
+                path        TEXT    NOT NULL,
+                cpanel_user TEXT,
+                rule        TEXT,
+                action      TEXT,
+                status      TEXT    NOT NULL DEFAULT 'done',
+                detail      TEXT,
+                threat_id   INTEGER,
+                old_mode    INTEGER,
+                new_mode    INTEGER,
+                new_hash    TEXT,
+                reverted_at INTEGER
+            )");
+        $db->exec("CREATE INDEX IF NOT EXISTS idx_prevent_at ON prevent_actions(at)");
+        $db->exec("CREATE INDEX IF NOT EXISTS idx_prevent_kind ON prevent_actions(kind, cpanel_user, at)");
+
+        // Core installs the monitor saw written to, checked after 15 quiet
+        // minutes (R3.9). The monitor writes it; core-check --due reads it.
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS core_queue (
+                install_path TEXT PRIMARY KEY,
+                last_write   INTEGER NOT NULL,
+                paths        TEXT
+            )");
+        // Per install: what the daily core check last found (R3).
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS core_verify (
+                install_path TEXT PRIMARY KEY,
+                version      TEXT,
+                locale       TEXT,
+                checked_at   INTEGER,
+                state        TEXT,
+                detail       TEXT
+            )");
     }
 
     public static function query(string $sql, array $params = []): PDOStatement {

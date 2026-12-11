@@ -1,7 +1,7 @@
 # Stop reinfection automatically
 
 **Asked for:** "we need to make serverscrub up to date with these finding and release a version and deploy it on the server and start scanning and monitoring" and "we cannot do firefighting everyday"
-**Status:** ready-for-wasooli
+**Status:** ready-for-shakaal (P1 built as SERV-46 on `feat/serv-46-auto-prevent`; P2 not started)
 **Size:** Y (new features: automatic WordPress core restore, wp-config repair, permission repair, a daily report email, web-log driven containment and server-level PHP hardening. P1 and P2 are each a Y if released separately. If both land in one weekly batch, bump Y once.)
 **Tracking:** Multica SERV-45 (parent), SERV-46 (P1), SERV-47 (P2)
 **Branch:** `spec/serv-45-auto-prevent` (this spec). Build branches: see Sequencing.
@@ -723,3 +723,52 @@ and does not block Wasooli, but the user should confirm it.
    characters, from the description. Wasooli confirms this against the real
    folder names (read-only) and adjusts it if they differ.
 7. **Morning email every day**, even when empty (5.2).
+
+## Wasooli: P1 build notes (SERV-46, 2026-12-10)
+
+Branch `feat/serv-46-auto-prevent` = this spec + `fix/random-dir-shell-kit`
+(SERV-39) + `fix/self-healing-dropper-fp` (SERV-43, as of ec928db). Built:
+R0, R1 (all nine rules, 126 fingerprints), R2, R3, R4, R5, R6 (gate in
+preflight), 1.14 coverage; plus the coordinator's watch-coverage addendum
+(auto-sized cap, 2,000,000 bound, high-risk folders first, new folders past
+the soft cap, coverage % in panel and report). Open questions 1 and 3 taken
+as written; 2 (IP blocking) is P2 and not built.
+
+**Screening (1.1a).** 142 in, 126 added as `web-shell-kit-2026-12b`, 16
+dropped because they are already in the SERV-39 list (the spec said 11; it
+is 16). None matched the empty file, any of 19,662 distinct core files from
+every WordPress release 6.0-7.2, or 31,753 gate corpus files. The dropped
+hashes are listed in the PR description, hash only.
+
+**Interpretations to confirm.**
+- `auto_prevent` off: indicators are recorded as `report` rows and then go
+  through the ordinary pre-SERV-45 policy (`auto_quarantine` and
+  `policy_high_action` decide), rather than "change nothing at all".
+- `rt_watch_autosize` (default on) may raise the cap above `rt_max_watches`;
+  set it to 0 to make the operator's number the cap again.
+- Open question 6 (hex folders): confirmed from the IR log, not from the
+  live server: `br`/`x` + 5-6 hex under wp-content and wp-includes act;
+  bare 5-6 hex with a digit is report-only.
+
+**Not done / not verified.**
+- Real-sample check (P1-14): there are no December samples on this
+  machine and the live server is off-limits, so the ALFA, file-manager
+  and mu-plugins rules are written from descriptions and inert fixtures.
+  The 1,511-copy hash could not be confirmed to be the lock file.
+- Elementor Pro: not on wordpress.org; `tests/gate/README.md` gives the
+  read-only command for the operator.
+- WordPress install/update through the monitor in docker (6.3) was not
+  run end to end; the gate covers the files, the policy tests cover the
+  actions.
+- Polling mode has no ATTRIB, so permission repair needs inotify.
+- The scheduler's 15-minute granularity delays queued core checks when the
+  monitor is not running.
+- `kit_upload_stub` and `fake_well_known` are not indicators (spec lists
+  neither).
+
+**Tests changed that existed before.** `tests/test_monitor_resources.py`:
+the clamp assertion was `<= 500000`; the bound is now 2,000,000 by request,
+so it says `<= 2000000`. `tests/test_kit_scan.php`: now sets
+`auto_prevent=0`, because it pins SERV-39's policy and SERV-45 deliberately
+quarantines a kit-hash copy named `.htaccess` (asserted in
+`test_prevent_policy.php`, `hash_ht`). No assertion text was weakened.

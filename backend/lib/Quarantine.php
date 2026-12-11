@@ -41,6 +41,7 @@ if (!defined('SG_ROOT')) { die('Direct access denied'); }
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/Scanner.php';
+require_once __DIR__ . '/Prevent.php';
 
 class Quarantine
 {
@@ -209,7 +210,7 @@ class Quarantine
      * @param string|null $autoSeverity the severity, for automatic quarantine;
      *                                  null for an operator's own decision
      */
-    public static function deadline(int $at, ?string $autoSeverity): ?int
+    public static function deadline(int $at, ?string $autoSeverity, string $threatName = ''): ?int
     {
         $r = self::retention();
         if (!$r['valid'] || $r['days'] === 0) { return null; }
@@ -219,6 +220,12 @@ class Quarantine
             // 0 is "delete now", a decision about a live file. It never means
             // a file already in quarantine is due at once.
             if ($p > 0) { $days = min($days, $p); }
+        }
+        // What "Stop reinfection automatically" moved or backed up is kept at
+        // least 30 days, whatever the general expiry (SERV-45 R0.4): nobody
+        // chose these actions, so the way back has to outlast a week away.
+        if ($threatName !== '' && Prevent::keptLonger($threatName)) {
+            $days = max($days, Prevent::RETAIN_DAYS);
         }
         return $at + ($days * 86400);
     }
@@ -1299,7 +1306,8 @@ class Quarantine
                 if ($tied) { $set['quarantine_path'] = $path; }
                 return ['as' => 'unknown', 'set' => $set];
             }
-            $exp = self::deadline($at, $rec !== '' ? (string) ($row['severity'] ?? 'low') : null);
+            $exp = self::deadline($at, $rec !== '' ? (string) ($row['severity'] ?? 'low') : null,
+                                  (string) ($row['threat_name'] ?? ''));
             if ($exp !== null && $grace) {
                 // From now, not from the upgrade: if this ran late -- an
                 // unmounted volume, a stopped run -- the file still gets its

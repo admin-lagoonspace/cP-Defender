@@ -699,6 +699,9 @@ class Heuristics
             return true;
         }
 
+        // Extensionless files are NOT inspected by the rules; the walk admits
+        // them separately, for the learned exact match only (exactOnlyName,
+        // SERV-45 R1.1).
         return false;
     }
 
@@ -883,6 +886,10 @@ class Heuristics
                                 . 'directories that also holds the kit\'s php.ini or .htaccess',
                 ];
             }
+            // The December 10 reinfection rules (SERV-45). Code, not table
+            // rows, because most of them need the file name as well as the
+            // content. They run in the ClamAV walk too ($kitOnly).
+            foreach (self::preventHits($path, $content) as $ph) { $hits[] = $ph; }
         }
         if (!$hits) return null;
 
@@ -984,8 +991,8 @@ class Heuristics
             return [[
                 'name'     => 'lock_htaccess',
                 'severity' => 'high',
-                'why'      => '.htaccess that blocks every PHP file except index.php - a lock '
-                            . 'protecting a backdoor index.php beside it from being replaced',
+                'why'      => '.htaccess denying PHP and the ".suspected" names other scanners give '
+                            . 'web shells - a lock written to stop a shell beside it being replaced or cleaned',
             ]];
         }
         return [];
@@ -1067,9 +1074,14 @@ class Heuristics
      * Allow from all.
      *
      * lock_htaccess: a FilesMatch denying a list holding both php and
-     * "suspected", AND a FilesMatch allowing only ^(index.php)$. "suspected" is
-     * the suffix other scanners rename shells to; only a lock written to keep
-     * one running lists it. A security plugin's "no PHP in uploads" has neither.
+     * "suspected". "suspected" is the suffix other scanners rename shells to;
+     * only a lock written to keep one running lists it. A security plugin's
+     * "no PHP in uploads" does not.
+     *
+     * SERV-39 also required an allow of only ^(index.php)$. The December 10
+     * variant (1,511 copies, `php|suspected|php7|php8`) allows `.*` instead,
+     * so that requirement let every copy of it through. Whether a match may be
+     * moved is a separate question: lockHtaccessWhole().
      */
     public static function kitHtaccess(string $content): ?string
     {
@@ -1097,8 +1109,174 @@ class Heuristics
             }
         }
         if ($phpGranted && $scriptsAllowed) return 'kit_htaccess';
-        if ($lockDeny && $indexOnly)        return 'lock_htaccess';
+        if ($lockDeny)                      return 'lock_htaccess';
         return null;
+    }
+
+    /**
+     * Is this .htaccess the lock kit and nothing else? (SERV-45 R1.7a)
+     *
+     * True only when every directive belongs to the lock: FilesMatch/Files
+     * blocks, Order/Allow/Deny/Require, Options, the rewrite lines, IfModule
+     * wrappers, comments and blank lines. Anything else -- `# BEGIN WordPress`,
+     * cPanel Directory Privacy's AuthType, a cache or security plugin's
+     * section, a php_value, a Header -- and the file holds something the
+     * customer needs, so it is reported and left where it is.
+     */
+    public static function lockHtaccessWhole(string $content): bool
+    {
+        if (self::kitHtaccess($content) !== 'lock_htaccess') return false;
+        foreach (preg_split('/\r\n|\r|\n/', $content) ?: [] as $line) {
+            $l = trim($line);
+            if ($l === '') continue;
+            if ($l[0] === '#') {
+                // A section marker is a plugin's or WordPress's own block.
+                if (preg_match('/^#\s*(?:BEGIN|END)\b/i', $l)) return false;
+                continue;
+            }
+            if (!preg_match('/^<\/?(?:FilesMatch|Files|IfModule)\b[^>]*>$'
+                          . '|^(?:Order|Allow|Deny|Require|Satisfy)\s'
+                          . '|^Options\s+[-+]?(?:Indexes|FollowSymLinks|SymLinksIfOwnerMatch|ExecCGI|MultiViews|All|None)'
+                          . '(?:\s+[-+]?(?:Indexes|FollowSymLinks|SymLinksIfOwnerMatch|ExecCGI|MultiViews|All|None))*$'
+                          . '|^Rewrite(?:Engine|Base|Cond|Rule)\s/i', $l)) {
+                return false;
+            }
+            // Require valid-user / user / group is Directory Privacy, not the kit.
+            if (preg_match('/^Require\s+(?:valid-user|user|group|ip|host|env)\b/i', $l)) return false;
+        }
+        return true;
+    }
+
+    // ── The December 10 reinfection (SERV-45) ───────────────────────────────
+    //
+    // The day after the December 2026 clean-up the attacker came back through
+    // files it had missed: an ALFA shell under .well-known, a fake "WP Super
+    // Cache" plugin, hidden fifteen-digit PHP mailers in site roots, droppers
+    // in br<hex>/x<hex> folders under wp-content and wp-includes, a link
+    // injector in mu-plugins, a typosquatted wp-conffg.php beside wp-config,
+    // and 1,511 copies of a lock .htaccess. None of these is a file name rule
+    // on its own: edit.php, my-sites.php, link-parse-opml.php and admin.php
+    // were all used, and every one of them is also a real WordPress file.
+
+    /** Rules that act. Kept in step with monitor.py PREVENT_RULES. */
+    public const PREVENT_RULES = ['alfa_web_shell', 'file_manager_shell', 'fake_plugin_dropper',
+                                  'hidden_numeric_mailer', 'hex_dropper_dir', 'mu_link_injector'];
+
+    /** Rules that only report. Kept in step with monitor.py REPORT_ONLY. */
+    public const PREVENT_REPORT = ['hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat'];
+
+    /** Every file name WordPress 6.0 to 7.2 ships in a site root that starts with "wp". */
+    public const WP_ROOT_CORE = ['wp-activate.php', 'wp-blog-header.php', 'wp-comments-post.php',
+        'wp-config-sample.php', 'wp-cron.php', 'wp-links-opml.php', 'wp-load.php', 'wp-login.php',
+        'wp-mail.php', 'wp-settings.php', 'wp-signup.php', 'wp-trackback.php', 'wp-config.php'];
+
+    /** @return array<int,array<string,mixed>> */
+    public static function preventHits(string $path, string $content): array
+    {
+        $p    = str_replace('\\', '/', $path);
+        $base = basename($p);
+        $php  = self::isPhpName($p);
+        $open = (bool) preg_match('/<\?(?:php|=|\s)/i', $content);
+        $hits = [];
+
+        // 1.2 ALFA: the family's own identifiers, which its loader carries in
+        // the clear even when the body is packed.
+        if ($open && preg_match('/__ALFA_(?:SHELL_CODE|VERSION__|UPDATE__|SAFEMODE__|SECURE_LOGIN__)'
+                              . '|\bALFA_DATA\b|alfacgiapi|\bAlfaTeam\b/', $content)) {
+            $hits[] = ['name' => 'alfa_web_shell', 'severity' => 'critical',
+                       'why'  => 'Carries the ALFA web-shell family\'s own identifiers - a full '
+                               . 'file manager and command shell for whoever knows its URL'];
+        }
+
+        // 1.2 Unpacked file-manager shells, by what they do together. Not in
+        // plugin, theme or vendor code: WP File Manager does every one of these.
+        if ($open && $php && !preg_match('#/wp-content/(?:plugins|themes)/|/vendor/|/node_modules/#', $p)
+            && preg_match('/\$_(?:POST|REQUEST|GET|COOKIE)\s*\[/', $content)
+            && preg_match('/(?<![\w>:$])(?:shell_exec|passthru|proc_open|popen|system|exec)\s*\(/i', $content)
+            && preg_match('/(?<![\w>:$])move_uploaded_file\s*\(/i', $content)
+            && preg_match('/(?<![\w>:$])(?:scandir|opendir)\s*\(/i', $content)
+            && preg_match('/(?<![\w>:$])(?:php_uname|posix_getpwuid|get_current_user|disk_free_space)\s*\(/i', $content)
+            && preg_match('/(?<![\w>:$])(?:unlink|rmdir|chmod|rename)\s*\(/i', $content)) {
+            $hits[] = ['name' => 'file_manager_shell', 'severity' => 'critical',
+                       'why'  => 'Lists directories, uploads, deletes and runs system commands on '
+                               . 'request, outside any plugin or theme - a web shell'];
+        }
+
+        // 1.3 The fake plugin.
+        if ($open && (preg_match('#Plugin\s+URI\s*:\s*\S*github\.com/m3fd/c332d#i', $content)
+            || ($base === 'connects.php' && preg_match('/Plugin\s+Name\s*:\s*WP\s+Super\s+Cache\b/i', $content)
+                && strpos($p, '/wp-content/plugins/wp-super-cache/') === false))) {
+            $hits[] = ['name' => 'fake_plugin_dropper', 'severity' => 'critical',
+                       'why'  => 'A backdoor dressed as a plugin: its header names a plugin it is not '
+                               . '(WP Super Cache) or the attacker\'s own repository'];
+        }
+
+        // 1.4 Hidden numeric PHP: a mailer when it reads the request and sends.
+        if (preg_match('/^\.[0-9]{10,20}\.php$/', $base)) {
+            if (preg_match('/\$_(?:GET|POST|REQUEST)\s*\[/', $content)
+                && preg_match('/(?<![\w>:$])mail\s*\(|fsockopen\s*\(|stream_socket_client\s*\(|\bSMTP\b|PHPMailer/i', $content)) {
+                $hits[] = ['name' => 'hidden_numeric_mailer', 'severity' => 'critical',
+                           'why'  => 'A hidden PHP file named only with digits that sends mail to an '
+                                   . 'address taken from the request - a spam relay'];
+            } else {
+                $hits[] = ['name' => 'hidden_numeric_php', 'severity' => 'medium', 'report_only' => true,
+                           'why'  => 'A hidden PHP file named only with digits, the name the spam '
+                                   . 'mailers used; it does not send mail itself, so it is left for review'];
+            }
+        }
+
+        // 1.5 PHP directly inside br<hex>/x<hex> under wp-content or wp-includes.
+        if ($php && $open && preg_match('#/wp-(?:content|includes)/(?:br|x)[0-9a-f]{5,6}/[^/]+$#', $p)) {
+            $hits[] = ['name' => 'hex_dropper_dir', 'severity' => 'high',
+                       'why'  => 'PHP inside a br<hex> or x<hex> folder under wp-content or '
+                               . 'wp-includes - the reinfection\'s dropper folders'];
+        } elseif ($php && $open
+            && preg_match('#/(?:wp-content|public_html(?:/[^/]+)?)/(?=[0-9a-f]{0,5}[0-9])[0-9a-f]{5,6}/[^/]+$#', $p)) {
+            // 1.5b: bare hex collides with words (facade, decade); report only.
+            $hits[] = ['name' => 'hex_dir_php', 'severity' => 'medium', 'report_only' => true,
+                       'why'  => 'PHP inside a folder named with five or six hex characters, the shape '
+                               . 'of the dropper folders; such names also occur by chance, so it is left for review'];
+        }
+
+        // 1.8 A must-use plugin that writes links or remote content into pages.
+        if ($open && preg_match('#/wp-content/mu-plugins/[^/]+\.php$#', $p)
+            && preg_match('/add_(?:action|filter)\s*\(\s*[\'"](?:wp_footer|wp_head|wp_body_open|the_content|wp_meta|get_footer)[\'"]/i', $content)
+            && ((preg_match('/wp_remote_get\s*\(|wp_remote_retrieve_body\s*\(|file_get_contents\s*\(\s*[\'"]https?:|curl_init\s*\(/i', $content)
+                 && preg_match('/\b(?:echo|print|printf)\b/i', $content))
+                || (preg_match('/<a\s[^>]*href\s*=\s*\\\\?[\'"]https?:\/\//i', $content)
+                    && preg_match('/display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0|(?:left|top|text-indent)\s*:\s*-\d{3,}/i', $content)))) {
+            $hits[] = ['name' => 'mu_link_injector', 'severity' => 'high',
+                       'why'  => 'A must-use plugin that prints hidden links or fetched remote content '
+                               . 'into every page - link spam injected into the site'];
+        }
+
+        // 1.10 A wp*.php beside wp-load.php that WordPress does not ship.
+        if ($php && preg_match('/^wp[\w.-]*\.php$/i', $base)
+            && !in_array(strtolower($base), self::WP_ROOT_CORE, true)) {
+            $dir = dirname($p);
+            if (@is_file($dir . '/wp-load.php') && @is_dir($dir . '/wp-includes')) {
+                $hits[] = ['name' => 'wp_root_typosquat', 'severity' => 'medium', 'report_only' => true,
+                           'why'  => 'A file named like a WordPress core file (' . $base . ') in the site root '
+                                   . 'that WordPress does not ship; it is left for review unless its content also matches'];
+            }
+        }
+        return $hits;
+    }
+
+    /**
+     * Extensionless files are read for the learned exact match and nothing
+     * else (SERV-45 R1.1): the December list holds payloads with no extension.
+     */
+    public static function exactOnlyName(string $path, int $size): bool
+    {
+        $p    = str_replace('\\', '/', $path);
+        $base = basename($p);
+        if ($size <= 0 || $size > self::KIT_CONFIG_MAX) return false;
+        if (strpos($base, '.') !== false) return false;
+        // Paths the full rules already read keep them.
+        if (preg_match('#/wp-content/im[0-9a-f]{6,}/[^/.]+$#', $p)
+            || preg_match('#/public_html/(?:[^/]+/)?[0-9a-f]{5}/[^/.]+$#', $p)) return false;
+        return true;
     }
 
     /**

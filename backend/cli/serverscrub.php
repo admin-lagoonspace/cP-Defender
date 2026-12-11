@@ -46,6 +46,10 @@ require_once $BASE . '/lib/SignatureSuppressions.php';
 require_once $BASE . '/lib/MassDetection.php';
 require_once $BASE . '/lib/LearnedSignatures.php';
 require_once $BASE . '/lib/RuleWithdrawal.php';
+require_once $BASE . '/lib/Prevent.php';
+require_once $BASE . '/lib/CoreIntegrity.php';
+require_once $BASE . '/lib/WpConfigRepair.php';
+require_once $BASE . '/lib/PreventReport.php';
 
 // ── Arg parsing ───────────────────────────────────────────────────────────────
 $argv0 = 'serverscrub';
@@ -869,8 +873,36 @@ try {
     case 'apply-policy': {
         $id = (int) ($rest[0] ?? 0);
         if ($id <= 0) {
-            fwrite(STDERR, "usage: serverscrub apply-policy <threat-id>" . PHP_EOL);
+            fwrite(STDERR, "usage: serverscrub apply-policy <threat-id> [<threat-id> ...]" . PHP_EOL);
             exit(2);
+        }
+
+        /* Several ids: one PHP start for a burst (SERV-45 R1.13). The monitor
+         * hands over up to 50 December indicators at a time; one process per
+         * file could not contain 3,600 of them in ten minutes. Same policy,
+         * one JSON line per id, in order. Exit 0: per-id failures are in the
+         * lines, and the caller reads them. */
+        if (count($rest) > 1) {
+            $sc = new Scanner();
+            foreach (array_slice($rest, 0, 200) as $raw) {
+                $one = (int) $raw;
+                $t = $one > 0 ? Database::fetchOne(
+                    'SELECT id, file_path, severity, threat_name, scan_job_id FROM threats WHERE id=?', [$one]) : null;
+                if (!$t) {
+                    echo json_encode(['id' => $one, 'action' => 'failed', 'reason' => 'no such threat']) . PHP_EOL;
+                    continue;
+                }
+                try {
+                    $r = $sc->applyThreatPolicy((string) $t['file_path'], (int) $t['id'],
+                        (string) ($t['severity'] ?? 'medium'), (string) ($t['threat_name'] ?? ''),
+                        (int) ($t['scan_job_id'] ?? 0));
+                } catch (\Throwable $e) {
+                    $r = ['action' => 'failed', 'error' => $e->getMessage()];
+                }
+                echo json_encode(['id' => $one, 'action' => (string) ($r['action'] ?? 'none'),
+                                  'reason' => (string) ($r['reason'] ?? ($r['error'] ?? ''))]) . PHP_EOL;
+            }
+            exit(0);
         }
 
         $t = Database::fetchOne(
@@ -922,6 +954,65 @@ try {
      * Ordered critical first: if a bound or a failure stops the run part way,
      * the most dangerous files have already been dealt with.
      */
+    /* Stop reinfection automatically (SERV-45).
+     *
+     *   core-check                 the daily run (resumes; 45-minute budget)
+     *   core-check --due           installs the monitor queued, 15 min quiet
+     *   core-check --install <dir> [rel ...]   one install now
+     *   wpconfig-check <path>      code after wp-settings.php
+     *   prevent-report [--send]    print (or send) the morning report
+     *   prevent-undo <action-id>   undo one automatic action */
+    case 'core-check': {
+        if (($rest[0] ?? '') === '--due') {
+            echo json_encode(CoreIntegrity::runDue()) . PHP_EOL;
+            exit(0);
+        }
+        if (($rest[0] ?? '') === '--install') {
+            $root = (string) ($rest[1] ?? '');
+            if ($root === '') { fwrite(STDERR, "usage: serverscrub core-check --install <wordpress-root> [rel ...]\n"); exit(2); }
+            $only = array_slice($rest, 2);
+            $r = CoreIntegrity::checkInstall($root, $only ? array_values($only) : null);
+            echo json_encode(['state' => $r['state'], 'detail' => $r['detail'], 'restored' => $r['restored'],
+                              'quarantined' => $r['quarantined'], 'perms' => $r['perms'],
+                              'modified' => $r['modified'], 'missing' => $r['missing'],
+                              'extra_php' => $r['extra_php'], 'extra_other' => $r['extra_other']],
+                             JSON_UNESCAPED_SLASHES) . PHP_EOL;
+            exit(0);
+        }
+        $budget = (int) ($rest[1] ?? 0);
+        echo json_encode(CoreIntegrity::run(($rest[0] ?? '') === '--budget' && $budget > 0 ? $budget : CoreIntegrity::RUN_SECS)) . PHP_EOL;
+        exit(0);
+    }
+
+    case 'wpconfig-check': {
+        $p = (string) ($rest[0] ?? '');
+        if ($p === '' || basename($p) !== 'wp-config.php') {
+            fwrite(STDERR, "usage: serverscrub wpconfig-check <path to wp-config.php>\n");
+            exit(2);
+        }
+        echo json_encode(WpConfigRepair::check($p), JSON_UNESCAPED_SLASHES) . PHP_EOL;
+        exit(0);
+    }
+
+    case 'prevent-report': {
+        if (($rest[0] ?? '') === '--send') {
+            $r = PreventReport::send();
+            echo json_encode($r) . PHP_EOL;
+            exit($r['sent'] ? 0 : 1);
+        }
+        $r = PreventReport::build();
+        echo 'Subject: ' . $r['subject'] . PHP_EOL . PHP_EOL . $r['body'];
+        exit(0);
+    }
+
+    case 'prevent-undo': {
+        $id = (int) ($rest[0] ?? 0);
+        if ($id <= 0) { fwrite(STDERR, "usage: serverscrub prevent-undo <action-id>\n"); exit(2); }
+        $r = Prevent::undo($id, 'cli');
+        echo json_encode($r) . PHP_EOL;
+        exit(!empty($r['success']) ? 0 : 1);
+    }
+
     case 'contain-active': {
         $dry   = in_array('--dry-run', $rest, true);
         $limit = 500;

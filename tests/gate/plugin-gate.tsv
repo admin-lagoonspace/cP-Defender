@@ -1,0 +1,29 @@
+# Plugin gate corpus (SERV-44 R7, SERV-45 R6). One manifest, one runner: scripts/plugin_gate.py.
+# slug	version	place	url	sha256   (place: plugin = wp-content/plugins/<slug>/, core = the site root)
+elementor	4.4.3	plugin	https://downloads.wordpress.org/plugin/elementor.4.4.3.zip	f4132615ab68a50dcda3f00cbb0bde8b14e4fa70928710765b98bc1a5b0443fb
+elementor	4.4.2	plugin	https://downloads.wordpress.org/plugin/elementor.4.4.2.zip	e767e637b89254293a219d4a3e3f2db0140e392de18b027df1585cf90c4a3ed5
+elementor	4.3.2	plugin	https://downloads.wordpress.org/plugin/elementor.4.3.2.zip	8b3eee68425e5fd90007dc84b37ffea844c0db44b6d342968f33c76187a94371
+elementor	4.2.0	plugin	https://downloads.wordpress.org/plugin/elementor.4.2.0.zip	687eaa1e41178bd8bc049dfc5bbefea46941f335c806fc2bd090ea79639308e0
+elementor	4.2.1	plugin	https://downloads.wordpress.org/plugin/elementor.4.2.1.zip	8cb9925d25e234626a30d607fe25acc4646fa988d35445ed08584794efe01f35
+elementor	4.2.2	plugin	https://downloads.wordpress.org/plugin/elementor.4.2.2.zip	4638f58c4cc476bc714941c34679e9284493a2fe7233d7923e7e834d42d653db
+elementor	4.2.3	plugin	https://downloads.wordpress.org/plugin/elementor.4.2.3.zip	506a136dc68ecf9187be2175dbd79c9a6d67cfa441a03f5f9f71c27b0334ab72
+elementor	4.2.4	plugin	https://downloads.wordpress.org/plugin/elementor.4.2.4.zip	eaff579f54079b72063c4ee67e607228eeb5d7eaff4cb13e889a262a1d3ca7a3
+elementor	4.1.0	plugin	https://downloads.wordpress.org/plugin/elementor.4.1.0.zip	6b8565b6d6ce3d5aa4926a82d5b998d3f280b29deacb4f0027f9d6d340f58913
+elementor	4.1.1	plugin	https://downloads.wordpress.org/plugin/elementor.4.1.1.zip	70ca5211be87d4248f894cadb4ee68ee0feb0c8c07197a2030a80036c04290f8
+elementor	4.1.2	plugin	https://downloads.wordpress.org/plugin/elementor.4.1.2.zip	50d29f7970db0aab2a05d8a588e84a6f5730a34f329b4df9235d2304476391e2
+elementor	4.1.3	plugin	https://downloads.wordpress.org/plugin/elementor.4.1.3.zip	a7bd9965b386002ab3db7a035647381027de98a8aa75c3b11b107b15babe1400
+elementor	4.1.4	plugin	https://downloads.wordpress.org/plugin/elementor.4.1.4.zip	d038b4aab4924f03564de5f49c11a3400dede02a6f6e663e3a84986f549271b7
+elementor	4.1.5	plugin	https://downloads.wordpress.org/plugin/elementor.4.1.5.zip	3a0109a0dd56ed6675b5cd6dba30d28b76557826d36fd03ea2e8bbf6daaf3836
+elementor	3.34.0	plugin	https://downloads.wordpress.org/plugin/elementor.3.34.0.zip	b5965ee8204707f25f7ea661ce41109cbfa6b7f81746273dc05e0029c4d61827
+woocommerce	11.3.1	plugin	https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip	1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09
+woocommerce	11.3.2	plugin	https://downloads.wordpress.org/plugin/woocommerce.11.3.2.zip	fc14c4f29b37ce23074bddd243784dcffdd4f991cfe87c24c2a5ff3278881455
+wpforms-lite	2.0.5.3	plugin	https://downloads.wordpress.org/plugin/wpforms-lite.2.0.5.3.zip	29714a05177d22023be82e4c15a440278c5995305742f0820722f34c6b019e61
+jetpack	16.4	plugin	https://downloads.wordpress.org/plugin/jetpack.16.4.zip	7252ef239f6763b6d09bdd5cbbaf6ed52e6e30044e1a48ae8fd10d16b075c9f2
+jetpack	16.5	plugin	https://downloads.wordpress.org/plugin/jetpack.16.5.zip	d3de8b3396965d7f5f2075aae4ef8f95763166ce7fa5618c3f6d8a0bc3976ac1
+updraftplus	1.26.16	plugin	https://downloads.wordpress.org/plugin/updraftplus.1.26.16.zip	7a729dc614c248cf634ce9ea94d704b3edc87e120e2496f8d197a66d34821d3d
+updraftplus	1.26.17	plugin	https://downloads.wordpress.org/plugin/updraftplus.1.26.17.zip	f9a5685d7b17fb4d1a3d0ed243ced02273b75de950fde43e47c240d5f08c742d
+wpvivid-backuprestore	0.9.139	plugin	https://downloads.wordpress.org/plugin/wpvivid-backuprestore.0.9.139.zip	6dfc62d0e9209272d178ccb165a926a448abeacf783dd3048968a503ea10b77e
+wpvivid-backuprestore	0.9.140	plugin	https://downloads.wordpress.org/plugin/wpvivid-backuprestore.0.9.140.zip	49743d95ac41125422ac2e99cb6ceebb23a6f8c7abf3d8499fc3bbd5c99b72df
+wp-file-manager	8.0.7	plugin	https://downloads.wordpress.org/plugin/wp-file-manager.zip	57b8de527b28837f6e7e3f45d11476f9ba05aeb3e239a706acbe93234273044e
+wordpress	7.1.5	core	https://downloads.wordpress.org/release/wordpress-7.1.5.zip	cd44160a3fcce179fe170331132fcfc05e84e2f9284e2aad38df2aea6edaeab1
+wordpress	7.2	core	https://downloads.wordpress.org/release/wordpress-7.2.zip	1c2cc8b25bf47aedc0bf5efcdd3188280cadab326ef40f2f90f84940517889a7

@@ -60,6 +60,11 @@ $row = function (int $job, string $path): ?array {
 };
 Database::setSetting('auto_quarantine', '1');
 Database::setSetting('policy_high_action', 'delete');
+// This file pins SERV-39's policy, which is what runs with auto_prevent off.
+// SERV-45 turns auto_prevent on by default and then quarantines a kit-hash
+// copy named .htaccess outside a docroot (spec 1.1); that is asserted in
+// test_prevent_policy.php ('hash_ht'), not here.
+Database::setSetting('auto_prevent', '0');
 $sc = new Scanner();
 
 // ── 1. The kit's parts, one account, one full scan ───────────────────────────
