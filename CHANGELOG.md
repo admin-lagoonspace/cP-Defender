@@ -90,6 +90,34 @@ heading or touch VERSION mid-week._
     and neither are Wordfence, AIOS, iThemes, LiteSpeed or W3TC rules. Each
     of these has a fixture in `tests/fixtures/htaccess/`.
 
+- **The live monitor no longer removes official plugin files.** In docker,
+  12 official zips were copied into 3 accounts. The monitor removed 8 files
+  per copy: 5 deleted and 3 quarantined, from CF7, copy-delete-posts,
+  kivicare, wp-travel-engine, AIOSEO, cookie-law-info and WooCommerce. It
+  then fingerprinted them, and the next scan acted on every other copy.
+  - **Cause:** the monitor only read the scanner's checksum cache, and it
+    remembered a miss until restart. On production the monitor sees every
+    plugin update before any scan does.
+  - **Fetching:** the monitor now fetches a list it lacks. It shares the
+    scanner's cache and its one-day `.miss` marker.
+  - **Expiry:** an in-memory miss now lasts one minute. A plugin's version is
+    re-read every 30 seconds, so an update is picked up.
+  - **Policy check:** the PHP policy that receives the monitor's findings
+    checks the file against wordpress.org's list itself. A matching file is
+    neither acted on nor learned from, and the finding is withdrawn.
+  - **Self-learned fingerprints** never fire on an official file. Shipped
+    incident hashes still do.
+- **Files written while the kernel event queue overflowed are now
+  contained.** 148 files were missed in docker: 104 in `uploads/k` and 44 in
+  `br<hex>` folders. The folders were created in the second of the overflow,
+  so no watch existed and the rescan listed only watched folders. The rescan
+  now watches any unwatched folder it finds and queues everything inside it.
+- **The monitor's debounce now skips only unchanged bytes.** It used to skip
+  any repeat event for the same path within the window. A file that `cp`
+  had just created empty was scanned at 0 bytes, and the write that followed
+  was skipped. That is the likely cause of the scan and the monitor
+  disagreeing on one `.htaccess` fixture.
+
 - **Checksum suppression now covers more of a busy server in its first scan.**
   The December 11 production rescan still reported 46 hits on files identical
   to wordpress.org's releases. These were in backup-backup, copy-delete-posts,

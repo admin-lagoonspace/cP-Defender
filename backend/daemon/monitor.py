@@ -250,16 +250,30 @@ class Debouncer:
         self.window = max(0, int(seconds))
 
     def should_skip(self, path):
+        """Skip only a repeat of the SAME bytes: same size and mtime as the
+        last scan inside the window.
+
+        SERV-46 retest R2: keyed on the path alone, a file first seen while
+        `cp` had created it empty was scanned at 0 bytes, and the write that
+        followed inside the window was skipped -- the scan quarantined that
+        .htaccess and the monitor never read its content. Create-empty-then-
+        write is also simply a way past a path-only debounce.
+        """
         if self.window <= 0:
             return False
         now = time.time()
+        try:
+            st = os.stat(path)
+            sig = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            sig = None
         last = self.seen.get(path)
-        if last is not None and (now - last) < self.window:
+        if last is not None and (now - last[0]) < self.window and last[1] == sig:
             return True
-        self.seen[path] = now
+        self.seen[path] = (now, sig)
         if len(self.seen) > 20000:      # bounded: this must not become a leak
             cutoff = now - self.window
-            self.seen = {k: v for k, v in self.seen.items() if v > cutoff}
+            self.seen = {k: v for k, v in self.seen.items() if v[0] > cutoff}
         return False
 
 
@@ -1931,6 +1945,13 @@ def learned_exact(data):
     return ('SG.Learned.exact.%s' % base, 'medium')
 
 
+def official_fingerprint(data):
+    """learned_exact() on an official file: never a fingerprint this server
+    learned from its own heuristic finding (Scanner::officialFingerprint())."""
+    r = learned_exact(data)
+    return None if r and r[0].startswith('SG.Learned.exact.SG.') else r
+
+
 def learned_match(data):
     """('SG.Learned.<kind>.<from>', 'medium') or None."""
     _load_learned()
@@ -1962,8 +1983,14 @@ def learned_match(data):
 
 # -- Official wordpress.org files (OfficialChecksums.php) ---------------------
 # A production dry run found 1,392 high/critical heuristic hits on plugin files
-# byte-identical to wordpress.org's releases. The monitor reads the checksum
-# lists the scanner caches and never fetches: no cached list, no suppression.
+# byte-identical to wordpress.org's releases. The monitor shares the
+# scanner's cache (same files, same .miss marker, same one-day miss TTL) and,
+# like OfficialChecksums::pluginList(), fetches a list it does not have.
+#
+# SERV-46 retest R1: it used to read the cache only, and remembered a miss for
+# the life of the process. On production the monitor sees every plugin update
+# before any scan, so it saw every new version without a list and deleted
+# official files (8 per twelve-plugin copy in docker), then learned them.
 PLUGIN_SUMS_DIR = os.environ.get('SG_PLUGIN_SUMS_CACHE', os.path.join(SG_ROOT, 'cache', 'plugin-checksums'))
 CORE_SUMS_DIR = os.environ.get('SG_CORE_CACHE', os.path.join(SG_ROOT, 'cache', 'wp-core'))
 _P_PLUGIN = re.compile(r'^(.*/wp-content/plugins/)([A-Za-z0-9._-]+)/(.+)$')
@@ -1973,6 +2000,13 @@ _P_WPVER = re.compile(rb'\$wp_version\s*=\s*[\'"]([^\'"]+)[\'"]')
 _P_WPLOC = re.compile(rb'\$wp_local_package\s*=\s*[\'"]([A-Za-z_]{2,12})[\'"]')
 _off_ver = {}
 _off_list = {}
+OFF_VER_TTL = 30          # seconds a plugin's version is believed: an update changes it
+OFF_VER_NONE_TTL = 3      # main file not unpacked yet: ask again almost at once
+OFF_LIST_MISS_TTL = 60    # in-process memory of "no list" before the disk is read again
+OFF_MISS_FILE_TTL = 86400 # OfficialChecksums::MISS_TTL
+OFF_REQ_PER_DAY = 1000    # OfficialChecksums::REQ_PER_DAY, counted in this process
+OFF_FETCH_TIMEOUT = 10
+_off_req = {'day': '', 'n': 0}
 
 
 def _read_head(path, n=8192):
@@ -1984,8 +2018,9 @@ def _read_head(path, n=8192):
 
 
 def _plugin_version(d, slug):
-    if d in _off_ver:
-        return _off_ver[d]
+    c = _off_ver.get(d)
+    if c is not None and time.time() - c[1] < (OFF_VER_TTL if c[0] else OFF_VER_NONE_TTL):
+        return c[0]
     if len(_off_ver) > 4096:
         _off_ver.clear()
     files = []
@@ -2011,23 +2046,110 @@ def _plugin_version(d, slug):
         if m:
             v = m.group(1).decode('ascii', 'replace')
         break
-    _off_ver[d] = v
+    _off_ver[d] = (v, time.time())
     return v
 
 
-def _json_cached(path):
-    if path in _off_list:
-        return _off_list[path]
+def _fetch_text(url):
+    """Body of url, or (None, http_status_or_0). Bounded: timeout, size, daily count."""
+    import urllib.request
+    import urllib.error
+    day = time.strftime('%Y-%m-%d')
+    if _off_req['day'] != day:
+        _off_req['day'], _off_req['n'] = day, 0
+    if _off_req['n'] >= OFF_REQ_PER_DAY:
+        return None, 0
+    _off_req['n'] += 1
+    try:
+        req = urllib.request.Request(url, headers={'User-Agent': 'ServerScrub-monitor'})
+        with urllib.request.urlopen(req, timeout=OFF_FETCH_TIMEOUT) as r:
+            return r.read(8 * 1024 * 1024).decode('utf-8', 'replace'), 200
+    except urllib.error.HTTPError as e:
+        return None, e.code
+    except Exception:
+        return None, 0
+
+
+def _plugin_list(slug, version):
+    """rel -> [sha256] for slug@version, or None. OfficialChecksums::pluginList()."""
+    key = slug + '@' + version
+    c = _off_list.get(key)
+    if c is not None and (c[0] is not None or time.time() - c[1] < OFF_LIST_MISS_TTL):
+        return c[0]
     if len(_off_list) > 512:
         _off_list.clear()
+    d = os.path.join(PLUGIN_SUMS_DIR, slug)
+    f = os.path.join(d, version + '.json')
+    miss = f + '.miss'
+    lst = None
+    try:
+        with open(f, encoding='utf-8') as fh:
+            j = json.load(fh)
+        lst = j if isinstance(j, dict) and j else None
+    except (OSError, ValueError):
+        lst = None
+    if lst is None:
+        try:
+            fresh_miss = time.time() - os.path.getmtime(miss) < OFF_MISS_FILE_TTL
+        except OSError:
+            fresh_miss = False
+        if not fresh_miss:
+            base = os.environ.get('SG_WPORG_DL', 'https://downloads.wordpress.org').rstrip('/')
+            import urllib.parse
+            body, code = _fetch_text('%s/plugin-checksums/%s/%s.json'
+                                     % (base, urllib.parse.quote(slug), urllib.parse.quote(version)))
+            if body is not None:
+                try:
+                    j = json.loads(body)
+                except ValueError:
+                    j = None
+                if isinstance(j, dict) and j.get('version') == version and isinstance(j.get('files'), dict):
+                    out = {}
+                    for rel, h in j['files'].items():
+                        if not isinstance(rel, str) or not rel or '..' in rel or not isinstance(h, dict):
+                            continue
+                        v = h.get('sha256')
+                        v = v if isinstance(v, list) else ([] if v is None else [v])
+                        v = [x.lower() for x in v if isinstance(x, str) and re.match(r'^[0-9a-fA-F]{64}$', x)]
+                        if v:
+                            out[rel] = v
+                    lst = out or None
+            try:
+                if lst is not None:
+                    os.makedirs(d, 0o700, exist_ok=True)
+                    tmp = f + '.tmp%d' % os.getpid()
+                    with open(tmp, 'w', encoding='utf-8') as fh:
+                        json.dump(lst, fh)
+                    os.replace(tmp, f)
+                elif body is not None or code == 404:
+                    os.makedirs(d, 0o700, exist_ok=True)
+                    with open(miss, 'a'):
+                        pass
+                    os.utime(miss, None)
+            except OSError:
+                pass
+    _off_list[key] = (lst, time.time())
+    return lst
+
+
+_off_core = {}
+
+
+def _json_cached(path):
+    """A cached core list; a miss is re-read after OFF_LIST_MISS_TTL, never kept for good."""
+    c = _off_core.get(path)
+    if c is not None and (c[0] is not None or time.time() - c[1] < OFF_LIST_MISS_TTL):
+        return c[0]
+    if len(_off_core) > 512:
+        _off_core.clear()
     j = None
     try:
         with open(path, encoding='utf-8') as fh:
             j = json.load(fh)
     except (OSError, ValueError):
         j = None
-    _off_list[path] = j if isinstance(j, dict) else None
-    return _off_list[path]
+    _off_core[path] = (j if isinstance(j, dict) else None, time.time())
+    return _off_core[path][0]
 
 
 def official_file(path, data):
@@ -2039,7 +2161,7 @@ def official_file(path, data):
         v = _plugin_version(d, m.group(2))
         if not v:
             return None
-        lst = _json_cached(os.path.join(PLUGIN_SUMS_DIR, m.group(2), v + '.json'))
+        lst = _plugin_list(m.group(2), v)
         want = (lst or {}).get(m.group(3))
         if not want:
             return None
@@ -2075,7 +2197,7 @@ def scan(path, max_size=None):
             # A plugin's own .htaccess, byte for byte: never a finding
             # (Scanner::kitInspect() checks OfficialChecksums first too).
             if official_file(path, data):
-                return learned_exact(data)
+                return official_fingerprint(data)
             k = kit_config(path, data)
             if k: return ('SG.WP.' + k, 'high')
             return learned_exact(data)
@@ -2089,7 +2211,7 @@ def scan(path, max_size=None):
         # wordpress.org's own file for the installed version: fingerprints
         # only, as Scanner::runPatternScan() (OfficialChecksums).
         if official_file(path, data):
-            return learned_exact(data)
+            return official_fingerprint(data)
         # Conjunction rules first. When both fire, the heuristic names
         # something the operator can act on ("an authenticated upload shell")
         # where the flat pattern says "long_b64".
@@ -3586,17 +3708,30 @@ class EventQueue(object):
 
 
 class Rescan(object):
-    """After lost events: list every watched folder, queue what changed since."""
+    """After lost events: list every watched folder, queue what changed since,
+    and hand back every folder found that has no watch.
+
+    SERV-46 retest #1: 104 files in uploads/k and 44 in br<hex> folders were
+    never contained. They were written in the second the kernel queue
+    overflowed, into folders created in that second: the folders' own CREATE
+    events were among those lost, so nothing watched them, and the rescan
+    listed only folders that were already watched. A folder found here
+    without a watch is new by definition; the run loop watches it and queues
+    everything in it, whatever the file times say (add_watch_tree).
+    """
 
     def __init__(self):
         self.dirs = []
         self.since = 0.0
         self.total = 0
         self.queued = 0
+        self.watched = set()
+        self.new_dirs = []
 
     def start(self, wds, since):
         self.since = min(self.since, since) if self.dirs else since
-        self.dirs = sorted(set(wds.values()), reverse=True)
+        self.watched = set(wds.values())
+        self.dirs = sorted(self.watched, reverse=True)
         self.total = len(self.dirs)
         self.queued = 0
 
@@ -3614,6 +3749,12 @@ class Rescan(object):
             with it:
                 for e in it:
                     try:
+                        if e.is_dir(follow_symlinks=False):
+                            p = e.path.replace('\\', '/')
+                            if p not in self.watched and not e.name.startswith('.'):
+                                self.watched.add(p)
+                                self.new_dirs.append(p)
+                            continue
                         if not e.is_file(follow_symlinks=False):
                             continue
                         st = e.stat(follow_symlinks=False)
@@ -3791,7 +3932,12 @@ def run_inotify(conn, paths, limits):
         else:
             last_clean = read_at
 
-        if rescan.running() and rescan.step(queue):
+        rescan_done = rescan.running() and rescan.step(queue)
+        while rescan.new_dirs:
+            nd = rescan.new_dirs.pop()
+            if add_watch_tree(conn, ino, wds, nd, fl, limits, limiter, debouncer, enqueue=queue.add):
+                watches_changed = True
+        if rescan_done:
             log.info('inotify: rescan finished, %d changed file(s) of %d folders queued',
                      rescan.queued, rescan.total)
             db_set(conn, 'rt_rescan_state', 'done %d %d %d' % (int(time.time()), rescan.total, rescan.queued))

@@ -163,5 +163,35 @@ tot = conn.execute("SELECT value FROM settings WHERE key='rt_watch_total_dirs'")
 ok(tot is not None and tot[0] == '2', 'and the folder total drops with it, so coverage is not overstated')
 ok(not any(p.endswith('late.php') for p in handled), 'an event on a released watch is not mistaken for another folder')
 
+# -- Retest #1: folders created inside the overflow -------------------------------
+# docker: 104 files in uploads/k and 44 in br<hex> folders were never contained.
+# The folders were made in the overflow second, so their CREATE events were lost,
+# nothing watched them, and the rescan listed watched folders only.
+handled[:] = []
+conn.execute('DELETE FROM settings')
+mon._running = True
+mon._cov['total'] = 3
+newk = site + '/wp-content/uploads/k'
+os.makedirs(newk + '/deeper')
+for f in (newk + '/a.php', newk + '/deeper/b.php', site + '/wp-content/br1a2b3c/index.php'):
+    os.makedirs(os.path.dirname(f), exist_ok=True)
+    with open(f, 'w') as fh:
+        fh.write('<?php // INERT\n')
+    os.utime(f, (1000000000, 1000000000))   # file times say nothing changed
+Script.batches = [[Ev(wd=-1, mask=Flags.Q_OVERFLOW, cookie=0, name='')]] + [[]] * 12
+mon.run_inotify(conn, [tmp + '/home'], dict(LIM))
+for f in (newk + '/a.php', newk + '/deeper/b.php', site + '/wp-content/br1a2b3c/index.php'):
+    ok(f in handled, 'a file in a folder created during the overflow is scanned: ' + f[len(site):])
+
+# -- Retest R2: the debounce skips the same bytes only --------------------------
+deb = mon.Debouncer(30)
+f = site + '/wp-content/uploads/cp.htaccess'
+open(f, 'w').close()
+ok(not deb.should_skip(f), 'first event on an empty file (cp has created it) is scanned')
+with open(f, 'w') as fh:
+    fh.write('Deny from all\n')
+ok(not deb.should_skip(f), 'the write that follows inside the window is scanned too: the content changed')
+ok(deb.should_skip(f), 'a repeat event on unchanged bytes is still skipped')
+
 print('\n%d passed, %d failed' % (_passed, _failed))
 sys.exit(1 if _failed else 0)

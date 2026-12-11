@@ -2801,7 +2801,7 @@ class Scanner {
             // still apply. No list (offline, budget, premium plugin): scanned
             // as before.
             if (OfficialChecksums::verify($file, $content) !== null) {
-                $l = LearnedSignatures::matchExact($content);
+                $l = self::officialFingerprint(LearnedSignatures::matchExact($content));
                 if ($l !== null) {
                     $t = $this->recordLearned($file, $l, $jobId);
                     if ($t !== null) { $threats[] = $t; }
@@ -2979,6 +2979,7 @@ class Scanner {
         $l = LearnedSignatures::matchExact($content);
         // wordpress.org's own file for this version: fingerprints only.
         if (OfficialChecksums::verify($file, $content) !== null) {
+            $l = self::officialFingerprint($l);
             return $l !== null ? $this->recordLearned($file, $l, $jobId) : null;
         }
         $h = Heuristics::evaluate($file, $content, $kitOnly);
@@ -3426,6 +3427,21 @@ class Scanner {
     }
 
     /**
+     * A learned exact match that may stand against a file byte-identical to
+     * wordpress.org's release, or null. A fingerprint this server learned
+     * from one of its own heuristic findings ("SG.Learned.exact.SG.WP.x") may
+     * not: SERV-46 retest R1 found the monitor, before it could check
+     * checksums, deleting official plugin files and learning them, after
+     * which the scan quarantined every other copy. Shipped incident hashes
+     * and operator-taught ones still apply.
+     */
+    public static function officialFingerprint(?array $l): ?array
+    {
+        if ($l === null) { return null; }
+        return strpos((string) ($l['name'] ?? ''), 'SG.Learned.exact.SG.') === 0 ? null : $l;
+    }
+
+    /**
      * Act on a detected threat according to its severity.
      *
      * This replaced three identical copies of "if auto_quarantine is on,
@@ -3443,6 +3459,22 @@ class Scanner {
             return ['action' => 'flagged', 'report_only' => true, 'reason' => $ro];
         }
         $threatName = $name;
+
+        // A finding the live monitor made before it could check wordpress.org's
+        // list (SERV-46 retest R1): if the file is byte-identical to the
+        // official release, it is not acted on and not learned from, and the
+        // row goes, as the scan would never have written it. A shipped or
+        // operator-taught fingerprint still acts.
+        if (strpos($threatName, 'SG.Learned.exact.') !== 0 || strpos($threatName, 'SG.Learned.exact.SG.') === 0) {
+            $c = (is_file($filePath) && !is_link($filePath) && (int) @filesize($filePath) <= SCAN_MAX_SIZE)
+               ? @file_get_contents($filePath) : false;
+            if ($c !== false && ($off = OfficialChecksums::verify($filePath, $c)) !== null) {
+                Database::query('DELETE FROM threats WHERE id=?', [$threatId]);
+                Logger::info('Not acted on: ' . $filePath . ' is byte-identical to wordpress.org (' . $off
+                           . '); the ' . $threatName . ' finding was withdrawn');
+                return ['action' => 'none', 'reason' => 'byte-identical to wordpress.org (' . $off . ')'];
+            }
+        }
 
         // Learn first, while the file can still be read: a critical finding is
         // fingerprinted so the next copy, or a renamed variant of it, is found
