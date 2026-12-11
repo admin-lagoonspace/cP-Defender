@@ -17,6 +17,8 @@ _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
+## [4.40.0] - 2026-12-11
+
 ### Added
 
 - **Reinfection is now stopped automatically (SERV-45 phase 1).** The day
@@ -376,6 +378,16 @@ heading or touch VERSION mid-week._
   nothing. Those fingerprints now become the operator's and point at the file
   they taught, so a shared fingerprint cannot keep a false positive learned.
   `--dry-run` reports what the real run will do.
+
+### Known limitations
+
+- While the monitor is working through a large plugin backlog, it can take
+  up to about 34 seconds to act on a new indicator, instead of a few
+  seconds.
+- A deny-only `.htaccess` inside a plugin folder is quarantined as a lock
+  file even when the plugin shipped it. It can be put back with Undo in
+  Settings.
+- The Elementor plugin gate covers Elementor but not yet Elementor Pro.
 
 ## [4.39.2] - 2026-12-04
 
