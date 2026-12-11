@@ -53,6 +53,7 @@ class LearnedSignatures
     const REAL_TLD = '/\.(?:[a-z]{2}|com|net|org|info|biz|xyz|top|sbs|site|online|shop|club|live|store|tech|space|icu|cfd|click|link|pro|app|dev|cloud|fun|win|vip|monster|buzz|rest|bond|lol)$/i';
 
     private static ?array $cache = null;
+    private static bool $seedWarned = false;
     private static string $cacheKey = '';
 
     public static function file(): string
@@ -149,7 +150,19 @@ class LearnedSignatures
             $out[] = $r;
             $have[($r['kind'] ?? '') . ':' . ($r['value'] ?? '')] = true;
         }
-        foreach (self::readJson($sf) as $r) {
+        $seed = self::readJson($sf);
+        if (!$seed && !self::$seedWarned) {
+            // Not fatal: the built-in rules and this server's own file still
+            // run. Said once per process, not once per file scanned.
+            self::$seedWarned = true;
+            try {
+                Logger::warn('LearnedSignatures: shipped fingerprints ' . $sf
+                           . (is_file($sf) ? ' could not be parsed' : ' are missing')
+                           . '; scanning without them');
+            } catch (\Throwable $e) { /* logging must not stop a scan */ }
+        }
+        foreach ($seed as $r) {
+            if (!is_array($r)) { continue; }
             if (!in_array($r['kind'] ?? '', ['exact', 'variant', 'ioc'], true)) { continue; }
             $k = $r['kind'] . ':' . ($r['value'] ?? '');
             if (isset($have[$k]) || isset($deadVal[$k])
@@ -159,6 +172,7 @@ class LearnedSignatures
             $have[$k] = true;
         }
         self::$cacheKey = $key;
+        self::$generation++;
         return self::$cache = $out;
     }
 
@@ -272,14 +286,9 @@ class LearnedSignatures
      */
     public static function match(string $data): ?array
     {
-        $rows = self::all();
-        if (!$rows) { return null; }
-        $exact = $variant = $ioc = [];
-        foreach ($rows as $r) {
-            if ($r['kind'] === 'exact')   { $exact[$r['value']]   = $r; }
-            if ($r['kind'] === 'variant') { $variant[$r['value']] = $r; }
-            if ($r['kind'] === 'ioc')     { $ioc[$r['value']]     = $r; }
-        }
+        $ix = self::index();
+        if (!$ix['exact'] && !$ix['variant'] && !$ix['ioc']) { return null; }
+        [$exact, $variant, $ioc] = [$ix['exact'], $ix['variant'], $ix['ioc']];
         $sha = hash('sha256', $data);
         if (isset($exact[$sha])) { return self::hit('exact', $exact[$sha]); }
         $shape = self::shape($data);
@@ -294,16 +303,64 @@ class LearnedSignatures
         return null;
     }
 
+    /**
+     * Exact (sha256) match only. For files where the shape and the hosts mean
+     * nothing -- a php.ini, an .htaccess -- and for the ClamAV walk, which
+     * would otherwise pay for a shape of every PHP file twice over.
+     */
+    public static function matchExact(string $data): ?array
+    {
+        $exact = self::index()['exact'];
+        if (!$exact) { return null; }
+        $sha = hash('sha256', $data);
+        return isset($exact[$sha]) ? self::hit('exact', $exact[$sha]) : null;
+    }
+
+    private static ?array $index = null;
+    private static int $indexGen = -1;
+    /** Bumped every time all() is rebuilt, so the index cannot outlive it. */
+    private static int $generation = 0;
+
+    /**
+     * all(), keyed by kind and value, built once per change of the files.
+     *
+     * match() used to rebuild these three maps from every row for every file
+     * it was asked about. At 164 rows nobody noticed; at the ~900 the kit
+     * fingerprints bring, over a 100,000-file scan, it is ninety million
+     * array writes spent re-deriving the same answer.
+     *
+     * @return array{exact:array,variant:array,ioc:array}
+     */
+    private static function index(): array
+    {
+        $rows = self::all();
+        if (self::$index !== null && self::$indexGen === self::$generation) { return self::$index; }
+        $ix = ['exact' => [], 'variant' => [], 'ioc' => []];
+        foreach ($rows as $r) {
+            $k = $r['kind'] ?? '';
+            if (isset($ix[$k]) && isset($r['value'])) { $ix[$k][(string) $r['value']] = $r; }
+        }
+        self::$indexGen = self::$generation;
+        return self::$index = $ix;
+    }
+
     private static function hit(string $kind, array $r): array
     {
         $what = ['exact' => 'an identical copy of', 'variant' => 'the same code, renamed, as',
                  'ioc' => 'talks to ' . $r['value'] . ', the server used by'][$kind];
-        $base = preg_replace('/[^A-Za-z0-9_.-]/', '_', (string) ($r['from'] ?? 'unknown'));
+        $from = (string) ($r['from'] ?? 'unknown');
+        $base = preg_replace('/[^A-Za-z0-9_.-]/', '_', $from);
+        // Where it came from, in words. A row this server learned names the
+        // path it learned from; a shipped row says what it was taken from.
+        // Shipped rows used to read "first seen at ?", which told an operator
+        // deciding whether to trust a deletion nothing at all.
+        $ex = trim((string) ($r['example'] ?? ''));
+        $where = $ex === '' ? '' : (strpos($ex, '/') === 0 ? ', first seen at ' . $ex : ', from ' . $ex);
         return [
             'name'     => 'SG.Learned.' . $kind . '.' . $base,
             'severity' => self::MATCH_SEV,
             'why'      => 'This is ' . $what . ' malware ServerScrub confirmed earlier ('
-                        . ($r['from'] ?? '?') . ', first seen at ' . ($r['example'] ?? '?') . ')',
+                        . $from . $where . ')',
         ];
     }
 

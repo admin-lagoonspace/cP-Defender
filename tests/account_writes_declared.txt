@@ -17,12 +17,14 @@ backend/daemon/account_files.py	open_sub	1
 backend/daemon/account_files.py	own_dir	2
 backend/daemon/account_files.py	read_plain	1
 backend/daemon/account_files.py	write_new	4
+backend/daemon/monitor.py	_docroot_set	1
+backend/daemon/monitor.py	dir_holds_kit_config	1
 backend/daemon/monitor.py	_read_json_list	1
 backend/daemon/monitor.py	find_running	2
 backend/daemon/monitor.py	main	1
 backend/daemon/monitor.py	quarantine	3
 backend/daemon/monitor.py	remove_pid	1
-backend/daemon/monitor.py	scan	1
+backend/daemon/monitor.py	scan	2
 backend/daemon/monitor.py	sha256_of	1
 backend/daemon/monitor.py	system_sweep	2
 backend/daemon/monitor.py	write_pid	2

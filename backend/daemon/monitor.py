@@ -9,7 +9,7 @@ Environment: SG_ROOT must be set (defaults to 2 dirs up from this script)
 """
 
 import os, re, sys, time, signal, logging, sqlite3, shutil, datetime, hashlib
-import json, subprocess
+import json, subprocess, stat
 from pathlib import Path
 from typing import Optional, List, Dict
 
@@ -776,6 +776,17 @@ HEUR = [
      [re.compile(rb'\A\s*<\?php\s+goto\s+[A-Za-z0-9_]{4,8};\s*[A-Za-z0-9_]{4,8}:\s*\$')], [], [], None),
     ('xncrypt_packed', 'critical',
      [re.compile(rb'Protection by xNcrypt', re.I)], [], [], None),
+    # The random-directory web-shell kit, December 2026; kept in step with
+    # Heuristics::rules(). Its php.ini and .htaccess rules are kit_config() below;
+    # fake_well_known needs context a regex cannot give and is fake_well_known().
+    ('kit_upload_stub', 'high',
+     [re.compile(rb'move_uploaded_file\s*\(', re.I),
+      re.compile(rb'\$_GET\s*\[[^\]]{1,64}\]\s*\)*\s*[!=]==?\s*[\'"]'
+                 rb'|[\'"][^\'"\r\n]{0,64}[\'"]\s*[!=]==?\s*(?:[a-z_]\w*\s*\(\s*)*\$_GET\s*\[', re.I)],
+     [re.compile(rb'[\'"]\.\./[\'"]\s*\.\s*\$_FILES\s*\[[^\]]{1,64}\]\s*\[\s*[\'"]name[\'"]\s*\]', re.I),
+      re.compile(rb'(\$[A-Za-z_]\w*)\s*=\s*\$_FILES\s*\[[^\]]{1,64}\]\s*\[\s*[\'"]name[\'"]\s*\]\s*;'
+                 rb'[\s\S]{0,4000}?[\'"]\.\./[\'"]\s*\.\s*\1(?!\w)', re.I)],
+     [], None),
     ('upload_backdoor_hashkey', 'critical',
      [re.compile(rb'hash_equals\s*\(', re.I),
       re.compile(rb'[\'"][0-9a-fA-F]{32}[\'"]')],
@@ -977,6 +988,9 @@ def interesting(path):
         return False
     if os.path.splitext(low)[1].lower() in PHP_EXTS:
         return True
+    # The kit's php.ini and .htaccess, for the kit rules only; see scan().
+    if kit_config_name(low):
+        return True
     if os.path.basename(low) in ('db.php', 'object-cache.php', 'advanced-cache.php'):
         return True
     # Extensionless payloads in this attacker's random folders; same rule as
@@ -1011,6 +1025,10 @@ def heuristic(path, data):
         if (best is None or order[sev] > order[best[1]]
                 or (order[sev] == order[best[1]] and best[0] in REPORT_ONLY and name not in REPORT_ONLY)):
             best = (name, sev)
+    if ((best is None or order[best[1]] < order['high']
+         or (best[1] == 'high' and best[0] in REPORT_ONLY))
+            and fake_well_known(path, data)):
+        best = ('fake_well_known', 'high')
     return best
 
 
@@ -1021,6 +1039,177 @@ def sentinel(path):
         if rx.search(low):
             return why
     return None
+
+# -- The random-directory web-shell kit (December 2026) ----------------------
+#
+# Mirrors Heuristics::kitConfigName(), kitPhpIni() and kitHtaccess(). The kit's
+# php.ini (6,088 copies) and .htaccess files were never opened by this daemon:
+# interesting() admitted neither name.
+KIT_CONFIG_MAX = 1048576   # Heuristics::KIT_CONFIG_MAX
+KIT_INI = {
+    'safe_mode': ('off',), 'disable_functions': ('none',), 'safe_mode_gid': ('off',),
+    'open_basedir': ('off', 'none'), 'exec': ('on', '1'), 'shell_exec': ('on', '1'),
+}
+_INI_LINE = re.compile(r'^([A-Za-z0-9_.\-]+)\s*=\s*(.*)$')
+_FILESMATCH = re.compile(rb'<FilesMatch\s+(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))\s*>(.*?)</FilesMatch\s*>',
+                         re.I | re.S)
+_ALLOW_ALL = re.compile(rb'\bAllow\s+from\s+all\b', re.I)
+_GRANTED = re.compile(rb'\bRequire\s+all\s+granted\b', re.I)
+_DENIED = re.compile(rb'\bDeny\s+from\s+all\b|\bRequire\s+all\s+denied\b', re.I)
+
+
+def kit_config_name(path):
+    """'php.ini' or '.htaccess' when the kit's config rules own this file."""
+    name = path.replace('\\', '/').rsplit('/', 1)[-1]
+    if name == 'php.ini':
+        return 'php.ini'
+    if name.lower() == '.htaccess':
+        return '.htaccess'
+    return None
+
+
+def _ini_value(v):
+    v = v.strip()
+    if v[:1] in ('"', "'"):
+        end = v.find(v[0], 1)
+        v = v[1:] if end < 0 else v[1:end]
+    elif ';' in v:
+        v = v[:v.index(';')]
+    return v.strip().lower()
+
+
+def kit_php_ini(data):
+    """None, or {'whole': bool}. Same rule as Heuristics::kitPhpIni()."""
+    text = data.decode('latin-1')
+    exe = df_none = ob_off = False
+    whole = True
+    for line in re.split(r'\r\n|\r|\n', text):
+        l = line.strip()
+        if not l or l[0] in ';#':
+            continue
+        m = _INI_LINE.match(l)
+        if not m:
+            whole = False
+            continue
+        key, val = m.group(1).lower(), _ini_value(m.group(2))
+        if key in ('exec', 'shell_exec') and val in ('on', '1'):
+            exe = True
+        if key == 'disable_functions' and val == 'none':
+            df_none = True
+        if key == 'open_basedir' and val in ('off', 'none'):
+            ob_off = True
+        if val not in KIT_INI.get(key, ()):
+            whole = False
+    if not exe and not (df_none and ob_off):
+        return None
+    return {'whole': whole}
+
+
+def kit_htaccess(data):
+    """'kit_htaccess', 'lock_htaccess' or None. Same rule as Heuristics::kitHtaccess()."""
+    php_granted = scripts_allowed = lock_deny = index_only = False
+    for m in _FILESMATCH.finditer(data):
+        pat = (m.group(1) or m.group(2) or m.group(3) or b'').decode('latin-1')
+        body = m.group(4) or b''
+        ext = set(t for t in re.split(r'[^a-z0-9]+', pat.lower()) if t)
+        allow_all = bool(_ALLOW_ALL.search(body))
+        granted = bool(_GRANTED.search(body))
+        denied = bool(_DENIED.search(body))
+        if 'php' in ext and granted:
+            php_granted = True
+        if 'php' in ext and allow_all and ext & {'sh', 'pl', 'bash', 'perl'}:
+            scripts_allowed = True
+        if 'php' in ext and 'suspected' in ext and denied:
+            lock_deny = True
+        if re.sub(r'[\s^$()\\]', '', pat).lower() == 'index.php' and (allow_all or granted):
+            index_only = True
+    if php_granted and scripts_allowed:
+        return 'kit_htaccess'
+    if lock_deny and index_only:
+        return 'lock_htaccess'
+    return None
+
+
+def kit_config(path, data):
+    """The kit rule a php.ini or .htaccess fires, or None."""
+    if len(data) > KIT_CONFIG_MAX:
+        return None
+    if kit_config_name(path) == 'php.ini':
+        return 'kit_php_ini' if kit_php_ini(data) is not None else None
+    return kit_htaccess(data)
+
+
+# Heuristics::fakeWellKnown(). A directory name alone is not evidence:
+# Elementor 4.4.2 ships eleven PHP files in .../discovery/well-known/, and the
+# path-only first version deleted all of them at high severity.
+_KIT_DIR_CACHE = {}
+_KIT_DIR_CACHE_MAX = 4096        # Heuristics::KIT_DIR_CACHE_MAX
+WELL_KNOWN_CONFIG_DIRS = 12      # Heuristics::WELL_KNOWN_CONFIG_DIRS
+_PHP_NAME = re.compile(r'\.(?:php[3-7]?|phtml|phps)$', re.I)
+_OPEN_TAG = re.compile(rb'<\?(?:php|=|\s)', re.I)
+_RAND7 = re.compile(r'^[a-z0-9]{7}$')
+
+
+def _mixed(d):
+    return bool(re.search(r'[a-z]', d)) and bool(re.search(r'[0-9]', d))
+
+
+def dir_holds_kit_config(d):
+    """Is the kit's php.ini or .htaccess in this directory? Cached, bounded."""
+    if d in _KIT_DIR_CACHE:
+        return _KIT_DIR_CACHE[d]
+    if len(_KIT_DIR_CACHE) >= _KIT_DIR_CACHE_MAX:
+        _KIT_DIR_CACHE.clear()
+    found = False
+    for name in ('php.ini', '.htaccess'):
+        f = os.path.join(d, name)
+        try:
+            st = os.stat(f)
+            if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > KIT_CONFIG_MAX:
+                continue
+            with open(f, 'rb') as fh:
+                c = fh.read(KIT_CONFIG_MAX)
+        except OSError:
+            continue
+        if (kit_php_ini(c) is not None) if name == 'php.ini' else (kit_htaccess(c) is not None):
+            found = True
+            break
+    _KIT_DIR_CACHE[d] = found
+    return found
+
+
+def fake_well_known(path, data):
+    """PHP in a 'well-known' (no dot) directory that also carries the kit's marks."""
+    if not _PHP_NAME.search(path):
+        return False
+    parts = path.replace('\\', '/').split('/')[:-1]
+    w = None
+    for i, d in enumerate(parts):
+        if d == 'well-known':
+            w = i
+    if w is None or w < 1 or not _OPEN_TAG.search(data):
+        return False
+    for i in range(w):
+        if parts[i] in ('vendor', 'node_modules'):
+            return False
+        if (parts[i] == 'wp-content' and i + 1 < w
+                and parts[i + 1] in ('plugins', 'themes', 'mu-plugins')):
+            return False
+    below = parts[w + 1:]
+    for k, d in enumerate(below):
+        if (d in ('acme-challenge', 'pki-validation') and k + 2 < len(below)
+                and len(below[k + 1]) == 1 and len(below[k + 2]) == 1):
+            return True
+    for k in range(len(below) - 1):
+        a, b = below[k], below[k + 1]
+        if _RAND7.match(a) and _RAND7.match(b) and (_mixed(a) or _mixed(b)):
+            return True
+    n = len(parts)
+    for i in range(n - 1, max(w - 1, n - WELL_KNOWN_CONFIG_DIRS) - 1, -1):
+        if dir_holds_kit_config('/'.join(parts[:i + 1]) or '/'):
+            return True
+    return learned_exact(data) is not None
+
 
 # -- Learned fingerprints ---------------------------------------------------
 #
@@ -1119,6 +1308,16 @@ def _load_learned():
     _learned.update(new)
 
 
+def learned_exact(data):
+    """learned_match() for exact (sha256) rows only: php.ini and .htaccess."""
+    _load_learned()
+    r = _learned['exact'].get(hashlib.sha256(data).hexdigest())
+    if r is None:
+        return None
+    base = re.sub(r'[^A-Za-z0-9_.-]', '_', str(r.get('from', 'unknown')))
+    return ('SG.Learned.exact.%s' % base, 'medium')
+
+
 def learned_match(data):
     """('SG.Learned.<kind>.<from>', 'medium') or None."""
     _load_learned()
@@ -1154,6 +1353,16 @@ def scan(path, max_size=None):
         # Reading a 40MB file to regex it costs far more than the detection is
         # worth; the size ceiling is a user-visible resource control now.
         if sz == 0 or sz > limit: return None
+        if kit_config_name(path):
+            # A php.ini or .htaccess: the kit rules and the learned exact
+            # match, nothing else, as Scanner::runPatternScan(). Never above
+            # KIT_CONFIG_MAX, whatever the profile allows.
+            if sz > KIT_CONFIG_MAX: return None
+            with open(path, 'rb') as fh:
+                data = fh.read()
+            k = kit_config(path, data)
+            if k: return ('SG.WP.' + k, 'high')
+            return learned_exact(data)
         data = open(path,'rb').read()
         # Conjunction rules first. When both fire, the heuristic names
         # something the operator can act on ("an authenticated upload shell")
@@ -1546,6 +1755,299 @@ def license_ok(conn):
                        'Is the ServerScrub cron still installed?')
     return True, state
 
+# -- Anomalous directory trees -----------------------------------------------
+#
+# Scanner::anomalyAdmits(), for os.walk. The kit of December 2026 left about
+# 1,000,000 empty nested directories under one fake "well-known"; every walk
+# here adds a watch per directory, so one such tree took the whole watch
+# ceiling and every account walked after it went unwatched. A subtree is cut
+# once ANOMALY_MIN_DIRS directories have been walked in it with fewer than one
+# regular file per ANOMALY_MIN_FILES_PER of them. Same numbers as the scanner.
+ANOMALY_MIN_DIRS = 10000
+ANOMALY_MIN_FILES_PER = 100
+ANOMALY_KEEP_FILES = 10
+USERDATA_DIR = os.environ.get('SG_USERDATA_DIR', '/var/cpanel/userdata')
+_HOME_DIR = re.compile(r'^/(?:usr/)?home\d*/[^/]+$')
+_docroots = None
+_anomaly_logged = set()
+
+
+def _docroot_set():
+    """Every domain's documentroot from cPanel userdata, read once."""
+    global _docroots
+    if _docroots is not None:
+        return _docroots
+    out = set()
+    try:
+        users = os.listdir(USERDATA_DIR)
+    except OSError:
+        users = []
+    for u in users:
+        try:
+            names = os.listdir(os.path.join(USERDATA_DIR, u))
+        except OSError:
+            continue
+        for n in names:
+            f = os.path.join(USERDATA_DIR, u, n)
+            if re.search(r'\.(?:cache|lock|json|db)$', n) or not os.path.isfile(f):
+                continue
+            try:
+                if os.path.getsize(f) > 262144:
+                    continue
+                with open(f, 'rb') as fh:
+                    m = re.search(rb'^\s*documentroot:\s*(.+)$', fh.read(), re.M)
+            except OSError:
+                continue
+            if m:
+                d = m.group(1).decode('utf-8', 'replace').strip().strip('"\'').rstrip('/')
+                if d:
+                    out.add(d)
+    _docroots = out
+    return out
+
+
+_ANOMALY_CACHE = re.compile(r'[\\/](?:wp-content[\\/](?:cache|litespeed|wpo-cache|et-cache|w3tc-cache|'
+                            r'uploads[\\/]cache)|lscache)$')   # Scanner::ANOMALY_CACHE_RE
+_ANOMALY_WP = re.compile(r'[\\/]wp-content(?:[\\/](?:plugins|themes|uploads|mu-plugins))?$')
+ANOMALY_PEEK_MAX = 2000          # Scanner::ANOMALY_PEEK_MAX
+ANOMALY_SIBLINGS_MAX = 64        # Scanner::ANOMALY_SIBLINGS_MAX
+ANOMALY_PROBE_MAX = 500          # Scanner::ANOMALY_PROBE_MAX
+ANOMALY_JUNK_MIN = 100           # Scanner::ANOMALY_JUNK_MIN
+_docroots_above = None
+
+
+def _docroot_above_set():
+    """Every docroot and every directory above one."""
+    global _docroots_above
+    if _docroots_above is not None:
+        return _docroots_above
+    out = set()
+    for d in _docroot_set():
+        p = d
+        while p and p not in out:
+            out.add(p)
+            up = os.path.dirname(p)
+            if up == p:
+                break
+            p = up
+    _docroots_above = out
+    return out
+
+
+class AnomalyCut(object):
+    """Counts one os.walk (top-down) and says where to stop descending.
+
+    visit() is called for every (root, dirs, files) the walk yields, before
+    anything else is done with it. It returns False for a directory inside a
+    cut subtree (and empties `dirs`, so the walk goes no deeper), True
+    otherwise. Memory is one frame per directory open on the current path.
+
+    Same placement as Scanner::anomalyAdmits(): the TOPMOST sparse directory
+    that may be cut -- never the root, a home, a directory directly in a home,
+    a docroot or anything above one, public_html, wp-content or its plugins,
+    themes, uploads and mu-plugins, nor one holding a non-empty file of its
+    own. The first version cut the highest sparse directory that was not a
+    home or docroot, which landed on wp-content, ~/tmp or ~/sites when the
+    junk was walked first. Recognised page caches are walked, not counted.
+    """
+
+    def __init__(self, root, root_protected=True):
+        self.root = root.rstrip(os.sep) or os.sep
+        self.root_protected = root_protected
+        self.stack = [[self.root, 0, 0]]
+        self.cut = ''
+        self.skip = ''
+        self.cuts = []
+        self.just_cut = False
+        self._own = {}
+
+    def _is_home(self, p):
+        return bool(_HOME_DIR.match(p))
+
+    def _has_own_file(self, d):
+        """A non-empty regular file directly in d? One bounded read, cached."""
+        if d in self._own:
+            return self._own[d]
+        if len(self._own) >= 4096:
+            self._own.clear()
+        has = False
+        try:
+            k = 0
+            for e in os.scandir(d):
+                k += 1
+                if k > ANOMALY_PEEK_MAX:
+                    has = True
+                    break
+                if e.is_file(follow_symlinks=False) and e.stat(follow_symlinks=False).st_size > 0:
+                    has = True
+                    break
+        except OSError:
+            has = True   # could not tell: do not cut what may hold content
+        self._own[d] = has
+        return has
+
+    def _cuttable(self, i):
+        p = self.stack[i][0]
+        if (i == 0 or p == self.root) and self.root_protected:
+            return False
+        # A directory directly in a home may be cut: ~/well-known full of junk
+        # took the whole watch cap when it could not. Real content beside the
+        # junk is protected by _has_real_sibling() in _cut_at().
+        if self._is_home(p):
+            return False
+        if os.path.basename(p) == 'public_html' or _ANOMALY_WP.search(p):
+            return False
+        if p in _docroot_above_set():
+            return False
+        return not self._has_own_file(p)
+
+    def _subdirs(self, d):
+        """Subdirectories of d (not symlinks), a sample of at most 65; None if unreadable."""
+        key = ('subs', d)
+        if key in self._own:
+            return self._own[key]
+        if len(self._own) >= 4096:
+            self._own.clear()
+        out = []
+        try:
+            k = 0
+            for e in os.scandir(d):
+                k += 1
+                if k > ANOMALY_PEEK_MAX:
+                    break     # a sample, as Scanner::anomalySubdirs()
+                if e.is_dir(follow_symlinks=False):
+                    out.append(e.path.rstrip(os.sep))
+                    if len(out) > ANOMALY_SIBLINGS_MAX:
+                        break
+        except OSError:
+            out = None
+        self._own[key] = out
+        return out
+
+    def _junk_like(self, d):
+        """No non-empty regular file in the first ANOMALY_PROBE_MAX entries, breadth first."""
+        key = ('junk', d)
+        if key in self._own:
+            return self._own[key]
+        if len(self._own) >= 4096:
+            self._own.clear()
+        queue, seen, junk = [d], 0, True
+        try:
+            while queue and seen < ANOMALY_PROBE_MAX and junk:
+                for e in os.scandir(queue.pop(0)):
+                    seen += 1
+                    if seen >= ANOMALY_PROBE_MAX:
+                        break
+                    if e.is_symlink():
+                        continue
+                    if e.is_file(follow_symlinks=False):
+                        if e.stat(follow_symlinks=False).st_size > 0:
+                            junk = False
+                            break
+                    elif e.is_dir(follow_symlinks=False):
+                        queue.append(e.path)
+        except OSError:
+            junk = False
+        junk = junk and seen >= max(1, min(ANOMALY_JUNK_MIN, ANOMALY_MIN_DIRS // 100))
+        self._own[key] = junk
+        return junk
+
+    def _has_real_sibling(self, subs, child):
+        for x in subs:
+            if x != child and not self._junk_like(x):
+                return True
+        return False
+
+    def _cut_at(self, entering):
+        n = len(self.stack)
+        tot = [None] * n
+        d = f = 0
+        for i in range(n - 1, -1, -1):
+            d += self.stack[i][1]
+            f += self.stack[i][2]
+            tot[i] = (d, f)
+        if tot[0][0] < ANOMALY_MIN_DIRS:
+            return -1
+        def junky(i):
+            return (tot[i][0] >= ANOMALY_MIN_DIRS and tot[i][1] * ANOMALY_MIN_FILES_PER < tot[i][0]
+                    and self._cuttable(i))
+
+        # Scanner::anomalyCutAt(): the first sparse directory that may be cut,
+        # then down past any directory with a real subdirectory beside the
+        # one being walked (assets/{css,js,well-known}), whatever readdir order.
+        for i in range(n):
+            if tot[i][0] < ANOMALY_MIN_DIRS:
+                return -1
+            if not junky(i):
+                continue
+            j = i
+            while True:
+                child = self.stack[j + 1][0] if j + 1 < n else entering
+                down = j + 1 < n and junky(j + 1)
+                subs = self._subdirs(self.stack[j][0])
+                if subs is None or self._has_real_sibling(subs, child):
+                    if down:
+                        j += 1
+                        continue
+                    return -1
+                return j
+        return -1
+
+    def visit(self, r, ds, fs):
+        self.just_cut = False
+        r = r.rstrip(os.sep) or os.sep
+        if self.cut:
+            if r.startswith(self.cut + os.sep):
+                ds[:] = []
+                return False
+            self.cut = ''
+        if self.skip:
+            if r == self.skip or r.startswith(self.skip + os.sep):
+                return True
+            self.skip = ''
+        if r == self.root:
+            self.stack[0][2] = len(fs)
+            return True
+        if _ANOMALY_CACHE.search(r):
+            self.skip = r
+            return True
+        parent = os.path.dirname(r)
+        while len(self.stack) > 1 and self.stack[-1][0] != parent:
+            done = self.stack.pop()
+            self.stack[-1][1] += done[1]
+            self.stack[-1][2] += done[2]
+        self.stack[-1][1] += 1
+        c = self._cut_at(r)
+        if c < 0:
+            self.stack.append([r, 0, len(fs)])
+            return True
+        at = self.stack[c][0]
+        walked = sum(fr[1] for fr in self.stack[c:])
+        del self.stack[c:]
+        self.cut = at
+        self.just_cut = True
+        self.cuts.append((at, walked))
+        if at not in _anomaly_logged:
+            _anomaly_logged.add(at)
+            log.warning('directory tree cut at %s after %d directories with almost no files: '
+                        'not watched below there. Look at it; the December 2026 web-shell kit '
+                        'left trees like this under a fake "well-known".', at, walked)
+        ds[:] = []
+        return False
+
+
+def drop_watches_under(ino, wds, top):
+    """Give back the watches a cut tree took, so the ceiling is not spent on it."""
+    pre = top.rstrip(os.sep) + os.sep
+    for wd, p in list(wds.items()):
+        if p.startswith(pre):
+            try:
+                ino.rm_watch(wd)
+            except Exception:
+                pass
+            del wds[wd]
+
+
 def watch_paths(conn):
     raw = db_get(conn,'scan_paths','/home')
     return [p.strip() for p in raw.split(',') if p.strip() and os.path.isdir(p.strip())]
@@ -1578,7 +2080,14 @@ def add_watch_tree(conn, ino, wds, root, fl, limits, limiter, debouncer):
         return 0
 
     added = 0
+    # The new directory is not a root anyone protected: if it is the junk
+    # tree itself, it is the one cut.
+    cutter = AnomalyCut(root, root_protected=False)
     for r, ds, fs in os.walk(root, followlinks=False):
+        if not cutter.visit(r, ds, fs):
+            if cutter.just_cut:
+                drop_watches_under(ino, wds, cutter.cut)
+            continue
         ds[:] = [d for d in ds
                  if d not in limits['excludes'] and not d.startswith('.')
                  and not BUILTIN_SKIP.search(os.path.join(r, d))]
@@ -1674,7 +2183,12 @@ def rewatch_to_cap(conn, ino, wds, paths, fl, limits):
     reason = ''
 
     for base in paths:
-        for root, dirs, _ in os.walk(base, followlinks=False):
+        cutter = AnomalyCut(base)
+        for root, dirs, files in os.walk(base, followlinks=False):
+            if not cutter.visit(root, dirs, files):
+                if cutter.just_cut:
+                    drop_watches_under(ino, wds, cutter.cut)
+                continue
             dirs[:] = [d for d in dirs
                        if d not in limits['excludes'] and not d.startswith('.')
                        and not BUILTIN_SKIP.search(os.path.join(root, d))]
@@ -1720,7 +2234,12 @@ def run_inotify(conn, paths, limits):
     cap_reason = ''
 
     for base in paths:
-        for root, dirs, _ in os.walk(base, followlinks=False):
+        cutter = AnomalyCut(base)
+        for root, dirs, files in os.walk(base, followlinks=False):
+            if not cutter.visit(root, dirs, files):
+                if cutter.just_cut:
+                    drop_watches_under(ino, wds, cutter.cut)
+                continue
             dirs[:] = [d for d in dirs
                        if d not in limits['excludes'] and not d.startswith('.')
                        and not BUILTIN_SKIP.search(os.path.join(root, d))]
@@ -1858,7 +2377,10 @@ def run_polling(conn, paths, limits):
         out = {}
         truncated = False
         for b in paths:
+            cutter = AnomalyCut(b)
             for r, ds, fs in os.walk(b, followlinks=False):
+                if not cutter.visit(r, ds, fs):
+                    continue
                 ds[:] = [d for d in ds
                          if d not in lim['excludes'] and not d.startswith('.')
                          and not BUILTIN_SKIP.search(os.path.join(r, d))]

@@ -7,6 +7,7 @@
  * idempotent and safe across the cycles these classes form. */
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
+require_once __DIR__ . '/LearnedSignatures.php';
 
 /**
  * ServerScrub — Heuristic rule engine
@@ -258,6 +259,39 @@ class Heuristics
                 'severity' => 'critical',
                 'why'      => 'Packed with xNcrypt, a tool used to hide web shells',
                 'all'      => ['/Protection by xNcrypt/i'],
+            ],
+
+            // ── The random-directory web-shell kit (December 2026) ───────────
+            //
+            // ~11,600 files across 64+ accounts, every one missed by 4.39.x and
+            // removed by hand. Two of its parts are rules here; the php.ini, the
+            // .htaccess files and the random directory chain need more than a
+            // regex and live in kitConfig() and randomDirChain() below.
+            //
+            // fake_well_known is not a rule here: a directory name alone is not
+            // evidence (Elementor ships one). See fakeWellKnown().
+            //
+            // The kit's 324-byte uploader: a query-string password, then the
+            // uploaded file written one directory up under the name the client
+            // chose. WordPress's own upload handlers never build a destination
+            // from '../' and the client's file name.
+            [
+                'name'     => 'kit_upload_stub',
+                'severity' => 'high',
+                'why'      => 'Writes an uploaded file one directory up under the name the uploader '
+                            . 'chose, behind a query-string password - the web-shell kit\'s uploader',
+                'all'      => [
+                    '/move_uploaded_file\s*\(/i',
+                    '/\$_GET\s*\[[^\]]{1,64}\]\s*\)*\s*[!=]==?\s*[\'"]'
+                    . '|[\'"][^\'"\r\n]{0,64}[\'"]\s*[!=]==?\s*(?:[a-z_]\w*\s*\(\s*)*\$_GET\s*\[/i',
+                ],
+                'any'      => [
+                    // '../' . $_FILES[...]['name']
+                    '/[\'"]\.\.\/[\'"]\s*\.\s*\$_FILES\s*\[[^\]]{1,64}\]\s*\[\s*[\'"]name[\'"]\s*\]/i',
+                    // $n = $_FILES[...]['name']; ... '../' . $n
+                    '/(\$[A-Za-z_]\w*)\s*=\s*\$_FILES\s*\[[^\]]{1,64}\]\s*\[\s*[\'"]name[\'"]\s*\]\s*;'
+                    . '[\s\S]{0,4000}?[\'"]\.\.\/[\'"]\s*\.\s*\1(?!\w)/i',
+                ],
             ],
 
             // ── Upload backdoors ────────────────────────────────────────────
@@ -620,6 +654,14 @@ class Heuristics
         if ($size <= 0 || $size > SCAN_MAX_SIZE) return false;
         if (self::isExcluded($path))              return false;
 
+        // The kit's php.ini and .htaccess. Read for the kit rules and the
+        // learned exact match only (see evaluate()), and never above 1 MiB:
+        // the 6,088 copies of the kit's php.ini were the one part of it no
+        // scan ever opened.
+        if (self::kitConfigName($path) !== null) {
+            return $size <= self::KIT_CONFIG_MAX;
+        }
+
         $ext = strtolower(pathinfo($path, PATHINFO_EXTENSION));
         if (in_array($ext, ['php', 'php3', 'php4', 'php5', 'php7', 'phtml', 'phps'], true)) {
             return true;
@@ -799,13 +841,39 @@ class Heuristics
      *
      * @return array{name:string,severity:string,why:string,also:array<int,string>}|null
      */
-    public static function evaluate(string $path, string $content): ?array
+    public static function evaluate(string $path, string $content, bool $kitOnly = false): ?array
     {
         $order = ['low' => 0, 'medium' => 1, 'high' => 2, 'critical' => 3];
         $hits  = [];
 
-        foreach (self::rules() as $rule) {
-            if (self::matches($rule, $path, $content)) $hits[] = $rule;
+        // A php.ini or .htaccess is judged by the kit rules and nothing else.
+        // Admitting these files must not let forty PHP-shaped regexes loose on
+        // every site's rewrite rules.
+        if (self::kitConfigName($path) !== null) {
+            $hits = self::kitConfig($path, $content);
+        } else {
+            foreach (self::rules() as $rule) {
+                // $kitOnly: the ClamAV walk, which runs the kit rules alone.
+                if ($kitOnly && !in_array($rule['name'], self::KIT_RULES, true)) continue;
+                if (self::matches($rule, $path, $content)) $hits[] = $rule;
+            }
+            if (self::fakeWellKnown($path, $content)) {
+                $hits[] = [
+                    'name'     => 'fake_well_known',
+                    'severity' => 'high',
+                    'why'      => 'PHP inside a "well-known" directory without the leading dot, '
+                                . 'beside the kit\'s own marks - a copy of the ACME validation '
+                                . 'folder made to hide a web shell',
+                ];
+            }
+            if (self::isPhpName($path) && self::randomDirChain($path)) {
+                $hits[] = [
+                    'name'     => 'random_dir_chain',
+                    'severity' => 'high',
+                    'why'      => 'PHP two or three levels down a chain of random seven-character '
+                                . 'directories that also holds the kit\'s php.ini or .htaccess',
+                ];
+            }
         }
         if (!$hits) return null;
 
@@ -823,6 +891,339 @@ class Heuristics
             // Alert only: the finding is recorded and raised, nothing is moved.
             'report_only' => !empty($best['report_only']),
         ];
+    }
+
+    // ── The random-directory web-shell kit ──────────────────────────────────
+    //
+    // December 2026: ~11,600 files across 64+ accounts, none of them found by
+    // 4.39.x, removed by hand over a day. The kit's php.ini (the most common
+    // file in it, 6,088 copies) and its .htaccess files were never opened by
+    // the pattern engine at all; nothing looked at its random directories.
+
+    /** The rules the ClamAV walk runs as well, beside the config rules and the chain. */
+    public const KIT_RULES = ['fake_well_known', 'kit_upload_stub'];
+
+    /** php.ini and .htaccess are read for the kit rules only, never above this. */
+    public const KIT_CONFIG_MAX = 1048576;
+
+    /** The six directives the kit's php.ini holds, and the values it gives them. */
+    private const KIT_INI = [
+        'safe_mode'         => ['off'],
+        'disable_functions' => ['none'],
+        'safe_mode_gid'     => ['off'],
+        'open_basedir'      => ['off', 'none'],
+        'exec'              => ['on', '1'],
+        'shell_exec'        => ['on', '1'],
+    ];
+
+    /** Directories whose kit php.ini/.htaccess was already read this job: dir => bool. */
+    private static array $kitDirs = [];
+
+    /** Bound on that memory. Cleared, not grown, when it fills. */
+    private const KIT_DIR_CACHE_MAX = 4096;
+
+    /** Forget what was read about directories. Called at the start of every scan job. */
+    public static function resetKitCache(): void
+    {
+        self::$kitDirs = [];
+    }
+
+    /** 'php.ini' or '.htaccess' when the kit's config rules own this file, else null. */
+    public static function kitConfigName(string $path): ?string
+    {
+        $p     = str_replace('\\', '/', $path);
+        $slash = strrpos($p, '/');
+        $name  = $slash === false ? $p : substr($p, $slash + 1);
+        if ($name === 'php.ini') return 'php.ini';
+        // As HtaccessGuard::covers(): the whole name, any case.
+        if (strcasecmp($name, '.htaccess') === 0) return '.htaccess';
+        return null;
+    }
+
+    private static function isPhpName(string $path): bool
+    {
+        return in_array(strtolower(pathinfo($path, PATHINFO_EXTENSION)),
+                        ['php', 'php3', 'php4', 'php5', 'php7', 'phtml', 'phps'], true);
+    }
+
+    /** The kit's config rules against a php.ini or .htaccess. @return array<int,array> hits */
+    private static function kitConfig(string $path, string $content): array
+    {
+        if (strlen($content) > self::KIT_CONFIG_MAX) return [];
+        if (self::kitConfigName($path) === 'php.ini') {
+            $ini = self::kitPhpIni($content);
+            if ($ini === null) return [];
+            return [[
+                'name'     => 'kit_php_ini',
+                'severity' => 'high',
+                'why'      => 'php.ini switching exec/shell_exec on or lifting disable_functions and '
+                            . 'open_basedir - written by a web-shell kit so its shell can run commands',
+                // Whether it may be removed is decided at policy time, on the
+                // file as it is then: see Scanner::applyThreatPolicy().
+            ]];
+        }
+        $h = self::kitHtaccess($content);
+        if ($h === 'kit_htaccess') {
+            return [[
+                'name'     => 'kit_htaccess',
+                'severity' => 'high',
+                'why'      => '.htaccess granting access to PHP and to shell and Perl scripts - '
+                            . 'written by a web-shell kit so its files can be run from the web',
+            ]];
+        }
+        if ($h === 'lock_htaccess') {
+            return [[
+                'name'     => 'lock_htaccess',
+                'severity' => 'high',
+                'why'      => '.htaccess that blocks every PHP file except index.php - a lock '
+                            . 'protecting a backdoor index.php beside it from being replaced',
+            ]];
+        }
+        return [];
+    }
+
+    /** action_taken reason for a kit php.ini that also holds other settings. */
+    public const KIT_INI_MIXED = 'it also holds settings that are not the kit\'s; removing it would '
+                               . 'remove those too, so review it and remove the kit lines by hand';
+
+    /**
+     * Does this php.ini carry the kit's settings? Null when not; otherwise
+     * ['whole' => true] when every uncommented, non-blank line is one of the
+     * kit's six directives with the kit's value.
+     *
+     * Fires on exec or shell_exec On/1 (neither is a PHP directive: only a kit
+     * writes them), or on disable_functions = NONE together with open_basedir
+     * Off/none. An empty "disable_functions =" or a commented ";open_basedir"
+     * is the stock file, and does not.
+     *
+     * @return array{whole:bool}|null
+     */
+    public static function kitPhpIni(string $content): ?array
+    {
+        $exec = $dfNone = $obOff = false;
+        $whole = true;
+        foreach (preg_split('/\r\n|\r|\n/', $content) ?: [] as $line) {
+            $l = trim($line);
+            if ($l === '' || $l[0] === ';' || $l[0] === '#') continue;
+            if (!preg_match('/^([A-Za-z0-9_.\-]+)\s*=\s*(.*)$/', $l, $m)) { $whole = false; continue; }
+            $key = strtolower($m[1]);
+            $val = self::iniValue($m[2]);
+            if (($key === 'exec' || $key === 'shell_exec') && ($val === 'on' || $val === '1')) $exec = true;
+            if ($key === 'disable_functions' && $val === 'none') $dfNone = true;
+            if ($key === 'open_basedir' && ($val === 'off' || $val === 'none')) $obOff = true;
+            if (!isset(self::KIT_INI[$key]) || !in_array($val, self::KIT_INI[$key], true)) $whole = false;
+        }
+        if (!$exec && !($dfNone && $obOff)) return null;
+        return ['whole' => $whole];
+    }
+
+    /**
+     * Why a kit_php_ini finding must stay where it is, or null when policy may
+     * remove it: only a file that is the kit's lines and nothing else.
+     *
+     * Read again at policy time rather than trusted from detection, and
+     * anything uncertain keeps the file: flag and report, do not delete.
+     */
+    public static function kitPhpIniKeep(string $path): ?string
+    {
+        if (is_link($path))  return 'it is a symbolic link';
+        if (!is_file($path)) return 'it is not a regular file';
+        $size = @filesize($path);
+        if ($size === false || $size > self::KIT_CONFIG_MAX) return 'it is too large to check';
+        $c = @file_get_contents($path);
+        if ($c === false) return 'it could not be read to check what else it holds';
+        $ini = self::kitPhpIni($c);
+        if ($ini === null) return 'it no longer holds the kit\'s settings';
+        return $ini['whole'] ? null : self::KIT_INI_MIXED;
+    }
+
+    /** An ini value with its quotes or trailing ;comment removed, lower-cased. */
+    private static function iniValue(string $v): string
+    {
+        $v = trim($v);
+        if ($v !== '' && ($v[0] === '"' || $v[0] === "'")) {
+            $end = strpos($v, $v[0], 1);
+            $v   = $end === false ? substr($v, 1) : substr($v, 1, $end - 1);
+        } elseif (($semi = strpos($v, ';')) !== false) {
+            $v = substr($v, 0, $semi);
+        }
+        return strtolower(trim($v));
+    }
+
+    /**
+     * 'kit_htaccess', 'lock_htaccess' or null.
+     *
+     * kit_htaccess: a FilesMatch on php that says Require all granted, AND a
+     * FilesMatch whose extension list has php plus sh/pl/bash/perl that says
+     * Allow from all.
+     *
+     * lock_htaccess: a FilesMatch denying a list holding both php and
+     * "suspected", AND a FilesMatch allowing only ^(index.php)$. "suspected" is
+     * the suffix other scanners rename shells to; only a lock written to keep
+     * one running lists it. A security plugin's "no PHP in uploads" has neither.
+     */
+    public static function kitHtaccess(string $content): ?string
+    {
+        if (!preg_match_all('/<FilesMatch\s+(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))\s*>(.*?)<\/FilesMatch\s*>/is',
+                            $content, $m, PREG_SET_ORDER)) {
+            return null;
+        }
+        $phpGranted = $scriptsAllowed = $lockDeny = $indexOnly = false;
+        foreach ($m as $b) {
+            $pat  = ($b[1] ?? '') . ($b[2] ?? '') . ($b[3] ?? '');
+            $body = (string) ($b[4] ?? '');
+            $ext  = array_flip(preg_split('/[^a-z0-9]+/', strtolower($pat), -1, PREG_SPLIT_NO_EMPTY) ?: []);
+            $allowAll = (bool) preg_match('/\bAllow\s+from\s+all\b/i', $body);
+            $granted  = (bool) preg_match('/\bRequire\s+all\s+granted\b/i', $body);
+            $denied   = (bool) preg_match('/\bDeny\s+from\s+all\b|\bRequire\s+all\s+denied\b/i', $body);
+
+            if (isset($ext['php']) && $granted) $phpGranted = true;
+            if (isset($ext['php']) && $allowAll
+                && (isset($ext['sh']) || isset($ext['pl']) || isset($ext['bash']) || isset($ext['perl']))) {
+                $scriptsAllowed = true;
+            }
+            if (isset($ext['php']) && isset($ext['suspected']) && $denied) $lockDeny = true;
+            if (strtolower(preg_replace('/[\s^$()\\\\]/', '', $pat)) === 'index.php' && ($allowAll || $granted)) {
+                $indexOnly = true;
+            }
+        }
+        if ($phpGranted && $scriptsAllowed) return 'kit_htaccess';
+        if ($lockDeny && $indexOnly)        return 'lock_htaccess';
+        return null;
+    }
+
+    /**
+     * Does this PHP file sit in the kit's chain of random directories?
+     *
+     * Layout: <any>/<r1>/<r2>/<r3>/{php.ini, shell.php}, each rN seven random
+     * [a-z0-9], with the kit's .htaccess at r2. Fires when the file's parent and
+     * the one or two directories above it are all ^[a-z0-9]{7}$, one of them
+     * mixes letters and digits (plugins/akismet is all letters), AND the kit's
+     * php.ini or .htaccess is in one of those directories BELOW the first.
+     *
+     * Below the first, deliberately: the kit puts its php.ini at r3 and its
+     * .htaccess at r2, never at r1. A kit php.ini planted in wp-content/plugins/
+     * ("plugins" is itself seven letters) must not condemn every plugin under
+     * it whose slug happens to be seven characters with a digit.
+     *
+     * Reads at most two directories' php.ini and .htaccess, each once per job.
+     * Anything it cannot read counts as absent: a missed shell is preferred to
+     * a deleted file on a guess.
+     */
+    public static function randomDirChain(string $path): bool
+    {
+        $parts = explode('/', str_replace('\\', '/', $path));
+        array_pop($parts);
+        $n = count($parts);
+        for ($len = 2; $len <= 3; $len++) {
+            if ($n - $len < 1) break;
+            $run   = array_slice($parts, $n - $len);
+            $mixed = false;
+            foreach ($run as $d) {
+                if (!preg_match('/^[a-z0-9]{7}$/', $d)) continue 2;
+                if (preg_match('/[a-z]/', $d) && preg_match('/[0-9]/', $d)) $mixed = true;
+            }
+            if (!$mixed) continue;
+            for ($i = 1; $i < $len; $i++) {
+                if (self::dirHoldsKitConfig(implode('/', array_slice($parts, 0, $n - $len + $i + 1)))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Directories above the file, from well-known's parent down, read for kit config. */
+    private const WELL_KNOWN_CONFIG_DIRS = 12;
+
+    /**
+     * PHP in a "well-known" directory (no dot) that also carries the kit's marks.
+     *
+     * The first version fired on the directory name alone, at high severity,
+     * and Elementor 4.4.2 ships eleven PHP files in
+     * modules/agents/components/discovery/well-known/: one scan with the
+     * default policy_high_action=delete removed all eleven, with no quarantine
+     * copy. A name anyone may choose is not evidence. So:
+     *
+     *  - never under wp-content/plugins, wp-content/themes, wp-content/mu-plugins,
+     *    vendor or node_modules -- code someone installed, not a planted folder;
+     *  - and only with the kit's context: its php.ini or .htaccess in a directory
+     *    from well-known's parent down to the file; two random seven-character
+     *    directories below well-known; acme-challenge or pki-validation followed
+     *    by two or more single-character directories (the kit's a/b/c/d); or the
+     *    file's exact hash already known.
+     *
+     * The real ".well-known" is a different name and never matches. A
+     * "well-known" nested under it is judged like any other: by the context.
+     */
+    public static function fakeWellKnown(string $path, string $content): bool
+    {
+        if (!self::isPhpName($path)) return false;
+        $parts = explode('/', str_replace('\\', '/', $path));
+        array_pop($parts);
+        $w = null;
+        foreach ($parts as $i => $d) { if ($d === 'well-known') $w = $i; }
+        if ($w === null || $w < 1) return false;
+        if (!preg_match('/<\?(?:php|=|\s)/i', $content)) return false;
+
+        // Installed code: a plugin, theme or package that named a folder this.
+        for ($i = 0; $i < $w; $i++) {
+            $d = $parts[$i];
+            if ($d === 'vendor' || $d === 'node_modules') return false;
+            if ($d === 'wp-content' && isset($parts[$i + 1]) && $i + 1 < $w
+                && in_array($parts[$i + 1], ['plugins', 'themes', 'mu-plugins'], true)) return false;
+        }
+
+        $n     = count($parts);
+        $below = array_slice($parts, $w + 1);
+
+        // acme-challenge/a/b/... -- the kit's single-character chain.
+        foreach ($below as $k => $d) {
+            if ($d !== 'acme-challenge' && $d !== 'pki-validation') continue;
+            if (isset($below[$k + 1], $below[$k + 2])
+                && strlen($below[$k + 1]) === 1 && strlen($below[$k + 2]) === 1) return true;
+        }
+        // Two consecutive random seven-character directories, one mixing
+        // letters and digits.
+        for ($k = 0; $k + 1 < count($below); $k++) {
+            $a = $below[$k]; $b = $below[$k + 1];
+            if (preg_match('/^[a-z0-9]{7}$/', $a) && preg_match('/^[a-z0-9]{7}$/', $b)
+                && (self::mixedName($a) || self::mixedName($b))) return true;
+        }
+        // The kit's php.ini or .htaccess, from well-known's parent down to the
+        // file's directory -- the nearest WELL_KNOWN_CONFIG_DIRS of them.
+        $from = max($w - 1, $n - self::WELL_KNOWN_CONFIG_DIRS);
+        for ($i = $n - 1; $i >= $from; $i--) {
+            if (self::dirHoldsKitConfig(implode('/', array_slice($parts, 0, $i + 1)))) return true;
+        }
+        // A file already known, byte for byte.
+        return LearnedSignatures::matchExact($content) !== null;
+    }
+
+    private static function mixedName(string $d): bool
+    {
+        return preg_match('/[a-z]/', $d) === 1 && preg_match('/[0-9]/', $d) === 1;
+    }
+
+    /** Is the kit's php.ini or .htaccess in this directory? Cached per job. */
+    private static function dirHoldsKitConfig(string $dir): bool
+    {
+        if (isset(self::$kitDirs[$dir])) return self::$kitDirs[$dir];
+        if (count(self::$kitDirs) >= self::KIT_DIR_CACHE_MAX) self::$kitDirs = [];
+        $found = false;
+        foreach (['php.ini', '.htaccess'] as $name) {
+            $f = $dir . '/' . $name;
+            if (!@is_file($f)) continue;
+            $size = @filesize($f);
+            if ($size === false || $size <= 0 || $size > self::KIT_CONFIG_MAX) continue;
+            $c = @file_get_contents($f);
+            if ($c === false) continue;
+            if ($name === 'php.ini' ? self::kitPhpIni($c) !== null : self::kitHtaccess($c) !== null) {
+                $found = true;
+                break;
+            }
+        }
+        return self::$kitDirs[$dir] = $found;
     }
 
     /** Does one rule fire on this file? */

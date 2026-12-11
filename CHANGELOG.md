@@ -17,6 +17,109 @@ _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
+### Fixed
+
+- **The random-directory web-shell kit is now found.** In December 2026 a kit
+  was dropped onto a production server and ServerScrub found none of it:
+  about 11,600 files across 64+ accounts had to be removed by hand, over a
+  day. Its most common file was a 105-byte `php.ini` (6,088 copies) that
+  turns `exec` and `shell_exec` on and lifts `disable_functions` and
+  `open_basedir`. The pattern engine never opened a `php.ini` or an
+  `.htaccess`, so shipping its fingerprint alone would have matched nothing.
+  The monitor never opened them either.
+
+  Scans and the real-time monitor now read `php.ini` and `.htaccess` (up to
+  1 MiB) for the kit's rules and the learned exact match. Nothing else is
+  applied to those files, so admitting them adds no other findings. There
+  are six new high-severity rules, on with no setting:
+  `SG.WP.kit_php_ini`, `kit_htaccess`, `lock_htaccess`, `fake_well_known`,
+  `random_dir_chain` (PHP two or three levels down a chain of random
+  seven-character directories that also holds the kit's `php.ini` or
+  `.htaccess`; scan only) and `kit_upload_stub`.
+
+  `fake_well_known` is PHP under a directory named `well-known` without the
+  dot, and only with the kit's marks beside it: its `php.ini` or `.htaccess`
+  between that directory's parent and the file, two random seven-character
+  directories below it, `acme-challenge` or `pki-validation` followed by
+  single-letter directories, or a hash already known. It never fires under
+  `wp-content/plugins`, `themes`, `mu-plugins`, `vendor` or `node_modules`.
+  The first build fired on the name alone, and Elementor 4.4.2 ships eleven
+  PHP files in `modules/agents/components/discovery/well-known/`. In testing,
+  one scan with the default `policy_high_action=delete` deleted all eleven,
+  with no quarantine copy. The real `.well-known` never matches. A
+  `well-known` nested under it fires only with the same kit marks.
+
+  A kit `php.ini` that is only the kit's lines is removed like any high
+  finding. If the kit's lines were added to the customer's own `php.ini`, the
+  file is flagged, alerted and left in place. `action_taken` says why:
+  removing it would remove their settings too. Kit `.htaccess` files are left
+  in place by HtaccessGuard, as every `.htaccess` is.
+
+  The 733 kit files seen twice or more ship as learned fingerprints
+  (`SG.Learned.exact.web-shell-kit-2026-12`). Three more were already in the
+  seed. All of them were screened against 141,049 files from WordPress core
+  (4.9 to latest), the 30 most-installed plugins, three themes, Laravel,
+  Symfony, common Composer packages, Joomla 3/4/5 and Drupal 10/11, and none
+  matched. A shipped fingerprint's explanation used to read "first seen at ?".
+  It now says where the fingerprint came from.
+
+- **With ClamAV installed, the pattern engine never ran.** `runClamScan()`
+  handed every file to clamscan and returned. The heuristics and learned
+  fingerprints ran only on servers *without* ClamAV. Any server with ClamAV
+  would have missed the kit even with every rule above in place. The ClamAV
+  walk now also runs the kit's rules and the learned exact match on PHP,
+  `php.ini` and `.htaccess` files, in the same walk. The other heuristics and
+  the flat patterns still do not run there, and that gap is reported
+  separately rather than closed here.
+
+- **A million empty directories no longer stall a scan.** The kit left one
+  account with about 1,000,000 empty nested directories under a fake
+  `well-known`. The walk bounds counted files, not directories. A quick scan
+  therefore spent its whole hour on that account. A full or custom scan walked
+  every directory, and the monitor's set-up walk spent its watch ceiling there
+  and left later accounts unwatched. Every scan type and both walks now stop
+  descending into a subtree once 10,000 directories have been walked in it
+  with fewer than one file per 100. The cut lands on the junk tree's own
+  root. It is never the scan's root, a home, `public_html`, a docroot or
+  anything above one, `wp-content` or its `plugins`, `themes`, `uploads` and
+  `mu-plugins`, or a directory with a non-empty file of its own. It is never
+  a directory with a real subdirectory beside the junk either, so the junk
+  inside `assets/{css,js,well-known}` is cut at `well-known` and `css/` and
+  `js/` are scanned whatever order readdir returns. A subdirectory counts
+  as junk only when its first 500 entries hold no non-empty file and there
+  are at least 100 of them. An empty folder counts as real. Junk directly in a
+  home, such as `~/well-known`, is cut. The home is not. Everything beside
+  the cut and above it is still scanned. Earlier builds cut the highest
+  sparse directory, which was `wp-content`, `~/sites` or `assets/` when the
+  junk was walked first. Plugin shells, whole addon docroots and `css/` and
+  `js/` went unscanned, and the finding called `wp-content` junk. One build
+  never cut junk directly in a home, so 30,000 such directories took the
+  monitor's whole watch cap.
+  Recognised page caches (`wp-content/cache`, `litespeed`, `wpo-cache`,
+  `et-cache` and `lscache`) are scanned but not counted, so a purged cache no
+  longer makes its account incomplete. The cut is reported once per job as
+  `SG.Anomaly.empty_dir_tree` (medium), and the job is `incomplete` with the
+  account and path in the reason. The reason counts accounts, not cuts:
+  three trees cut in one account used to read "3 of 1 home dir(s)
+  incomplete". The monitor applies the same cut and gives
+  back the watches the tree took. Full, custom and per-user scans are now
+  bounded at 64 directory levels (quick keeps 25).
+
+  A directory finding is report only on every path. The row offers no
+  checkbox, View, Quarantine or Delete. Bulk actions, `contain-active` and
+  `apply-policy` skip it, and `quarantine()`, `deleteThreat()`,
+  `deleteInfected()` and `disableFile()` refuse any directory, whatever the
+  finding is called. In the first build, Quarantine moved the whole tree into
+  quarantine. Restore brought it back at mode 0600, which the web server
+  cannot traverse, and the CLI restore reported it "not on disk".
+
+- **The mass bound now covers heuristic findings.** The pattern scan applied
+  the policy to a heuristic finding without its name or job. The
+  per-signature bound on destructive action therefore never counted those
+  findings. It does now, so 600 copies of the kit `php.ini` in one scan
+  remove 499 and flag the rest, as the bound already did for every other
+  signature.
+
 ## [4.39.2] - 2026-12-04
 
 ### Changed
