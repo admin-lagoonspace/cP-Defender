@@ -148,6 +148,7 @@ WATCH_KERNEL_HEADROOM = 8192  # left for other inotify users running as root
 WATCH_COUNT_MAX = 5000000   # folders counted for coverage, at most
 _autosize = [0]             # the cap auto-sizing settled on, 0 = none yet
 _ceiling = [0]              # kernel/memory ceiling found at startup
+_cov = {'total': 0}         # folders known: set-up walk, + created, - deleted
 
 DEFAULT_EXCLUDES = {'node_modules', '.git', '__pycache__', '.svn', 'cache',
                     '.cache', 'vendor', 'backup', 'backups', '.trash'}
@@ -766,6 +767,11 @@ MAX_SZ   = 52_428_800
 # Mirrors backend/lib/Heuristics.php. The two must agree: an operator who sees
 # a real-time alert and then runs a scan that finds nothing stops trusting
 # both. When a rule changes in one, change it in the other.
+# Heuristics::CORE_OR_LIBRARY: core and bundled libraries, where the behaviour
+# rules below describe ordinary code (1,392 official files on production).
+# Case-sensitive, as in PHP. A str pattern in none() is matched on the path.
+CORE_OR_LIBRARY = re.compile(r'/wp-(?:includes|admin)/|/(?:vendor|vendor_prefixed|vendor-prefixed|jetpack_vendor|node_modules)/')
+
 HEUR = [
     # name, severity, all(), any(), none(), path or None
     # Kept in step with Heuristics::rules(). seo_gambling_stuffed (3+ terms)
@@ -816,7 +822,7 @@ HEUR = [
      None),
 
     ('upload_backdoor_gifmask', 'critical',
-     [re.compile(rb'\\x47\\x49\\x46\\x38\\x39\\x61')],
+     [re.compile(rb'(?:echo|print|die|exit)\s*\(?\s*["\']\\x47\\x49\\x46\\x38\\x39\\x61', re.I)],
      [], [], None),
 
     ('auth_cookie_from_request', 'critical',
@@ -824,7 +830,10 @@ HEUR = [
       re.compile(rb'\$_(?:GET|POST|REQUEST|COOKIE)\s*\['),
       re.compile(rb'usermeta|get_user_meta\s*\(|update_user_meta\s*\(', re.I)],
      [],
-     [re.compile(rb'wp_verify_nonce\s*\(|check_admin_referer\s*\(', re.I)],
+     [re.compile(rb'wp_verify_nonce\s*\(|check_admin_referer\s*\(|check_ajax_referer\s*\(', re.I),
+      re.compile(rb'delete_user_meta\s*\(', re.I),
+      re.compile(rb'openssl_verify\s*\(|hash_hmac\s*\(|wp_signon\s*\(|wp_check_password\s*\(|wp_authenticate\s*\(', re.I),
+      CORE_OR_LIBRARY],
      None),
 
     ('auth_cookie_in_dropin', 'critical',
@@ -835,15 +844,18 @@ HEUR = [
 
     ('admin_creator', 'critical',
      [re.compile(rb'wp_insert_user\s*\(|wp_create_user\s*\(', re.I),
-      re.compile(rb'[\'"]administrator[\'"]', re.I)],
+      re.compile(rb'[\'"]administrator[\'"]', re.I),
+      re.compile(rb'wp_create_user\s*\(\s*[\'"][^\'"]{1,60}[\'"]|[\'"]user_(?:login|pass)[\'"]\s*=>\s*[\'"][^\'"]{1,100}[\'"]', re.I)],
      [],
      [re.compile(rb'current_user_can\s*\(\s*[\'"](?:create_users|promote_users'
-                 rb'|manage_options)', re.I)],
+                 rb'|manage_options)', re.I),
+      CORE_OR_LIBRARY],
      None),
 
     ('self_deleting_script', 'critical',
      [re.compile(rb'@?unlink\s*\(\s*__FILE__\s*\)', re.I)],
-     [], [], None),
+     [], [re.compile(r'/(?:wp-admin/includes/upgrade|wp-admin/install)\.php$'
+                     r'|/wp-content/(?:plugins|themes)/[^/]+/[^/]+/')], None),
 
     # The two regexes are only a pre-gate. The verdict is
     # stored_payload_to_file() (HEUR_FLOW below): the value read from the
@@ -856,15 +868,15 @@ HEUR = [
                  rb'|\$wpdb\s*->\s*get_', re.I)],
      [],
      [re.compile(r'/wp-content/plugins/(?:w3-total-cache|wp-super-cache'
-                 r'|litespeed-cache|wp-rocket|autoptimize|wp-optimize)/')],
+                 r'|litespeed-cache|wp-rocket|autoptimize|wp-optimize|backuply|gtranslate)/')],
      re.compile(r'/wp-content/(?:mu-plugins|plugins|themes)/|'
                 r'/wp-content/(?:db|object-cache|advanced-cache)\.php$')),
 
     ('session_cookie_harvest', 'critical',
      [re.compile(rb'curl_exec\s*\(|fsockopen\s*\(|wp_remote_post\s*\(', re.I)],
-     [re.compile(rb'SECURE_AUTH_COOKIE|LOGGED_IN_COOKIE|AUTH_COOKIE'),
+     [re.compile(rb'\$_COOKIE\s*\[\s*(?:SECURE_AUTH_COOKIE|LOGGED_IN_COOKIE|AUTH_COOKIE)\s*\]'),
       re.compile(rb'[\'"]session_tokens[\'"]')],
-     [], None),
+     [CORE_OR_LIBRARY, re.compile(r'/wp-includes/pluggable\.php')], None),
 
     ('payment_key_harvest', 'critical',
      [re.compile(rb'curl_exec\s*\(|fsockopen\s*\(|wp_remote_post\s*\(', re.I)],
@@ -1459,12 +1471,29 @@ def interesting(path):
     return bool(STASH.search(low))
 
 
+# Heuristics.php 'pre': literals a rule's regexes need one of. Checked
+# against one lowercased copy of the file, so most rules cost an 'in' rather
+# than a regex over the whole file (SERV-46 finding 4: +21-24%).
+HEUR_PRE = {
+    'request_to_exec_oneliner': (b'$_',),
+    'payment_key_harvest': (b'stripe_', b'aws_secret_access_key', b'braintree_private_key',
+                            b'authorize_net_transaction_key', b'paypal_client_secret'),
+    'session_cookie_harvest': (b'$_cookie', b'session_tokens'),
+    'upload_backdoor_gifmask': (b'\\x47\\x49\\x46',),
+    'self_healing_dropper': (b'file_put_contents', b'fwrite', b'fputs'),
+}
+
+
 def heuristic(path, data):
     """Highest-severity conjunction rule matching this file, or None."""
     low = path.replace('\\', '/')
     best = None
     order = {'low': 0, 'medium': 1, 'high': 2, 'critical': 3}
+    ldata = data.lower()
     for name, sev, alls, anys, nones, pathre in HEUR:
+        pre = HEUR_PRE.get(name)
+        if pre is not None and not any(x in ldata for x in pre):
+            continue
         if pathre is not None and not pathre.search(low):
             continue
         if not alls and not anys:
@@ -1645,11 +1674,12 @@ def prevent_hits(path, data):
     php = bool(_PHP_NAME.search(p))
     opn = bool(_OPEN_TAG.search(data))
     hits = []
-    if opn and _P_ALFA.search(data):
+    ld = data.lower()   # literal gates, as Heuristics::preventHits()
+    if opn and b'alfa' in ld and _P_ALFA.search(data):
         hits.append(('alfa_web_shell', 'critical'))
-    if opn and php and not _P_FM_SKIP.search(p) and all(r.search(data) for r in _P_FM):
+    if opn and php and b'move_uploaded_file' in ld and not _P_FM_SKIP.search(p) and all(r.search(data) for r in _P_FM):
         hits.append(('file_manager_shell', 'critical'))
-    if opn and (_P_M3FD.search(data) or (base == 'connects.php' and _P_WPSC.search(data)
+    if opn and ((b'm3fd' in ld and _P_M3FD.search(data)) or (base == 'connects.php' and _P_WPSC.search(data)
                                          and '/wp-content/plugins/wp-super-cache/' not in p)):
         hits.append(('fake_plugin_dropper', 'critical'))
     if _P_NUMNAME.match(base):
@@ -1909,6 +1939,105 @@ def learned_match(data):
     return ('SG.Learned.%s.%s' % (hit[0], base), 'medium')
 
 
+
+# -- Official wordpress.org files (OfficialChecksums.php) ---------------------
+# A production dry run found 1,392 high/critical heuristic hits on plugin files
+# byte-identical to wordpress.org's releases. The monitor reads the checksum
+# lists the scanner caches and never fetches: no cached list, no suppression.
+PLUGIN_SUMS_DIR = os.environ.get('SG_PLUGIN_SUMS_CACHE', os.path.join(SG_ROOT, 'cache', 'plugin-checksums'))
+CORE_SUMS_DIR = os.environ.get('SG_CORE_CACHE', os.path.join(SG_ROOT, 'cache', 'wp-core'))
+_P_PLUGIN = re.compile(r'^(.*/wp-content/plugins/)([A-Za-z0-9._-]+)/(.+)$')
+_P_HDR_NAME = re.compile(rb'^[ \t/*#@]*Plugin Name:', re.M | re.I)
+_P_HDR_VER = re.compile(rb'^[ \t/*#@]*Version:\s*([0-9A-Za-z._-]{1,32})\s*$', re.M | re.I)
+_P_WPVER = re.compile(rb'\$wp_version\s*=\s*[\'"]([^\'"]+)[\'"]')
+_P_WPLOC = re.compile(rb'\$wp_local_package\s*=\s*[\'"]([A-Za-z_]{2,12})[\'"]')
+_off_ver = {}
+_off_list = {}
+
+
+def _read_head(path, n=8192):
+    try:
+        with open(path, 'rb') as fh:
+            return fh.read(n)
+    except OSError:
+        return None
+
+
+def _plugin_version(d, slug):
+    if d in _off_ver:
+        return _off_ver[d]
+    if len(_off_ver) > 4096:
+        _off_ver.clear()
+    files = []
+    if os.path.isfile(d + '/' + slug + '.php'):
+        files.append(d + '/' + slug + '.php')
+    try:
+        for n in sorted(os.listdir(d)):
+            if len(files) >= 40:
+                break
+            f = d + '/' + n
+            if n.endswith('.php') and f not in files and os.path.isfile(f):
+                files.append(f)
+    except OSError:
+        pass
+    v = None
+    for f in files:
+        if os.path.islink(f):
+            continue
+        h = _read_head(f)
+        if h is None or not _P_HDR_NAME.search(h):
+            continue
+        m = _P_HDR_VER.search(h)
+        if m:
+            v = m.group(1).decode('ascii', 'replace')
+        break
+    _off_ver[d] = v
+    return v
+
+
+def _json_cached(path):
+    if path in _off_list:
+        return _off_list[path]
+    if len(_off_list) > 512:
+        _off_list.clear()
+    j = None
+    try:
+        with open(path, encoding='utf-8') as fh:
+            j = json.load(fh)
+    except (OSError, ValueError):
+        j = None
+    _off_list[path] = j if isinstance(j, dict) else None
+    return _off_list[path]
+
+
+def official_file(path, data):
+    """'plugin <slug> <v>' / 'core <v>' when data is wordpress.org's file at path."""
+    p = path.replace('\\', '/')
+    m = _P_PLUGIN.match(p)
+    if m:
+        d = m.group(1) + m.group(2)
+        v = _plugin_version(d, m.group(2))
+        if not v:
+            return None
+        lst = _json_cached(os.path.join(PLUGIN_SUMS_DIR, m.group(2), v + '.json'))
+        want = (lst or {}).get(m.group(3))
+        if not want:
+            return None
+        return 'plugin %s %s' % (m.group(2), v) if hashlib.sha256(data).hexdigest() in want else None
+    root = wp_root_of(p)
+    if not root or not p.startswith(root + '/'):
+        return None
+    h = _read_head(root + '/wp-includes/version.php', 65536)
+    mv = _P_WPVER.search(h or b'')
+    if not mv:
+        return None
+    ml = _P_WPLOC.search(h)
+    v = mv.group(1).decode('ascii', 'replace')
+    loc = ml.group(1).decode('ascii') if ml else 'en_US'
+    sums = _json_cached(os.path.join(CORE_SUMS_DIR, 'checksums-%s-%s.json' % (v, loc)))
+    want = (sums or {}).get(p[len(root) + 1:])
+    return ('core ' + v) if want and hashlib.md5(data).hexdigest() == want else None
+
 def scan(path, max_size=None):
     try:
         sz = os.path.getsize(path)
@@ -1933,6 +2062,10 @@ def scan(path, max_size=None):
                 data = fh.read()
             return learned_exact(data)
         data = open(path,'rb').read()
+        # wordpress.org's own file for the installed version: fingerprints
+        # only, as Scanner::runPatternScan() (OfficialChecksums).
+        if official_file(path, data):
+            return learned_exact(data)
         # Conjunction rules first. When both fire, the heuristic names
         # something the operator can act on ("an authenticated upload shell")
         # where the flat pattern says "long_b64".
@@ -2949,7 +3082,7 @@ def watch_paths(conn):
 
 SKIP = {'node_modules','.git','__pycache__','.svn'}
 
-def add_watch_tree(conn, ino, wds, root, fl, limits, limiter, debouncer):
+def add_watch_tree(conn, ino, wds, root, fl, limits, limiter, debouncer, enqueue=None):
     """Watch a directory that appeared after startup, and sweep what is in it.
 
     Returns the number of watches added.
@@ -3010,12 +3143,20 @@ def add_watch_tree(conn, ino, wds, root, fl, limits, limiter, debouncer):
             record_watch_state(conn, len(wds), True, 'kernel')
             break
 
+        _cov['total'] += 1
+
         # Files already inside it. Their CREATE events were never delivered
         # -- there was no watch yet -- so this is the only chance to see them.
+        # From the event loop they are queued like any event (enqueue), so a
+        # plugin unpacking 3,000 files does not stop the loop reading the
+        # kernel queue for minutes (SERV-46 finding 1).
         for f in fs:
             fp = os.path.join(r, f)
             if interesting(fp):
-                handle(conn, fp, limits, limiter, debouncer)
+                if enqueue is not None:
+                    enqueue(fp)
+                else:
+                    handle(conn, fp, limits, limiter, debouncer)
 
     if added:
         log.info('inotify: watching %d new dir(s) under %s', added, root)
@@ -3328,6 +3469,7 @@ def plan_and_watch(conn, ino, wds, paths, fl, limits):
         sized = max(limits['max_watches'], min(ceiling, int(total * 1.2)))
         _autosize[0] = sized
         limits['max_watches'] = sized
+    _cov['total'] = total
     db_set(conn, 'rt_watch_total_dirs', str(total))
     db_set(conn, 'rt_watch_highrisk', '%d/%d' % (hr_ok, len(hr)))
     db_set(conn, 'rt_watch_ceiling_reason', why)
@@ -3336,6 +3478,151 @@ def plan_and_watch(conn, ino, wds, paths, fl, limits):
              len(wds), total, hr_ok, len(hr), limits['max_watches'], why,
              ' - CAPPED by ' + reason if capped else '')
     return capped, reason
+
+
+# -- Event queue, lost events, released watches (SERV-46 findings 1-3) -------
+#
+# Shakaal, 2026-12-11: after seven plugin updates and a core update the
+# monitor took 1,914 s to go idle, and a burst written during that backlog
+# lost 1,031 of 3,600 files (and 223 of 600 in the next) with no warning,
+# while the coverage line said 100%. The loop handled each event, at 25 files
+# a second, before reading the next batch, so the kernel's queue (16,384
+# events) overflowed; IN_Q_OVERFLOW was never looked at. And deleted folders
+# kept their watch in the count for ever: every plugin update deletes one.
+#
+# Now the loop drains the kernel queue at least every SLICE_SECONDS into a
+# deduplicated queue in this process, files in a plugin, theme or upgrade
+# folder that is mid-update go behind everything else, an overflow (the
+# kernel's or ours) is logged, raised as an event, shown on the coverage line
+# and followed by a rescan of every watched folder for files changed since
+# the last clean read, and IN_IGNORED releases a deleted folder's watch.
+
+QUEUE_MAX = 200000          # paths waiting in this process, at most
+SLICE_SECONDS = 0.5         # longest gap between kernel reads while busy
+BULK_WINDOW = 60            # a plugin/theme folder with more than ...
+BULK_EVENTS = 50            # ... this many events in BULK_WINDOW is updating
+RESCAN_DIRS_PER_STEP = 400  # folders listed per loop pass during a rescan
+LOST_SHOWN = 86400          # the coverage line names a loss for a day
+_P_BULK = re.compile(r'^(.*/wp-content/(?:plugins|themes|upgrade[^/]*|languages)/[^/]+)/')
+
+
+class EventQueue(object):
+    """Paths waiting to be scanned: two FIFO lanes, deduplicated.
+
+    'high' is everything except files in a plugin, theme, upgrade or
+    languages folder that is receiving a bulk write; those go to 'low'. A
+    dropper written into the site root or uploads during an update is
+    scanned next, not after the update's 3,000 files.
+    """
+
+    def __init__(self, cap=QUEUE_MAX):
+        import collections
+        self.cap = cap
+        self.high = collections.OrderedDict()
+        self.low = collections.OrderedDict()
+        self.bulk = {}
+        self.dropped = 0
+        self.first_drop = 0.0
+
+    def __len__(self):
+        return len(self.high) + len(self.low)
+
+    def _is_bulk(self, path, now):
+        m = _P_BULK.match(path.replace('\\', '/'))
+        if not m:
+            return False
+        k = m.group(1)
+        w = self.bulk.get(k)
+        if w is None or now - w[0] > BULK_WINDOW:
+            if len(self.bulk) > 5000:
+                self.bulk = dict((a, b) for a, b in self.bulk.items() if now - b[0] <= BULK_WINDOW)
+            w = self.bulk[k] = [now, 0]
+        w[1] += 1
+        return w[1] > BULK_EVENTS
+
+    def add(self, path, now=None):
+        """False when the queue is full and the path was dropped."""
+        if path in self.high or path in self.low:
+            return True
+        now = time.time() if now is None else now
+        if len(self) >= self.cap:
+            if not self.dropped:
+                self.first_drop = now
+            self.dropped += 1
+            return False
+        (self.low if self._is_bulk(path, now) else self.high)[path] = now
+        return True
+
+    def pop(self):
+        if self.high:
+            return self.high.popitem(last=False)[0]
+        if self.low:
+            return self.low.popitem(last=False)[0]
+        return None
+
+
+class Rescan(object):
+    """After lost events: list every watched folder, queue what changed since."""
+
+    def __init__(self):
+        self.dirs = []
+        self.since = 0.0
+        self.total = 0
+        self.queued = 0
+
+    def start(self, wds, since):
+        self.since = min(self.since, since) if self.dirs else since
+        self.dirs = sorted(set(wds.values()), reverse=True)
+        self.total = len(self.dirs)
+        self.queued = 0
+
+    def running(self):
+        return bool(self.dirs)
+
+    def step(self, queue, n=RESCAN_DIRS_PER_STEP):
+        """List up to n folders; returns True when the rescan has finished."""
+        for _ in range(min(n, len(self.dirs))):
+            d = self.dirs.pop()
+            try:
+                it = os.scandir(d)
+            except OSError:
+                continue
+            with it:
+                for e in it:
+                    try:
+                        if not e.is_file(follow_symlinks=False):
+                            continue
+                        st = e.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    # ctime too: a move or chmod changes it, not the mtime.
+                    if max(st.st_mtime, st.st_ctime) >= self.since and interesting(e.path):
+                        if queue.add(e.path):
+                            self.queued += 1
+        return not self.dirs
+
+
+def events_lost(conn, why, since, rescan, wds):
+    """Say it, and start (or widen) the rescan."""
+    now = int(time.time())
+    log.warning('inotify: events were lost (%s); rescanning %d watched folders for files changed '
+                'since %s', why, len(wds), time.strftime('%H:%M:%S', time.localtime(since)))
+    db_event(conn, 'monitor_events_lost',
+             'Live monitor lost file events (%s). Every watched folder is being rescanned for files '
+             'changed since %s; until it finishes, recent files may not have been checked.'
+             % (why, time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(since))), 'high')
+    db_set(conn, 'rt_events_lost_at', str(now))
+    db_set(conn, 'rt_events_lost_why', why)
+    db_set(conn, 'rt_events_lost_count', str(int(db_get(conn, 'rt_events_lost_count', '0') or 0) + 1))
+    db_set(conn, 'rt_rescan_state', 'running')
+    rescan.start(wds, since - 5)
+
+
+def publish_watch_count(conn, wds, capped, reason):
+    """Watch count and folder total after releases and additions."""
+    _cov['total'] = max(_cov['total'], len(wds))
+    record_watch_state(conn, len(wds), capped, reason)
+    db_set(conn, 'rt_watch_total_dirs', str(_cov['total']))
 
 def run_inotify(conn, paths, limits):
     import inotify_simple
@@ -3364,12 +3651,22 @@ def run_inotify(conn, paths, limits):
 
     tick = 0
     last_reload = time.time()
+    queue = EventQueue()
+    rescan = Rescan()
+    Q_OVERFLOW = inotify_simple.flags.Q_OVERFLOW
+    IGNORED = inotify_simple.flags.IGNORED
+    last_clean = time.time()        # the last read that lost nothing
+    last_pub = 0.0
+    watches_changed = False
+    suspended = False
 
     while _running:
-        try: evts = ino.read(timeout=2000)
+        busy = (len(queue) > 0 or rescan.running()) and not suspended
+        try: evts = ino.read(timeout=0 if busy else 2000)
         except Exception as e:
             if _running: log.warning('inotify err: %s', e)
             break
+        read_at = time.time()
 
         # Events are still READ while suspended, and then dropped.
         #
@@ -3377,7 +3674,8 @@ def run_inotify(conn, paths, limits):
         # overflowed queue does not resume cleanly: inotify reports IN_Q_OVERFLOW
         # and the watches are no longer trustworthy. Draining costs almost
         # nothing; it is scanning each file that costs, and that is what stops.
-        if backups.poll(conn):
+        suspended = backups.poll(conn)
+        if suspended:
             if tick:
                 flush(conn)
                 tick = 0
@@ -3411,7 +3709,18 @@ def run_inotify(conn, paths, limits):
             load_exclusions(conn)
             last_reload = time.time()
 
+        lost = False
         for ev in evts:
+            if ev.mask & Q_OVERFLOW:
+                lost = True
+                continue
+            if ev.mask & IGNORED:
+                # The folder was deleted (or unmounted): its watch is gone.
+                # Watches we removed ourselves are already out of wds.
+                if wds.pop(ev.wd, None) is not None:
+                    _cov['total'] = max(0, _cov['total'] - 1)
+                    watches_changed = True
+                continue
             if not ev.name: continue
             dp = wds.get(ev.wd,'')
             if not dp: continue
@@ -3439,16 +3748,43 @@ def run_inotify(conn, paths, limits):
             # landed, and those events are gone. So the new tree is also swept
             # once, through the same rate limiter as everything else.
             if ev.mask & ISDIR:
-                add_watch_tree(conn, ino, wds, fp, fl, limits,
-                               limiter, debouncer)
+                if add_watch_tree(conn, ino, wds, fp, fl, limits,
+                                  limiter, debouncer, enqueue=queue.add):
+                    watches_changed = True
                 continue
 
             # interesting() replaces the bare suffix check: drop-ins and the
             # hidden hex-named payload stash have to get through it.
             if not interesting(fp): continue
-            handle(conn, fp, limits, limiter, debouncer)
+            queue.add(fp, read_at)
+
+        if lost:
+            events_lost(conn, 'the kernel event queue overflowed', last_clean, rescan, wds)
+        elif queue.dropped:
+            events_lost(conn, 'the monitor\'s own queue was full (%d paths dropped)' % queue.dropped,
+                        queue.first_drop, rescan, wds)
+            queue.dropped = 0
+        else:
+            last_clean = read_at
+
+        if rescan.running() and rescan.step(queue):
+            log.info('inotify: rescan finished, %d changed file(s) of %d folders queued',
+                     rescan.queued, rescan.total)
+            db_set(conn, 'rt_rescan_state', 'done %d %d %d' % (int(time.time()), rescan.total, rescan.queued))
+
+        # Scan for at most SLICE_SECONDS, then read the kernel again.
+        until = time.time() + SLICE_SECONDS
+        while len(queue) and time.time() < until and _running:
+            handle(conn, queue.pop(), limits, limiter, debouncer)
             tick += 1
             if tick >= 50: flush(conn); tick = 0
+
+        if time.time() - last_pub >= 10:
+            if watches_changed:
+                publish_watch_count(conn, wds, capped, cap_reason)
+                watches_changed = False
+            db_set(conn, 'rt_queue_depth', str(len(queue)))
+            last_pub = time.time()
         prevent_flush(conn, force=False)
     prevent_flush(conn)
     ino.close()

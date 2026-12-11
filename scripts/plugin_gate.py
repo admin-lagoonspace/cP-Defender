@@ -93,6 +93,8 @@ def extract(zp, row, dest):
     site = os.path.join(dest, 'home', 'gateacct', 'public_html')
     if row['place'] == 'core':
         base, strip = site, 'wordpress/'
+    elif row['place'] == 'theme':
+        base, strip = os.path.join(site, 'wp-content', 'themes', row['slug']), row['slug'] + '/'
     else:
         base, strip = os.path.join(site, 'wp-content', 'plugins', row['slug']), row['slug'] + '/'
     n = 0
@@ -108,6 +110,16 @@ def extract(zp, row, dest):
                 shutil.copyfileobj(src, dst)
             n += 1
     return n
+
+
+# Older heuristic rules the gate also holds at zero. A production dry run
+# of SERV-46 found 1,392 high/critical hits from these on files byte-identical
+# to wordpress.org's official plugin releases (Elementor, WooCommerce,
+# Jetpack, ACF, Contact Form 7 and more): every one would have been a
+# customer's working plugin file reported, and with auto-quarantine moved.
+GATED = {'charmap_obfuscation', 'login_token_plant', 'auth_cookie_from_request', 'admin_creator',
+         'self_healing_dropper', 'self_deleting_script', 'session_cookie_harvest',
+         'upload_backdoor_gifmask'}
 
 
 def find_php(explicit):
@@ -175,15 +187,16 @@ def main():
                     continue
                 res[eng] = out
                 for f in out[0]:
-                    if f.get('serv45'):
+                    if f.get('serv45') or str(f.get('rule', '')).split('.')[-1] in GATED:
                         fails.append('%s, %s, %s, %s, %s' % (eng, label, f['path'], f['rule'], f['severity']))
                     else:
                         other += 1
-            print('  %-34s %5d files  scanner read %s, monitor read %s, SERV-45 findings %d' % (
+            print('  %-34s %5d files  scanner read %s, monitor read %s, gated findings %d' % (
                 label, n,
                 res['scanner'][1]['read'] if 'scanner' in res else '-',
                 res['monitor'][1]['read'] if 'monitor' in res else '-',
-                sum(1 for e in res.values() for f in e[0] if f.get('serv45'))))
+                sum(1 for e in res.values() for f in e[0]
+                    if f.get('serv45') or str(f.get('rule', '')).split('.')[-1] in GATED)))
         finally:
             shutil.rmtree(work, ignore_errors=True)
     if pinned:
@@ -205,7 +218,7 @@ def main():
         for f in fails[:200]:
             print('    ' + f)
         return 1
-    print('GATE PASSED: zero SERV-45 findings on every corpus file, both engines')
+    print('GATE PASSED: zero SERV-45 or gated-rule findings on every corpus file, both engines')
     return 0
 
 

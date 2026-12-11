@@ -18,6 +18,8 @@ backend/daemon/account_files.py	own_dir	2
 backend/daemon/account_files.py	read_plain	1
 backend/daemon/account_files.py	write_new	4
 backend/daemon/monitor.py	_docroot_set	1
+backend/daemon/monitor.py	_json_cached	1
+backend/daemon/monitor.py	_read_head	1
 backend/daemon/monitor.py	_read_int	1
 backend/daemon/monitor.py	_read_json_list	1
 backend/daemon/monitor.py	dir_holds_kit_config	1
@@ -58,6 +60,8 @@ backend/lib/MailQueue.php	invalidate	1
 backend/lib/MailQueue.php	localDomains	1
 backend/lib/MailQueue.php	snapshot	2
 backend/lib/NetworkGuard.php	procNet	1
+backend/lib/OfficialChecksums.php	cacheDir	1
+backend/lib/OfficialChecksums.php	pluginList	3
 backend/lib/Prevent.php	atomicWrite	11
 backend/lib/Prevent.php	backup	4
 backend/lib/Prevent.php	undo	4

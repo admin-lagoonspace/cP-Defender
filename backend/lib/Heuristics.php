@@ -144,6 +144,17 @@ class Heuristics
     private const WP_EXEC_PATH = '#/wp-content/(?:mu-plugins|plugins|themes)/|'
                                . '/wp-content/(?:db|object-cache|advanced-cache)\.php$#';
 
+    /**
+     * WordPress core and bundled third-party libraries. The behaviour rules
+     * that use it (creating an admin, setting an auth cookie, writing
+     * usermeta, reading session cookies) describe what core and the libraries
+     * plugins bundle do every day: a production dry run of SERV-46 found 1,392
+     * such hits on files byte-identical to wordpress.org releases. Core is
+     * covered by the core integrity check, and fingerprints still apply.
+     * Case-sensitive on purpose: Dokan's includes/Vendor/ is its own code.
+     */
+    private const CORE_OR_LIBRARY = '#/wp-(?:includes|admin)/|/(?:vendor|vendor_prefixed|vendor-prefixed|jetpack_vendor|node_modules)/#';
+
     /** A request-controlled value arriving from the client. */
     private const REQ = '/\$_(?:GET|POST|REQUEST|COOKIE)\s*\[/';
 
@@ -175,6 +186,7 @@ class Heuristics
                 'why'      => 'Passes a value from the web request straight to a system command - '
                             . 'anyone who knows the URL can run commands on the server',
                 'all'      => ['/(?:system|exec|passthru|shell_exec|popen|proc_open|pcntl_exec)\s*\(\s*\$_(?:GET|POST|REQUEST|COOKIE|SERVER)\s*\[/i'],
+                'pre'      => ['$_'],
             ],
 
             // -- Injected gambling SEO -----------------------------------------
@@ -200,6 +212,9 @@ class Heuristics
                             . 'keyword stuffing typical of injected SEO spam',
                 'any'      => ['/gacor/i', '/maxwin/i', '/scatter\s*hitam/i', '/rtp\s*slot/i', '/slot88/i', '/situs\s*slot/i', '/sbobet/i', '/bocoran\s*(?:rtp|slot)/i'],
                 'min_hits' => 3,
+                // Three hits need at least one term other than "rtp slot" and
+                // "situs slot", so one of these six literals must be present.
+                'pre'      => ['gacor', 'maxwin', 'hitam', 'slot88', 'sbobet', 'bocoran'],
             ],
             [
                 'name'     => 'seo_cloaking',
@@ -330,11 +345,15 @@ class Heuristics
             // backdoor returns something that looks like a picture.
             [
                 'name'     => 'upload_backdoor_gifmask',
+                'pre'      => ['\\x47\\x49\\x46'],
                 'severity' => 'critical',
                 'why'      => 'PHP emitting a hand-built GIF89a header — camouflage so the '
                             . 'backdoor returns a fake image to anything that probes it',
+                // Sent out, not compared: an image library tests for the
+                // same bytes (Smart Slider's TypeGif.php).
                 'all'      => [
                     '/\\\\x47\\\\x49\\\\x46\\\\x38\\\\x39\\\\x61/',
+                    '/(?:echo|print|die|exit)\s*\(?\s*["\']\\\\x47\\\\x49\\\\x46\\\\x38\\\\x39\\\\x61/i',
                 ],
             ],
 
@@ -355,8 +374,16 @@ class Heuristics
                 // Legitimate SSO and social-login plugins do set auth cookies
                 // from a request. They also check a nonce or verify against
                 // the provider first.
+                'not_path' => self::CORE_OR_LIBRARY,
                 'none'     => [
-                    '/wp_verify_nonce\s*\(|check_admin_referer\s*\(/i',
+                    '/wp_verify_nonce\s*\(|check_admin_referer\s*\(|check_ajax_referer\s*\(/i',
+                    // A one-time login key is consumed (UpdraftCentral's magic
+                    // link); a planted backdoor token is the persistence and
+                    // is never removed.
+                    '/delete_user_meta\s*\(/i',
+                    // Signed or password-checked logins (UpdraftCentral, SSO,
+                    // login forms) verify before they set the cookie.
+                    '/openssl_verify\s*\(|hash_hmac\s*\(|wp_signon\s*\(|wp_check_password\s*\(|wp_authenticate\s*\(/i',
                 ],
             ],
 
@@ -379,10 +406,14 @@ class Heuristics
                 'name'     => 'admin_creator',
                 'severity' => 'critical',
                 'why'      => 'Creates an administrator account in code',
+                // With the login or password written into the code: an
+                // installer, a migration or a user screen passes variables.
                 'all'      => [
                     '/wp_insert_user\s*\(|wp_create_user\s*\(/i',
                     '/[\'"]administrator[\'"]/i',
+                    '/wp_create_user\s*\(\s*[\'"][^\'"]{1,60}[\'"]|[\'"]user_(?:login|pass)[\'"]\s*=>\s*[\'"][^\'"]{1,100}[\'"]/i',
                 ],
+                'not_path' => self::CORE_OR_LIBRARY,
                 'none'     => [
                     // The installer and user-management screens legitimately do
                     // this behind a capability check.
@@ -448,6 +479,8 @@ class Heuristics
                     '/PAYPAL_CLIENT_SECRET/i',
                 ],
                 'min_hits' => 2,
+                'pre'      => ['stripe_', 'aws_secret_access_key', 'braintree_private_key',
+                               'authorize_net_transaction_key', 'paypal_client_secret'],
             ],
 
             [
@@ -455,11 +488,15 @@ class Heuristics
                 'severity' => 'critical',
                 'why'      => 'Reads WordPress authentication cookies or session tokens and '
                             . 'has a way to send them out — account takeover without a password',
+                // Reading the cookie's VALUE, not naming the constant (page
+                // caches name it to decide whom to serve from cache).
                 'all'      => [ self::EXFIL ],
                 'any'      => [
-                    '/SECURE_AUTH_COOKIE|LOGGED_IN_COOKIE|AUTH_COOKIE/',
+                    '/\$_COOKIE\s*\[\s*(?:SECURE_AUTH_COOKIE|LOGGED_IN_COOKIE|AUTH_COOKIE)\s*\]/',
                     '/[\'"]session_tokens[\'"]/',
                 ],
+                'pre'      => ['$_cookie', 'session_tokens'],
+                'not_path' => self::CORE_OR_LIBRARY,
                 'none'     => [
                     // Core's own cookie handling, and security plugins that
                     // legitimately report sessions, run from wp-includes.
@@ -503,6 +540,7 @@ class Heuristics
             [
                 'name'     => 'self_healing_dropper',
                 'severity' => 'critical',
+                'pre'      => ['file_put_contents', 'fwrite', 'fputs'],
                 'why'      => 'Writes a value read from the database to a file, decoded '
                             . 'or as PHP — a self-healing loader that rebuilds itself after deletion',
                 // Write first: about 1 file in 190 writes a file, so the
@@ -519,7 +557,12 @@ class Heuristics
                     // They do it from a known plugin directory, under a
                     // plugin header, and they do not decrypt it first.
                     '#/wp-content/plugins/(?:w3-total-cache|wp-super-cache|'
-                    . 'litespeed-cache|wp-rocket|autoptimize|wp-optimize)/#',
+                    . 'litespeed-cache|wp-rocket|autoptimize|wp-optimize|'
+                    // A backup plugin writing its own index.php guard and a
+                    // translator writing its config.php from its settings:
+                    // official files in the SERV-46 gate (a stopgap until the
+                    // flow can tell a settings file from a payload).
+                    . 'backuply|gtranslate)/#',
                 ],
             ],
 
@@ -534,7 +577,11 @@ class Heuristics
                 'all'      => [
                     '/@?unlink\s*\(\s*__FILE__\s*\)/i',
                 ],
-                'not_path' => '#/(?:wp-admin/includes/upgrade|wp-admin/install)\.php$#',
+                // Not a plugin or theme's own subfolders: backup and
+                // management plugins ship one-shot helpers that remove
+                // themselves (Backup Migration's .autologin.php, ManageWP).
+                'not_path' => '#/(?:wp-admin/includes/upgrade|wp-admin/install)\.php$'
+                            . '|/wp-content/(?:plugins|themes)/[^/]+/[^/]+/#',
             ],
 
             // Planting the login token the auth-bypass loader looks for.
@@ -543,15 +590,20 @@ class Heuristics
                 'severity' => 'critical',
                 'why'      => 'Writes a long secret into usermeta against an administrator — '
                             . 'planting the key for a password-free login backdoor',
+                // The secret is written AS the value: a random-looking literal
+                // (letters and digits, no underscores, so not a meta key)
+                // inside the update_user_meta() call. "A 20-character literal
+                // anywhere in the file" matched every plugin with a long meta
+                // key: 203 official files on production.
                 'all'      => [
-                    '/update_user_meta\s*\(|add_user_meta\s*\(/i',
-                    '/[\'"][A-Za-z0-9_\-]{20,}[\'"]/',
+                    '/(?:update|add)_user_meta\s*\([^;]{0,300}?[\'"](?=[A-Za-z0-9]{24,}[\'"])(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{24,}[\'"]/i',
                 ],
                 'any'      => [
                     '/[\'"]administrator[\'"]/i',
                     '/WHERE\s+meta_key|usermeta/i',
                 ],
                 'path'     => self::WP_EXEC_PATH,
+                'not_path' => self::CORE_OR_LIBRARY,
                 'none'     => [
                     '/current_user_can\s*\(/i',
                     '/wp_verify_nonce\s*\(/i',
@@ -586,8 +638,11 @@ class Heuristics
                 'severity' => 'high',
                 'why'      => 'A long literal decoded through a substitution table and called '
                             . 'as a variable function — obfuscation built to miss eval() rules',
+                // One literal of 2,000+ characters on one line. The old
+                // [^'"]{2000,} also matched 2,000 characters of ordinary code
+                // between two quotes: 845 official files on production.
                 'all'      => [
-                    '/[\'"][^\'"]{2000,}[\'"]/s',
+                    '/\'[^\'\\\\\n]{2000,}\'|"[^"\\\\\n]{2000,}"/',
                     '/strtr\s*\(|str_replace\s*\(\s*(?:array|\[)/i',
                     '/\$[a-zA-Z_][a-zA-Z0-9_]*\s*\(\s*\$/',
                 ],
@@ -864,10 +919,11 @@ class Heuristics
         if (self::kitConfigName($path) !== null) {
             $hits = self::kitConfig($path, $content);
         } else {
+            $lower = strtolower($content);
             foreach (self::rules() as $rule) {
                 // $kitOnly: the ClamAV walk, which runs the kit rules alone.
                 if ($kitOnly && !in_array($rule['name'], self::KIT_RULES, true)) continue;
-                if (self::matches($rule, $path, $content)) $hits[] = $rule;
+                if (self::matches($rule, $path, $content, $lower)) $hits[] = $rule;
             }
             if (self::fakeWellKnown($path, $content)) {
                 $hits[] = [
@@ -889,7 +945,7 @@ class Heuristics
             // The December 10 reinfection rules (SERV-45). Code, not table
             // rows, because most of them need the file name as well as the
             // content. They run in the ClamAV walk too ($kitOnly).
-            foreach (self::preventHits($path, $content) as $ph) { $hits[] = $ph; }
+            foreach (self::preventHits($path, $content, $lower) as $ph) { $hits[] = $ph; }
         }
         if (!$hits) return null;
 
@@ -1171,17 +1227,21 @@ class Heuristics
         'wp-mail.php', 'wp-settings.php', 'wp-signup.php', 'wp-trackback.php', 'wp-config.php'];
 
     /** @return array<int,array<string,mixed>> */
-    public static function preventHits(string $path, string $content): array
+    public static function preventHits(string $path, string $content, ?string $lower = null): array
     {
+        $lower = $lower ?? strtolower($content);
         $p    = str_replace('\\', '/', $path);
         $base = basename($p);
         $php  = self::isPhpName($p);
-        $open = (bool) preg_match('/<\?(?:php|=|\s)/i', $content);
+        $open = strpos($content, '<?') !== false && (bool) preg_match('/<\?(?:php|=|\s)/i', $content);
         $hits = [];
 
         // 1.2 ALFA: the family's own identifiers, which its loader carries in
         // the clear even when the body is packed.
-        if ($open && preg_match('/__ALFA_(?:SHELL_CODE|VERSION__|UPDATE__|SAFEMODE__|SECURE_LOGIN__)'
+        // Each content regex below is behind a strpos/stripos of a literal it
+        // cannot match without: these rules run on every PHP file, and as
+        // plain regexes they cost +11% of the whole engine (SERV-46 finding 4).
+        if ($open && strpos($lower, 'alfa') !== false && preg_match('/__ALFA_(?:SHELL_CODE|VERSION__|UPDATE__|SAFEMODE__|SECURE_LOGIN__)'
                               . '|\bALFA_DATA\b|alfacgiapi|\bAlfaTeam\b/', $content)) {
             $hits[] = ['name' => 'alfa_web_shell', 'severity' => 'critical',
                        'why'  => 'Carries the ALFA web-shell family\'s own identifiers - a full '
@@ -1190,7 +1250,8 @@ class Heuristics
 
         // 1.2 Unpacked file-manager shells, by what they do together. Not in
         // plugin, theme or vendor code: WP File Manager does every one of these.
-        if ($open && $php && !preg_match('#/wp-content/(?:plugins|themes)/|/vendor/|/node_modules/#', $p)
+        if ($open && $php && strpos($lower, 'move_uploaded_file') !== false
+            && !preg_match('#/wp-content/(?:plugins|themes)/|/vendor/|/node_modules/#', $p)
             && preg_match('/\$_(?:POST|REQUEST|GET|COOKIE)\s*\[/', $content)
             && preg_match('/(?<![\w>:$])(?:shell_exec|passthru|proc_open|popen|system|exec)\s*\(/i', $content)
             && preg_match('/(?<![\w>:$])move_uploaded_file\s*\(/i', $content)
@@ -1203,7 +1264,8 @@ class Heuristics
         }
 
         // 1.3 The fake plugin.
-        if ($open && (preg_match('#Plugin\s+URI\s*:\s*\S*github\.com/m3fd/c332d#i', $content)
+        if ($open && ((strpos($lower, 'm3fd') !== false
+                       && preg_match('#Plugin\s+URI\s*:\s*\S*github\.com/m3fd/c332d#i', $content))
             || ($base === 'connects.php' && preg_match('/Plugin\s+Name\s*:\s*WP\s+Super\s+Cache\b/i', $content)
                 && strpos($p, '/wp-content/plugins/wp-super-cache/') === false))) {
             $hits[] = ['name' => 'fake_plugin_dropper', 'severity' => 'critical',
@@ -1212,7 +1274,7 @@ class Heuristics
         }
 
         // 1.4 Hidden numeric PHP: a mailer when it reads the request and sends.
-        if (preg_match('/^\.[0-9]{10,20}\.php$/', $base)) {
+        if ($base !== '' && $base[0] === '.' && preg_match('/^\.[0-9]{10,20}\.php$/', $base)) {
             if (preg_match('/\$_(?:GET|POST|REQUEST)\s*\[/', $content)
                 && preg_match('/(?<![\w>:$])mail\s*\(|fsockopen\s*\(|stream_socket_client\s*\(|\bSMTP\b|PHPMailer/i', $content)) {
                 $hits[] = ['name' => 'hidden_numeric_mailer', 'severity' => 'critical',
@@ -1239,7 +1301,7 @@ class Heuristics
         }
 
         // 1.8 A must-use plugin that writes links or remote content into pages.
-        if ($open && preg_match('#/wp-content/mu-plugins/[^/]+\.php$#', $p)
+        if ($open && strpos($p, '/mu-plugins/') !== false && preg_match('#/wp-content/mu-plugins/[^/]+\.php$#', $p)
             && preg_match('/add_(?:action|filter)\s*\(\s*[\'"](?:wp_footer|wp_head|wp_body_open|the_content|wp_meta|get_footer)[\'"]/i', $content)
             && ((preg_match('/wp_remote_get\s*\(|wp_remote_retrieve_body\s*\(|file_get_contents\s*\(\s*[\'"]https?:|curl_init\s*\(/i', $content)
                  && preg_match('/\b(?:echo|print|printf)\b/i', $content))
@@ -1251,7 +1313,7 @@ class Heuristics
         }
 
         // 1.10 A wp*.php beside wp-load.php that WordPress does not ship.
-        if ($php && preg_match('/^wp[\w.-]*\.php$/i', $base)
+        if ($php && strncasecmp($base, 'wp', 2) === 0 && preg_match('/^wp[\w.-]*\.php$/i', $base)
             && !in_array(strtolower($base), self::WP_ROOT_CORE, true)) {
             $dir = dirname($p);
             if (@is_file($dir . '/wp-load.php') && @is_dir($dir . '/wp-includes')) {
@@ -1345,7 +1407,8 @@ class Heuristics
      */
     public static function fakeWellKnown(string $path, string $content): bool
     {
-        if (!self::isPhpName($path)) return false;
+        // Almost no path names well-known: one strpos instead of an explode.
+        if (strpos($path, 'well-known') === false || !self::isPhpName($path)) return false;
         $parts = explode('/', str_replace('\\', '/', $path));
         array_pop($parts);
         $w = null;
@@ -1414,12 +1477,28 @@ class Heuristics
     }
 
     /** Does one rule fire on this file? */
-    public static function matches(array $rule, string $path, string $content): bool
+    public static function matches(array $rule, string $path, string $content, ?string $lower = null): bool
     {
         // Path gates first: they are cheap and they reject the most.
         $norm = str_replace('\\', '/', $path);
         if (isset($rule['path'])     && !preg_match($rule['path'], $norm))    return false;
         if (isset($rule['not_path']) &&  preg_match($rule['not_path'], $norm)) return false;
+
+        // 'pre': literals (case-insensitive) of which the rule's regexes need
+        // at least one. A stripos is far cheaper than a /i alternation over
+        // the whole file, and most files have none of them (SERV-46 finding
+        // 4: the engine was +21-24% over v4.39.2). Never changes a verdict:
+        // a rule's 'pre' must be implied by its regexes.
+        if (isset($rule['pre'])) {
+            // One lowercased copy per file (evaluate() passes it): stripos
+            // would make a fresh copy of the whole file for every literal.
+            $lower = $lower ?? strtolower($content);
+            $seen = false;
+            foreach ($rule['pre'] as $lit) {
+                if (strpos($lower, $lit) !== false) { $seen = true; break; }
+            }
+            if (!$seen) return false;
+        }
 
         foreach ($rule['all'] ?? [] as $re) {
             if (!preg_match($re, $content)) return false;

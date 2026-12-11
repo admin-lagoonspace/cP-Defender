@@ -1,5 +1,5 @@
 # Plugin gate corpus (SERV-44 R7, SERV-45 R6). One manifest, one runner: scripts/plugin_gate.py.
-# slug	version	place	url	sha256   (place: plugin = wp-content/plugins/<slug>/, core = the site root)
+# slug	version	place	url	sha256   (place: plugin = wp-content/plugins/<slug>/, theme = wp-content/themes/<slug>/, core = the site root)
 elementor	4.4.3	plugin	https://downloads.wordpress.org/plugin/elementor.4.4.3.zip	f4132615ab68a50dcda3f00cbb0bde8b14e4fa70928710765b98bc1a5b0443fb
 elementor	4.4.2	plugin	https://downloads.wordpress.org/plugin/elementor.4.4.2.zip	e767e637b89254293a219d4a3e3f2db0140e392de18b027df1585cf90c4a3ed5
 elementor	4.3.2	plugin	https://downloads.wordpress.org/plugin/elementor.4.3.2.zip	8b3eee68425e5fd90007dc84b37ffea844c0db44b6d342968f33c76187a94371
@@ -27,3 +27,26 @@ wpvivid-backuprestore	0.9.140	plugin	https://downloads.wordpress.org/plugin/wpvi
 wp-file-manager	8.0.7	plugin	https://downloads.wordpress.org/plugin/wp-file-manager.zip	57b8de527b28837f6e7e3f45d11476f9ba05aeb3e239a706acbe93234273044e
 wordpress	7.1.5	core	https://downloads.wordpress.org/release/wordpress-7.1.5.zip	cd44160a3fcce179fe170331132fcfc05e84e2f9284e2aad38df2aea6edaeab1
 wordpress	7.2	core	https://downloads.wordpress.org/release/wordpress-7.2.zip	1c2cc8b25bf47aedc0bf5efcdd3188280cadab326ef40f2f90f84940517889a7
+jetpack-boost	4.10.0	plugin	https://downloads.wordpress.org/plugin/jetpack-boost.4.10.0.zip	63e18fb3f2a70b5258de19511e820e9a7e39129a6240fc99f5516c87234de5e1
+jetpack-protect	8.0.0	plugin	https://downloads.wordpress.org/plugin/jetpack-protect.8.0.0.zip	490eb662f9298b958f1d2811fb3ad05e3d5a2dee1fdcaf7dae324a714b986b98
+all-in-one-seo-pack	5.0.6.2	plugin	https://downloads.wordpress.org/plugin/all-in-one-seo-pack.5.0.6.2.zip	9ffb73151e528576846796e71dc255e790dd9132aa17dd1c29ade0c6bc213a29
+all-in-one-wp-security-and-firewall	5.5.1	plugin	https://downloads.wordpress.org/plugin/all-in-one-wp-security-and-firewall.5.5.1.zip	ecf522c6675d1ce7468dec4ab916e37521623a9746572c86de67709bdf8c6b2f
+contact-form-7	6.2.6	plugin	https://downloads.wordpress.org/plugin/contact-form-7.6.2.6.zip	888061ac9498860ea6576ef1f82548e2ecbf55bb8dfaa0631f16149605d1247a
+advanced-custom-fields	6.8.13	plugin	https://downloads.wordpress.org/plugin/advanced-custom-fields.6.8.13.zip	81a98b039075068324a794350c4272334526e0c2972a6892e89941c13f24bdae
+duplicator	5.3.0	plugin	https://downloads.wordpress.org/plugin/duplicator.5.3.0.zip	f865a5844a69923c9759cedffde4bb8657a87721804c82edabdf2de900347655
+dokan-lite	5.3.9	plugin	https://downloads.wordpress.org/plugin/dokan-lite.5.3.9.zip	603f91d00c267ebbc6aef56a7df307644748c7a4c3156088990bcd84ac3386ae
+learnpress	4.5.1	plugin	https://downloads.wordpress.org/plugin/learnpress.4.5.1.zip	7ff8ac811cd2230a4d57d37332c3a24b26d6a1140b17d25dc963ec3ca2b37cc6
+the-events-calendar	6.18.6	plugin	https://downloads.wordpress.org/plugin/the-events-calendar.6.18.6.zip	be60a69ca27c49d5ddaf34d1a44d9d6f80f243f1947f5588c754d3d7fc2b3bc1
+backuply	1.6.1	plugin	https://downloads.wordpress.org/plugin/backuply.1.6.1.zip	13bdb41549670f283da240835eb63ba831428497e3ac4e11f015d8bc77a15fd3
+backup-backup	2.1.9	plugin	https://downloads.wordpress.org/plugin/backup-backup.2.1.9.zip	06ce79dea6d1b1ed43d9446d8a1b644cc16862b4058127429e8dfd19202219c8
+worker	4.9.39	plugin	https://downloads.wordpress.org/plugin/worker.4.9.39.zip	597d48f4d4cb5051285b061bbe931f69a3fb3fcd8130d4fcaab7885f80e09298
+wp-super-cache	3.1.7	plugin	https://downloads.wordpress.org/plugin/wp-super-cache.3.1.7.zip	5625949208581a64fae7f7815983e1a94567b871dce62fed334f374fee8a3d45
+smart-slider-3	3.5.1.43	plugin	https://downloads.wordpress.org/plugin/smart-slider-3.3.5.1.43.zip	b384faf74844e86cd904d229105673ddb6c92f5e7141cf24a398e4f05220aca0
+gtranslate	5.0.2	plugin	https://downloads.wordpress.org/plugin/gtranslate.5.0.2.zip	4832c59078baa9c7ae2784a895a38442c5c03c97b99c5e0d3842ad55bc1cc9a9
+really-simple-ssl	9.8.5	plugin	https://downloads.wordpress.org/plugin/really-simple-ssl.9.8.5.zip	3b39eb9bd5b51a6de113b0162d3e8e032ea1fef4fc575af6bc4414126bc947e3
+essential-addons-for-elementor-lite	6.8.12	plugin	https://downloads.wordpress.org/plugin/essential-addons-for-elementor-lite.6.8.12.zip	ab2ab9acfb762c26094f831be42fb16d1ce5f53949f123007afb417511b32618
+hello-elementor	3.5.2	theme	https://downloads.wordpress.org/theme/hello-elementor.3.5.2.zip	f3f8b0f8503c46af264bfe5a1079836ee9d8eb18c34ddef47ed7b053e2b1d4c8
+astra	4.14.4	theme	https://downloads.wordpress.org/theme/astra.4.14.4.zip	b0640c339fbc1897ec235e3412e798e5dc2a004bf56821527954a18c0c1dbe22
+generatepress	3.6.1	theme	https://downloads.wordpress.org/theme/generatepress.3.6.1.zip	5c3b4ab2e7c37a665fec001a049edf9977b073cb77f1bfd25c0fc7373b7deec7
+oceanwp	4.2.9	theme	https://downloads.wordpress.org/theme/oceanwp.4.2.9.zip	634099501e2b6ca4e4ea56aad8beffe1c2ba4829bd33ca43e675caa808af5ddb
+kadence	1.6.0.2	theme	https://downloads.wordpress.org/theme/kadence.1.6.0.2.zip	b7dc3b596168f2c2d1df2fde435d5c5af1eb4991e038626a8c2c61f9ae10250f

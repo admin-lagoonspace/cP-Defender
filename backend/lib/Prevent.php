@@ -493,6 +493,21 @@ class Prevent
                     . '), so files in unwatched directories are only found by the daily scan';
             }
             if ($unw > 0) { $line .= '; ' . $unw . ' of ' . $acc . ' accounts have no watched directory at all'; }
+            // Lost events (SERV-46 finding 1): a burst during a plugin update
+            // overflowed the kernel queue and 1,031 files were never seen,
+            // while this line said 100%.
+            $lostAt = (int) $g('rt_events_lost_at', '0');
+            if ($lostAt > 0 && time() - $lostAt < 86400) {
+                $amber = true;
+                $rs = $g('rt_rescan_state', '');
+                $line .= '; file events were LOST at ' . date('H:i', $lostAt) . ' ('
+                       . $g('rt_events_lost_why', 'unknown') . ')';
+                if (preg_match('/^done (\d+) (\d+) (\d+)$/', $rs, $rm) && (int) $rm[1] >= $lostAt) {
+                    $line .= ', and every watched folder was rescanned (' . number_format((int) $rm[3]) . ' changed file(s) checked)';
+                } else {
+                    $line .= '; the rescan has not finished, so recent files may not have been checked';
+                }
+            }
             $line .= '.';
         }
         return ['running' => $running, 'watched' => $watched, 'capped' => $capped, 'reason' => $reason,

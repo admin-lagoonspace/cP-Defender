@@ -783,3 +783,15 @@ anomaly cut can land on an account directory that is not under `/home/<x>`
 (so `_HOME_DIR` does not protect it) and then drops the high-risk watches
 already placed below it. Production accounts are all `/home/<x>`, so this
 does not bite there; the 600k docker run uses `/home` and passes.
+
+## Wasooli: round 2 (2026-12-11)
+
+Prod dry-run FP (1,392 official-file hits) and Shakaal's findings
+(`docs/findings/2026-12-11-serv-46-p1.md`) fixed together:
+`OfficialChecksums` (wordpress.org plugin and core checksums, cached,
+fingerprints still apply, offline = no suppression; monitor reads the cache
+only), the eight rules narrowed and held at zero by the gate on 50 pinned
+releases, the monitor's event queue / overflow rescan / IN_IGNORED release,
+and the engine back to +2.3% over v4.39.2. The self_healing_dropper fix is a
+path allowlist (backuply, gtranslate) beside the existing cache-plugin one:
+a stopgap for SERV-43's flow rule, flagged for its owner.

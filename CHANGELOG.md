@@ -67,6 +67,46 @@ heading or touch VERSION mid-week._
 
 ### Changed
 
+- **Official wordpress.org files are no longer heuristic findings.** A
+  read-only production dry run of this week's build found 1,392 high and
+  critical hits on plugin files byte-identical to wordpress.org's releases
+  (Elementor's ClassLoader.php, WooCommerce's wc-user-functions.php,
+  Jetpack's SSO class, and more across 20 plugins): charmap_obfuscation 845,
+  login_token_plant 203, auth_cookie_from_request 140, admin_creator 100,
+  self_healing_dropper 47, self_deleting_script 40, session_cookie_harvest
+  15, upload_backdoor_gifmask 2. With auto-quarantine on, each would have
+  been a working plugin file moved out of a live site.
+  - A file in `wp-content/plugins/<slug>/` whose sha256 matches
+    wordpress.org's published checksums for the installed version, or a
+    core file matching the core checksums, skips the heuristic rules.
+    Fingerprints still apply. Lists are cached; offline, over budget (1,000
+    lookups a day, 300 a scan) or for a premium plugin, nothing is
+    suppressed. The live monitor reads the same cache and never fetches.
+  - The eight rules were narrowed to what separates the attack from the
+    plugin: one 2,000-character literal rather than 2,000 characters between
+    any two quotes; a hard-coded login rather than a variable; a token that
+    is never consumed; the cookie's value rather than its name; GIF bytes
+    sent out rather than compared; core and bundled libraries (vendor/)
+    excluded for the behaviour rules. The plugin gate now holds them at zero
+    on 50 official releases (25 plugins, 5 themes, core) and fails closed.
+  - The engine is faster than v4.39.2 on that corpus: literal gates in
+    front of the costliest regexes, and the old charmap pattern, which
+    scanned most large files to the end, is gone.
+
+- **The live monitor no longer loses events behind a plugin update.** After
+  seven plugin updates and a core update the monitor took 1,914 s to go
+  idle, and a burst written during that backlog lost 1,031 of 3,600 files
+  (then 223 of 600) without a warning, while the coverage line said 100%:
+  it scanned each event before reading the next batch, the kernel queue
+  overflowed, and the overflow was never read. Now the kernel queue is
+  drained at least every half second into a deduplicated queue; files in a
+  plugin or theme folder that is mid-update wait behind everything else;
+  a kernel or queue overflow is logged, raised as an event, shown on the
+  coverage line and followed by a rescan of every watched folder for files
+  changed since the last clean read. A deleted folder's watch is released
+  (IN_IGNORED), so the watch count and coverage no longer grow with every
+  plugin update.
+
 - **The live monitor watches the folders that matter first, and as many as
   the server allows.** Production has 639,742 folders under
   `/home/*/public_html`; the watch cap was 100,000 and could not be set

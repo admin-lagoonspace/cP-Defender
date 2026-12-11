@@ -73,18 +73,20 @@ class CoreIntegrity
      *
      * @return array{body:?string,error:string}
      */
-    public static function fetch(string $url): array
+    public static function fetch(string $url, string $budget = 'core_http', int $perDay = self::REQ_PER_DAY): array
     {
+        // $budget names a separate daily counter, so plugin checksum lookups
+        // (OfficialChecksums) cannot spend the core check's 200 requests.
         $day = date('Y-m-d');
-        $cnt = Database::setting('core_http_day', '') === $day ? (int) Database::setting('core_http_count', '0') : 0;
-        if ($cnt >= self::REQ_PER_DAY) {
-            return ['body' => null, 'error' => 'the daily budget of ' . self::REQ_PER_DAY . ' wordpress.org requests is spent'];
+        $cnt = Database::setting($budget . '_day', '') === $day ? (int) Database::setting($budget . '_count', '0') : 0;
+        if ($cnt >= $perDay) {
+            return ['body' => null, 'error' => 'the daily budget of ' . $perDay . ' wordpress.org requests is spent'];
         }
         $wait = 1.0 - (microtime(true) - self::$lastReq);
         if ($wait > 0) { usleep((int) ($wait * 1e6)); }
         self::$lastReq = microtime(true);
-        Database::setSetting('core_http_day', $day);
-        Database::setSetting('core_http_count', (string) ($cnt + 1));
+        Database::setSetting($budget . '_day', $day);
+        Database::setSetting($budget . '_count', (string) ($cnt + 1));
 
         if (strpos($url, 'file://') === 0) {
             // Tests only: SG_WPORG_* pointing at a local fixture directory.

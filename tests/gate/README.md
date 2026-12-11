@@ -16,8 +16,17 @@ plugins those sites run, and on WordPress core, before it ships.
    `Heuristics::evaluate`, full and ClamAV-walk modes) and the live monitor's
    (`gate_monitor.py`, `heuristic()` and `prevent_hits()`).
 4. Fails on any SERV-45 finding (an indicator or a report-only December
-   rule). Findings from older rules are counted and printed as SERV-44 scope;
-   they do not fail this gate.
+   rule), and on any finding from the eight older rules a production dry run
+   caught on 1,392 official files (charmap_obfuscation, login_token_plant,
+   auth_cookie_from_request, admin_creator, self_healing_dropper,
+   self_deleting_script, session_cookie_harvest, upload_backdoor_gifmask;
+   `GATED` in plugin_gate.py). Other findings are counted and printed as
+   SERV-44 scope; they do not fail this gate.
+
+The corpus is 50 pinned releases: 25 plugins (the Elementor-first set and
+the slugs the dry run named), 5 themes, and WordPress core. The gate runs
+the rules raw: the scanner's wordpress.org checksum suppression is not
+applied, because offline it does not apply on a server either.
 
 It fails closed: a download that cannot be made, a missing PHP, an engine
 that crashes or reads fewer files than the other, is a failure, never a skip.

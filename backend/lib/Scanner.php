@@ -30,6 +30,7 @@ require_once __DIR__ . '/LearnedSignatures.php';
 require_once __DIR__ . '/MassDetection.php';
 // The only place a quarantined file is deleted or dated.
 require_once __DIR__ . '/Quarantine.php';
+require_once __DIR__ . '/OfficialChecksums.php';
 require_once __DIR__ . '/Prevent.php';
 require_once __DIR__ . '/AccountFiles.php';
 
@@ -2793,6 +2794,21 @@ class Scanner {
                 continue;
             }
 
+            // A file wordpress.org publishes, byte for byte, for the installed
+            // version of its plugin or of core is not a heuristic finding: a
+            // production dry run found 1,392 high/critical hits on exactly
+            // such files (Elementor, WooCommerce, Jetpack...). Fingerprints
+            // still apply. No list (offline, budget, premium plugin): scanned
+            // as before.
+            if (OfficialChecksums::verify($file, $content) !== null) {
+                $l = LearnedSignatures::matchExact($content);
+                if ($l !== null) {
+                    $t = $this->recordLearned($file, $l, $jobId);
+                    if ($t !== null) { $threats[] = $t; }
+                }
+                continue;
+            }
+
             // Heuristics run FIRST, and a hit ends this file.
             //
             // The flat patterns below ask one question per rule: "does this
@@ -2960,8 +2976,12 @@ class Scanner {
      */
     private function kitInspect(string $file, string $content, int $jobId, bool $kitOnly): ?array
     {
-        $h = Heuristics::evaluate($file, $content, $kitOnly);
         $l = LearnedSignatures::matchExact($content);
+        // wordpress.org's own file for this version: fingerprints only.
+        if (OfficialChecksums::verify($file, $content) !== null) {
+            return $l !== null ? $this->recordLearned($file, $l, $jobId) : null;
+        }
+        $h = Heuristics::evaluate($file, $content, $kitOnly);
         if ($h !== null && empty($h['report_only'])) {
             return $this->recordHeuristic($file, $h, $jobId, $l);
         }
