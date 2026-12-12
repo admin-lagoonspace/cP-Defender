@@ -119,7 +119,8 @@ t_ok(Scanner::parseDaemonOutput([], 2)['error'] !== '',
      'exit 2 with no output at all is still an error -- silence from a failed client is not "clean"');
 t_ok(Scanner::parseDaemonOutput([], 137)['error'] !== '', 'a killed client (137) is an error');
 t_eq('', Scanner::parseDaemonOutput([], 124)['error'],
-     '124 is the batch timeout, handled exactly as on the clamscan path, not as a daemon failure');
+     'the parser leaves 124 (batch timeout) to its caller: not read as a daemon error here; the '
+     . 'batch-level re-scan on clamscan is asserted in test_clamd_engine_failures.php');
 
 $here = $sandbox . '/still-here.php';
 file_put_contents($here, '<?php');

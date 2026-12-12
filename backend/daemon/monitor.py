@@ -841,11 +841,12 @@ HEUR = [
 
     ('auth_cookie_from_request', 'critical',
      [re.compile(rb'wp_set_auth_cookie\s*\(', re.I),
-      re.compile(rb'\$_(?:GET|POST|REQUEST|COOKIE)\s*\['),
+      # not redirect_to alone: WordPress's post-login destination, never a credential
+      re.compile(rb'\$_(?:GET|POST|REQUEST|COOKIE)\s*\[(?!\s*[\'"]redirect_to[\'"]\s*\])'),
       re.compile(rb'usermeta|get_user_meta\s*\(|update_user_meta\s*\(', re.I)],
      [],
      [re.compile(rb'wp_verify_nonce\s*\(|check_admin_referer\s*\(|check_ajax_referer\s*\(', re.I),
-      re.compile(rb'delete_user_meta\s*\(', re.I),
+      re.compile(rb'delete_(?:user|post)_meta\s*\(', re.I),
       re.compile(rb'openssl_verify\s*\(|hash_hmac\s*\(|wp_signon\s*\(|wp_check_password\s*\(|wp_authenticate\s*\(', re.I),
       CORE_OR_LIBRARY],
      None),
@@ -888,7 +889,7 @@ HEUR = [
 
     ('session_cookie_harvest', 'critical',
      [re.compile(rb'curl_exec\s*\(|fsockopen\s*\(|wp_remote_post\s*\(', re.I)],
-     [re.compile(rb'\$_COOKIE\s*\[\s*(?:SECURE_AUTH_COOKIE|LOGGED_IN_COOKIE|AUTH_COOKIE)\s*\]'),
+     [re.compile(rb'\$_COOKIE\s*\[\s*(?:SECURE_AUTH_COOKIE|LOGGED_IN_COOKIE|AUTH_COOKIE)\s*\](?!\s*=(?!=)|[ \t]+(?!(?:and|or|xor)\b)[A-Za-z])'),
       re.compile(rb'[\'"]session_tokens[\'"]')],
      [CORE_OR_LIBRARY, re.compile(r'/wp-includes/pluggable\.php')], None),
 
@@ -1192,10 +1193,16 @@ def stored_payload_to_file(data):
                     rbk)
 
         recs = []
+        # data_path[key]: plain `=` assignments whose value ends in a literal
+        # non-code name ('.css', '.json', ...). Copy & Delete Posts 1.6.0
+        # writes $newCssFile = ... . '.css'; a `.=` never counts.
+        data_path = {}
         for m in _FLOW_ASSIGN.finditer(code):
             prop = m.group(1) == b'$this->' or (m.start() >= 2 and code[m.start() - 2:m.start()] == b'::')
-            recs.append(rec(key(scope_of(m.start()), m.group(2), prop), m.group(3), m.start(3),
-                            None if prop else m.group(2)))
+            k = key(scope_of(m.start()), m.group(2), prop)
+            recs.append(rec(k, m.group(3), m.start(3), None if prop else m.group(2)))
+            if code[m.start(3) - 2:m.start(3) - 1] != b'.' and _FLOW_NONEXEC.search(m.group(3).rstrip()):
+                data_path[k] = data_path.get(k, 0) + 1
         for m in _FLOW_LIST.finditer(code):
             s = scope_of(m.start())
             for v in _FLOW_PLAIN_VAR.findall(m.group(1)):
@@ -1309,6 +1316,9 @@ def stored_payload_to_file(data):
             tv = refs(target, o + 1)
             tm = _FLOW_TARGET_VAR.match(target)
             tk = key(scope_of(o), tm.group(2), tm.group(1) is not None) if tm is not None else None
+            if tk is not None and tk in data_path and \
+                    sum(1 for r in recs if r[0] == tk) == data_path[tk]:
+                continue    # every assignment to the target variable is a data name
             if tk is not None and tk in readbacks and in_place(tk):
                 tainted, decoded, tainted_cfg = propagate(tk)    # rewriting the file it read
             else:

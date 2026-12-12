@@ -368,7 +368,10 @@ class Heuristics
                             . 'a password-free admin backdoor',
                 'all'      => [
                     '/wp_set_auth_cookie\s*\(/i',
-                    self::REQ,
+                    // A request value other than redirect_to: WordPress's own
+                    // post-login destination, never a credential (WP Travel
+                    // Engine 6.9.3's user-functions.php reads only that).
+                    '/\$_(?:GET|POST|REQUEST|COOKIE)\s*\[(?!\s*[\'"]redirect_to[\'"]\s*\])/',
                     '/usermeta|get_user_meta\s*\(|update_user_meta\s*\(/i',
                 ],
                 // Legitimate SSO and social-login plugins do set auth cookies
@@ -380,7 +383,9 @@ class Heuristics
                     // A one-time login key is consumed (UpdraftCentral's magic
                     // link); a planted backdoor token is the persistence and
                     // is never removed.
-                    '/delete_user_meta\s*\(/i',
+                    // Post meta too: WP Travel Engine 6.9.3 keeps a hashed
+                    // checkout-login token on the booking and deletes it on use.
+                    '/delete_(?:user|post)_meta\s*\(/i',
                     // Signed or password-checked logins (UpdraftCentral, SSO,
                     // login forms) verify before they set the cookie.
                     '/openssl_verify\s*\(|hash_hmac\s*\(|wp_signon\s*\(|wp_check_password\s*\(|wp_authenticate\s*\(/i',
@@ -492,7 +497,12 @@ class Heuristics
                 // caches name it to decide whom to serve from cache).
                 'all'      => [ self::EXFIL ],
                 'any'      => [
-                    '/\$_COOKIE\s*\[\s*(?:SECURE_AUTH_COOKIE|LOGGED_IN_COOKIE|AUTH_COOKIE)\s*\]/',
+                    // Not an assignment: KiviCare 4.5.6 and WP Travel Engine
+                    // 6.9.3 SET $_COOKIE[LOGGED_IN_COOKIE] after logging a
+                    // user in, so nonces match in the same request. Nor a
+                    // mention in prose: KiviCare's comment "after
+                    // $_COOKIE[LOGGED_IN_COOKIE] is set" is not a read.
+                    '/\$_COOKIE\s*\[\s*(?:SECURE_AUTH_COOKIE|LOGGED_IN_COOKIE|AUTH_COOKIE)\s*\](?!\s*=(?!=)|[ \t]+(?!(?:and|or|xor)\b)[A-Za-z])/',
                     '/[\'"]session_tokens[\'"]/',
                 ],
                 'pre'      => ['$_cookie', 'session_tokens'],
@@ -644,7 +654,10 @@ class Heuristics
                 'all'      => [
                     '/\'[^\'\\\\\n]{2000,}\'|"[^"\\\\\n]{2000,}"/',
                     '/strtr\s*\(|str_replace\s*\(\s*(?:array|\[)/i',
-                    '/\$[a-zA-Z_][a-zA-Z0-9_]*\s*\(\s*\$/',
+                    // A variable FUNCTION call, not `new $class($arg)`: that
+                    // instantiates a class, and Cookie Law Info 3.6.0's
+                    // class-admin.php does it beside a 2 KB SVG data URI.
+                    '/(?<!\bnew\s)(?<!\bnew\s\s)\$[a-zA-Z_][a-zA-Z0-9_]*\s*\(\s*\$/',
                 ],
             ],
 
@@ -1874,10 +1887,20 @@ class Heuristics
 
         $recs = [];
         if (preg_match_all(self::FLOW_ASSIGN, $code, $am, PREG_SET_ORDER | PREG_OFFSET_CAPTURE) === false) return false;
+        // $dataPath[key]: plain `=` assignments whose value ends in a literal
+        // non-code name ('.css', '.json', ...). Copy & Delete Posts 1.6.0
+        // writes $newCssFile = $uploadsDirNew . '/elementor/css/post-' . $new
+        // . '.css'; the literal-target exemption did not see through the
+        // variable. A `.=` never counts: 'x.php' . '.css' is not data.
+        $dataPath = [];
         foreach ($am as $m) {
             $prop = $m[1][0] === '$this->'
                  || ($m[0][1] >= 2 && substr($code, $m[0][1] - 2, 2) === '::');
-            $recs[] = $rec($key($scopeOf($m[0][1]), $m[2][0], $prop), $m[3][0], $m[3][1], $prop ? null : $m[2][0]);
+            $k = $key($scopeOf($m[0][1]), $m[2][0], $prop);
+            $recs[] = $rec($k, $m[3][0], $m[3][1], $prop ? null : $m[2][0]);
+            if (substr($code, $m[3][1] - 2, 1) !== '.' && preg_match(self::FLOW_NONEXEC, rtrim($m[3][0], self::FLOW_WS))) {
+                $dataPath[$k] = ($dataPath[$k] ?? 0) + 1;
+            }
         }
         if (preg_match_all(self::FLOW_LIST, $code, $lm, PREG_SET_ORDER | PREG_OFFSET_CAPTURE) === false) return false;
         foreach ($lm as $m) {
@@ -2023,6 +2046,12 @@ class Heuristics
             $tv = $refs($target, $o + 1);
             $tk = preg_match(self::FLOW_TARGET_VAR, $target, $tm) === 1
                 ? $key($scopeOf($o), $tm[2], $tm[1] !== '') : null;
+            if ($tk !== null && isset($dataPath[$tk])) {
+                // Every assignment to the target variable is a data name.
+                $all = 0;
+                foreach ($recs as $r) { if ($r[0] === $tk) $all++; }
+                if ($all === $dataPath[$tk]) continue;
+            }
             [$tainted, $decoded, $taintedCfg] = ($tk !== null && isset($readbacks[$tk]) && $inPlace($tk))
                 ? $propagate($tk)       // rewriting the file it read
                 : $base;
