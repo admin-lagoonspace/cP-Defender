@@ -179,3 +179,17 @@ The `raw` probe printed each FOUND line twice for one listed file
 (clamdscan 1.4.7 `--fdpass`). ThreatStore dedup was not checked. Out of scope.
 
 **Test:** `tests/test_clamd_engine_failures.php`.
+
+**What I ran (docker php7.4, round 1).**
+- probe `parity`: IDENTICAL, 11 hits on each engine. big51 is no longer clamd-only.
+- probe `hungmid`: clamd timed out, the job switched to clamscan, EICAR was
+  found (1 hit) and all 601 files were scanned by an engine.
+- probe `hungstart`: PING failed, the job ran on clamscan, 1 hit.
+- New test: 18/18.
+- Full suite: 9344/9349. The 5 failures are in test_firewall_speed and
+  test_write_paths ("no firewall backend"). nft is present in the container
+  because install.sh ran dnf. I did not check these at baseline. They do not
+  touch Scanner.
+- preflight: everything passes except plugin_gate (5 pattern-rule hits on
+  wp.org plugins). The same 5 fire on f13d14a (4.40.0, before SERV-52), so
+  this change did not cause them.
