@@ -49,6 +49,19 @@ heading or touch VERSION mid-week._
   leftover clamscan either. `--multiscan` is not used: detections were
   identical with it, but it was no faster (119 against 115 files/s).
 
+  A clamd that stops answering is a failure too. Before review, a batch
+  timeout on the clamd path was "abandoned" as on the clamscan path: with
+  clamd stopped mid-scan, 6 of 6 later batches were dropped, an EICAR file
+  was never reported and the job said 601 files scanned. A timed-out clamd
+  batch now goes to clamscan like any other failure. And no engine's
+  abandoned batch counts as scanned any more -- clamscan's included, which
+  4.40.0 counted in full -- only files an engine returned a result for; the
+  rest are logged as not scanned and the account is reported incomplete.
+  clamdscan 1.4's `ERROR: Can't access file` for a file deleted since the
+  walk no longer pushes the job onto clamscan, and files over 50M are no
+  longer sent to clamd, whose MaxFileSize may be larger: clamd flagged a
+  51 MB file that clamscan skipped.
+
   The docker test image now carries ClamAV, clamd and the real signature
   database; `tests/probes/probe_clamd_engine.php` measures the speed and
   demonstrates parity, fallback and reaping there. The plugin installer does

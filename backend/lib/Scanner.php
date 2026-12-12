@@ -1625,6 +1625,16 @@ class Scanner {
     private $engine = null;
 
     /**
+     * Files the last batch actually got a result for, from either engine.
+     * A batch abandoned by timeout(1) returns a result only for the files it
+     * printed FOUND for; the rest are not scanned and are not counted.
+     */
+    private $batchScanned = 0;
+
+    /** Files in this path that no engine returned a result for. Reset per path. */
+    private $unscannedFiles = 0;
+
+    /**
      * Resolve clamdscan the way clamscanBin() resolves clamscan: the
      * clamdscan_path setting, then cPanel's 3rdparty copy, then the usual
      * system locations.
@@ -2616,6 +2626,7 @@ class Scanner {
                 'sweep_end'       => $sweepEnd,
                 'deadline'        => min(microtime(true) + $b['account_seconds'], $sweepEnd),
             ] : null;
+            $this->unscannedFiles = 0;
             try {
                 $threats = array_merge($threats, $this->runClamScan($one, $jobId));
             } finally {
@@ -2631,6 +2642,15 @@ class Scanner {
                 $short[] = $acct . ': ' . $this->boundHit;
                 Logger::warn("Scan job {$jobId}: account {$acct} incomplete -- {$this->boundHit}");
                 $this->boundHit = '';
+            }
+            // A batch no engine finished was not scanned, so the account is
+            // not clean (SERV-52: a hung clamd had 601 files counted scanned).
+            if ($this->unscannedFiles > 0) {
+                $short[] = $acct . ': ' . $this->unscannedFiles
+                         . ' file(s) not scanned -- batch timed out';
+                Logger::warn("Scan job {$jobId}: account {$acct} incomplete -- "
+                           . $this->unscannedFiles . ' file(s) not scanned');
+                $this->unscannedFiles = 0;
             }
             // A cut tree was not walked, so the account is not clean: one line
             // per cut in the job's reason, and one finding per cut per job.
@@ -2785,10 +2805,11 @@ class Scanner {
      */
     private function scanBatch(string $bin, array $files, int $jobId): array
     {
+        $this->batchScanned = 0;
         if (!$files) { return []; }
 
         $listFile = tempnam(sys_get_temp_dir(), 'sg-scan-');
-        if ($listFile === false) { return []; }
+        if ($listFile === false) { $this->unscannedFiles += count($files); return []; }
         file_put_contents($listFile, implode("\n", $files) . "\n");
 
         $nice = self::getCpuNice();
@@ -2827,10 +2848,22 @@ class Scanner {
 
         // 124 is timeout(1) giving up. Any threats clamscan printed before it
         // was cut off are still in $output and are still real, so they are
-        // kept -- only the rest of the batch is lost.
+        // kept -- only the rest of the batch is lost, and the rest is NOT
+        // counted as scanned: with --infected a clean file prints nothing, so
+        // a cut-off batch gives no result for any file it did not flag.
         if ($rc === 124) {
+            $flagged = [];
+            foreach ($output as $line) {
+                if (preg_match('/^(.+):\s+(.+)\s+FOUND$/', $line, $m)) { $flagged[$m[1]] = true; }
+            }
+            $done = count(array_intersect($files, array_keys($flagged)));
+            $this->batchScanned    = $done;
+            $this->unscannedFiles += count($files) - $done;
             Logger::warn("Scan job {$jobId}: a batch of " . count($files)
-                       . " file(s) exceeded {$timeout}s and was abandoned");
+                       . " file(s) exceeded {$timeout}s and was abandoned; "
+                       . (count($files) - $done) . ' file(s) not scanned');
+        } else {
+            $this->batchScanned = count($files);
         }
 
         $threats = [];
@@ -2863,7 +2896,7 @@ class Scanner {
         }
 
         $r = $this->scanBatchDaemon($e, $files, $jobId);
-        if ($r['error'] === '') { return $r['threats']; }
+        if ($r['error'] === '') { $this->batchScanned = count($files); return $r['threats']; }
 
         $this->engine = ['job' => $jobId, 'engine' => 'clamscan', 'bin' => null, 'conf' => null,
                          'socket' => null, 'multiscan' => false,
@@ -2875,7 +2908,11 @@ class Scanner {
         foreach ($files as $f) {
             if (!isset($r['found'][$f])) { $rest[] = $f; }
         }
-        return array_merge($r['threats'], $this->scanBatch($bin, $rest, $jobId));
+        // scanBatch() counts only what clamscan returned a result for; the
+        // files clamd flagged had a result from clamd.
+        $threats = array_merge($r['threats'], $this->scanBatch($bin, $rest, $jobId));
+        $this->batchScanned += count($files) - count($rest);
+        return $threats;
     }
 
     /**
@@ -2899,6 +2936,14 @@ class Scanner {
     private function scanBatchDaemon(array $e, array $files, int $jobId): array
     {
         $out = ['threats' => [], 'found' => [], 'error' => ''];
+        // Same size cap as clamscan's --max-filesize=50M. clamd's MaxFileSize
+        // may be larger (clamdScanProblem only refuses smaller), and a 51 MB
+        // file was flagged by clamd and skipped by clamscan in the parity
+        // probe. One stat per file, already in the page cache from the walk.
+        $files = array_values(array_filter($files, function ($f) {
+            $sz = @filesize($f);
+            return $sz === false || $sz <= self::CLAM_MAX_FILESIZE;
+        }));
         if (!$files) { return $out; }
 
         $listFile = tempnam(sys_get_temp_dir(), 'sg-scan-');
@@ -2929,9 +2974,12 @@ class Scanner {
         }
 
         if ($rc === 124) {
-            // Unchanged from scanBatch(): abandoned, FOUND lines kept.
-            Logger::warn("Scan job {$jobId}: a batch of " . count($files)
-                       . " file(s) exceeded {$timeout}s and was abandoned");
+            // NOT abandoned. A clamd that stops answering (hung, SIGSTOPped,
+            // swapping) times out every batch: 6/6 were dropped in the docker
+            // probe, EICAR was missed and 601 files were counted scanned. The
+            // FOUND lines are kept; everything else goes to clamscan, which
+            // has its own timeout and its own accounting.
+            $out['error'] = 'clamd batch timed out after ' . $timeout . 's';
             return $out;
         }
         $out['error'] = $parsed['error'];
@@ -2963,10 +3011,15 @@ class Scanner {
                 $found[] = [$m[1], $m[2]];
                 continue;
             }
-            if (preg_match('#^(/.+?):\s+(.*)\s+ERROR$#', $line, $m)) {
+            // clamdscan 1.4.x, --fdpass, for a path it cannot open:
+            //   "ERROR: Can't access file /home/x/gone.php"
+            // Seen in docker for every file deleted between walk and scan. It
+            // made one churned cache file push the whole job to clamscan.
+            if (preg_match("#^ERROR: Can't access file (/.+)$#", $line, $m)
+                || preg_match('#^(/.+?):\s+(.*)\s+ERROR$#', $line, $m)) {
                 if (file_exists($m[1]) || is_link($m[1])) {
                     $fileErrors++;
-                    if ($error === '') { $error = 'could not scan ' . $m[1] . ': ' . $m[2]; }
+                    if ($error === '') { $error = 'could not scan ' . $m[1] . ': ' . ($m[2] ?? "can't access file"); }
                 } else {
                     $goneErrors++;
                 }
@@ -3085,7 +3138,7 @@ class Scanner {
             if (count($batch) < $batchSize) { continue; }
 
             $threats = array_merge($threats, $this->scanBatchOnEngine($bin, $batch, $jobId));
-            $scanned += count($batch);
+            $scanned += $this->batchScanned;
             $batch = [];
             self::recordProgress($jobId, $baseFiles + $scanned, $baseThreats + count($threats));
 
@@ -3112,7 +3165,7 @@ class Scanner {
 
         if ($batch) {
             $threats = array_merge($threats, $this->scanBatchOnEngine($bin, $batch, $jobId));
-            $scanned += count($batch);
+            $scanned += $this->batchScanned;
         }
 
         self::recordProgress($jobId, $baseFiles + $scanned, $baseThreats + count($threats));

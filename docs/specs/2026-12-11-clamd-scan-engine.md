@@ -1,7 +1,7 @@
 # Use clamd for file scans when it is reachable (SERV-52)
 
 **Asked for:** "use clamdscan (or clamd socket, --fdpass/--multiscan as appropriate, file-list) when clamd is reachable, fall back to clamscan otherwise; keep low-priority niceness for the PHP side but don't throttle the daemon path to 20%; must not change detection results"
-**Status:** ready-for-shakaal
+**Status:** ready-for-shakaal (fix round 1)
 **Size:** Z (performance fix on the shipped scan feature; release 4.40.1)
 
 ## What the user is actually trying to achieve
@@ -150,3 +150,32 @@ the Windows-path fix in the new test; mock-env PASS. `plugin gate` FAILS with 5
 SERV-45 rule hits (copy-delete-posts, kivicare, wp-travel-engine x2,
 cookie-law-info) -- reproduced byte-for-byte on an unmodified export of v4.40.0
 HEAD, so pre-existing and not touched here. Needs its own ticket.
+
+## Wasooli fix round 1 (2026-12-11, after Shakaal NO-GO on 69c2ea6)
+
+1. **Hung clamd (BLOCKER).** `scanBatchDaemon()` now returns exit 124 as an
+   error (`clamd batch timed out after Ns`), so `scanBatchOnEngine()` re-scans
+   every file clamd did not flag with clamscan and switches the job. Counting
+   changed for both engines: `runClamScan()` adds `$this->batchScanned`, the
+   files an engine returned a result for, not `count($batch)`. An abandoned
+   clamscan batch (4.40.0 path too) counts only the files it printed FOUND for;
+   the rest go to `$unscannedFiles`, and `runPaths()` reports the account
+   incomplete (`N file(s) not scanned -- batch timed out`), so the job cannot
+   end `done`.
+2. **Vanished files.** `parseDaemonOutput()` knows clamdscan 1.4.7's
+   `ERROR: Can't access file <path>` (captured from the image with the probe's
+   `raw` mode). Path gone means skipped. Path still there is still an error.
+3. **Size parity.** `scanBatchDaemon()` drops files over `CLAM_MAX_FILESIZE`
+   (50M) from the clamd list. They still count as scanned, the same way the
+   clamscan path counts the files `--max-filesize` skips.
+
+**Not done / residual.** MaxScanSize can still differ: clamd may be configured
+above 200M, so it can read further into a large archive than clamscan does.
+That means more coverage, never less, and I did not pre-filter for it.
+`tests/test_clamd_engine.php:121` still passes at parser level (124 gives
+`error ''`), but its message, "handled exactly as on the clamscan path", is
+now wrong at the batch level. I have not edited it. Shakaal decides.
+The `raw` probe printed each FOUND line twice for one listed file
+(clamdscan 1.4.7 `--fdpass`). ThreatStore dedup was not checked. Out of scope.
+
+**Test:** `tests/test_clamd_engine_failures.php`.
