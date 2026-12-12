@@ -17,6 +17,8 @@ _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
+## [4.40.1] - 2026-12-12
+
 ### Fixed
 
 - **File scans use clamd when it is running (SERV-52).** A full /home scan
@@ -66,6 +68,49 @@ heading or touch VERSION mid-week._
   database; `tests/probes/probe_clamd_engine.php` measures the speed and
   demonstrates parity, fallback and reaping there. The plugin installer does
   not install or enable clamd.
+
+- **Two update checks in the same second no longer share a cache key.** Each
+  check adds a one-off value to its request so a proxy cannot answer it with
+  an old copy. That value was the time plus three random digits, so two checks
+  in one second matched about 1 time in 900 and the second could be answered
+  from the first one's cached reply. It is now random bytes.
+
+### Changed
+
+- **The release gate no longer fails on five official plugin files.** No
+  detection rule changed in this release. The gate, which scans popular
+  wordpress.org plugins before each release, stopped on five files: one each
+  in Copy & Delete Posts 1.6.0, KiviCare 4.5.6 and Cookie Law Info 3.6.0, and
+  two in WP Travel Engine 6.9.3. It looked up the official checksums live, and
+  a failed lookup meant the file was not cleared. The exact hashes of those
+  five files are now pinned in the gate. Installed servers are not affected by
+  this: they clear official plugin files by checking them against the
+  checksums wordpress.org publishes, as 4.40.0 did.
+
+### Note for admins
+
+- **A scan whose batches time out now ends `incomplete`, not `done`.** Files
+  no engine returned a result for are no longer counted as scanned, on either
+  engine. The dashboard's last-scan age and files-scanned read completed
+  scans only, so a server whose nightly scan keeps hitting batch timeouts will
+  show its last clean scan getting older. Look for `was abandoned` in the scan
+  log if that happens.
+
+### Known limitations
+
+- **clamd can flag archives that clamscan does not.** The 50M cut-off is
+  applied to the file on disk, but ClamAV's size limits also apply to the
+  members inside an archive. clamd's compiled defaults (100M per file, 400M
+  total) are higher than the limits clamscan is run with (50M/200M), so a small
+  zip holding a 60 MB member, or 225 MB of members in total, is detected on
+  clamd and passed on clamscan. The difference only ever adds detections; it
+  never removes one.
+
+- **A server that cannot fetch wordpress.org checksums may still flag those
+  five plugin files.** Without the checksum list an official file cannot be
+  told from a modified one, so it is reported, and the live monitor can
+  quarantine it. If one of them is flagged, check that the server can reach
+  downloads.wordpress.org, then restore the file from quarantine.
 
 ## [4.40.0] - 2026-12-11
 
