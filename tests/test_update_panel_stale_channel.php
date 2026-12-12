@@ -127,6 +127,20 @@ $resolve([$CDN . '/latest.json' => $manifest('4.36.0', str_repeat('a', 64), $CDN
 t_ok($first[0] !== $urls()[0],
      'and the buster differs between runs, so a check does not poison the next');
 
+// That assertion failed a release run by chance: the buster was time() plus
+// three random digits, so two checks in one second shared it 1 time in 900
+// (22 of 20,000 pairs measured). 3,000 in a row could not all differ.
+$many = [];
+UpdateChecker::setFetcherForTests(function (string $url, array $headers) use (&$many): ?string {
+    $many[$url] = true;
+    return null;
+});
+$get = new ReflectionMethod('UpdateChecker', 'httpGet');
+if (PHP_VERSION_ID < 80100) { $get->setAccessible(true); }
+for ($i = 0; $i < 3000; $i++) { $get->invoke(null, $CDN . '/latest.json'); }
+UpdateChecker::setFetcherForTests(null);
+t_eq(3000, count($many), 'no two checks share a cache key, however close together they run');
+
 // ── First-answer rule ───────────────────────────────────────────────────────
 //
 // The v4.28.9 incident, on the panel side. The CDN answered with a valid

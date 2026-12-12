@@ -24,9 +24,7 @@ plugins those sites run, and on WordPress core, before it ships.
    SERV-44 scope; they do not fail this gate.
 
 The corpus is 50 pinned releases: 25 plugins (the Elementor-first set and
-the slugs the dry run named), 5 themes, and WordPress core. The gate runs
-the rules raw: the scanner's wordpress.org checksum suppression is not
-applied, because offline it does not apply on a server either.
+the slugs the dry run named), 5 themes, and WordPress core.
 
 It fails closed: a download that cannot be made, a missing PHP, an engine
 that crashes or reads fewer files than the other, is a failure, never a skip.
@@ -62,6 +60,8 @@ monitor, with auto_prevent on) is exercised in docker, not here.
 
 Gated-rule matches on a file that is byte-identical to wordpress.org's release are counted and printed. They do not fail the gate, because the product suppresses them by checksum and records fingerprints only (`OfficialChecksums`).
 
-The scanner engine fetches the live checksum list, and the monitor engine reads the same cache. If the gate runs offline, nothing is suppressed and the gate fails. That matches the product, which also does not suppress when it is offline.
+The hashes are pinned in `official-sums.tsv` (slug, version, path, sha256, each taken from wordpress.org's own list for that release). The runner seeds the product's checksum cache with them and blocks both engines' requests, so the result does not depend on the network. It used to fetch live: the repo's Windows PHP has no CA bundle and never got a list, and in docker the count moved between runs.
+
+A gated match on an official file that is not pinned fails the gate. Read the file, then `python scripts/plugin_gate.py --only slug --pin-sums` appends it if wordpress.org's list carries that hash. Do not loosen a rule to get an official file through: that was tried (458fda1) and it let renamed login-token kits and droppers past.
 
 Use `--only slug,slug` while you are adding rows. The run that counts is the full one.

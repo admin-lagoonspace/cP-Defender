@@ -1,0 +1,7 @@
+# Official plugin files a gated rule matches (SERV-46 suppression, pinned for the plugin gate).
+# slug	version	path in the plugin	sha256 as published in downloads.wordpress.org/plugin-checksums/<slug>/<version>.json
+cookie-law-info	3.6.0	lite/admin/class-admin.php	e3e505aa9cf2ebcd3d6cbb092247e2177ef893bd1dfa68f730816e9d9a3742e2
+copy-delete-posts	1.6.0	post/handler.php	53da99bf4b0276be1e7e20881220247f5e1d5cf364f89c5bba900d8cea833ef6
+kivicare-clinic-management-system	4.5.6	app/controllers/api/AuthController.php	a682431a5a3cc8bb7f19b1dfc7470dcce91deeed1ae93882779b9b7b99184a8a
+wp-travel-engine	6.9.3	includes/classes/Core/Models/Post/Customer.php	24d2c63c0416a830044429d5d115663f7f0c51347444b3cc777b8096d23867d7
+wp-travel-engine	6.9.3	includes/dashboard/wp-travel-engine-user-functions.php	4d6922686220585ee18eb3993e9759ae21755aa078f44a8a53cabae98fc0bf87

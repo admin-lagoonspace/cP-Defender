@@ -23,12 +23,27 @@ environment variable that skips it.
 Elementor Pro is not covered by this gate; its coverage comes from a read-only
 dry run on production, done outside the repo (see tests/gate/README.md).
 
-Usage: python scripts/plugin_gate.py [--php PATH] [--pin] [--only slug,slug]
-  --pin   fill in sha256 values the manifest leaves as '-' (when adding a row)
+OFFICIAL FILES: the product does not report a heuristic on a file whose sha256
+is the one wordpress.org publishes (OfficialChecksums). The gate used to fetch
+those lists live, and both engines answer "unknown" when a fetch fails: the
+repo's Windows PHP has no CA bundle, so every fetch failed there, and in docker
+the count moved with the network (6 lines, then 7, on the same files). The
+rules were then loosened to make five official files pass, which let real kits
+through (458fda1, reverted). The hashes are now pinned in
+tests/gate/official-sums.tsv and the engines make no request, so the result
+is the same online and offline. Only those exact bytes at that path in that
+release are suppressed; any other official file a rule starts to hit fails the
+gate until somebody looks at it and pins it.
+
+Usage: python scripts/plugin_gate.py [--php PATH] [--pin] [--pin-sums] [--only slug,slug]
+  --pin       fill in sha256 values the manifest leaves as '-' (when adding a row)
+  --pin-sums  append an official-sums.tsv row for a gated match on a file whose
+              hash wordpress.org's own list carries (needs the network)
 """
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -38,6 +53,7 @@ import zipfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MANIFEST = os.path.join(REPO, 'tests', 'gate', 'plugin-gate.tsv')
+SUMS = os.path.join(REPO, 'tests', 'gate', 'official-sums.tsv')
 
 
 def cache_dir():
@@ -86,6 +102,55 @@ def fetch(row):
             fh.write(data)
         os.replace(p + '.part', p)
     return p, ''
+
+
+def official_sums():
+    """(slug, version) -> {rel: [sha256]} from official-sums.tsv."""
+    out = {}
+    with open(SUMS, encoding='utf-8') as fh:
+        for n, line in enumerate(fh, 1):
+            line = line.rstrip('\n')
+            if not line.strip() or line.startswith('#'):
+                continue
+            f = line.split('\t')
+            if len(f) != 4 or not re.match(r'^[0-9a-f]{64}$', f[3]):
+                raise SystemExit('official-sums.tsv line %d: expected slug, version, path, sha256' % n)
+            out.setdefault((f[0], f[1]), {}).setdefault(f[2], []).append(f[3])
+    return out
+
+
+def seed_sums(d, row, pinned):
+    """The product's own checksum cache, holding the pinned hashes only.
+
+    A release with none gets the product's "wordpress.org has no list" marker,
+    so neither engine asks the network.
+    """
+    os.makedirs(os.path.join(d, row['slug']), exist_ok=True)
+    f = os.path.join(d, row['slug'], row['version'] + '.json')
+    if pinned:
+        with open(f, 'w', encoding='utf-8') as fh:
+            json.dump(pinned, fh)
+    else:
+        open(f + '.miss', 'w').close()
+
+
+_live = {}
+
+
+def live_list(row):
+    """--pin-sums only: wordpress.org's published list, rel -> [sha256]."""
+    k = (row['slug'], row['version'])
+    if k not in _live:
+        url = 'https://downloads.wordpress.org/plugin-checksums/%s/%s.json' % k
+        req = urllib.request.Request(url, headers={'User-Agent': 'ServerScrub plugin gate'})
+        j = json.loads(urllib.request.urlopen(req, timeout=60).read().decode('utf-8'))
+        if j.get('version') != row['version']:
+            raise SystemExit('%s: the list is for version %s' % (url, j.get('version')))
+        _live[k] = {}
+        for rel, h in j['files'].items():
+            v = h.get('sha256')
+            _live[k][rel] = v if isinstance(v, list) else [v]
+    return _live[k]
 
 
 def extract(zp, row, dest):
@@ -153,6 +218,12 @@ def main():
     args = sys.argv[1:]
     php = find_php(args[args.index('--php') + 1] if '--php' in args else None)
     pin = '--pin' in args
+    pin_sums = '--pin-sums' in args
+    sums_pinned = official_sums()
+    new_sums = set()
+    # No engine may reach wordpress.org: a verdict that depends on a fetch is a
+    # different verdict on a different day.
+    os.environ['SG_WPORG_DL'] = os.environ['SG_WPORG_API'] = 'file:///nonexistent-sg-gate'
     if php is None:
         print('GATE FAILED: no PHP interpreter to run the scanner verdict')
         return 1
@@ -182,9 +253,9 @@ def main():
             fails.append('%s: sha256 %s does not match the manifest %s' % (label, got, row['sha256']))
             continue
         work = tempfile.mkdtemp(prefix='sg-gate-')
-        # One checksum cache for both engines: the scanner fetches the
-        # wordpress.org list, the monitor reads it as it does on a server.
+        # One checksum cache for both engines, as on a server.
         sums = tempfile.mkdtemp(prefix='sg-gate-sums-')
+        seed_sums(sums, row, sums_pinned.get((row['slug'], row['version'])))
         os.environ['SG_PLUGIN_SUMS_CACHE'] = sums
         try:
             n = extract(zp, row, work)
@@ -204,6 +275,13 @@ def main():
                         # so a rule that regresses on official code stays visible.
                         suppressed += 1
                         continue
+                    if (pin_sums and row['place'] == 'plugin' and not f.get('serv45')
+                            and str(f.get('rule', '')).split('.')[-1] in GATED):
+                        rel = f['path'].split('/wp-content/plugins/' + row['slug'] + '/', 1)[-1]
+                        h = sha256_file(os.path.join(work, *f['path'].split('/')))
+                        if h in live_list(row).get(rel, []):
+                            new_sums.add((row['slug'], row['version'], rel, h))
+                            continue
                     if f.get('serv45') or str(f.get('rule', '')).split('.')[-1] in GATED:
                         fails.append('%s, %s, %s, %s, %s' % (eng, label, f['path'], f['rule'], f['severity']))
                     else:
@@ -227,6 +305,12 @@ def main():
         with open(MANIFEST, 'w', encoding='utf-8', newline='\n') as fh:
             fh.write('\n'.join(lines))
         print('  pinned %d row(s) in plugin-gate.tsv' % len(pinned))
+    if new_sums:
+        with open(SUMS, 'a', encoding='utf-8', newline='\n') as fh:
+            for t in sorted(new_sums):
+                fh.write('\t'.join(t) + '\n')
+        print('  pinned %d official file(s) in official-sums.tsv; read each one before committing, '
+              'then run the gate again' % len(new_sums))
     print('  Elementor Pro is not covered by this gate; its coverage comes from a read-only dry run on '
           'production, done outside the repo.')
     if suppressed:

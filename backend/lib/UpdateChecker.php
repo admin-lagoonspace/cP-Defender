@@ -542,13 +542,15 @@ class UpdateChecker {
      *   GET with a ?cb= the proxy has not seen     -> 4.36.0
      *
      * Only a different cache key misses it, so a single-use query parameter
-     * goes on every request. The headers are sent too: they are free, and
+     * goes on every request. It is random bytes, not time() plus three digits:
+     * two checks in one second shared that one 1 time in 900, and the second
+     * was then answerable from the first one's cache entry. The headers are sent too: they are free, and
      * they do work on the caches between a server and us that DO honour them.
      */
     private static function httpGet(string $url): ?string
     {
         $url .= (strpos($url, '?') === false ? '?' : '&')
-              . 'cb=' . time() . mt_rand(100, 999);
+              . 'cb=' . bin2hex(random_bytes(8));
 
         $headers = ['User-Agent: ' . self::USER_AGENT,
                     'Accept: application/json',

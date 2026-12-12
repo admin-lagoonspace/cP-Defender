@@ -48,7 +48,8 @@ foreach ($it as $f) {
     }
     // Is this wordpress.org's own file for the release? Scanner::runPatternScan()
     // then records fingerprints only, so a heuristic name here is suppressed
-    // in the product. Fetched live, as the zip was; offline means null.
+    // in the product. plugin_gate.py seeds the
+    // cache with the hashes pinned in official-sums.tsv and blocks the network.
     $official = $names ? OfficialChecksums::verify($p, $c) : null;
     foreach ($names as $n => $sev) {
         $short = preg_replace('/^SG\.WP\./', '', $n);
