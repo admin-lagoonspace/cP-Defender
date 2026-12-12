@@ -381,7 +381,23 @@ class Scanner {
         return $pids;
     }
 
-    /** Direct children of the given pids that are clamscan. */
+    /**
+     * Is this /proc comm one of the ClamAV clients a scan worker spawns?
+     *
+     * clamscan, or clamdscan since SERV-52. 'clamdscan' does not contain
+     * 'clamscan' -- there is a d in the middle -- so the old substring test
+     * would have left every clamd-path client unseen by both reapers. The
+     * daemon itself is 'clamd' and matches neither, which is the point: the
+     * scanner never signals clamd. Callers still restrict by parent or by
+     * process group, so cPanel's own mail-side clients are never touched.
+     */
+    public static function isClamClient(string $comm): bool
+    {
+        $c = trim($comm);
+        return $c === 'clamdscan' || strpos($c, 'clamscan') !== false;
+    }
+
+    /** Direct children of the given pids that are clamscan or clamdscan. */
     private static function clamscanChildrenOf(array $parentPids): array
     {
         $kids = [];
@@ -391,7 +407,7 @@ class Scanner {
         foreach (glob(self::procDir() . '/[0-9]*') ?: [] as $dir) {
             $pid  = (int) basename($dir);
             $comm = @file_get_contents($dir . '/comm');
-            if ($comm === false || strpos(trim($comm), 'clamscan') === false) { continue; }
+            if ($comm === false || !self::isClamClient($comm)) { continue; }
 
             $stat = @file_get_contents($dir . '/stat');
             if ($stat === false) { continue; }
@@ -1565,6 +1581,274 @@ class Scanner {
         return null;
     }
 
+    /* ══ Scan engine: clamd when it is reachable (SERV-52) ══════════════════
+     *
+     * Measured on a production host, a full /home scan ran at about 1.5
+     * files/s. Every batch started a new clamscan, and every clamscan loads
+     * the whole signature database -- around a gigabyte, tens of seconds --
+     * before it reads a single file. A clamd with that database already in
+     * memory was running on the same host and nothing used it.
+     *
+     * The rule for choosing it is the house rule: clamd is used only when
+     * every reason it might scan LESS than clamscan has been ruled out. Any
+     * doubt -- no binary, no config, no socket, no PONG, smaller limits, a
+     * file type switched off, an exclusion -- means clamscan, exactly as in
+     * 4.40.0, and the reason is logged.
+     */
+
+    /** What the clamscan path passes on its command line. clamd must not be below it. */
+    private const CLAM_MAX_FILESIZE = 52428800;    // --max-filesize=50M
+    private const CLAM_MAX_SCANSIZE = 209715200;   // --max-scansize=200M
+    /** clamscan passes neither of these, so it runs on the compiled defaults. */
+    private const CLAM_MAX_RECURSION = 17;
+    private const CLAM_MAX_FILES     = 10000;
+    /** The liveness probe: once per job, never per batch. */
+    private const CLAMD_PROBE_SECONDS = 5;
+    /** --multiscan on the clamd path. Decided by the docker parity run; see CHANGELOG. */
+    private const CLAMD_MULTISCAN = false;
+
+    /** Where clamd.conf is looked for, in order. Replaced only by tests. */
+    private static $clamdConfPaths = [
+        '/usr/local/cpanel/3rdparty/etc/clamd.conf',
+        '/etc/clamd.d/scan.conf',
+        '/etc/clamd.conf',
+    ];
+
+    /** DEVELOPMENT ONLY: point the clamd.conf search somewhere else. */
+    public static function setClamdConfPaths(array $paths): void { self::$clamdConfPaths = $paths; }
+
+    /**
+     * The engine for the job this instance is running, chosen once.
+     *
+     * @var array{job:int,engine:string,bin:?string,conf:?string,socket:?string,multiscan:bool,reason:string}|null
+     */
+    private $engine = null;
+
+    /**
+     * Resolve clamdscan the way clamscanBin() resolves clamscan: the
+     * clamdscan_path setting, then cPanel's 3rdparty copy, then the usual
+     * system locations.
+     */
+    public static function clamdscanBin(): ?string
+    {
+        $stored = (string) Database::setting('clamdscan_path', '');
+        if ($stored !== '' && is_executable($stored)) { return $stored; }
+        foreach (['/usr/local/cpanel/3rdparty/bin/clamdscan', '/usr/bin/clamdscan',
+                  '/usr/local/bin/clamdscan'] as $p) {
+            if (is_executable($p)) { return $p; }
+        }
+        return null;
+    }
+
+    /**
+     * clamd.conf as key => value. Keys clamd allows more than once
+     * (ExcludePath) come back as a list. Comments and blank lines dropped.
+     *
+     * @return array<string,string|string[]>
+     */
+    public static function parseClamdConf(string $text): array
+    {
+        $out = [];
+        foreach (preg_split('/\r?\n/', $text) as $line) {
+            $line = trim($line);
+            if ($line === '' || $line[0] === '#') { continue; }
+            $parts = preg_split('/\s+/', $line, 2);
+            $key   = $parts[0];
+            $val   = isset($parts[1]) ? trim($parts[1], " \t\"'") : '';
+            if ($key === 'ExcludePath') { $out[$key][] = $val; continue; }
+            $out[$key] = $val;
+        }
+        return $out;
+    }
+
+    /**
+     * A clamd size value in bytes: "50M", "100K", "2G", "1048576". 0 means
+     * no limit, as in ClamAV. Null for anything unreadable.
+     */
+    public static function clamSize(string $v): ?int
+    {
+        if (!preg_match('/^\s*(\d+)\s*([kKmMgG]?)[bB]?\s*$/', $v, $m)) { return null; }
+        $n = (int) $m[1];
+        switch (strtolower($m[2])) {
+            case 'k': return $n * 1024;
+            case 'm': return $n * 1048576;
+            case 'g': return $n * 1073741824;
+        }
+        return $n;
+    }
+
+    /**
+     * ClamAV's compiled-in limits for a daemon version string.
+     *
+     * Checked with `clamconf` on the docker image's ClamAV 1.4.7: a config
+     * that omits them gets MaxFileSize 100M, MaxScanSize 400M, MaxRecursion
+     * 17, MaxFiles 10000. Older ClamAV shipped 25M / 100M. Only 1.0 and
+     * later -- the LTS line cPanel ships -- is credited with the larger
+     * values; anything older or unreadable gets the old, smaller ones, so a
+     * daemon whose defaults cannot be established is never assumed to be at
+     * least as thorough as clamscan, and is not used.
+     *
+     * @return array{MaxFileSize:int,MaxScanSize:int,MaxRecursion:int,MaxFiles:int}
+     */
+    public static function clamdDefaultLimits(string $version): array
+    {
+        $new = false;
+        if (preg_match('/ClamAV\s+(\d+)\.(\d+)/', $version, $m)) {
+            $new = (int) $m[1] >= 1;
+        }
+        return [
+            'MaxFileSize'  => $new ? 104857600 : 26214400,
+            'MaxScanSize'  => $new ? 419430400 : 104857600,
+            'MaxRecursion' => self::CLAM_MAX_RECURSION,
+            'MaxFiles'     => self::CLAM_MAX_FILES,
+        ];
+    }
+
+    /**
+     * Why this clamd would scan less than clamscan does, or null if it would not.
+     *
+     * Limits first (spec requirement 4): a smaller MaxFileSize means a file
+     * clamscan reads is skipped by clamd and reported as nothing at all.
+     * Then the settings that make clamd skip content outright -- a file type
+     * switched off, an ExcludePath -- and DetectPUA, which clamscan does not
+     * enable and which would make the two engines disagree in the other
+     * direction. Each is a silent difference in results, which is what the
+     * request said must not happen.
+     *
+     * @param array<string,string|string[]> $conf
+     */
+    public static function clamdScanProblem(array $conf, string $version): ?string
+    {
+        $def  = self::clamdDefaultLimits($version);
+        $need = [
+            'MaxFileSize'  => self::CLAM_MAX_FILESIZE,
+            'MaxScanSize'  => self::CLAM_MAX_SCANSIZE,
+            'MaxRecursion' => self::CLAM_MAX_RECURSION,
+            'MaxFiles'     => self::CLAM_MAX_FILES,
+        ];
+        foreach ($need as $key => $min) {
+            if (isset($conf[$key]) && is_string($conf[$key])) {
+                $have = $key === 'MaxRecursion' || $key === 'MaxFiles'
+                      ? (preg_match('/^\s*\d+\s*$/', $conf[$key]) ? (int) $conf[$key] : null)
+                      : self::clamSize($conf[$key]);
+                if ($have === null) { return "clamd {$key} '{$conf[$key]}' unreadable"; }
+            } else {
+                $have = $def[$key];
+            }
+            // 0 is "no limit" in ClamAV, which is never below ours.
+            if ($have !== 0 && $have < $min) {
+                return "clamd {$key} {$have} below the clamscan limit {$min}";
+            }
+        }
+        foreach (['ScanArchive', 'ScanPE', 'ScanELF', 'ScanOLE2', 'ScanPDF', 'ScanSWF',
+                  'ScanXMLDOCS', 'ScanHWP3', 'ScanHTML', 'ScanMail', 'Bytecode',
+                  'PhishingSignatures', 'HeuristicAlerts', 'AlgorithmicDetection'] as $key) {
+            if (isset($conf[$key]) && is_string($conf[$key])
+                && in_array(strtolower($conf[$key]), ['no', 'false', 'off', '0'], true)) {
+                return "clamd {$key} is off, clamscan scans it";
+            }
+        }
+        if (!empty($conf['ExcludePath'])) {
+            return 'clamd has ExcludePath set, clamscan excludes nothing';
+        }
+        if (isset($conf['DetectPUA']) && is_string($conf['DetectPUA'])
+            && in_array(strtolower($conf['DetectPUA']), ['yes', 'true', 'on', '1'], true)) {
+            return 'clamd DetectPUA is on, clamscan runs without it';
+        }
+        return null;
+    }
+
+    /**
+     * One request/response on the clamd socket, bounded by $timeout seconds.
+     * Null on any failure -- connect, write, read or timeout.
+     */
+    private static function clamdTalk(string $socket, string $command, int $timeout): ?string
+    {
+        $errno = 0; $errstr = '';
+        $s = @stream_socket_client('unix://' . $socket, $errno, $errstr, $timeout);
+        if ($s === false) { return null; }
+        stream_set_timeout($s, $timeout);
+        $reply = null;
+        if (@fwrite($s, 'z' . $command . "\0") !== false) {
+            $r    = @fread($s, 512);
+            $meta = stream_get_meta_data($s);
+            if ($r !== false && $r !== '' && empty($meta['timed_out'])) {
+                $reply = rtrim($r, "\0\r\n");
+            }
+        }
+        fclose($s);
+        return $reply;
+    }
+
+    /**
+     * Pick the engine for one scan job (spec requirement 1).
+     *
+     * A raw PING on the socket rather than `clamdscan --ping`: --ping only
+     * exists from ClamAV 0.103, and the socket answers the same question on
+     * every version. VERSION comes from the DAEMON, because it is the
+     * daemon's compiled defaults that apply to anything its config omits.
+     *
+     * @return array{engine:string,bin:?string,conf:?string,socket:?string,multiscan:bool,reason:string}
+     */
+    public static function selectScanEngine(): array
+    {
+        $no = function (string $why): array {
+            return ['engine' => 'clamscan', 'bin' => null, 'conf' => null, 'socket' => null,
+                    'multiscan' => false, 'reason' => $why];
+        };
+
+        $bin = self::clamdscanBin();
+        if ($bin === null) { return $no('no clamdscan binary'); }
+
+        $conf = null;
+        foreach (self::$clamdConfPaths as $p) {
+            if (is_file($p) && is_readable($p)) { $conf = $p; break; }
+        }
+        if ($conf === null) { return $no('no clamd config file'); }
+
+        $c = self::parseClamdConf((string) @file_get_contents($conf, false, null, 0, 262144));
+        // --fdpass needs a local socket; a TCP-only clamd cannot take a descriptor.
+        $socket = isset($c['LocalSocket']) && is_string($c['LocalSocket']) ? $c['LocalSocket'] : '';
+        if ($socket === '') { return $no('clamd config ' . $conf . ' names no LocalSocket'); }
+        if (!file_exists($socket)) { return $no('clamd socket ' . $socket . ' does not exist'); }
+
+        $pong = self::clamdTalk($socket, 'PING', self::CLAMD_PROBE_SECONDS);
+        if ($pong !== 'PONG') { return $no('clamd ping failed'); }
+
+        $help = [];
+        @exec('timeout ' . self::CLAMD_PROBE_SECONDS . ' ' . escapeshellarg($bin) . ' --help 2>&1', $help);
+        $help = implode("\n", $help);
+        if (strpos($help, '--fdpass') === false || strpos($help, '--file-list') === false) {
+            return $no('clamdscan lacks --fdpass or --file-list');
+        }
+
+        $version = (string) self::clamdTalk($socket, 'VERSION', self::CLAMD_PROBE_SECONDS);
+        $problem = self::clamdScanProblem($c, $version);
+        if ($problem !== null) { return $no($problem); }
+
+        return ['engine' => 'clamd', 'bin' => $bin, 'conf' => $conf, 'socket' => $socket,
+                'multiscan' => self::CLAMD_MULTISCAN, 'reason' => ''];
+    }
+
+    /** The engine for $jobId, chosen and logged on the first call for that job. */
+    private function scanEngine(int $jobId): array
+    {
+        if ($this->engine !== null && $this->engine['job'] === $jobId) { return $this->engine; }
+        $e = self::selectScanEngine();
+        $e['job'] = $jobId;
+        $this->engine = $e;
+        Logger::info("Scan job {$jobId}: " . self::engineLine($e));
+        return $e;
+    }
+
+    /** "scan engine: clamd (socket /x)" or "scan engine: clamscan (why)". */
+    public static function engineLine(array $e): string
+    {
+        return $e['engine'] === 'clamd'
+             ? 'scan engine: clamd (socket ' . $e['socket'] . ($e['multiscan'] ? ', multiscan' : '') . ')'
+             : 'scan engine: clamscan (' . $e['reason'] . ')';
+    }
+
     /**
      * A PHP binary that certainly exists.
      *
@@ -2562,6 +2846,147 @@ class Scanner {
     }
 
     /**
+     * One batch on whichever engine this job is using.
+     *
+     * On clamd, a batch the daemon could not finish is never counted as clean
+     * (spec requirement 5): the FOUND lines it did print are kept, every file
+     * it did not report is handed to clamscan -- the 4.40.0 path, CPU cap and
+     * all -- and the rest of the job stays on clamscan.
+     *
+     * @param string[] $files
+     */
+    private function scanBatchOnEngine(string $bin, array $files, int $jobId): array
+    {
+        $e = $this->engine;
+        if ($e === null || $e['job'] !== $jobId || $e['engine'] !== 'clamd') {
+            return $this->scanBatch($bin, $files, $jobId);
+        }
+
+        $r = $this->scanBatchDaemon($e, $files, $jobId);
+        if ($r['error'] === '') { return $r['threats']; }
+
+        $this->engine = ['job' => $jobId, 'engine' => 'clamscan', 'bin' => null, 'conf' => null,
+                         'socket' => null, 'multiscan' => false,
+                         'reason' => 'clamd batch error: ' . $r['error']];
+        Logger::warn("Scan job {$jobId}: scan engine: clamd -> clamscan after batch error ("
+                   . $r['error'] . '); re-scanning ' . count($files) . ' file(s) of this batch');
+
+        $rest = [];
+        foreach ($files as $f) {
+            if (!isset($r['found'][$f])) { $rest[] = $f; }
+        }
+        return array_merge($r['threats'], $this->scanBatch($bin, $rest, $jobId));
+    }
+
+    /**
+     * Hand one batch to clamd through clamdscan.
+     *
+     * --fdpass: clamd runs as an unprivileged user that cannot open customer
+     * files. With it, this (root) process opens each file and passes the
+     * descriptor, so clamd reads exactly what clamscan would have read.
+     * --stream is NOT used: it is capped by StreamMaxLength and would change
+     * what is scanned.
+     *
+     * NOT wrapped in cpuCapPrefix(). The quota would cap this thin client,
+     * not the daemon doing the work; it would only make the client wait.
+     * timeout, nice and ionice stay, and 124 means what it means in
+     * scanBatch(). The daemon's own configuration and priority are never
+     * touched.
+     *
+     * @param string[] $files
+     * @return array{threats:array,found:array<string,bool>,error:string}
+     */
+    private function scanBatchDaemon(array $e, array $files, int $jobId): array
+    {
+        $out = ['threats' => [], 'found' => [], 'error' => ''];
+        if (!$files) { return $out; }
+
+        $listFile = tempnam(sys_get_temp_dir(), 'sg-scan-');
+        if ($listFile === false) { $out['error'] = 'could not write the file list'; return $out; }
+        file_put_contents($listFile, implode("\n", $files) . "\n");
+
+        $timeout = self::batchTimeout();
+        $cmd = sprintf(
+            'timeout %d nice -n%d ionice -c3 %s --config-file=%s --fdpass%s --infected --no-summary --file-list=%s 2>&1',
+            $timeout,
+            self::getCpuNice(),
+            escapeshellarg((string) $e['bin']),
+            escapeshellarg((string) $e['conf']),
+            $e['multiscan'] ? ' --multiscan' : '',
+            escapeshellarg($listFile)
+        );
+
+        $output = [];
+        $rc     = 0;
+        exec($cmd, $output, $rc);
+        @unlink($listFile);
+
+        $parsed = self::parseDaemonOutput($output, $rc);
+        foreach ($parsed['found'] as $hit) {
+            $out['found'][$hit[0]] = true;
+            $rec = $this->recordThreat($hit[0], $hit[1], $jobId);
+            if ($rec !== null) { $out['threats'][] = $rec; }
+        }
+
+        if ($rc === 124) {
+            // Unchanged from scanBatch(): abandoned, FOUND lines kept.
+            Logger::warn("Scan job {$jobId}: a batch of " . count($files)
+                       . " file(s) exceeded {$timeout}s and was abandoned");
+            return $out;
+        }
+        $out['error'] = $parsed['error'];
+        return $out;
+    }
+
+    /**
+     * Read clamdscan's output: FOUND lines, and whether the batch is trustworthy.
+     *
+     * An error is: exit 2 or any other exit outside 0/1/124, a line about the
+     * connection or socket, or an ERROR line for a file that still exists.
+     * An ERROR for a file that is gone is not one -- it was deleted between
+     * the walk and the scan, and clamscan would not have read it either;
+     * failing the engine over on every churned cache file would put a busy
+     * server back on clamscan for no gain.
+     *
+     * @param string[] $output
+     * @return array{found:array<int,array{0:string,1:string}>,error:string}
+     */
+    public static function parseDaemonOutput(array $output, int $rc): array
+    {
+        $found = [];
+        $error = '';
+        $fileErrors = 0;
+        $goneErrors = 0;
+        foreach ($output as $line) {
+            $line = rtrim($line);
+            if (preg_match('/^(.+):\s+(.+)\s+FOUND$/', $line, $m)) {
+                $found[] = [$m[1], $m[2]];
+                continue;
+            }
+            if (preg_match('#^(/.+?):\s+(.*)\s+ERROR$#', $line, $m)) {
+                if (file_exists($m[1]) || is_link($m[1])) {
+                    $fileErrors++;
+                    if ($error === '') { $error = 'could not scan ' . $m[1] . ': ' . $m[2]; }
+                } else {
+                    $goneErrors++;
+                }
+                continue;
+            }
+            if (stripos($line, 'ERROR') !== false || stripos($line, 'connect') !== false
+                || stripos($line, 'socket') !== false) {
+                if ($error === '') { $error = substr($line, 0, 200); }
+            }
+        }
+        if ($error === '' && $rc !== 0 && $rc !== 1 && $rc !== 124) {
+            // Exit 2 explained entirely by vanished files is the one benign case.
+            if (!($rc === 2 && $goneErrors > 0 && $fileErrors === 0)) {
+                $error = 'clamdscan exit ' . $rc;
+            }
+        }
+        return ['found' => $found, 'error' => $error];
+    }
+
+    /**
      * Persist one ClamAV detection and report it.
      *
      * Returns null when a not-malware verdict covers this file's current
@@ -2621,6 +3046,11 @@ class Scanner {
         // not move. Batching gives a real, rising count.
         $batchSize = max(25, min(1000, (int) (Database::setting('scan_batch_size', '200') ?? 200)));
 
+        // clamd or clamscan, decided once for the whole job (SERV-52) -- a
+        // server-wide sweep calls this once per account, and the probe is not
+        // repeated for each of them.
+        $this->scanEngine($jobId);
+
         $threats = [];
         $batch   = [];
         $scanned = 0;
@@ -2654,7 +3084,7 @@ class Scanner {
             $batch[] = $file;
             if (count($batch) < $batchSize) { continue; }
 
-            $threats = array_merge($threats, $this->scanBatch($bin, $batch, $jobId));
+            $threats = array_merge($threats, $this->scanBatchOnEngine($bin, $batch, $jobId));
             $scanned += count($batch);
             $batch = [];
             self::recordProgress($jobId, $baseFiles + $scanned, $baseThreats + count($threats));
@@ -2681,7 +3111,7 @@ class Scanner {
         }
 
         if ($batch) {
-            $threats = array_merge($threats, $this->scanBatch($bin, $batch, $jobId));
+            $threats = array_merge($threats, $this->scanBatchOnEngine($bin, $batch, $jobId));
             $scanned += count($batch);
         }
 
@@ -4341,7 +4771,7 @@ class Scanner {
         return $rc === 0;
     }
 
-    /** clamscan processes still in the given process group. */
+    /** clamscan or clamdscan processes still in the given process group. */
     private static function clamscanPidsForGroup(int $pgid): array
     {
         $pids = [];
@@ -4349,16 +4779,27 @@ class Scanner {
         foreach (glob(self::procDir() . '/[0-9]*') ?: [] as $dir) {
             $pid  = (int) basename($dir);
             $comm = @file_get_contents($dir . '/comm');
-            if ($comm === false || strpos(trim($comm), 'clamscan') === false) {
+            if ($comm === false || !self::isClamClient($comm)) {
                 continue;
             }
             $stat = @file_get_contents($dir . '/stat');
             if ($stat === false) { continue; }
-            // Field 5 is the process group id; the command name in field 2 can
-            // contain spaces, so parse from the closing parenthesis.
+            // Field 5 is the process group id, field 6 the session; the
+            // command name in field 2 can contain spaces, so parse from the
+            // closing parenthesis.
+            //
+            // The SESSION as well as the group. Every batch runs under
+            // timeout(1), and GNU timeout calls setpgid(0, 0) so it can signal
+            // its own group -- so the client it starts is in timeout's group,
+            // never the worker's, and matching the group alone found nothing
+            // (seen in docker for SERV-52: worker pgid 1, clamdscan pgid 8).
+            // The worker is a session leader (posix_setsid in scan.php), so
+            // its pgid is also its session id, and timeout does not leave the
+            // session. A client of cPanel's mail side is in neither.
             $tail = substr($stat, strrpos($stat, ')') + 2);
             $f    = explode(' ', $tail);
-            if (isset($f[2]) && (int) $f[2] === $pgid) {
+            if ((isset($f[2]) && (int) $f[2] === $pgid)
+                || (isset($f[3]) && (int) $f[3] === $pgid)) {
                 $pids[] = $pid;
             }
         }

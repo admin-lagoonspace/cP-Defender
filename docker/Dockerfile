@@ -68,6 +68,34 @@ RUN php -r 'exit(class_exists("ZipArchive") ? 0 : 1);' \
 # rather than discovering it in a test result.
 RUN php -m | grep -qi posix || echo "NOTE: posix extension absent in php:${PHP_STREAM}"
 
+# ── ClamAV: both scan engines, so the clamd path can be exercised (SERV-52) ──
+#
+# The image had no ClamAV at all, so Scanner::runClamScan() fell straight
+# through to the pattern engine here and neither the clamscan batch path nor
+# the clamd path had ever run in docker. clamd is TEST INFRASTRUCTURE: the
+# plugin installer does not install, enable or configure it on a server.
+#
+# The real signature database is fetched at build time, deliberately. The
+# defect being fixed is that every batch reloads that database -- on a test
+# set of three signatures the reload costs nothing and a throughput figure
+# would prove nothing. If freshclam cannot reach the mirror the build still
+# succeeds, records clamav_db=none, and Scanner::clamSignaturesPresent() stays
+# false, so a measurement taken on that image is reported as not run.
+RUN dnf -y install clamav clamd clamav-update \
+ && dnf clean all && rm -rf /var/cache/dnf
+COPY clamd-test.conf /etc/clamd.d/scan.conf
+COPY clamd-ctl.sh    /usr/local/bin/clamd-ctl
+COPY serverscrub-test.ndb /var/lib/clamav/serverscrub-test.ndb
+RUN chmod +x /usr/local/bin/clamd-ctl \
+ && chmod 0644 /etc/clamd.d/scan.conf /var/lib/clamav/serverscrub-test.ndb \
+ && sed -i 's/^Example/#Example/' /etc/freshclam.conf \
+ && if freshclam --stdout --no-warnings >/tmp/freshclam.log 2>&1; then \
+        echo "clamav_db=real" > /etc/serverscrub-clamav-db; \
+    else \
+        tail -3 /tmp/freshclam.log; echo "NO-REAL-DB: freshclam failed"; \
+        echo "clamav_db=none" > /etc/serverscrub-clamav-db; \
+    fi
+
 # The versions that matter, recorded in the image so a test report can state
 # what it actually ran against instead of what it assumed.
 RUN { \
@@ -76,6 +104,8 @@ RUN { \
       echo "sqlite_pdo=$(php -r 'echo (new PDO("sqlite::memory:"))->query("select sqlite_version()")->fetchColumn();')"; \
       echo "python=$(python3 -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])')"; \
       echo "php_stream=${PHP_STREAM}"; \
+      echo "clamav=$(clamscan --version 2>/dev/null | cut -d/ -f1)"; \
+      cat /etc/serverscrub-clamav-db; \
     } > /etc/serverscrub-test-env
 
 COPY seed-cpanel.sh /usr/local/bin/seed-cpanel.sh

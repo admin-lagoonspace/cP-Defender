@@ -87,6 +87,7 @@ backend/lib/Scanner.php	reEnable	1
 backend/lib/Scanner.php	restoreFromQuarantine	1
 backend/lib/Scanner.php	restoreMode	1
 backend/lib/Scanner.php	scanBatch	3
+backend/lib/Scanner.php	scanBatchDaemon	3
 backend/lib/Scanner.php	startScan	2
 backend/lib/SignatureFeeds.php	fetchOne	7
 backend/lib/Signatures.php	export	5
