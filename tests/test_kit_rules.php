@@ -277,7 +277,10 @@ t_ok(in_array(hash('sha256', $KIT_INI), $vals, true),
 // from 1,000 to 1,200 with them, openly: the seed is loaded into one hash
 // index per process, and 200 more rows is a few KB. A further jump past this
 // still fails here and has to be argued for.
-t_ok(count($seed) <= 1200, 'the seed stays under ~1,200 rows');
+// SERV-70 argues for it: 181 fingerprints confirmed on one live server make
+// 1,204 rows. Measured, the last 67 cost 65 KB and about 17 ms once per process.
+// 1,250, so that the next batch has to come here again.
+t_ok(count($seed) <= 1250, 'the seed stays under 1,250 rows: every process that scans loads all of it');
 
 define('SG_LEARNED_FILE', $ctx['sandbox'] . '/learned/learned-signatures.json');
 define('SG_LEARNED_SEED', $ctx['repo'] . '/backend/data/learned-seed.json');

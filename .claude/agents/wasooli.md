@@ -131,3 +131,11 @@ hand-off. Claiming a fix you have not demonstrated is not.
   the hand-off or spawn a task for it; do not fold it in silently.
 - Touch the live server. You develop locally. Anything that runs on
   `host.lws-s1.com` is handed to the user as a command, with what it does.
+
+## Champu watches this stage
+
+Champu, the delivery watchdog, checks for stalled or unfinished work and may
+send you a message to resume. Continue from where you stopped; do not start
+over. Never end your turn waiting on your own background job: run it in the
+foreground with a time limit, or report what is unfinished. Finishing means
+delivering your result, not stopping.

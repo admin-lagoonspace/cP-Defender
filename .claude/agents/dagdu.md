@@ -122,3 +122,11 @@ yourself unless the user asks you to — they may want to read the spec first.
 - Carry an assumption into a spec unlabelled. If you had to guess, the guess
   goes under Open questions, even if you are fairly confident.
 - Promise a timeline. You do not know how long anything takes.
+
+## Champu watches this stage
+
+Champu, the delivery watchdog, checks for stalled or unfinished work and may
+send you a message to resume. Continue from where you stopped; do not start
+over. Never end your turn waiting on your own background job: run it in the
+foreground with a time limit, or report what is unfinished. Finishing means
+delivering your result, not stopping.

@@ -1,0 +1,26 @@
+# ServerScrub — the test image with systemd as PID 1 (SERV-62).
+#
+# The ordinary image has no systemd, so nothing that depends on a kernel CPU
+# quota, a memory limit or a transient unit could run there: the scanner's own
+# clamd is refused with "no systemd" and that refusal is all the suite can see.
+#
+#   COMPOSE_PROJECT_NAME=serv62 docker compose -f docker/compose.yml build test
+#   docker build -f docker/Dockerfile.systemd -t serverscrub-test:systemd docker
+#   docker run -d --name serv62-systemd --privileged --cgroupns=private \
+#     --tmpfs /run --tmpfs /tmp:exec -v "$PWD:/opt/serverscrub-src:ro" \
+#     serverscrub-test:systemd
+#   docker exec serv62-systemd bash /opt/serverscrub-src/tests/probes/probe_own_clamd.sh
+#
+# cgroup version is the docker host's (v2 on Docker Desktop). A stock
+# AlmaLinux 8 server uses v1; that difference has to be checked on a host.
+ARG BASE=serverscrub-test:php7.4
+FROM ${BASE}
+RUN dnf -y install systemd util-linux procps-ng && dnf clean all \
+ && rm -f /etc/systemd/system/*.wants/* /lib/systemd/system/multi-user.target.wants/* \
+          /lib/systemd/system/local-fs.target.wants/* \
+          /lib/systemd/system/sockets.target.wants/*udev* \
+ && systemctl mask systemd-logind getty.target console-getty.service
+ENV container=docker
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT []
+CMD ["/usr/sbin/init"]

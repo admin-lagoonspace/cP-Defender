@@ -1049,7 +1049,8 @@ try {
 
             /* A report about a directory tree (SG.Anomaly.*), or any row whose
              * path is a directory, is never acted on -- dry run or not. */
-            $ro = Scanner::reportOnlyFinding((string) $t['threat_name'], $path);
+            $ro = Scanner::reportOnlyFinding((string) $t['threat_name'], $path)
+               ?? Scanner::reviewOnlyFinding((string) $t['threat_name']);
             if ($ro !== null) {
                 $counts['report-only'] = ($counts['report-only'] ?? 0) + 1;
                 printf("  id=%-6d %-8s %-28s REPORT ONLY  %s%s", $id,

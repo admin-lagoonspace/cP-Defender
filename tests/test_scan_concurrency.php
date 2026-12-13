@@ -397,7 +397,10 @@ t_contains($wo, 'self::isCancelled($jobId)',
     'and a stop request still takes effect while it is waiting');
 
 // A scan that gives up must not be recorded as having completed.
-$loop = substr($sc2, strpos($sc2, 'foreach ($this->walkFiles($path)'), 1400);
+// Both of runClamScan()'s loops hand batches over through flushBatch() (SERV-62).
+t_eq(2, substr_count(t_fn_body($sc2, 'runClamScan', 'php'), '$this->flushBatch('),
+    'every batch goes through the one place that checks');
+$loop = t_fn_body($sc2, 'flushBatch', 'php');
 t_contains($loop, 'self::waitOutBackup($jobId)',
     'the batch loop checks between batches');
 $cancelPos = strpos($loop, 'self::isCancelled($jobId)');

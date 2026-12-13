@@ -8,6 +8,7 @@
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/LearnedSignatures.php';
+require_once __DIR__ . '/PhpFlow.php';
 
 /**
  * ServerScrub — Heuristic rule engine
@@ -377,14 +378,15 @@ class Heuristics
                 'not_path' => self::CORE_OR_LIBRARY,
                 'none'     => [
                     '/wp_verify_nonce\s*\(|check_admin_referer\s*\(|check_ajax_referer\s*\(/i',
-                    // A one-time login key is consumed (UpdraftCentral's magic
-                    // link); a planted backdoor token is the persistence and
-                    // is never removed.
-                    '/delete_user_meta\s*\(/i',
                     // Signed or password-checked logins (UpdraftCentral, SSO,
                     // login forms) verify before they set the cookie.
                     '/openssl_verify\s*\(|hash_hmac\s*\(|wp_signon\s*\(|wp_check_password\s*\(|wp_authenticate\s*\(/i',
                 ],
+                // A one-time login key is consumed (UpdraftCentral's magic
+                // link); a planted backdoor token is the persistence and is
+                // never removed. The key deleted must be the key looked up:
+                // until 4.40.1 any delete_user_meta() in the file was enough.
+                'flow'     => 'unconsumed_login_token',
             ],
 
             // Narrower but unconditional: a drop-in or mu-plugin has no reason
@@ -697,6 +699,24 @@ class Heuristics
             ],
         ];
 
+        // Keep the released action boundary. The extended checks create
+        // separate findings so their review policy survives database storage.
+        foreach (self::$rules as $i => $rule) {
+            $name = $rule['name'];
+            if (!isset(self::REVIEW_REASONS[$name . '_review'])) continue;
+            if ($name === 'auth_cookie_from_request') {
+                unset(self::$rules[$i]['flow']);
+                self::$rules[$i]['none'][] = '/delete_user_meta\s*\(/i';
+                $rule['all'][] = '/delete_user_meta\s*\(/i';
+            } else {
+                $rule['flow'] = 'stored_data_target';
+            }
+            $rule['name'] .= '_review';
+            $rule['severity'] = 'low';
+            $rule['report_only'] = true;
+            $rule['why'] = self::REVIEW_REASONS[$rule['name']];
+            self::$rules[] = $rule;
+        }
         return self::$rules;
     }
 
@@ -1245,10 +1265,42 @@ class Heuristics
 
     /** Rules that act. Kept in step with monitor.py PREVENT_RULES. */
     public const PREVENT_RULES = ['alfa_web_shell', 'file_manager_shell', 'fake_plugin_dropper',
-                                  'hidden_numeric_mailer', 'hex_dropper_dir', 'mu_link_injector'];
+                                  'hidden_numeric_mailer', 'hex_dropper_dir', 'mu_link_injector',
+                                  'sql_admin_creator', 'packed_web_shell'];
 
     /** Rules that only report. Kept in step with monitor.py REPORT_ONLY. */
-    public const PREVENT_REPORT = ['hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat'];
+    public const PREVENT_REPORT = ['hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat',
+                                   'sql_admin_creator_review', 'packed_code_review', 'foreign_owner_php'];
+
+    /** @return string[] every rule whose findings a person must judge, whichever table it is in */
+    public static function reportOnlyRules(): array
+    {
+        $out = self::PREVENT_REPORT;
+        foreach (self::rules() as $r) { if (!empty($r['report_only'])) { $out[] = $r['name']; } }
+        return $out;
+    }
+
+    /**
+     * What an excuse from a 4.40.1 rule still owes the operator. These shapes
+     * were excused up to 4.40.1; the checks behind them also describe a genuine
+     * LMS registration and 16 of 26 ordinary login idioms, so they are separate
+     * rules that only report.
+     */
+    public const REVIEW_REASONS = [
+        'auth_cookie_from_request_review' => 'Review how the login consumes its user metadata token.',
+        'self_healing_dropper_review' => 'Review how this code uses a data file written from stored content.',
+    ];
+
+    // Extra flow analysis is advisory. Skip it on large or dense inputs.
+    // A crafted 400 KB file of include statements held the first version of it
+    // for 10 s in the monitor and ended a scan on PHP's memory limit. Mirrors
+    // within_review_budget() in monitor.py.
+    private const REVIEW_BYTES = 131072;
+    private static function withinReviewBudget(string $content): bool
+    {
+        return strlen($content) <= self::REVIEW_BYTES && substr_count($content, '(') <= 2048
+            && substr_count($content, '$') <= 4096;
+    }
 
     /** Every file name WordPress 6.0 to 7.2 ships in a site root that starts with "wp". */
     public const WP_ROOT_CORE = ['wp-activate.php', 'wp-blog-header.php', 'wp-comments-post.php',
@@ -1302,6 +1354,31 @@ class Heuristics
                                . '(WP Super Cache) or the attacker\'s own repository'];
         }
 
+        // SERV-68: an administrator written straight into the database.
+        $sql = $php && $open ? self::sqlAdminCreator($p, $content, $lower) : null;
+        if ($sql === 'act') {
+            $hits[] = ['name' => 'sql_admin_creator', 'severity' => 'critical',
+                       'why'  => 'Searches for wp-config.php, reads the database password out of it and adds '
+                               . 'WordPress administrators with generated names, for anyone who opens its URL'];
+        } elseif ($sql === 'report') {
+            $hits[] = ['name' => 'sql_admin_creator_review', 'severity' => 'medium', 'report_only' => true,
+                       'why'  => 'Adds a WordPress administrator straight into the database with the password '
+                               . 'from wp-config.php. Migration and account-recovery scripts do this too, so '
+                               . 'it is left for review; delete it if you did not put it there'];
+        }
+
+        // SERV-69: a web shell packed into one enormous line.
+        $pk = $php && $open ? self::packedCode($p, $content, $lower) : null;
+        if ($pk === 'act') {
+            $hits[] = ['name' => 'packed_web_shell', 'severity' => 'critical',
+                       'why'  => 'Unpacks code hidden in one enormous line, runs it and takes orders from '
+                               . 'the request, outside any plugin or theme - a packed web shell'];
+        } elseif ($pk === 'report') {
+            $hits[] = ['name' => 'packed_code_review', 'severity' => 'medium', 'report_only' => true,
+                       'why'  => 'Unpacks and runs code hidden in one enormous line. Some commercial scripts '
+                               . 'are sold encoded this way, so it is left for review'];
+        }
+
         // 1.4 Hidden numeric PHP: a mailer when it reads the request and sends.
         if ($base !== '' && $base[0] === '.' && preg_match('/^\.[0-9]{10,20}\.php$/', $base)) {
             if (preg_match('/\$_(?:GET|POST|REQUEST)\s*\[/', $content)
@@ -1352,6 +1429,309 @@ class Heuristics
             }
         }
         return $hits;
+    }
+
+    // ── packed_web_shell (SERV-69) ──────────────────────────────────────────
+
+    /** A packed payload is one line at least this long with almost no spaces in it. */
+    private const PACKED_LINE = 50000;
+
+    /**
+     * 'act', 'report' or null.
+     *
+     * A 1.5 MB shell, 1,554,791 characters of it on one line, was reported only
+     * for its file name. Size was not the reason: every limit here is above
+     * it. The ClamAV walk runs the kit rules and nothing else, so the flat
+     * eval and long_base64 patterns were never asked; and they want the
+     * decoder directly inside eval(), which this family does not write.
+     *
+     * 'act' needs two more things read out of the code: what eval() runs IS
+     * that line, unpacked, and it runs only for a request that asks for it. The
+     * first version took any packed line, any eval and any $_REQUEST in one
+     * file, which is an encoded billing module: its own code reads the request,
+     * and the encoder's eval runs whoever calls. Modules sold encoded look the
+     * same to a regex as packed shells do, so what cannot be told apart is
+     * reported.
+     *
+     * Finding the line is literal searches and one pass, and the code is read
+     * with its long strings taken out, so time grows with the size of the file
+     * and with nothing in it. Mirrors packed_code() in monitor.py.
+     */
+    public static function packedCode(string $p, string $content, ?string $lower = null): ?string
+    {
+        if (strlen($content) < self::PACKED_LINE) { return null; }
+        $lower = $lower ?? strtolower($content);
+        if (strpos($lower, 'base64_decode') === false && strpos($lower, 'str_rot13') === false) { return null; }
+        if (strpos($lower, 'gzinflate') === false && strpos($lower, 'gzuncompress') === false
+            && strpos($lower, 'gzdecode') === false) { return null; }
+        if (!preg_match('/(?<![\w>:$])(?:eval|assert|create_function)\s{0,16}\(/', $lower)) { return null; }
+        $short = ''; $from = 0; $packed = $long = false;
+        for ($i = 0, $n = strlen($content); $n - $i >= self::PACKED_LINE; $i = $e + 1) {
+            // A newline in the next 50,000 bytes: no line up to it is long enough.
+            $e = strrpos(substr($content, $i, self::PACKED_LINE), "\n");
+            if ($e !== false) { $e += $i; continue; }
+            $e = strpos($content, "\n", $i);
+            if ($e === false) { $e = $n; }
+            // Minified script has a space every few dozen characters.
+            if (substr_count($content, ' ', $i, $e - $i) * 200 >= $e - $i) { continue; }
+            $packed = true;
+            if (strlen($short) + $i - $from > self::SQLA_MAX) { $long = true; }
+            if (!$long) { $short .= substr($content, $from, $i - $from) . self::packedShort(substr($content, $i, $e - $i)); }
+            $from = $e;
+        }
+        if (!$packed) { return null; }
+        if (!preg_match('/_(?:GET|POST|REQUEST|COOKIE)\b/', $content) || preg_match(self::SQLA_SKIP, $p)
+            || $long || strlen($short) + $n - $from > self::SQLA_MAX) { return 'report'; }
+        return self::packedOnRequest($short . substr($content, $from)) ? 'act' : 'report';
+    }
+
+    /** A packed line with every long string in it replaced by one word. */
+    private static function packedShort(string $line): string
+    {
+        // 'abc'.'def': the same string, cut up.
+        $line = str_replace(["'.'", "' . '", '"."', '" . "'], '', $line);
+        $out = '';
+        for ($i = 0, $n = strlen($line); $i < $n && strlen($out) <= self::SQLA_MAX; $i += $len) {
+            $len = strcspn($line, "'\"", $i);
+            $out .= $len >= self::PACKED_PIECE ? 'SGPACKEDBLOB' : substr($line, $i, $len);
+            if ($i + $len < $n) { $out .= $line[$i + $len]; $len++; }
+        }
+        return $out;
+    }
+
+    private const PACKED_PIECE = 20000;
+    /** The loader of a commercial encoder, or a file that is only ever included by its application. */
+    private const PACKED_SOLD  = '/\bdefined\s*\(|ioncube|_il_exec|sg_load|SourceGuardian|ZendGuard|Zend\s?Optimizer/i';
+
+    /** Is the packed line what eval() runs, and only when the request says so? */
+    private static function packedOnRequest(string $c): bool
+    {
+        if (strpos($c, 'SGPACKEDBLOB') === false || preg_match(self::PACKED_SOLD, $c)) { return false; }
+        $mk = PhpFlow::masks($c);
+        if ($mk === null) { return false; }
+        $f = new PhpFlow($mk[0], $mk[1], function (string $e): bool { return strpos($e, 'SGPACKEDBLOB') !== false; });
+        if (!$f->ok) { return false; }
+        $req = '/\$_(?:GET|POST|REQUEST|COOKIE)\b/';
+        preg_match_all('/(?<![\w>:$])(?:eval|assert|create_function)\s*\(/i', $mk[1], $m, PREG_OFFSET_CAPTURE);
+        foreach (array_slice($m[0], 0, 16) as [$t, $o]) {
+            $a = $o + strlen($t);
+            if (!$f->holds(substr($mk[0], $a, $f->operandEnd($a) - $a), $f->fnAt($a), $a)) { continue; }
+            foreach ($f->ways($a) as $way) {
+                foreach ($way as [$cond, $at]) {
+                    if (preg_match($req, $cond)) { return true; }
+                    preg_match_all('/\$(\w+)/', $cond, $v);
+                    foreach ($v[1] as $x) { if (preg_match($req, $f->lastValue($x, $f->fnAt($at), $at))) { return true; } }
+                }
+            }
+        }
+        return false;
+    }
+
+    // ── sql_admin_creator (SERV-68) ─────────────────────────────────────────
+
+    /** In installed code only the full match is mentioned, and nothing is moved. */
+    private const SQLA_SKIP  = '#/wp-content/(?:plugins|themes)/|/wp-(?:includes|admin)/|/vendor/|/node_modules/#';
+    private const SQLA_MAX   = 131072;
+    /** All of it: wp-config.php read as text, its password used, an administrator inserted. */
+    private const SQLA_CORE  = [
+        '/(?<![\w>:$])(?:file_get_contents|file|fopen|token_get_all|readfile|php_strip_whitespace)\s*\(|SplFileObject/i',
+        '/DB_NAME|DB_PASSWORD|table_prefix/',
+        '/\bnew\s+\\\\?(?:mysqli|PDO)\b|\bmysqli?_connect\s*\(/i',
+        '/\b(?:INSERT|REPLACE)\s[^;]{0,300}?(?:users\b|user_login)/i',
+        '/administrator/',
+    ];
+    private const SQLA_WP    = '/\b(?:require|include)(?:_once)?\b[^;]{0,200}wp-(?:load|blog-header|settings|config)\b/i';
+    /** Somebody is asked, or it runs from a shell: a tool, whatever it inserts. */
+    private const SQLA_INPUT = '/\$_(?:GET|POST|REQUEST|COOKIE|FILES)\b|php:\/\/(?:input|stdin)|\bfilter_input\s*\(|\$arg[vc]\b'
+                             . '|[\'"]argv[\'"]|\bSTDIN\b|\bphp_sapi_name\s*\(|\bPHP_SAPI\b|\bgetopt\s*\(|\breadline\s*\(|PHP_AUTH_'
+                             . '|\$_(?:SESSION|ENV)\b|\bgetenv\s*\(|\bdefined\s*\(|\$_SERVER\s*\[\s*[\'"](?!DOCUMENT_ROOT|HTTP_HOST|SERVER_NAME|HTTPS)/i';
+    private const SQLA_HUNT  = '/(?<![\w>:$])(?:glob|scandir|opendir)\s*\(|\bnew\s+\\\\?(?:Recursive|Filesystem)?(?:Directory|Glob)?Iterator/i';
+
+    /**
+     * 'act', 'report' or null.
+     *
+     * Found on a live site: 2.7 KB in the web root, no WordPress call and no
+     * request input, so admin_creator and every shell rule had nothing to
+     * match. Two new administrators for each visit.
+     *
+     * A migration, import or recovery script also reads wp-config.php and
+     * inserts an administrator. What none of them does is all of this at once:
+     * go looking for a wp-config.php, insert the administrator for whoever
+     * opens the page, asking for nothing, and draw the LOGIN NAME at random
+     * from a list of names. A random password beside a fixed login is a
+     * recovery tool, a login with a random number in it is a staging tool, and
+     * code that is only defined does nothing when opened. All of those, and
+     * anything PhpFlow cannot follow, are reported only.
+     * Mirrors sql_admin_creator() in monitor.py.
+     */
+    public static function sqlAdminCreator(string $p, string $content, ?string $lower = null): ?string
+    {
+        if (strlen($content) > self::SQLA_MAX) { return null; }
+        $lower = $lower ?? strtolower($content);
+        foreach (['insert|replace', 'user', 'admin', 'capabilities'] as $need) {
+            $seen = false;
+            foreach (explode('|', $need) as $w) { if (strpos($lower, $w) !== false) { $seen = true; break; } }
+            if (!$seen) { return null; }
+        }
+        // Escapes decoded, 'a' . 'b' joined, comments dropped.
+        $t = self::flowText($content);
+        $l = strtolower($t);
+        foreach (['wp-config', 'usermeta', 'capabilities'] as $w) { if (strpos($l, $w) === false) { return null; } }
+        foreach (self::SQLA_CORE as $re) { if (!preg_match($re, $t)) { return null; } }
+        if (preg_match(self::SQLA_WP, $t)) { return null; }
+        $act = !preg_match(self::SQLA_INPUT, $t) && preg_match(self::SQLA_HUNT, $t) && self::sqlaOnOpen($content);
+        if (preg_match(self::SQLA_SKIP, $p)) { return $act ? 'report' : null; }
+        return $act ? 'act' : 'report';
+    }
+
+    /** A condition about finding and reading the site, not about whether to run. */
+    private const SQLA_COND = '/\b(?:is_file|file_exists|is_readable|filesize)\s*\(\s*(?:\$|[^;]{0,100}wp-config)|\b(?:preg_match\w*|strpos|stripos|str_contains'
+                            . '|file_get_contents|is_dir|mysqli\w*|basename|glob|scandir)\s*\(|connect_err|->\s*(?:query|prepare|execute|fetch\w*|num_rows|insert_id|affected_rows)\b/i';
+
+    /** Does opening this file insert an administrator whose login was drawn from a list of names? */
+    private static function sqlaOnOpen(string $content): bool
+    {
+        $mk = PhpFlow::masks($content);
+        if ($mk === null || strpos($content, '#!') === 0) { return false; }
+        [$txt, $code] = $mk;
+        // Lists of at least two strings, by name.
+        $lists = [];
+        preg_match_all('/(?<!\w)(\w+)\s*=\s*(?:\[|array\s*\(|explode\s*\()(?=\s*[\'"][^\'"]{0,400}[\'"]\s*,\s*[\'"])/i', $txt, $m);
+        foreach ($m[1] as $v) { $lists[$v] = true; }
+        if (!$lists) { return false; }
+        $mixed = [];
+        preg_match_all('/(?<![\w$>:])shuffle\s*\(\s*\$(\w+)/i', $code, $m);
+        foreach ($m[1] as $v) { $mixed[$v] = true; }
+        $rand = '/(?<![\w>:$])(?:mt_rand|rand|random_int|array_rand)\s*\(/i';
+        $f = new PhpFlow($txt, $code, function (string $e, PhpFlow $f, int $fn, int $before) use ($lists, $mixed, $rand): bool {
+            preg_match_all('/(?<!\w)(\w+)\s*\[([^\[\];]{1,120})\]/', $e, $m, PREG_SET_ORDER);
+            foreach ($m as [, $name, $at]) {
+                if (!isset($lists[$name])) { continue; }
+                if (isset($mixed[$name]) || preg_match($rand, $at)) { return true; }
+                preg_match_all('/\$(\w+)/', $at, $v);
+                foreach ($v[1] as $x) { if (preg_match($rand, $f->lastValue($x, $fn, $before))) { return true; } }
+            }
+            return preg_match('/(?<![\w>:$])array_rand\s*\(\s*array_flip\s*\(\s*(?:\$|\w+::)?(\w+)/i', $e, $m) === 1 && isset($lists[$m[1]]);
+        });
+        if (!$f->ok) { return false; }
+        foreach (self::sqlaInserts($txt, $code) as [$login, $used, $run]) {
+            if (!$f->holds($login, $f->fnAt($used), $used)) { continue; }
+            foreach ($f->ways($run) as $way) {
+                $free = true;
+                foreach ($way as [$cond, $at]) {
+                    $about = preg_match(self::SQLA_COND, $cond) === 1;
+                    preg_match_all('/\$(\w+)/', $cond, $v);
+                    foreach ($v[1] as $x) {
+                        $about = $about || preg_match(self::SQLA_COND, $f->lastValue($x, $f->fnAt($at), $at))
+                              || preg_match('/\bpreg_match\w*\s*\([^;]{0,400}\$' . $x . '\b/i', $code);
+                    }
+                    if (!$about) { $free = false; break; }
+                }
+                if ($free) { return true; }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Every user_login this file inserts: the value, where it is read, and
+     * where the statement is sent to the database. A statement that is only
+     * built, printed or written to a file is not one.
+     *
+     * @return array<int,array{0:string,1:int,2:int}>
+     */
+    private static function sqlaInserts(string $txt, string $code): array
+    {
+        $out = [];
+        $send = '/(?:\b(?:query|exec|prepare|execute)|\w{0,40}insert\w{0,40})\s*\(/i';
+        preg_match_all('/\b(?:INSERT|REPLACE)\s|[\'"]user_login[\'"]\s*=>/i', $txt, $m, PREG_OFFSET_CAPTURE);
+        foreach (array_slice($m[0], 0, 32) as [$t, $o]) {
+            $from = max((int) strrpos(substr($code, 0, $o), ';'), (int) strrpos(substr($code, 0, $o), '{'), (int) strrpos(substr($code, 0, $o), '}'), $o - 4096);
+            $head = substr($code, $from, $o - $from);
+            $end  = strpos($code, ';', $o);
+            if ($end === false) { continue; }
+            $used = $run = $o;
+            if ($t[0] === '\'' || $t[0] === '"') {
+                $x = self::sqlaArgs($txt, $o + strlen($t))[0];
+            } else {
+                $x = self::sqlaLoginValue(self::flowText(substr($txt, $o, 6000)), $bound);
+                if ($x === '') { continue; }
+                if ($bound) {
+                    // A placeholder takes its value when the statement is executed.
+                    if (!preg_match('/\bexecute\s*\(/i', $code, $b, PREG_OFFSET_CAPTURE, $end)) { continue; }
+                    $used = $run = $b[0][1];
+                }
+            }
+            if (!preg_match($send, $head)) {
+                if (!preg_match('/\$(\w+)\s*\.?=/', $head, $v)
+                    || !preg_match('/\b(?:query|exec|prepare|execute)\s*\([^;]{0,200}\$' . $v[1] . '\b/i', $code, $b, PREG_OFFSET_CAPTURE, $end)) { continue; }
+                $run = max($run, $b[0][1]);
+            }
+            $out[] = [$x, $used, $run];
+        }
+        return $out;
+    }
+
+    /** The expression a statement that starts here gives user_login, or ''. $bound: it was a placeholder. */
+    private static function sqlaLoginValue(string $t, ?bool &$bound): string
+    {
+        $bound = false;
+        if (preg_match('/\A(?:INSERT|REPLACE)\s[^;]{0,300}?\(([^()]{0,800}?user_login[^()]{0,800})\)\s*VALUES\s*\(/i', $t, $q)) {
+            $idx = 0;
+            foreach (explode(',', $q[1]) as $i => $col) { if (stripos($col, 'user_login') !== false) { $idx = $i; break; } }
+        } elseif (preg_match('/\A(?:INSERT|REPLACE)\s[^;]{0,300}?users[`"\'\s.]{0,8}VALUES\s*\(/i', $t, $q)) {
+            $idx = 1;       // no column list: ID comes first
+        } elseif (preg_match('/\A(?:INSERT|REPLACE)\s[^;]{0,300}?\bSET\b[^;]{0,300}?user_login[`\s]{0,4}=\s*([^,;]{1,300})/i', $t, $q)) {
+            return $q[1];
+        } else {
+            return '';
+        }
+        $at   = strlen($q[0]);
+        $args = self::sqlaArgs($t, $at);
+        $x    = $args[$idx] ?? '';
+        $was  = implode(',', array_slice($args, 0, $idx));
+        $tail = substr($t, $at, 4096);
+        if (preg_match('/\A[\s\'"`]*\?/', $x)) {
+            // The nth ? takes the nth value bound after the statement.
+            $bound = true;
+            $nth = substr_count($was, '?');
+            if (preg_match('/bind_param\s*\(/i', $tail, $b, PREG_OFFSET_CAPTURE)) {
+                return self::sqlaArgs($tail, $b[0][1] + strlen($b[0][0]))[$nth + 1] ?? '';
+            }
+            if (preg_match('/execute\s*\(\s*(?:\[|array\s*\()/i', $tail, $b, PREG_OFFSET_CAPTURE)) {
+                return self::sqlaArgs($tail, $b[0][1] + strlen($b[0][0]))[$nth] ?? '';
+            }
+            return '';
+        }
+        if (preg_match('/\A[\s\'"`]*:(\w+)/', $x, $ph)) {
+            $bound = true;
+            return preg_match('/[\'"]:?' . $ph[1] . '[\'"]\s*(?:=>|,)\s*([^;]{1,300})/', $tail, $b) ? self::sqlaArgs($b[1], 0)[0] : '';
+        }
+        if (preg_match('/\A[\s\'"`]*%(?:(\d)\$)?s/', $x, $ph)) {
+            $nth = isset($ph[1]) ? (int) $ph[1] - 1 : substr_count($q[0], '%s') + substr_count($was, '%s');
+            return preg_match('/\)[^()\'"]{0,200}[\'"]\s*,/', $tail, $b, PREG_OFFSET_CAPTURE)
+                 ? self::sqlaArgs($tail, $b[0][1] + strlen($b[0][0]))[$nth] ?? '' : '';
+        }
+        return $x;
+    }
+
+    /** Top-level arguments from $at to the bracket that closes the list. @return string[] */
+    private static function sqlaArgs(string $t, int $at): array
+    {
+        $out = []; $depth = 0; $from = $at;
+        $end = min(strlen($t), $at + 2048);
+        for ($i = $at; $i < $end; $i++) {
+            $i += strcspn($t, '()[],;', $i, $end - $i);
+            if ($i >= $end) { break; }
+            $c = $t[$i];
+            if ($c === '(' || $c === '[') { $depth++; continue; }
+            if ($c === ',' && $depth === 0) { $out[] = substr($t, $from, $i - $from); $from = $i + 1; continue; }
+            if ($c === ',') { continue; }
+            if ($c === ';' || $depth === 0) { break; }
+            $depth--;
+        }
+        $out[] = (string) substr($t, $from, min($i, $end) - $from);
+        return $out;
     }
 
     /**
@@ -1556,8 +1936,15 @@ class Heuristics
         // unknown flow name is a rule-authoring bug: refuse to fire rather
         // than quarantine on a check that never ran.
         if (isset($rule['flow'])) {
-            if ($rule['flow'] !== 'stored_payload_to_file') return false;
-            if (!self::storedPayloadToFile($content)) return false;
+            if ($rule['flow'] === 'stored_payload_to_file') {
+                if (!self::storedPayloadToFile($content)) return false;
+            } elseif ($rule['flow'] === 'stored_data_target') {
+                if (!self::storedPayloadToFile($content, true)) return false;
+            } elseif ($rule['flow'] === 'unconsumed_login_token') {
+                if (!self::unconsumedLoginToken($content)) return false;
+            } else {
+                return false;
+            }
         }
 
         // A rule with no conditions at all would fire on everything. That is
@@ -1601,8 +1988,24 @@ class Heuristics
     /** A string literal naming a PHP file. Only ever checked on the write's target. */
     private const FLOW_PHP_PATH = '/\.php[\'"]/i';
 
-    /** A write target that is plainly data, not code: whatever it holds is not executed. */
+    /** A write target that is plainly data, not code -- as long as nothing in the file runs it (FLOW_RUN_*). */
     private const FLOW_NONEXEC = '/\.(?:json|txt|log|css|js|map|xml|csv|dat|ini|md|svg|png|jpe?g|gif|webp|ico|zip|gz|sql|html?)[\'"]\s*$/i';
+
+    /**
+     * What runs a data file: include executes it whatever the extension says,
+     * eval runs what was read from it, and a rename or copy gives it a name
+     * the web server executes. Searched with string contents blanked, so the
+     * word "include" in a message is not an include.
+     */
+    private const FLOW_RUN_INC = '/(?<!->)(?<!::)(?<!function )(?<![\w$\x80-\xff])'
+        . '(?:(?:include|require)(?:_once)?(?![\w\x80-\xff])|load_template(?=\s*\())/i';
+    private const FLOW_RUN_MOVE = '/(?:(?<!->)(?<!::)(?<![\w$\x80-\xff])(?:rename|copy|link|symlink)'
+        . '|->\s*(?:move|copy|rename))\s*\(/i';
+    private const FLOW_RUN_EVAL = '/(?<!->)(?<!::)(?<![\w$\x80-\xff])(?:eval|assert|create_function)\s*\(/i';
+    private const FLOW_NAME_END = '/([^\'"]*?([\w.\-]+))[\'"]\s*\z/';
+
+    /** An expression ending in one literal file name: the file it names is known. */
+    private const FLOW_FIXED = '/[\/\'"][\w\-][\w.\-]*\.\w+[\'"][\s)]*\z/';
 
     /** The must-use plugin directory: loaded on every request, cannot be switched off. */
     private const FLOW_MU = '/WPMU_PLUGIN_DIR|mu-plugins/i';
@@ -1747,6 +2150,9 @@ class Heuristics
     /** Propagation passes over the assignment list. */
     private const FLOW_MAX_PASSES = 8;
 
+    /** Data-file names checked per file; past that a file that runs or renames anything is not excused. */
+    private const FLOW_RUN_MAX = 32;
+
     /** Longest argument list read for a call or a write. */
     private const FLOW_ARGS_MAX = 2048;
 
@@ -1765,7 +2171,11 @@ class Heuristics
      * carries a stored value and either that value was decoded on the way, or
      * it is PHP source ('<?php' in the data), or the TARGET is a .php file;
      * or when decoded data is written into mu-plugins at all. Does not fire
-     * when the target is a literal .json/.txt/... name.
+     * when the target is a literal .json/.txt/... name -- unless the same
+     * file then runs it: the name reaches an include, an eval or a rename to
+     * a code name, directly or through a variable, or the writing function
+     * includes a path that cannot be read from the code. A data file run by
+     * a different PHP file is not seen.
      *
      * "Carries" is traced through variables per function scope (`global`
      * honoured), object properties ($this->x, Cls::$x, file-wide), list(),
@@ -1778,8 +2188,9 @@ class Heuristics
      * passed through a serialiser (json_encode, var_export, serialize).
      * A regex error means "does not fire", never an exception.
      */
-    public static function storedPayloadToFile(string $content): bool
+    public static function storedPayloadToFile(string $content, bool $reviewDataTargets = false): bool
     {
+        if ($reviewDataTargets && !self::withinReviewBudget($content)) return false;
         $code = self::flowMask($content);
         if ($code === null) return false;
         $codeN = self::flowNeutralize($code);
@@ -1869,7 +2280,7 @@ class Heuristics
                     preg_match(self::FLOW_CFG_PATH, $text) === 1,
                     preg_match(self::FLOW_OWN_TPL, $raw) === 1,
                     preg_match(self::FLOW_DEFINE_LINE, $raw) === 1,
-                    $fill, $rbk];
+                    $fill, $rbk, $raw];
         };
 
         $recs = [];
@@ -2005,6 +2416,77 @@ class Heuristics
             return true;
         };
 
+        // [is include, raw, refs, scope] of everything in the file that runs or renames a file.
+        $operands = function () use ($content, $code, $codeN, $refs, $scopeOf): array {
+            $bare = (string) preg_replace_callback(self::FLOW_MASK, function (array $m): string {
+                return (string) preg_replace('/[^\n]/', ' ', $m[0]);
+            }, $content);
+            $ops = [];
+            preg_match_all(self::FLOW_RUN_INC, $bare, $im, PREG_OFFSET_CAPTURE);
+            foreach ($im[0] ?? [] as [$t, $off]) {
+                $b = $off + strlen($t);
+                $len = self::flowOperandEnd($bare, $b) - $b;
+                $ops[] = [true, (string) substr($content, $b, $len), $refs((string) substr($codeN, $b, $len), $b), $scopeOf($off)];
+            }
+            foreach ([[self::FLOW_RUN_MOVE, true], [self::FLOW_RUN_EVAL, false]] as [$rx, $move]) {
+                preg_match_all($rx, $bare, $im, PREG_OFFSET_CAPTURE);
+                foreach ($im[0] ?? [] as [$t, $off]) {
+                    $b = $off + strlen($t);
+                    $e = self::flowClose($code, $b - 1, self::FLOW_ARGS_MAX);
+                    if ($e < 0) continue;
+                    $len = $e - $b;
+                    if ($move) {
+                        $a = self::flowSplit((string) substr($code, $b, $len));
+                        if (count($a) < 2 || preg_match(self::FLOW_NONEXEC, rtrim($a[1], self::FLOW_WS))) continue;   // still a data file
+                        $len = strlen($a[0]);
+                    }
+                    $ops[] = [false, (string) substr($content, $b, $len), $refs((string) substr($codeN, $b, $len), $b), $scopeOf($off)];
+                }
+            }
+            return $ops;
+        };
+        // Could this include be of any file at all?
+        $dynamic = function (string $raw, int $scope) use ($recs, $key): bool {
+            if (preg_match(self::FLOW_FIXED, self::flowText($raw))) return false;
+            if (!preg_match(self::FLOW_ONLY_VAR, trim($raw, self::FLOW_WS . '()'), $v)) return true;
+            $k = $key($scope, $v[1], false);
+            $seen = false;
+            foreach ($recs as $r) {
+                if ($r[0] !== $k) continue;
+                $seen = true;
+                if (!preg_match(self::FLOW_FIXED, self::flowText($r[11]))) return true;
+            }
+            return !$seen;
+        };
+        // Is the literally named data file written at $at run by this file?
+        $ops = null; $ran = []; $texts = [];
+        $runs = function (string $target, int $at) use (&$ops, &$ran, &$texts, $operands, $dynamic, $recs, $scopeOf): bool {
+            $rx = self::flowNameRx($target);
+            if ($rx === null) return true;
+            $s = $scopeOf($at);
+            if (isset($ran["$s $rx"])) return $ran["$s $rx"];
+            if (count($ran) >= self::FLOW_RUN_MAX) return $ops !== [];
+            if ($ops === null) {
+                $ops = $operands();
+                foreach ($recs as $r) $texts[] = [$r[0], self::flowText($r[11])];
+            }
+            $w = [];
+            foreach ($texts as [$k, $t]) { if (preg_match($rx, $t)) $w[$k] = true; }
+            for ($pass = 0; $pass < self::FLOW_MAX_PASSES; $pass++) {
+                // A whole pass at a time, as Python does it.
+                $more = [];
+                foreach ($recs as $r) { if (!isset($w[$r[0]]) && array_intersect_key($r[1], $w)) $more[$r[0]] = true; }
+                if (!$more) break;
+                $w += $more;
+            }
+            $hit = false;
+            foreach ($ops as [$inc, $raw, $rf, $sc]) {
+                if (array_intersect_key($rf, $w) || preg_match($rx, self::flowText($raw))
+                    || ($inc && $sc === $s && $dynamic($raw, $sc))) { $hit = true; break; }
+            }
+            return $ran["$s $rx"] = $hit;
+        };
+
         if (preg_match_all(self::FLOW_SINK, $code, $sm, PREG_OFFSET_CAPTURE) === false) return false;
         foreach ($sm[0] as [$txt, $off]) {
             $o = $off + strlen($txt) - 1;
@@ -2013,7 +2495,10 @@ class Heuristics
             $args = self::flowSplit(substr($code, $o + 1, $c - $o - 1));
             if (count($args) < 2) continue;
             [$target, $body] = [$args[0], $args[1]];
-            if (preg_match(self::FLOW_NONEXEC, rtrim($target, self::FLOW_WS))) continue;
+            // A literal .json/.txt/... name: not code, unless this file runs it.
+            $inert = preg_match(self::FLOW_NONEXEC, rtrim($target, self::FLOW_WS)) === 1;
+            if ($inert !== $reviewDataTargets) continue;
+            $tRaw = (string) substr($content, $o + 1, strlen($target));
             $b0 = $o + 2 + strlen($target);
             $raw = (string) substr($content, $b0, strlen($body));
             if (self::flowExec($raw)) {
@@ -2027,12 +2512,18 @@ class Heuristics
                 ? $propagate($tk)       // rewriting the file it read
                 : $base;
             $dec = preg_match(self::FLOW_DECODE, $body) === 1 || (bool)array_intersect_key($dv, $decoded);
-            if ($dec && preg_match(self::FLOW_MU, $target)) return true;
+            if ($dec && preg_match(self::FLOW_MU, $target)) {
+                if (!$inert || $runs($tRaw, $o)) return true;
+                continue;
+            }
             $toCfg = preg_match(self::FLOW_CFG_PATH, $target) === 1 || (bool)array_intersect_key($tv, $cfgPath);
             if ($toCfg && preg_match(self::FLOW_DEFINE_LINE, $raw) === 1) continue;   // define('NAME', '$v'); into wp-config.php
             if (!(preg_match(self::FLOW_SRC, $body) === 1
                   || array_intersect_key($dv, $toCfg ? $taintedCfg : $tainted))) continue;
-            if ($dec) return true;
+            if ($dec) {
+                if (!$inert || $runs($tRaw, $o)) return true;
+                continue;
+            }
             if (preg_match(self::FLOW_ONLY_VAR, $body, $ov) === 1
                 && isset($tpl[$key($scopeOf($o), $ov[1], false)])
                 && stripos($txt, 'file_put_contents') === 0
@@ -2040,7 +2531,7 @@ class Heuristics
             if (preg_match(self::FLOW_PHP_SRC, $body) === 1
                 || preg_match(self::FLOW_PHP_PATH, $target) === 1
                 || array_intersect_key($dv, $phpSrc) || array_intersect_key($tv, $phpPath)) {
-                return true;
+                if (!$inert || $runs($tRaw, $o)) return true;
             }
         }
         return false;
@@ -2067,6 +2558,12 @@ class Heuristics
      */
     private static function flowExec(string $raw): bool
     {
+        return preg_match(self::FLOW_EXEC, self::flowText($raw)) === 1;
+    }
+
+    /** Escapes decoded, adjacent literals joined, comments dropped. */
+    private static function flowText(string $raw): string
+    {
         $t = preg_replace_callback(self::FLOW_ESC, function (array $m): string {
             if (isset($m[1]) && $m[1] !== '') return chr(hexdec($m[1]));
             if (isset($m[2]) && $m[2] !== '') { $c = hexdec($m[2]); return $c < 0x80 ? chr($c) : '?'; }
@@ -2076,8 +2573,140 @@ class Heuristics
         }, $raw);
         if (!is_string($t)) $t = $raw;
         $t = preg_replace(self::FLOW_JOIN, '', $t) ?? $t;
-        $t = preg_replace(self::FLOW_CCOMMENT, ' ', $t) ?? $t;
-        return preg_match(self::FLOW_EXEC, $t) === 1;
+        return preg_replace(self::FLOW_CCOMMENT, ' ', $t) ?? $t;
+    }
+
+    /** End of the expression starting at $at: ; { } or a top-level , ) ]. */
+    private static function flowOperandEnd(string $bare, int $at): int
+    {
+        $end = min(strlen($bare), $at + self::FLOW_ARGS_MAX);
+        $depth = 0;
+        for ($i = $at; $i < $end; $i++) {
+            $i += strcspn($bare, ';{}()[],', $i, $end - $i);
+            if ($i >= $end) break;
+            $c = $bare[$i];
+            if ($c === '(' || $c === '[') { $depth++; }
+            elseif (($c === ')' || $c === ']') && $depth) { $depth--; }
+            elseif ($c !== ',' || !$depth) { return $i; }
+        }
+        return $end;
+    }
+
+    /** A pattern for the file name that ends this literal write target. */
+    private static function flowNameRx(string $target): ?string
+    {
+        if (!preg_match(self::FLOW_NAME_END, self::flowText($target), $m)) return null;
+        $name = $m[2];
+        if (strpos($m[1], '$') !== false) $name = (string) strrchr($name, '.');   // "{$dir}/x$n.css": only the extension is literal
+        return '/' . ($name[0] === '.' ? '' : '(?<![\w.\-])') . preg_quote($name, '/') . '(?![\w.\-])/';
+    }
+
+    // ── auth_cookie_from_request: is the login token used once? ─────────────
+
+    private const TOK_CALL   = '/\b(get|delete|update|add)_user_meta\s*\(/i';
+    private const TOK_NOBODY = '/\A(?:0+|\'\'|""|null|false)\z/i';
+    private const TOK_REQ    = '/\$_(?:GET|POST|REQUEST|COOKIE)\b/';
+    private const TOK_LIT    = '/\A([\'"])([^\'"$]*)\1\z/';
+    private const TOK_VAR    = '/\A\$([A-Za-z_\x80-\xff][\w\x80-\xff]*)\z/';
+    private const TOK_USERS  = '/usermeta|\bget_users\s*\(|\bWP_User_Query\b/i';
+    private const TOK_LOOKUP = '/\bmeta_key\b|\bmeta_value\b|\bprepare\s*\(/i';
+
+    /** What a variable holds when it is a key: literals, class constants, properties, constants. */
+    private const TOK_HELD   = '/\'[^\'$]{1,255}\'|"[^"$]{1,255}"|[A-Za-z_\\\\][\w\\\\]{0,255}::\$?\w{1,255}|\$this->\w{1,255}'
+        . '|(?<![\w$])[A-Z_][A-Z0-9_]{1,255}(?![\w(:])/';
+
+    /** User-meta calls read per file. */
+    private const TOK_MAX = 512;
+
+    /** A meta-key argument as text that compares equal however it is spaced or split. */
+    private static function tokNorm(string $arg): string
+    {
+        return str_replace('"', "'", (string) preg_replace('/\s+/', '', self::flowText($arg)));
+    }
+
+    /** Is this key an argument in the normalised text, rather than an array index or name? */
+    private static function tokIn(string $key, string $t): bool
+    {
+        $q = preg_quote($key, '/');
+        $rx = preg_match(self::TOK_LIT, $key)
+            ? '/' . $q . '(?!=>|\])/'
+            : '/(?<![\w$\x80-\xff])' . $q . '(?![\w\x80-\xff])/';
+        return preg_match($rx, $t) === 1;
+    }
+
+    /**
+     * False when the login token is used once: the key that is looked up is
+     * the key that is deleted.
+     *
+     * A magic link reads its token, deletes it and sets the cookie. A
+     * backdoor's token is its persistence, so it stays. The rule used to
+     * excuse any file that called delete_user_meta() at all, and one call on
+     * an unrelated key was enough to hide a kit from both engines. Now:
+     *
+     *   - a delete on user 0, '' or null deletes nothing and does not count;
+     *   - if the user is found BY a meta value that the request carries, the
+     *     key deleted must be one that lookup uses;
+     *   - otherwise it must be a key the file reads with get_user_meta().
+     *
+     * Not followed: whether the delete is reached, and lookups or deletes in
+     * another file. Kept in step with unconsumed_login_token() in monitor.py.
+     */
+    public static function unconsumedLoginToken(string $content): bool
+    {
+        if (!self::withinReviewBudget($content)) return false;
+        if (!preg_match('/delete_user_meta\s*\(/i', $content)) return true;
+        $code = self::flowMask($content);
+        if ($code === null) return false;
+        $read = []; $gone = []; $rest = $code;
+        preg_match_all(self::TOK_CALL, $code, $cm, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
+        foreach (array_slice($cm, 0, self::TOK_MAX) as $m) {
+            $o = $m[0][1] + strlen($m[0][0]) - 1;
+            $c = self::flowClose($code, $o, self::FLOW_ARGS_MAX);
+            if ($c < 0) continue;
+            $rest = substr_replace($rest, str_repeat(' ', $c - $o - 1), $o + 1, $c - $o - 1);
+            $args = self::flowSplit((string) substr($code, $o + 1, $c - $o - 1));
+            $k = count($args) > 1 ? self::tokNorm($args[1]) : '';
+            if ($k === '' || $k === "''") continue;
+            $verb = strtolower($m[1][0]);
+            if ($verb === 'get') {
+                $read[$k] = $k;
+            } elseif ($verb === 'delete' && !preg_match(self::TOK_NOBODY, self::tokNorm($args[0]))) {
+                $gone[$k] = $k;
+            }
+        }
+        // delete_user_meta($u, $k) in a loop or after $k = ...: what $k holds.
+        $held = [];
+        foreach ($gone as $k) { if (preg_match(self::TOK_VAR, (string) $k, $v)) $held[$v[1]] = true; }
+        if ($held) {
+            $src = [];
+            preg_match_all(self::FLOW_ASSIGN, $code, $am, PREG_SET_ORDER);
+            foreach ($am as $m) { if ($m[1] === '$' && isset($held[$m[2]])) $src[] = $m[3]; }
+            preg_match_all(self::FLOW_FOREACH, $code, $em, PREG_SET_ORDER);
+            foreach ($em as $m) { if (isset($held[$m[3]])) $src[] = $m[1]; }
+            foreach (array_slice($src, 0, self::TOK_MAX) as $x) {
+                preg_match_all(self::TOK_HELD, $x, $qm);
+                foreach ($qm[0] as $q) { $q = self::tokNorm($q); $gone[$q] = $q; }
+            }
+        }
+        // A user found BY the token the request carries: that token is the one
+        // that has to go, whatever other meta the file reads and deletes.
+        if (preg_match('/\bmeta_value\b/i', $rest) && preg_match(self::TOK_USERS, $rest)) {
+            $fed = [];
+            preg_match_all(self::FLOW_ASSIGN, $rest, $am, PREG_SET_ORDER);
+            foreach ($am as $m) { if (preg_match(self::TOK_REQ, $m[3])) $fed[$m[2]] = true; }
+            $look = preg_grep(self::TOK_LOOKUP, preg_split('/[;{}]/', $rest) ?: []) ?: [];
+            $byRequest = false;
+            foreach ($look as $x) {
+                preg_match_all(self::FLOW_PLAIN_VAR, $x, $vm);
+                if (preg_match(self::TOK_REQ, $x) || array_intersect_key(array_flip($vm[1]), $fed)) { $byRequest = true; break; }
+            }
+            if ($byRequest) {
+                $t = self::tokNorm(implode(';', $look));
+                foreach ($gone as $k) { if (self::tokIn((string) $k, $t)) return false; }
+                return true;
+            }
+        }
+        return !array_intersect_key($gone, $read);
     }
 
     /** Blank the arguments of every call matching $rx. */

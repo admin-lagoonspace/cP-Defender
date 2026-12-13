@@ -153,3 +153,11 @@ needed to unblock.
 - Edit product code to fix something found during release — back to Wasooli.
 - Claim the CDN is serving the new version without checking.
 - Call the release complete while the CDN still serves the old one.
+
+## Champu watches this stage
+
+Champu, the delivery watchdog, checks for stalled or unfinished work and may
+send you a message to resume. Continue from where you stopped; do not start
+over. Never end your turn waiting on your own background job: run it in the
+foreground with a time limit, or report what is unfinished. Finishing means
+delivering your result, not stopping.

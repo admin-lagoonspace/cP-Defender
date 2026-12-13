@@ -33,6 +33,8 @@ require_once __DIR__ . '/Quarantine.php';
 require_once __DIR__ . '/OfficialChecksums.php';
 require_once __DIR__ . '/Prevent.php';
 require_once __DIR__ . '/AccountFiles.php';
+// The scanner's own clamd, for the length of a scan.
+require_once __DIR__ . '/OwnClamd.php';
 
 class Scanner {
 
@@ -138,7 +140,9 @@ class Scanner {
 
         // Cached probe result, so a scan does not pay for this per batch.
         $cached = (string) Database::setting('scan_cpu_cap_probe', '');
-        if ($cached === 'systemd-run' || $cached === 'cpulimit' || $cached === 'none') {
+        // 'cpulimit' without the -i is the answer an older version cached, for a
+        // command line that could not run. It is asked again.
+        if ($cached === 'systemd-run' || $cached === 'cpulimit-i' || $cached === 'none') {
             $probe = $cached;
         } else {
             $probe = self::probeCpuCap();
@@ -155,10 +159,11 @@ class Scanner {
                 $pct
             );
             $mode = 'quota';
-        } elseif ($probe === 'cpulimit') {
+        } elseif ($probe === 'cpulimit-i') {
             $bin = self::which('cpulimit');
             if ($bin !== null) {
-                $found = sprintf('%s -l %d -f --', escapeshellarg($bin), $pct);
+                // -i, or only timeout(1) is limited and clamscan under it is not.
+                $found = sprintf('%s -l %d -i --', escapeshellarg($bin), $pct);
                 $mode  = 'cpulimit';
             }
         }
@@ -193,7 +198,16 @@ class Scanner {
             if ($rc === 0) { return 'systemd-run'; }
         }
 
-        if (self::which('cpulimit') !== null) { return 'cpulimit'; }
+        // Run, like systemd-run above. This used to check only that the file was
+        // there, and passed it -f, which EPEL's cpulimit rejects: it printed its
+        // usage and exited 1, clamscan never ran, and every batch counted as
+        // scanned and clean (SERV-62).
+        $cl = self::which('cpulimit');
+        if ($cl !== null) {
+            $rc = 1;
+            @exec(escapeshellarg($cl) . ' -l 50 -i -- /bin/true >/dev/null 2>&1', $out, $rc);
+            if ($rc === 0) { return 'cpulimit-i'; }
+        }
 
         return 'none';
     }
@@ -388,7 +402,9 @@ class Scanner {
      * 'clamscan' -- there is a d in the middle -- so the old substring test
      * would have left every clamd-path client unseen by both reapers. The
      * daemon itself is 'clamd' and matches neither, which is the point: the
-     * scanner never signals clamd. Callers still restrict by parent or by
+     * scanner never signals clamd. Nor does 'serverscrub-av', our own daemon,
+     * match: OwnClamd stops that one, by unit name and nothing else. Callers
+     * still restrict by parent or by
      * process group, so cPanel's own mail-side clients are never touched.
      */
     public static function isClamClient(string $comm): bool
@@ -864,6 +880,10 @@ class Scanner {
             Logger::warn('Scan reconcile: ' . $snap['reason'] . ' - ' . count($rows)
                        . ' in-progress job(s) left as they are');
         }
+
+        // A scan daemon whose supervisor is stuck. Normally it has stopped
+        // itself long before this; with none running this is one stat.
+        OwnClamd::reapIdle();
         return $n;
     }
 
@@ -1594,6 +1614,10 @@ class Scanner {
      * doubt -- no binary, no config, no socket, no PONG, smaller limits, a
      * file type switched off, an exclusion -- means clamscan, exactly as in
      * 4.40.0, and the reason is logged.
+     *
+     * Since SERV-62 there are three engines, tried in this order: our own
+     * clamd (OwnClamd, started for the scan, with clamscan's settings and the
+     * CPU limit), the server's shared clamd under the rule above, clamscan.
      */
 
     /** What the clamscan path passes on its command line. clamd must not be below it. */
@@ -1618,11 +1642,22 @@ class Scanner {
     public static function setClamdConfPaths(array $paths): void { self::$clamdConfPaths = $paths; }
 
     /**
-     * The engine for the job this instance is running, chosen once.
+     * The engine for the job this instance is running.
+     *
+     * 'kind' is own | shared | clamscan. 'settled' means it will not be chosen
+     * again for this job; a job that has not shown it is big enough for our own
+     * clamd is not settled yet.
      *
      * @var array{job:int,engine:string,bin:?string,conf:?string,socket:?string,multiscan:bool,reason:string}|null
      */
     private $engine = null;
+
+    /** Files handed to an engine or waiting to be, for job $sizeJob. */
+    private $jobFiles = 0;
+    private $sizeJob = 0;
+
+    /** Seconds this job spent waiting for a daemon to load. Not scanning time. */
+    private $engineWaited = 0.0;
 
     /**
      * Files the last batch actually got a result for, from either engine.
@@ -1752,7 +1787,10 @@ class Scanner {
         }
         foreach (['ScanArchive', 'ScanPE', 'ScanELF', 'ScanOLE2', 'ScanPDF', 'ScanSWF',
                   'ScanXMLDOCS', 'ScanHWP3', 'ScanHTML', 'ScanMail', 'Bytecode',
-                  'PhishingSignatures', 'HeuristicAlerts', 'AlgorithmicDetection'] as $key) {
+                  // PhishingScanURLs was not checked in 4.40.1. With it off a mail file
+                  // with a spoofed link, which clamscan reports, came back clean.
+                  'PhishingSignatures', 'PhishingScanURLs', 'HeuristicAlerts',
+                  'AlgorithmicDetection'] as $key) {
             if (isset($conf[$key]) && is_string($conf[$key])
                 && in_array(strtolower($conf[$key]), ['no', 'false', 'off', '0'], true)) {
                 return "clamd {$key} is off, clamscan scans it";
@@ -1769,29 +1807,11 @@ class Scanner {
     }
 
     /**
-     * One request/response on the clamd socket, bounded by $timeout seconds.
-     * Null on any failure -- connect, write, read or timeout.
-     */
-    private static function clamdTalk(string $socket, string $command, int $timeout): ?string
-    {
-        $errno = 0; $errstr = '';
-        $s = @stream_socket_client('unix://' . $socket, $errno, $errstr, $timeout);
-        if ($s === false) { return null; }
-        stream_set_timeout($s, $timeout);
-        $reply = null;
-        if (@fwrite($s, 'z' . $command . "\0") !== false) {
-            $r    = @fread($s, 512);
-            $meta = stream_get_meta_data($s);
-            if ($r !== false && $r !== '' && empty($meta['timed_out'])) {
-                $reply = rtrim($r, "\0\r\n");
-            }
-        }
-        fclose($s);
-        return $reply;
-    }
-
-    /**
-     * Pick the engine for one scan job (spec requirement 1).
+     * Can this scan use the server's SHARED clamd, and if not, why not.
+     *
+     * Read-only towards it: its config is read, and it is sent PING and
+     * VERSION. Nothing here or anywhere else writes that config, signals that
+     * daemon or changes its priority -- it checks the server's mail.
      *
      * A raw PING on the socket rather than `clamdscan --ping`: --ping only
      * exists from ClamAV 0.103, and the socket answers the same question on
@@ -1822,17 +1842,12 @@ class Scanner {
         if ($socket === '') { return $no('clamd config ' . $conf . ' names no LocalSocket'); }
         if (!file_exists($socket)) { return $no('clamd socket ' . $socket . ' does not exist'); }
 
-        $pong = self::clamdTalk($socket, 'PING', self::CLAMD_PROBE_SECONDS);
+        $pong = OwnClamd::talk($socket, 'PING', self::CLAMD_PROBE_SECONDS);
         if ($pong !== 'PONG') { return $no('clamd ping failed'); }
 
-        $help = [];
-        @exec('timeout ' . self::CLAMD_PROBE_SECONDS . ' ' . escapeshellarg($bin) . ' --help 2>&1', $help);
-        $help = implode("\n", $help);
-        if (strpos($help, '--fdpass') === false || strpos($help, '--file-list') === false) {
-            return $no('clamdscan lacks --fdpass or --file-list');
-        }
+        if (!self::clamdscanUsable($bin)) { return $no('clamdscan lacks --fdpass or --file-list'); }
 
-        $version = (string) self::clamdTalk($socket, 'VERSION', self::CLAMD_PROBE_SECONDS);
+        $version = (string) OwnClamd::talk($socket, 'VERSION', self::CLAMD_PROBE_SECONDS);
         $problem = self::clamdScanProblem($c, $version);
         if ($problem !== null) { return $no($problem); }
 
@@ -1840,23 +1855,170 @@ class Scanner {
                 'multiscan' => self::CLAMD_MULTISCAN, 'reason' => ''];
     }
 
-    /** The engine for $jobId, chosen and logged on the first call for that job. */
-    private function scanEngine(int $jobId): array
+    /** Can this clamdscan pass descriptors and read a file list? */
+    private static function clamdscanUsable(string $bin): bool
     {
-        if ($this->engine !== null && $this->engine['job'] === $jobId) { return $this->engine; }
-        $e = self::selectScanEngine();
-        $e['job'] = $jobId;
+        $help = [];
+        @exec('timeout ' . self::CLAMD_PROBE_SECONDS . ' ' . escapeshellarg($bin) . ' --help 2>&1', $help);
+        $help = implode("\n", $help);
+        return strpos($help, '--fdpass') !== false && strpos($help, '--file-list') !== false;
+    }
+
+    /**
+     * The engine for $jobId: our own clamd, then the shared one, then clamscan.
+     *
+     * $large says the job has shown more than two batches of files. Until then
+     * our own clamd is used if it is already running, but not started: loading
+     * a gigabyte of signatures for a few hundred files costs more than it
+     * saves. The choice is made at most twice per job -- once small, once
+     * large -- and each is logged.
+     */
+    private function scanEngine(int $jobId, bool $large): array
+    {
+        if ($this->engine !== null && $this->engine['job'] === $jobId
+            && (!$large || !empty($this->engine['settled']))) { return $this->engine; }
+
+        $cli   = self::clamdscanBin();
+        $small = 'only ' . $this->jobFiles . ' file(s), not started for a scan this small';
+        $t0    = microtime(true);
+        $beat  = time();
+        $tick  = function () use ($jobId, &$beat): bool {
+            if (time() - $beat >= 30) { $beat = time(); self::heartbeat($jobId); }
+            return !self::isCancelled($jobId);
+        };
+        if ($cli === null) {
+            $own = ['ok' => false, 'reason' => 'no clamdscan binary'];
+        } elseif (!self::clamdscanUsable($cli)) {
+            $own = ['ok' => false, 'reason' => 'clamdscan lacks --fdpass or --file-list'];
+        } else {
+            $own = OwnClamd::acquire((string) self::clamscanBin(), $large, $small, $tick);
+        }
+        // The time limits bound the walk. Waiting for signatures to load is not
+        // walking, and at a low CPU limit it could use up an account's share.
+        $waited = microtime(true) - $t0;
+        $this->engineWaited += $waited;
+        if ($this->walkBound !== null) {
+            $this->walkBound['deadline']  += $waited;
+            $this->walkBound['sweep_end'] += $waited;
+        }
+
+        $shared = self::selectScanEngine();
+        if ($own['ok']) {
+            $e = ['engine' => 'clamd', 'kind' => 'own', 'bin' => $cli, 'conf' => $own['conf'],
+                  'socket' => $own['socket'], 'multiscan' => false, 'pct' => $own['pct'], 'reason' => '',
+                  'shared' => $shared['engine'] === 'clamd' ? 'a CPU limit cannot cover it' : $shared['reason']];
+        } elseif ($shared['engine'] === 'clamd') {
+            $e = $shared + ['kind' => 'shared', 'own' => $own['reason']];
+        } else {
+            $e = $shared;
+            $e['kind']   = 'clamscan';
+            $e['reason'] = 'own clamd: ' . $own['reason'] . '; shared clamd: ' . self::shortReason($shared['reason']);
+        }
+        $e['job']     = $jobId;
+        $e['settled'] = $large || $own['ok'];
         $this->engine = $e;
         Logger::info("Scan job {$jobId}: " . self::engineLine($e));
+        self::recordEngine($jobId, $e);
         return $e;
     }
 
-    /** "scan engine: clamd (socket /x)" or "scan engine: clamscan (why)". */
+    /** "clamd PhishingSignatures is off, clamscan scans it" as "PhishingSignatures is off". */
+    private static function shortReason(string $why): string
+    {
+        return (string) preg_replace(['/^clamd (?=[A-Z])/', '/, clamscan scans it$/'], '', $why);
+    }
+
+    /**
+     * The log line. One of:
+     *   scan engine: own clamd (cpu limit 30% of one core; shared clamd not used: why)
+     *   scan engine: shared clamd (socket /x; cpu limit not applied; own clamd: why)
+     *   scan engine: clamscan (own clamd: why; shared clamd: why)
+     */
     public static function engineLine(array $e): string
     {
-        return $e['engine'] === 'clamd'
-             ? 'scan engine: clamd (socket ' . $e['socket'] . ($e['multiscan'] ? ', multiscan' : '') . ')'
-             : 'scan engine: clamscan (' . $e['reason'] . ')';
+        if ($e['engine'] !== 'clamd') { return 'scan engine: clamscan (' . $e['reason'] . ')'; }
+        if (($e['kind'] ?? 'shared') === 'own') {
+            return 'scan engine: own clamd ('
+                 . ($e['pct'] === null ? 'no cpu limit' : 'cpu limit ' . $e['pct'] . '% of one core')
+                 . '; shared clamd not used: ' . self::shortReason((string) ($e['shared'] ?? '')) . ')';
+        }
+        return 'scan engine: shared clamd (socket ' . $e['socket'] . ($e['multiscan'] ? ', multiscan' : '')
+             . '; cpu limit not applied' . (isset($e['own']) ? '; own clamd: ' . $e['own'] : '') . ')';
+    }
+
+    /**
+     * Note on the job what is scanning it and what limits that process, for the
+     * panel. The panel used to show the host's cap mechanism whatever was doing
+     * the work, and said "In force" over an uncapped shared clamd.
+     */
+    private static function recordEngine(int $jobId, array $e): void
+    {
+        $kind = $e['kind'] ?? 'clamscan';
+        if ($kind === 'own') {
+            $cap = $e['pct'] === null ? 'none' : 'quota';
+            $pct = $e['pct'];
+        } elseif ($kind === 'shared') {
+            $cap = 'none'; $pct = null;
+        } elseif ($kind === 'pattern') {
+            $cap = 'nice'; $pct = null;
+        } else {
+            self::cpuCapPrefix();
+            $cap = (string) Database::setting('scan_cpu_cap_mode', 'nice');
+            $pct = max(10, min(100, (int) (Database::setting('cpu_limit_percent') ?? 50)));
+        }
+        try {
+            Database::query('UPDATE scan_jobs SET scan_engine = ? WHERE id = ?',
+                            [json_encode(['kind' => $kind, 'cap' => $cap, 'pct' => $pct]), $jobId]);
+        } catch (Throwable $x) {
+            // Before the migration: the panel says it does not know.
+        }
+    }
+
+    /**
+     * What is limiting the scans running now, or the last one, for the panel.
+     *
+     * For our own clamd the limit is read back from the kernel each time, so a
+     * daemon that died or lost its quota is reported as unknown and never as
+     * limited. 'cap' is quota | cpulimit | nice | off | none | unknown.
+     *
+     * @return array{running:bool,scans:array<int,array{job:int,kind:string,cap:string,pct:?int}>}
+     */
+    public static function engineReport(): array
+    {
+        $out = ['running' => false, 'scans' => []];
+        try {
+            $busy = Database::fetchOne("SELECT id FROM scan_jobs
+                                         WHERE status IN ('running','pending','cancelling') LIMIT 1");
+            $rows = $busy ? self::liveScans() : [];
+            $out['running'] = (bool) $rows;
+            if (!$rows) {
+                $rows = Database::fetchAll("SELECT * FROM scan_jobs WHERE status
+                    NOT IN ('running','pending','cancelling','skipped') ORDER BY id DESC LIMIT 1");
+            }
+        } catch (Throwable $e) {
+            return $out;
+        }
+        foreach ($rows as $r) {
+            $e   = json_decode((string) ($r['scan_engine'] ?? ''), true);
+            $one = ['job'  => (int) $r['id'],
+                    'kind' => is_array($e) ? (string) ($e['kind'] ?? 'unknown') : 'unknown',
+                    'cap'  => is_array($e) ? (string) ($e['cap'] ?? 'unknown') : 'unknown',
+                    'pct'  => is_array($e) && isset($e['pct']) ? (int) $e['pct'] : null];
+            if ($out['running'] && $one['kind'] === 'own') {
+                $f = OwnClamd::inForce();
+                $one['cap'] = !$f['known'] ? 'unknown' : ($f['pct'] === null ? 'none' : 'quota');
+                $one['pct'] = $f['pct'];
+            }
+            $out['scans'][] = $one;
+        }
+        return $out;
+    }
+
+    /** Say the worker is alive without touching the counters. */
+    private static function heartbeat(int $jobId): void
+    {
+        if (!self::hasHeartbeatColumn()) { return; }
+        Database::query('UPDATE scan_jobs SET progress_at = ? WHERE id = ?', [time(), $jobId]);
     }
 
     /**
@@ -2590,10 +2752,13 @@ class Scanner {
         // What the kit's random-directory rule has read about directories is
         // remembered for this job only.
         Heuristics::resetKitCache();
+        $this->engineWaited = 0.0;
 
+        try {
         foreach ($paths as $i => $one) {
             $acct = basename(rtrim($one, '/'));
-            if ($bounded && microtime(true) >= $sweepEnd) {
+            $until = $sweepEnd + $this->engineWaited;
+            if ($bounded && microtime(true) >= $until) {
                 // One line per account, so the count in the job's reason is a
                 // count of accounts.
                 $left = count($paths) - $i;
@@ -2623,8 +2788,8 @@ class Scanner {
                 'depth'           => (int) $b['depth'],
                 'account_seconds' => (int) $b['account_seconds'],
                 'sweep_seconds'   => (int) $b['sweep_seconds'],
-                'sweep_end'       => $sweepEnd,
-                'deadline'        => min(microtime(true) + $b['account_seconds'], $sweepEnd),
+                'sweep_end'       => $until,
+                'deadline'        => min(microtime(true) + $b['account_seconds'], $until),
             ] : null;
             $this->unscannedFiles = 0;
             try {
@@ -2669,6 +2834,11 @@ class Scanner {
                 Logger::info("Scan job {$jobId} cancelled, skipping remaining path(s)");
                 break;
             }
+        }
+        } finally {
+            // However it ended. A worker that is killed instead never gets here,
+            // and the kernel drops its lease for it.
+            OwnClamd::release();
         }
         return ['threats' => $threats, 'incomplete' => $short];
     }
@@ -2851,7 +3021,12 @@ class Scanner {
         // kept -- only the rest of the batch is lost, and the rest is NOT
         // counted as scanned: with --infected a clean file prints nothing, so
         // a cut-off batch gives no result for any file it did not flag.
-        if ($rc === 124) {
+        //
+        // Nor does a clamscan that never ran, was killed, or could not load its
+        // signatures. systemd-run and cpulimit exit 1 when they cannot start the
+        // command, which is also clamscan's "found something".
+        $failed = self::clamscanFailure($output, $rc);
+        if ($rc === 124 || $failed !== '') {
             $flagged = [];
             foreach ($output as $line) {
                 if (preg_match('/^(.+):\s+(.+)\s+FOUND$/', $line, $m)) { $flagged[$m[1]] = true; }
@@ -2860,7 +3035,8 @@ class Scanner {
             $this->batchScanned    = $done;
             $this->unscannedFiles += count($files) - $done;
             Logger::warn("Scan job {$jobId}: a batch of " . count($files)
-                       . " file(s) exceeded {$timeout}s and was abandoned; "
+                       . ' file(s) ' . ($rc === 124 ? "exceeded {$timeout}s and was abandoned"
+                                                    : 'was not scanned by clamscan (' . $failed . ')') . '; '
                        . (count($files) - $done) . ' file(s) not scanned');
         } else {
             $this->batchScanned = count($files);
@@ -2876,6 +3052,28 @@ class Scanner {
             }
         }
         return $threats;
+    }
+
+    /**
+     * Why this clamscan run is no answer for its batch, or '' when it is one.
+     *
+     * 0 is clean and 1 is "found", so 1 without a FOUND line is some other
+     * program's 1. 2 is an error, which is normal for a file that vanished --
+     * clamscan names it -- and means nothing was read when no file is named:
+     * a broken or missing signature database.
+     */
+    public static function clamscanFailure(array $output, int $rc): string
+    {
+        if ($rc === 0 || $rc === 124) { return ''; }
+        $named = false;
+        foreach ($output as $l) {
+            if (preg_match('/^.+:\s+.+\s+FOUND$/', $l)) { return $rc <= 2 ? '' : 'exit ' . $rc; }
+            if (preg_match('#^(WARNING: |ERROR: )?/.+: #', $l)) { $named = true; }
+        }
+        if ($rc === 2 && $named) { return ''; }
+        $first = '';
+        foreach ($output as $l) { if (trim($l) !== '') { $first = substr(trim($l), 0, 160); break; } }
+        return 'exit ' . $rc . ($first === '' ? '' : ': ' . $first);
     }
 
     /**
@@ -2898,10 +3096,16 @@ class Scanner {
         $r = $this->scanBatchDaemon($e, $files, $jobId);
         if ($r['error'] === '') { $this->batchScanned = count($files); return $r['threats']; }
 
-        $this->engine = ['job' => $jobId, 'engine' => 'clamscan', 'bin' => null, 'conf' => null,
-                         'socket' => null, 'multiscan' => false,
-                         'reason' => 'clamd batch error: ' . $r['error']];
-        Logger::warn("Scan job {$jobId}: scan engine: clamd -> clamscan after batch error ("
+        $own = ($e['kind'] ?? '') === 'own';
+        // Hung or dead: its memory is wanted by the clamscan about to start.
+        if ($own) { OwnClamd::failed(); }
+        // Settled: neither daemon is tried again in this job.
+        $this->engine = ['job' => $jobId, 'engine' => 'clamscan', 'kind' => 'clamscan',
+                         'bin' => null, 'conf' => null, 'socket' => null, 'multiscan' => false,
+                         'settled' => true, 'reason' => 'clamd batch error: ' . $r['error']];
+        self::recordEngine($jobId, $this->engine);
+        Logger::warn("Scan job {$jobId}: scan engine: " . ($own ? 'own ' : '')
+                   . 'clamd -> clamscan after batch error ('
                    . $r['error'] . '); re-scanning ' . count($files) . ' file(s) of this batch');
 
         $rest = [];
@@ -2925,10 +3129,11 @@ class Scanner {
      * what is scanned.
      *
      * NOT wrapped in cpuCapPrefix(). The quota would cap this thin client,
-     * not the daemon doing the work; it would only make the client wait.
-     * timeout, nice and ionice stay, and 124 means what it means in
-     * scanBatch(). The daemon's own configuration and priority are never
-     * touched.
+     * not the daemon doing the work; it would only make the client wait. Our
+     * own daemon has the quota on itself; the shared one has none, and the log
+     * and the panel say so. timeout, nice and ionice stay, and 124 means what
+     * it means in scanBatch(). The shared daemon's configuration and priority
+     * are never touched.
      *
      * @param string[] $files
      * @return array{threats:array,found:array<string,bool>,error:string}
@@ -3090,6 +3295,7 @@ class Scanner {
         // either be missing or error out on every file. The pattern engine needs
         // no database, so it is the correct fallback in both cases.
         if ($bin === null || !self::clamSignaturesPresent()) {
+            self::recordEngine($jobId, ['kind' => 'pattern']);
             return $this->runPatternScan($path, $jobId);
         }
 
@@ -3099,10 +3305,14 @@ class Scanner {
         // not move. Batching gives a real, rising count.
         $batchSize = max(25, min(1000, (int) (Database::setting('scan_batch_size', '200') ?? 200)));
 
-        // clamd or clamscan, decided once for the whole job (SERV-52) -- a
-        // server-wide sweep calls this once per account, and the probe is not
-        // repeated for each of them.
-        $this->scanEngine($jobId);
+        // The engine is decided for the whole job, not per path (SERV-52): a
+        // server-wide sweep calls this once per account. But our own clamd is
+        // only started for a job of more than two batches (SERV-62), and how big
+        // a job is, is known only by walking it. So files are held, up to two
+        // batches, until this path ends or the job has shown its size. No second
+        // walk to count them.
+        if ($this->sizeJob !== $jobId) { $this->sizeJob = $jobId; $this->jobFiles = 0; }
+        $largeAt = 2 * $batchSize;
 
         $threats = [];
         $batch   = [];
@@ -3135,41 +3345,70 @@ class Scanner {
                 if (!is_file($file)) { continue; }   // removed: nothing left for clamscan
             }
             $batch[] = $file;
+            $this->jobFiles++;
             if (count($batch) < $batchSize) { continue; }
-
-            $threats = array_merge($threats, $this->scanBatchOnEngine($bin, $batch, $jobId));
-            $scanned += $this->batchScanned;
-            $batch = [];
-            self::recordProgress($jobId, $baseFiles + $scanned, $baseThreats + count($threats));
-
-            // Stop between batches when asked.
-            //
-            // This is the graceful half of stopping a scan: the signal sent to
-            // the process group is the forceful half. Checking here means a
-            // stop leaves the database consistent and the partial results
-            // recorded, rather than relying on a SIGKILL landing somewhere
-            // harmless.
-            if (self::isCancelled($jobId)) {
-                Logger::info("Scan job {$jobId} cancelled after {$scanned} file(s)");
-                self::recordProgress($jobId, $baseFiles + $scanned, $baseThreats + count($threats));
-                return $threats;
+            if ($this->jobFiles <= $largeAt && count($batch) < $largeAt) { continue; }
+            if ($this->jobFiles > $largeAt) {
+                $this->scanEngine($jobId, true);
+            } elseif ($this->engine === null || $this->engine['job'] !== $jobId) {
+                // Exactly two batches so far. One more file decides it.
+                continue;
             }
 
-            // Stand down while a backup runs. Between batches, so the check is
-            // cheap and the scan never stops mid-clamscan.
-            if (!self::waitOutBackup($jobId)) {
-                self::recordProgress($jobId, $baseFiles + $scanned, $baseThreats + count($threats));
-                return $threats;
+            while (count($batch) >= $batchSize) {
+                if (!$this->flushBatch($bin, $batch, $batchSize, $jobId, $threats, $scanned,
+                                       $baseFiles, $baseThreats)) {
+                    return $threats;
+                }
             }
         }
 
-        if ($batch) {
-            $threats = array_merge($threats, $this->scanBatchOnEngine($bin, $batch, $jobId));
-            $scanned += $this->batchScanned;
+        if ($batch) { $this->scanEngine($jobId, $this->jobFiles > $largeAt); }
+        while ($batch) {
+            if (!$this->flushBatch($bin, $batch, $batchSize, $jobId, $threats, $scanned,
+                                   $baseFiles, $baseThreats)) {
+                return $threats;
+            }
         }
 
         self::recordProgress($jobId, $baseFiles + $scanned, $baseThreats + count($threats));
         return $threats;
+    }
+
+    /**
+     * Scan the first $size files of $batch and take them off it. False when the
+     * job must stop. $threats and $scanned are the path's running totals.
+     */
+    private function flushBatch(string $bin, array &$batch, int $size, int $jobId, array &$threats,
+                                int &$scanned, int $baseFiles, int $baseThreats): bool
+    {
+        // Before the batch as well as after it: the job may have been stopped
+        // while a daemon was loading, which can take minutes.
+        if (self::isCancelled($jobId)) {
+            Logger::info("Scan job {$jobId} cancelled after {$scanned} file(s)");
+            self::recordProgress($jobId, $baseFiles + $scanned, $baseThreats + count($threats));
+            return false;
+        }
+
+        $threats  = array_merge($threats, $this->scanBatchOnEngine($bin, array_splice($batch, 0, $size), $jobId));
+        $scanned += $this->batchScanned;
+        self::recordProgress($jobId, $baseFiles + $scanned, $baseThreats + count($threats));
+
+        // Stop between batches when asked.
+        //
+        // This is the graceful half of stopping a scan: the signal sent to
+        // the process group is the forceful half. Checking here means a
+        // stop leaves the database consistent and the partial results
+        // recorded, rather than relying on a SIGKILL landing somewhere
+        // harmless.
+        if (self::isCancelled($jobId)) {
+            Logger::info("Scan job {$jobId} cancelled after {$scanned} file(s)");
+            return false;
+        }
+
+        // Stand down while a backup runs. Between batches, so the check is
+        // cheap and the scan never stops mid-clamscan.
+        return self::waitOutBackup($jobId);
     }
 
     /** Retained for callers that want the old one-shot behaviour. */
@@ -3370,8 +3609,10 @@ class Scanner {
                 continue;
             }
 
+            $flat = false;
             foreach ($this->phpPatterns as $sigName => $pattern) {
                 if (preg_match($pattern, $content)) {
+                    $flat = true;
                     $threatId = ThreatStore::record([
                         'scan_job_id' => $jobId,
                         'file_path'   => $file,
@@ -3401,6 +3642,7 @@ class Scanner {
             // Also check custom signatures
             foreach ($this->customSignatures as $sig) {
                 if ($sig['type'] === 'regex' && preg_match($sig['pattern'], $content)) {
+                    $flat = true;
                     ThreatStore::record([
                         'scan_job_id' => $jobId,
                         'file_path'   => $file,
@@ -3412,6 +3654,11 @@ class Scanner {
                         'status'      => 'active',
                     ]);
                 }
+            }
+
+            if (!$flat && $h === null) {
+                $t = $this->reportForeignOwner($file, $jobId);
+                if ($t !== null) { $threats[] = $t; }
             }
         }
 
@@ -3449,7 +3696,8 @@ class Scanner {
         if (Heuristics::isExcluded($file)) { return null; }
         $content = @file_get_contents($file);
         if ($content === false) { return null; }
-        return $this->kitInspect($file, $content, $jobId, true);
+        return $this->kitInspect($file, $content, $jobId, true)
+            ?? ($isConfig ? null : $this->reportForeignOwner($file, $jobId));
     }
 
     /**
@@ -3473,6 +3721,65 @@ class Scanner {
         // A report-only rule (SERV-45 1.4 name only, 1.5b, 1.10) is a finding
         // in this walk too, left in place, as runPatternScan() records it.
         return $h !== null ? $this->recordReportOnly($file, $h, $jobId) : null;
+    }
+
+    /** Foreign-owner rows written per scan for one pair of accounts. */
+    private const FOREIGN_MAX = 25;
+    private static ?array $homeUids = null;
+    private static array $foreignSeen = [];
+
+    /**
+     * PHP in one customer's home that belongs to ANOTHER customer account.
+     *
+     * Returns that account's name, or null. Root, nobody and every system user
+     * are null: panels, backups and mod_php write files as those all day. An
+     * account is known by the uid that owns its home, so a uid with no home is
+     * not an account, and a uid with two homes names nobody.
+     */
+    public static function foreignOwner(string $file): ?string
+    {
+        if (self::$homeUids === null) {
+            self::$homeUids = [];
+            foreach (self::listAccounts() as $a) {
+                $uid = (int) @fileowner($a['home']);
+                if ($uid < 500 || $uid >= 65534) { continue; }   // root, nobody, system users
+                self::$homeUids[$uid] = isset(self::$homeUids[$uid]) ? '' : $a['home'];
+            }
+        }
+        $uid = @fileowner($file);
+        if ($uid === false || empty(self::$homeUids[$uid]) || is_link($file)) { return null; }
+        $f = str_replace('\\', '/', $file);
+        if (strpos($f, rtrim(self::$homeUids[$uid], '/') . '/') === 0) { return null; }
+        foreach (self::$homeUids as $u => $home) {
+            if ($u !== $uid && $home !== '' && strpos($f, rtrim($home, '/') . '/') === 0) {
+                return basename(self::$homeUids[$uid]);
+            }
+        }
+        return null;
+    }
+
+    public static function resetForeignOwner(): void { self::$homeUids = null; self::$foreignSeen = []; }
+
+    /** Report a file foreignOwner() names; only asked when nothing else was found in it. */
+    private function reportForeignOwner(string $file, int $jobId): ?array
+    {
+        if (!preg_match('/\.(?:php[3-7]?|phtml|phps)$/i', $file)) { return null; }
+        $who = self::foreignOwner($file);
+        if ($who === null) { return null; }
+        $content = @file_get_contents($file);
+        if ($content === false || OfficialChecksums::verify($file, $content) !== null) { return null; }
+        $pair = $jobId . ' ' . $who . ' ' . self::getCpanelUser($file);
+        $n = self::$foreignSeen[$pair] = (self::$foreignSeen[$pair] ?? 0) + 1;
+        if ($n > self::FOREIGN_MAX) {
+            if ($n === self::FOREIGN_MAX + 1) {
+                Logger::warn('More than ' . self::FOREIGN_MAX . ' PHP files under ' . dirname($file) . ' belong to account '
+                           . $who . '; the rest of them are not listed in this scan');
+            }
+            return null;
+        }
+        return $this->recordReportOnly($file, ['name' => 'foreign_owner_php', 'severity' => 'medium',
+            'why' => 'This PHP file is in one customer\'s home but belongs to another account (' . $who . '). '
+                   . 'One site may have written into another; nothing was found in the file itself'], $jobId);
     }
 
     /** Record a report-only heuristic finding: flagged, alerted, never acted on. */
@@ -3736,6 +4043,23 @@ class Scanner {
         return null;
     }
 
+    /**
+     * Was this found by a rule that only reports? Returns why, or null.
+     *
+     * Asked wherever the product acts ON ITS OWN: the policy, the apply-policy
+     * and contain-active commands, and a quarantine with a policy severity. It
+     * is not asked for an operator's own Quarantine or Delete: "a person
+     * decides" has to leave the person a way to decide, and a file that is not
+     * a directory can be moved and put back.
+     */
+    public static function reviewOnlyFinding(string $threatName): ?string
+    {
+        if (!preg_match('/^SG\.WP\.(\w+?)(?:\.recurring)?$/D', $threatName, $m)
+            || !in_array($m[1], Heuristics::reportOnlyRules(), true)) { return null; }
+        return 'report only: ' . $m[1] . ' describes code that genuine plugins also contain, '
+             . 'so it is never acted on automatically. Read the file, then decide.';
+    }
+
     /** reportOnlyFinding() for a threat id, reading its name from the row. */
     private static function reportOnlyThreat(int $threatId, string $path): ?string
     {
@@ -3938,7 +4262,7 @@ class Scanner {
         $name = $threatName !== '' ? $threatName
               : (string) (Database::fetchOne('SELECT threat_name FROM threats WHERE id=?',
                                              [$threatId])['threat_name'] ?? '');
-        if (($ro = self::reportOnlyFinding($name, $filePath)) !== null) {
+        if (($ro = self::reportOnlyFinding($name, $filePath) ?? self::reviewOnlyFinding($name)) !== null) {
             return ['action' => 'flagged', 'report_only' => true, 'reason' => $ro];
         }
         $threatName = $name;
@@ -4297,6 +4621,12 @@ class Scanner {
         }
         if (($ro = self::reportOnlyThreat($threatId, $filePath)) !== null) {
             return ['success' => false, 'report_only' => true, 'error' => 'Not quarantined: ' . $ro];
+        }
+        if ($autoSeverity !== null && $threatId > 0) {
+            $row = Database::fetchOne('SELECT threat_name FROM threats WHERE id=?', [$threatId]);
+            if (($ro = self::reviewOnlyFinding((string) ($row['threat_name'] ?? ''))) !== null) {
+                return ['success' => false, 'report_only' => true, 'error' => 'Not quarantined: ' . $ro];
+            }
         }
         // chmod and a cross-filesystem move would act on the link's target.
         if (is_link($filePath) && HtaccessGuard::covers($filePath)) {

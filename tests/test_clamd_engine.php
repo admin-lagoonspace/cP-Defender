@@ -224,8 +224,12 @@ t_contains($daemon, '--fdpass', 'descriptors are passed, so clamd running unpriv
 t_ok(strpos($daemon, '--stream') === false, 'no --stream: it is capped by StreamMaxLength and would scan less');
 
 $run = t_fn_body($src, 'runClamScan', 'php');
-t_ok(strpos($run, '$this->scanEngine($jobId)') !== false && strpos($run, '$this->scanEngine($jobId)') < strpos($run, 'walkFiles'),
-     'the engine is chosen before the walk, once -- not probed per batch');
+// SERV-62 changed this rule. It was "chosen before the walk"; whether our own clamd
+// is worth starting depends on how big the job is, and only the walk knows that.
+// tests/test_own_clamd.php section 7 runs it: files are held until the choice is made.
+t_ok(strpos($run, '$this->scanEngine($jobId, true)') !== false
+     && strpos($run, '$this->scanEngine($jobId, true)') < strpos($run, '$this->flushBatch('),
+     'the engine is chosen before the first batch is handed over');
 t_ok(strpos($run, '$this->scanBatch($bin') === false,
      'every batch goes through the engine dispatcher, so a job on clamd never quietly runs clamscan for half its batches');
 $sel = t_fn_body($src, 'scanEngine', 'php');

@@ -507,6 +507,11 @@ class Database {
                 -- than implying a ceiling the kernel never agreed to.
                 ('scan_cpu_cap_mode',       'nice'),
                 ('scan_cpu_cap_probe',      ''),
+                -- A scan of more than two batches starts a clamd of its own,
+                -- under the CPU limit above, and stops it when it ends. Off
+                -- means the server's shared clamd if it scans as much as
+                -- clamscan does, else clamscan.
+                ('scan_own_clamd',          '1'),
                 -- Why the inotify watch list stopped growing: 'ceiling' (our
                 -- rt_max_watches) or 'kernel' (the host's
                 -- fs.inotify.max_user_watches). Empty when not capped. The
@@ -676,6 +681,11 @@ class Database {
         // the honest reading -- "nothing has been reported since it began".
         if (!in_array('progress_at', $jobCols)) {
             $db->exec("ALTER TABLE scan_jobs ADD COLUMN progress_at INTEGER");
+        }
+        // What is doing the scanning and what limits it, as JSON: written by the
+        // worker when it picks an engine, read by the panel. NULL is "unknown".
+        if (!in_array('scan_engine', $jobCols)) {
+            $db->exec("ALTER TABLE scan_jobs ADD COLUMN scan_engine TEXT");
         }
         // What a disabled file's permissions were before we took them away.
         // Without it, "disable" is a one-way door: nobody can put a false

@@ -5299,7 +5299,13 @@ async function refreshMonitorPage() {
 }
 
 /**
- * Say which mechanism is holding the CPU ceiling, in plain words.
+ * Say what is holding the CPU ceiling on the scan, in plain words.
+ *
+ * About the process that is DOING the scanning, not about what this host could
+ * do. The panel used to show the host's mechanism whatever was working, so it
+ * said "In force" over the server's shared ClamAV service, which no limit of
+ * ours covers (SERV-62). "In force" is now said only while a scan runs under a
+ * kernel quota; with none running it is the last scan, and labelled so.
  *
  * 'nice' is not a ceiling. Rendering "50%" beside it without saying so is the
  * same class of dishonesty as a green badge over a daemon that is scanning
@@ -5309,34 +5315,70 @@ function renderCpuCapMode(d) {
   const el = document.getElementById('mon-res-cap-mode');
   if (!el) return;
 
-  const pct  = d.cpu_limit_percent || 50;
-  const mode = d.cpu_cap_mode || 'nice';
-  const box  = document.getElementById('mon-res-hardcap');
+  const box = document.getElementById('mon-res-hardcap');
   if (box) box.checked = !!d.cpu_cap_enabled;
 
-  if (mode === 'quota') {
-    el.textContent = 'In force: cgroup CPU quota at ' + pct + '% of one core. '
-                   + 'Enforced by the kernel whether the server is busy or idle.';
-    el.style.color = 'var(--green)';
-  } else if (mode === 'cpulimit') {
-    el.textContent = 'In force: cpulimit at ' + pct + '%. A ceiling, but applied '
-                   + 'from userspace by suspending the process, so it is less '
-                   + 'precise than a cgroup quota.';
-    el.style.color = 'var(--green)';
-  } else if (mode === 'off') {
-    el.textContent = 'Not enforced \u2014 the quota is switched off above, so ' + pct
-                   + '% is a scheduling priority only. A scan can still use a '
-                   + 'whole idle core.';
-    el.style.color = 'var(--txt3)';
-  } else {
-    el.textContent = 'NOT a ceiling on this host \u2014 only nice is in force, so '
-                   + pct + '% sets priority and caps nothing. A scan will take a '
-                   + 'core that nothing else wants. systemd-run would not accept '
-                   + 'a CPU quota here (no systemd, not root, or the cgroup '
-                   + 'hierarchy refused it); installing cpulimit is the '
-                   + 'alternative.';
-    el.style.color = 'var(--amber)';
+  const limit = d.cpu_limit_percent || 50;
+  const rep   = d.scan_engine || {};
+  const scans = (rep.scans && rep.scans.length) ? rep.scans : [null];
+  const said  = scans.map(s => cpuCapText(s, limit, !!rep.running));
+
+  el.textContent = said.map(t => t[0]).join(' ');
+  // The worst of them: one uncapped scan is not made green by a capped one.
+  el.style.color = ['var(--amber)', 'var(--txt3)', 'var(--green)']
+    .find(c => said.some(t => t[1] === c));
+}
+
+/** [sentence, colour] for one scan. No DOM, so it can be tested as it is. */
+function cpuCapText(scan, limit, running) {
+  const kind = scan ? scan.kind : '';
+  const mode = scan ? scan.cap : 'unknown';
+  const pct  = (scan && scan.pct) || limit;
+  const lead = running ? 'Scan running now: ' : 'Last scan (none is running now): ';
+  const who  = kind === 'own' ? 'ServerScrub\u2019s own ClamAV service'
+             : kind === 'clamscan' ? 'clamscan' : 'the scanner';
+
+  if (!scan) {
+    return ['Unknown \u2014 no scan has reported yet what limits it. The limit is set to '
+          + limit + '%.', 'var(--txt3)'];
   }
+  if (kind === 'shared') {
+    return [lead + 'Not applied to this scan: it is using the server\u2019s shared '
+          + 'ClamAV service, which also checks mail, so the ' + limit
+          + '% limit does not cover it.', 'var(--amber)'];
+  }
+  if (mode === 'quota') {
+    return [running
+      ? lead + 'In force: ' + who + ' is under a cgroup CPU quota at ' + pct
+        + '% of one core. Enforced by the kernel whether the server is busy or idle.'
+      : lead + who + ' ran under a cgroup CPU quota at ' + pct + '% of one core.', 'var(--green)'];
+  }
+  if (mode === 'cpulimit') {
+    return [lead + who + (running ? ' is' : ' was') + ' held to about ' + pct
+          + '% by cpulimit. A ceiling, but applied from userspace by suspending '
+          + 'the process, so it is less precise than a cgroup quota.', 'var(--green)'];
+  }
+  if (mode === 'off' || mode === 'none' || pct >= 100) {
+    return [lead + 'Not enforced \u2014 ' + (limit >= 100
+            ? 'the limit is 100%, which is a whole core.'
+            : 'the quota is switched off above, or was when the scan began, so '
+              + limit + '% is a scheduling priority only. A scan can still use a '
+              + 'whole idle core.'), 'var(--txt3)'];
+  }
+  if (mode === 'nice' && kind === 'clamscan') {
+    return [lead + 'NOT a ceiling on this host \u2014 only nice is in force, so '
+          + pct + '% sets priority and caps nothing. A scan will take a '
+          + 'core that nothing else wants. systemd-run would not accept '
+          + 'a CPU quota here (no systemd, not root, or the cgroup '
+          + 'hierarchy refused it); installing cpulimit is the '
+          + 'alternative.', 'var(--amber)'];
+  }
+  if (mode === 'nice') {
+    return [lead + 'NOT a ceiling \u2014 ServerScrub\u2019s built-in pattern scan '
+          + 'runs at low priority only, so ' + limit + '% caps nothing.', 'var(--amber)'];
+  }
+  return [lead + 'Unknown \u2014 what limits it has not been reported, so do not '
+        + 'count on the ' + limit + '% limit.', 'var(--amber)'];
 }
 
 /** Seconds as something readable, for the row above the controls. */

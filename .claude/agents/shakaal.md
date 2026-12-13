@@ -165,3 +165,11 @@ that as a stop and asks the user.
 
 Never report a pass for a check that did not run. A skipped check is a gap in
 the report, and the report has to say so.
+
+## Champu watches this stage
+
+Champu, the delivery watchdog, checks for stalled or unfinished work and may
+send you a message to resume. Continue from where you stopped; do not start
+over. Never end your turn waiting on your own background job: run it in the
+foreground with a time limit, or report what is unfinished. Finishing means
+delivering your result, not stopping.

@@ -7,6 +7,9 @@
  * idempotent and safe across the cycles these classes form. */
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
+// For the engine report. Scanner requires this file too; neither extends the
+// other, so the cycle is harmless.
+require_once __DIR__ . '/Scanner.php';
 
 /**
  * ServerScrub — Real-Time Monitor Manager
@@ -215,6 +218,9 @@ class RealTimeMonitor {
             'cpu_limit_percent' => (int) (Database::setting('cpu_limit_percent', '50') ?? 50),
             'cpu_cap_mode'      => (string) (Database::setting('scan_cpu_cap_mode', 'nice') ?? 'nice'),
             'cpu_cap_enabled'   => Database::setting('scan_cpu_hard_cap', '1') === '1',
+            // What is scanning, and whether THAT process is under the limit. The
+            // mode above is only what this host can do.
+            'scan_engine'       => Scanner::engineReport(),
             'watch_count'       => (int) (Database::setting('rt_watch_count', '0') ?? 0),
             'watch_capped'      => Database::setting('rt_watch_capped', '0') === '1',
             // Folders the set-up walk found, watched or not (SERV-46).

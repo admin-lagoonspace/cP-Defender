@@ -141,7 +141,7 @@ if (in_array($what, ['all', 'parity', 'stopped', 'midscan'], true)) {
     verdict('AC2 detection parity', $d['hits'] === $c['hits'] && count($c['hits']) === 3,
             $d['hits'] === $c['hits'] ? 'identical (' . count($c['hits']) . ')' : 'DIFFER: '
             . json_encode(['clamd' => $d['hits'], 'clamscan' => $c['hits']]));
-    verdict('AC3 engine logged, clamd run', strpos($d['log'], 'scan engine: clamd (socket') === 0, $d['log']);
+    verdict('AC3 engine logged, clamd run', strpos($d['log'], 'scan engine: shared clamd (socket') === 0, $d['log']);
     verdict('AC3/AC4 engine logged, stopped run', strpos($c['log'], 'scan engine: clamscan (') === 0, $c['log']);
     verdict('AC4 fallback detections == AC2', $c['hits'] === $expected, count($c['hits']) . ' hits');
     verdict('AC6 fdpass: owner-only files detected by clamd', count($d['hits']) === 3, count($d['hits']) . ' of 3');

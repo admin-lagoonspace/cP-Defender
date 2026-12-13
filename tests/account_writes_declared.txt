@@ -64,6 +64,11 @@ backend/lib/NetworkGuard.php	procNet	1
 backend/lib/OfficialChecksums.php	cacheDir	1
 backend/lib/OfficialChecksums.php	officialBytes	2
 backend/lib/OfficialChecksums.php	pluginList	3
+backend/lib/OwnClamd.php	acquire	1
+backend/lib/OwnClamd.php	privateDir	2
+backend/lib/OwnClamd.php	reapIdle	1
+backend/lib/OwnClamd.php	start	7
+backend/lib/OwnClamd.php	takeLease	1
 backend/lib/Prevent.php	atomicWrite	11
 backend/lib/Prevent.php	backup	4
 backend/lib/Prevent.php	undo	4

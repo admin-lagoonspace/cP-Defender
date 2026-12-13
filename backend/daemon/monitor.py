@@ -755,6 +755,8 @@ SEV = {'c99_shell':'critical','rev_shell':'critical','fsock_bd':'critical',
        'eval_base64':'high','sys_shell':'high','assert_b64':'high'}
 # Heuristics with 'report_only' => true in Heuristics::rules().
 REPORT_ONLY = {'seo_gambling_doorway', 'seo_gambling_stuffed'}
+# Heuristics::REVIEW_REASONS (SERV-61).
+REVIEW_ONLY = {'auth_cookie_from_request_review', 'self_healing_dropper_review'}
 PAGE_CACHE = re.compile(r'/wp-content/(?:cache|litespeed|wpo-cache|et-cache|w3tc-cache)/|/cache/page_enhanced/')
 EXTLESS = re.compile(r'/wp-content/im[0-9a-f]{6,}/[^/.]+$|/public_html/(?:[^/]+/)?[0-9a-f]{5}/[^/.]+$')
 PHP_EXTS = {'.php','.php3','.php4','.php5','.php7','.phtml','.phps'}
@@ -839,13 +841,13 @@ HEUR = [
      [re.compile(rb'(?:echo|print|die|exit)\s*\(?\s*["\']\\x47\\x49\\x46\\x38\\x39\\x61', re.I)],
      [], [], None),
 
+    # A consumed one-time token is excused by unconsumed_login_token() (HEUR_FLOW).
     ('auth_cookie_from_request', 'critical',
      [re.compile(rb'wp_set_auth_cookie\s*\(', re.I),
       re.compile(rb'\$_(?:GET|POST|REQUEST|COOKIE)\s*\['),
       re.compile(rb'usermeta|get_user_meta\s*\(|update_user_meta\s*\(', re.I)],
      [],
      [re.compile(rb'wp_verify_nonce\s*\(|check_admin_referer\s*\(|check_ajax_referer\s*\(', re.I),
-      re.compile(rb'delete_user_meta\s*\(', re.I),
       re.compile(rb'openssl_verify\s*\(|hash_hmac\s*\(|wp_signon\s*\(|wp_check_password\s*\(|wp_authenticate\s*\(', re.I),
       CORE_OR_LIBRARY],
      None),
@@ -1000,7 +1002,21 @@ _FLOW_CALL = re.compile(rb'(?<![$\w\x80-\xff])(' + _N + rb')\s{0,16}\(')
 _FLOW_PAREN = re.compile(rb'[()\[\]]')
 _FLOW_BRACE = re.compile(rb'[{}]')
 _FLOW_DECL_BEFORE = re.compile(rb'\bfunction\s*&?\s*$', re.I)
+# A literal .css/.json/... target is data only while nothing in the file runs
+# it: include executes whatever the extension says, and a rename or copy gives
+# it another one. See Heuristics::storedPayloadToFile().
+_FLOW_RUN_INC = re.compile(rb'(?<!->)(?<!::)(?<!function )(?<![\w$\x80-\xff])'
+                           rb'(?:(?:include|require)(?:_once)?(?![\w\x80-\xff])|load_template(?=\s*\())', re.I)
+_FLOW_RUN_MOVE = re.compile(rb'(?:(?<!->)(?<!::)(?<![\w$\x80-\xff])(?:rename|copy|link|symlink)'
+                            rb'|->\s*(?:move|copy|rename))\s*\(', re.I)
+_FLOW_RUN_EVAL = re.compile(rb'(?<!->)(?<!::)(?<![\w$\x80-\xff])(?:eval|assert|create_function)\s*\(', re.I)
+_FLOW_OPERAND_STOP = re.compile(rb'[;{}()\[\],]')
+_FLOW_NAME_END = re.compile(rb'([^\'"]*?([\w.\-]+))[\'"]\s*\Z')
+# An expression ending in one literal file name: whatever comes before it, the
+# file it names is known.
+_FLOW_FIXED = re.compile(rb'[/\'"][\w\-][\w.\-]*\.\w+[\'"][\s)]*\Z')
 _FLOW_MAX_PASSES = 8
+_FLOW_RUN_MAX = 32     # data-file names checked per file; past that a file that runs anything is not excused
 _FLOW_ARGS_MAX = 2048
 
 
@@ -1086,17 +1102,52 @@ def _flow_exec(raw):
     approximation of the generated text: string escapes decoded (\x, \u{},
     octal, \$, \\, \n...), adjacent literals joined ("ev" . "al("), and
     /* comments */ dropped, then searched for code-running forms."""
+    return _FLOW_EXEC.search(_flow_text(raw)) is not None
+
+
+def _flow_text(raw):
     t = _FLOW_ESC.sub(_flow_esc, raw)
     t = _FLOW_JOIN.sub(b'', t)
-    t = _FLOW_CCOMMENT.sub(b' ', t)
-    return _FLOW_EXEC.search(t) is not None
+    return _FLOW_CCOMMENT.sub(b' ', t)
+
+
+def _flow_operand_end(bare, at):
+    """End of the expression starting at `at`: ; { } or a top-level , ) ]."""
+    depth = 0
+    end = min(len(bare), at + _FLOW_ARGS_MAX)
+    for t in _FLOW_OPERAND_STOP.finditer(bare, at, end):
+        c = t.group(0)
+        if c in (b'(', b'['):
+            depth += 1
+        elif c in (b')', b']') and depth:
+            depth -= 1
+        elif c != b',' or not depth:
+            return t.start()
+    return end
+
+
+def _flow_name_rx(target):
+    """Matches the file name that ends this literal write target."""
+    t = _flow_text(target)
+    m = _FLOW_NAME_END.search(t)
+    if m is None:
+        return None
+    name = m.group(2)
+    if b'$' in m.group(1):      # "{$dir}/x$n.css": only the extension is literal
+        name = name[name.rfind(b'.'):]
+    return re.compile((b'' if name[:1] == b'.' else rb'(?<![\w.\-])') + re.escape(name) + rb'(?![\w.\-])')
 
 
 def _flow_serial(code):
     return _flow_blank_args(code, _FLOW_SERIAL)
 
 
-def stored_payload_to_file(data):
+def within_review_budget(data):
+    """Heuristics::withinReviewBudget(): the advisory checks skip big or dense files."""
+    return len(data) <= 131072 and data.count(b'(') <= 2048 and data.count(b'$') <= 4096
+
+
+def stored_payload_to_file(data, review_data_targets=False):
     """Is a value read from the database written to a file, decoded or as PHP?
 
     Same algorithm as Heuristics::storedPayloadToFile(), step for step; read
@@ -1104,6 +1155,8 @@ def stored_payload_to_file(data):
     in the monitor loop and must never raise.
     """
     try:
+        if review_data_targets and not within_review_budget(data):
+            return False
         code_n = _flow_neutralize(_flow_mask(data))
         code = _flow_serial(code_n)
         # Function bodies: brace pairs.
@@ -1189,7 +1242,7 @@ def stored_payload_to_file(data):
                     _FLOW_OWN_TPL.match(raw) is not None,
                     _FLOW_DEFINE_LINE.match(raw) is not None,
                     f is not None and f.group(1) == name,
-                    rbk)
+                    rbk, raw)
 
         recs = []
         for m in _FLOW_ASSIGN.finditer(code):
@@ -1260,7 +1313,7 @@ def stored_payload_to_file(data):
             d = set()
             for _q in range(_FLOW_MAX_PASSES):
                 ch = False
-                for lhs, rf, src, dec, _s, _pp, _c, _t, dline, _f, _rb in rs:
+                for lhs, rf, src, dec, _s, _pp, _c, _t, dline, _f, _rb, _raw in rs:
                     if not dline and (src or rf & tc) and lhs not in tc:
                         tc.add(lhs); ch = True
                     if not (src or rf & t):
@@ -1290,6 +1343,65 @@ def stored_payload_to_file(data):
                 content |= more
             return not any(r[3] for r in recs if r[0] in content)
 
+        ops = []    # [is_include, raw, refs, scope], filled on first use
+        ran = {}
+        texts = []
+
+        def operands():
+            bare = _FLOW_MASK.sub(lambda m: re.sub(rb'[^\n]', b' ', m.group(0)), data)
+            for m in _FLOW_RUN_INC.finditer(bare):
+                e = _flow_operand_end(bare, m.end())
+                ops.append((True, data[m.end():e], refs(code_n[m.end():e], m.end()), scope_of(m.start())))
+            for rx, move in ((_FLOW_RUN_MOVE, True), (_FLOW_RUN_EVAL, False)):
+                for m in rx.finditer(bare):
+                    b = m.end()
+                    e = _flow_close(code, b - 1, _FLOW_ARGS_MAX)
+                    if e < 0:
+                        continue
+                    if move:
+                        a = _flow_split(code[b:e])
+                        if len(a) < 2 or _FLOW_NONEXEC.search(a[1].rstrip()):
+                            continue    # still a data file after the move
+                        e = b + len(a[0])
+                    ops.append((False, data[b:e], refs(code_n[b:e], b), scope_of(m.start())))
+
+        def dynamic(raw, scope):
+            """Could this include be of any file at all?"""
+            if _FLOW_FIXED.search(_flow_text(raw)):
+                return False
+            v = _FLOW_ONLY_VAR.match(raw.strip(b' \t\n\r\x0b\x0c()'))
+            if v is None:
+                return True
+            k = key(scope, v.group(1), False)
+            vals = [r[11] for r in recs if r[0] == k]
+            return not vals or any(not _FLOW_FIXED.search(_flow_text(x)) for x in vals)
+
+        def runs(target, at):
+            """Is the literally named data file written here run by this file?
+            Its name reaches an include, an eval or a rename to a code name,
+            directly or through a variable; or the same function includes a
+            path that cannot be read from the code."""
+            rx = _flow_name_rx(target)
+            if rx is None:
+                return True
+            s = scope_of(at)
+            if (rx.pattern, s) in ran:
+                return ran[(rx.pattern, s)]
+            if len(ran) >= _FLOW_RUN_MAX:
+                return bool(ops)
+            if not ran:
+                operands()
+                texts.extend((r[0], _flow_text(r[11])) for r in recs)
+            w = set(k for k, t in texts if rx.search(t))
+            for _q in range(_FLOW_MAX_PASSES):
+                more = set(r[0] for r in recs if r[1] & w) - w
+                if not more:
+                    break
+                w |= more
+            ran[(rx.pattern, s)] = any(rf & w or rx.search(_flow_text(raw)) or (inc and sc == s and dynamic(raw, sc))
+                                       for inc, raw, rf, sc in ops)
+            return ran[(rx.pattern, s)]
+
         for m in _FLOW_SINK.finditer(code):
             o = m.end() - 1
             c = _flow_close(code, o, _FLOW_ARGS_MAX)
@@ -1299,8 +1411,11 @@ def stored_payload_to_file(data):
             if len(args) < 2:
                 continue
             target, body = args[0], args[1]
-            if _FLOW_NONEXEC.search(target.rstrip()):
-                continue    # a literal .json/.txt/... name: not code, whatever it holds
+            # A literal .json/.txt/... name: not code, unless this file runs it.
+            inert = _FLOW_NONEXEC.search(target.rstrip()) is not None
+            if inert != review_data_targets:
+                continue
+            t_raw = data[o + 1:o + 1 + len(target)]
             b0 = o + 2 + len(target)
             raw = data[b0:b0 + len(body)]
             if _flow_exec(raw):
@@ -1315,14 +1430,18 @@ def stored_payload_to_file(data):
                 tainted, decoded, tainted_cfg = base
             dec = _FLOW_DECODE.search(body) is not None or bool(dv & decoded)
             if dec and _FLOW_MU.search(target):
-                return True
+                if not inert or runs(t_raw, o):
+                    return True
+                continue
             to_cfg = _FLOW_CFG_PATH.search(target) is not None or bool(tv & cfg_path)
             if to_cfg and _FLOW_DEFINE_LINE.match(raw) is not None:
                 continue    # define('NAME', '$v'); written into wp-config.php
             if not (_FLOW_SRC.search(body) is not None or dv & (tainted_cfg if to_cfg else tainted)):
                 continue
             if dec:
-                return True
+                if not inert or runs(t_raw, o):
+                    return True
+                continue
             ov = _FLOW_ONLY_VAR.match(body)
             if (ov is not None and key(scope_of(o), ov.group(1), False) in tpl
                     and m.group(0).lower().startswith(b'file_put_contents')
@@ -1331,14 +1450,104 @@ def stored_payload_to_file(data):
             if (_FLOW_PHP_SRC.search(body) is not None
                     or _FLOW_PHP_PATH.search(target) is not None
                     or dv & php_src or tv & php_path):
-                return True
+                if not inert or runs(t_raw, o):
+                    return True
+                continue
         return False
     except Exception:
         return False
 
 
+_TOK_CALL = re.compile(rb'\b(get|delete|update|add)_user_meta\s*\(', re.I)
+_TOK_NOBODY = re.compile(rb'\A(?:0+|\'\'|""|null|false)\Z', re.I)
+_TOK_REQ = re.compile(rb'\$_(?:GET|POST|REQUEST|COOKIE)\b')
+_TOK_LIT = re.compile(rb'\A([\'"])([^\'"$]*)\1\Z')
+_TOK_VAR = re.compile(rb'\A\$(' + _N + rb')\Z')
+_TOK_USERS = re.compile(rb'usermeta|\bget_users\s*\(|\bWP_User_Query\b', re.I)
+_TOK_LOOKUP = re.compile(rb'\bmeta_key\b|\bmeta_value\b|\bprepare\s*\(', re.I)
+_TOK_STMT = re.compile(rb'[;{}]')
+_TOK_HELD = re.compile(rb'\'[^\'$]{1,255}\'|"[^"$]{1,255}"|[A-Za-z_\\][\w\\]{0,255}::\$?\w{1,255}|\$this->\w{1,255}'
+                       rb'|(?<![\w$])[A-Z_][A-Z0-9_]{1,255}(?![\w(:])')
+_TOK_MAX = 512     # user-meta calls read per file
+
+
+def _tok_norm(arg):
+    """A meta-key argument as text that compares equal however it is spaced or split."""
+    return re.sub(rb'\s+', b'', _flow_text(arg)).replace(b'"', b"'")
+
+
+def _tok_in(key, t):
+    """Is this key an argument in the normalised text, rather than an array index or name?"""
+    if _TOK_LIT.match(key):
+        return re.search(re.escape(key) + rb'(?!=>|\])', t) is not None
+    return re.search(rb'(?<![\w$\x80-\xff])' + re.escape(key) + rb'(?![\w\x80-\xff])', t) is not None
+
+
+def unconsumed_login_token(data):
+    """False when the login token is used once: the key that is looked up is the
+    key that is deleted. Any other delete_user_meta() call proves nothing.
+
+    Same algorithm as Heuristics::unconsumedLoginToken(), step for step.
+    """
+    if not within_review_budget(data):
+        return False
+    if re.search(rb'delete_user_meta\s*\(', data, re.I) is None:
+        return True
+    try:
+        code = _flow_mask(data)
+        read, gone, rest = set(), set(), bytearray(code)
+        for n, m in enumerate(_TOK_CALL.finditer(code)):
+            if n >= _TOK_MAX:
+                break
+            o = m.end() - 1
+            c = _flow_close(code, o, _FLOW_ARGS_MAX)
+            if c < 0:
+                continue
+            rest[o + 1:c] = b' ' * (c - o - 1)
+            args = _flow_split(code[o + 1:c])
+            k = _tok_norm(args[1]) if len(args) > 1 else b''
+            if k in (b'', b"''"):
+                continue
+            verb = m.group(1).lower()
+            if verb == b'get':
+                read.add(k)
+            elif verb == b'delete' and not _TOK_NOBODY.match(_tok_norm(args[0])):
+                gone.add(k)
+        # delete_user_meta($u, $k) in a loop or after $k = ...: what $k holds.
+        held = set(v.group(1) for v in map(_TOK_VAR.match, gone) if v is not None)
+        if held:
+            src = [m.group(3) for m in _FLOW_ASSIGN.finditer(code) if m.group(1) == b'$' and m.group(2) in held]
+            src += [m.group(1) for m in _FLOW_FOREACH.finditer(code) if m.group(3) in held]
+            for x in src[:_TOK_MAX]:
+                gone.update(_tok_norm(q) for q in _TOK_HELD.findall(x))
+        rest = bytes(rest)
+        # A user found BY the token the request carries: that token is the one
+        # that has to go, whatever other meta the file reads and deletes.
+        if re.search(rb'\bmeta_value\b', rest, re.I) and _TOK_USERS.search(rest):
+            fed = set(m.group(2) for m in _FLOW_ASSIGN.finditer(rest) if _TOK_REQ.search(m.group(3)))
+            look = [x for x in _TOK_STMT.split(rest) if _TOK_LOOKUP.search(x)]
+            if any(_TOK_REQ.search(x) or fed & set(_FLOW_PLAIN_VAR.findall(x)) for x in look):
+                t = _tok_norm(b';'.join(look))
+                return not any(_tok_in(k, t) for k in gone)
+        return not gone & read
+    except Exception:
+        return False
+
+
 # Rule name -> extra condition on the content, checked after the regexes.
-HEUR_FLOW = {'self_healing_dropper': stored_payload_to_file}
+_DELETE_META = re.compile(rb'delete_user_meta\s*\(', re.I)
+for i, (name, sev, alls, anys, nones, pathre) in enumerate(HEUR[:]):
+    if name == 'auth_cookie_from_request':
+        HEUR[i] = (name, sev, alls, anys, nones + [_DELETE_META], pathre)
+        HEUR.append((name + '_review', 'low', alls + [_DELETE_META], anys, nones, pathre))
+    elif name == 'self_healing_dropper':
+        HEUR.append((name + '_review', 'low', alls, anys, nones, pathre))
+
+del i, name, sev, alls, anys, nones, pathre
+
+HEUR_FLOW = {'self_healing_dropper': stored_payload_to_file,
+             'self_healing_dropper_review': lambda data: stored_payload_to_file(data, True),
+             'auth_cookie_from_request_review': unconsumed_login_token}
 
 # ── Sentinel paths ──────────────────────────────────────────────────────────
 #
@@ -1495,6 +1704,7 @@ HEUR_PRE = {
     'session_cookie_harvest': (b'$_cookie', b'session_tokens'),
     'upload_backdoor_gifmask': (b'\\x47\\x49\\x46',),
     'self_healing_dropper': (b'file_put_contents', b'fwrite', b'fputs'),
+    'self_healing_dropper_review': (b'file_put_contents', b'fwrite', b'fputs'),
 }
 
 
@@ -1664,14 +1874,17 @@ def kit_htaccess(data, path=''):
 # link-parse-opml.php and admin.php were all used by the attacker and are
 # all real WordPress file names.
 PREVENT_RULES = {'alfa_web_shell', 'file_manager_shell', 'fake_plugin_dropper',
-                 'hidden_numeric_mailer', 'hex_dropper_dir', 'mu_link_injector'}
-PREVENT_REPORT = {'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat'}
+                 'hidden_numeric_mailer', 'hex_dropper_dir', 'mu_link_injector',
+                 'sql_admin_creator', 'packed_web_shell'}
+PREVENT_REPORT = {'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'sql_admin_creator_review',
+                  'packed_code_review', 'foreign_owner_php'}
 # Every rule that reports and never acts: the SEO content rules and the
 # SERV-45 name-or-folder-only rules.
-REPORT_RULES = REPORT_ONLY | PREVENT_REPORT
+REPORT_RULES = REPORT_ONLY | REVIEW_ONLY | PREVENT_REPORT
 # Prevent::KIT_INDICATORS and Prevent::KIT_FROM.
 KIT_INDICATORS = {'random_dir_chain', 'kit_php_ini', 'lock_htaccess'}
-KIT_FROM = ('web-shell-kit-2026-12', 'web-shell-kit-2026-12b')
+KIT_FROM = ('web-shell-kit-2026-12', 'web-shell-kit-2026-12b', 'sql-admin-creator-2026-12', 'packed-shell-2026-12',
+            'incident-2026-12-12', 'incident-2026-12-13', 'cache-dropin-2026-12-13')
 WP_ROOT_CORE = {'wp-activate.php', 'wp-blog-header.php', 'wp-comments-post.php',
                 'wp-config-sample.php', 'wp-cron.php', 'wp-links-opml.php', 'wp-load.php',
                 'wp-login.php', 'wp-mail.php', 'wp-settings.php', 'wp-signup.php',
@@ -1701,6 +1914,696 @@ _P_HIDE = re.compile(rb'display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:
 _P_WPNAME = re.compile(r'^wp[\w.-]*\.php$', re.I)
 
 
+# -- PhpFlow: backend/lib/PhpFlow.php, step for step --------------------------
+# Where a value in one PHP file comes from, and what has to be true for a line
+# of it to run. Two rules quarantine on the answer, so whatever this cannot
+# follow is "no". Read the docblocks there. Text, not bytes: latin-1 keeps
+# every offset.
+def _rx(p, i=True):
+    return re.compile(p, re.A | (re.I if i else 0))
+
+
+_PF_MASK = _rx(r'<<<[ \t]*([\'"]?)([A-Za-z_\x80-\xff][\w\x80-\xff]*)\1\r?\n[\s\S]{0,65535}?\n[ \t]*\2(?![\w\x80-\xff])'
+               r"|'[^'\\]*(?:\\(?:[\s\S]|\Z)[^'\\]*)*(?:'|\Z)"
+               r'|"[^"\\]*(?:\\(?:[\s\S]|\Z)[^"\\]*)*(?:"|\Z)'
+               r'|/\*[\s\S]*?(?:\*/|\Z)'
+               r'|(?://|#(?!\[))[^\n?]*(?:\?(?!>)[^\n?]*)*'
+               r'|\?>[\s\S]*?(?:<\?php|<\?=|\Z)', False)
+_PF_NL = re.compile(r'[^\n]')
+_PF_WORD = _rx(r'[\'"]\w{0,64}[\'"]\Z')
+_PF_ALT = _rx(r'\b(?:endif|endswitch|goto)\b')
+_PF_STOP = re.compile(r'[(){};]')
+_PF_FN = _rx(r'\bfunction\b\s*(?:&\s*)?(?:(\w+)\s*)?\(')
+_PF_CLOSURE = _rx(r'\$(\w+)\s*=\s*(?:static\s+)?\Z')
+_PF_V = _rx(r'\$(\w+)')
+_PF_CLASS = _rx(r'\b(?:class|trait|interface|enum)\b')
+_PF_ASG = _rx(r'\$(\w+)(?:\s*\[([^\]]{0,64})\]|\s*->\s*(\w+))?\s*(\.|\?\?)?=(?![=>])')
+_PF_KEY = _rx(r'([\'"]?)(\w+)\1\Z')
+_PF_LIST = _rx(r'(?:\blist\s*\(|(?<![\w\])$])\[)([^\[\]()=;]{1,200})[\])]\s*=(?![=>])')
+_PF_LISTV = _rx(r'\s*\$(\w+)\s*\Z')
+_PF_EACH = _rx(r'\bforeach\s*\(')
+_PF_AS = _rx(r'([\s\S]*)\bas\s+(?:&?\$\w+\s*=>\s*)?&?\$(\w+)\s*\Z')
+_PF_OPER = re.compile(r'[;,()\[\]{}]')
+_PF_CALLED = _rx(r'(?<![\w>:\\$])(\$?\w+)\s*\(')
+_PF_USE = _rx(r'\$(\w+)(?:\s*->\s*(\w+)\b(?!\s*\()|\s*\[\s*[\'"]?(\w+)[\'"]?\s*\])?')
+_PF_ARR = _rx(r'\s*(?:\[|array\s*\()')
+_PF_ELEM = _rx(r'\s*([\'"]?)(\w+)\1\s*=>')
+_PF_ONECALL = _rx(r'\s*(\$?\w+)\s*\([^;]*\)\s*\Z')
+_PF_RETURN = _rx(r'\breturn\b')
+_PF_DECL = _rx(r'\bfunction\s*&?\s*\Z')
+_PF_BADHEAD = _rx(r'\b(?:class|match|function)\b')
+_PF_BRANCH = _rx(r'&&|\|\||\?(?!->|>)|\b(?:and|or|xor)\b')
+_PF_LEAVE = _rx(r'(?<![\w$>:])(?:exit|die|return|throw|__halt_compiler)\b')
+_PF_LEAD = _rx(r'(?:\s+|@|<\?(?:php|=)?)+')
+_PF_PLAIN = _rx(r'(?:try|finally|do)\b')
+_PF_OTHER = _rx(r'(catch|else\s*if|else|switch|case|default)\b')
+_PF_CTL = _rx(r'(if|for|foreach|while)\s*\(')
+_PF_STR = re.compile(r'\'[^\']*\'?|"[^"]*"?')
+_PF_PAREN = re.compile(r'[()]')
+_PHP_WS = ' \t\n\r\0\x0b'
+
+
+class PhpFlow(object):
+    MAX_BLOCKS, MAX_DEFS, MAX_FNS, MAX_STEPS, MAX_EXPR = 4000, 600, 64, 600, 4096
+
+    @staticmethod
+    def masks(content):
+        def blank(s):
+            return _PF_NL.sub(' ', s)
+
+        def low(m):
+            s = m.group(0)
+            if s[0] == '<':
+                return blank(s)
+            return s if _PF_WORD.match(s) else s[0] + blank(s[1:-1]) + (s[-1] if len(s) > 1 else '')
+
+        o = content.find('<?')
+        if content.count('<<<') > 64 or o < 0:
+            return None
+        txt = _PF_MASK.sub(lambda m: blank(m.group(0)) if m.group(0)[0] in '/#?' else m.group(0),
+                           blank(content[:o]) + content[o:])
+        return txt, _PF_MASK.sub(low, txt)
+
+    def __init__(self, txt, code, leaf):
+        self.txt, self.code, self.leaf = txt, code, leaf
+        self.steps, self.blocks, self.starts, self.fns, self.defs = 0, [], [(0, 0)], [], {}
+        self.ok = len(txt) == len(code) and not _PF_ALT.search(code) \
+            and self._read_blocks() and self._read_functions() and self._read_defs()
+
+    def _read_blocks(self):
+        n, paren, start, stack = len(self.code), 0, 0, []
+        for m in _PF_STOP.finditer(self.code):
+            i, c = m.start(), m.group(0)
+            if c == '(':
+                paren += 1
+                continue
+            if c == ')':
+                if paren > 0:
+                    paren -= 1
+                continue
+            if c == ';':
+                if paren > 0:
+                    continue
+                start = i + 1
+            elif c == '{':
+                if len(self.blocks) >= self.MAX_BLOCKS:
+                    return False
+                stack.append((len(self.blocks), start, paren))
+                self.blocks.append([i, n, start])
+                paren, start = 0, i + 1
+            else:
+                if not stack:
+                    return False
+                b, was, paren = stack.pop()
+                self.blocks[b][1] = i
+                start = was if paren > 0 else i + 1
+            self.starts.append((i, start))
+        return not stack
+
+    def _read_functions(self):
+        found = list(_PF_FN.finditer(self.code))
+        if len(found) > self.MAX_FNS:
+            return False
+        for f in found:
+            o = f.end()
+            args = self.args(o)
+            end = args[-1][1] if args else o
+            body = next((b for b in self.blocks if b[0] > end), None)
+            if body is None or ';' in self.code[end:body[0]]:
+                continue
+            name = f.group(1) or ''
+            if name == '':
+                v = _PF_CLOSURE.search(self.code[max(0, f.start() - 80):f.start()])
+                if v:
+                    name = '$' + v.group(1)
+            params = []
+            for a, z in args:
+                v = _PF_V.search(self.code[a:z])
+                params.append(v.group(1) if v else '')
+            cls = any(b[0] < body[0] < b[1] and _PF_CLASS.search(self.code[b[2]:b[0]]) for b in self.blocks)
+            self.fns.append({'name': name, 'params': params, 'open': body[0], 'close': body[1], 'class': cls})
+        return True
+
+    def _read_defs(self):
+        def add(v, off, key, op, frm, to, idx, each):
+            self.defs.setdefault(v, []).append({'off': off, 'fn': self.fn_at(off), 'key': key, 'op': op,
+                                                'from': frm, 'to': to, 'idx': idx, 'each': each})
+        found = list(_PF_ASG.finditer(self.code))
+        n = len(found)
+        if n > self.MAX_DEFS:
+            return False
+        for a in found:
+            key = None
+            if a.group(3) is not None:
+                key = a.group(3)
+            elif a.group(2) is not None:
+                k = _PF_KEY.match(a.group(2).strip(_PHP_WS))
+                key = k.group(2) if k else '*'
+            add(a.group(1), a.start(), key, a.group(4) or '', a.end(), self.operand_end(a.end()), None, False)
+        found = list(_PF_LIST.finditer(self.code))
+        n += len(found)
+        if n > self.MAX_DEFS:
+            return False
+        for a in found:
+            for i, v in enumerate(a.group(1).split(',')):
+                w = _PF_LISTV.match(v)
+                if w:
+                    add(w.group(1), a.start(), None, '', a.end(), self.operand_end(a.end()), str(i), False)
+        found = list(_PF_EACH.finditer(self.code))
+        n += len(found)
+        if n > self.MAX_DEFS:
+            return False
+        for f in found:
+            a = _PF_AS.match(self.code[f.end():self.operand_end(f.end())])
+            if a:
+                add(a.group(2), f.start(), None, '', f.end(), f.end() + len(a.group(1)), None, True)
+        for d in self.defs.values():
+            d.sort(key=lambda x: x['off'])
+        return True
+
+    def fn_at(self, o):
+        best = -1
+        for i, f in enumerate(self.fns):
+            if f['open'] < o < f['close'] and (best < 0 or f['open'] > self.fns[best]['open']):
+                best = i
+        return best
+
+    def operand_end(self, at):
+        end, depth = min(len(self.code), at + self.MAX_EXPR), 0
+        for m in _PF_OPER.finditer(self.code, at, end):
+            c = m.group(0)
+            if c in '([{':
+                depth += 1
+            elif depth == 0:
+                return m.start()
+            elif c not in ';,':
+                depth -= 1
+        return end
+
+    def args(self, at):
+        out, n = [], len(self.code)
+        while len(out) < 64:
+            e = self.operand_end(at)
+            if out or self.code[at:e].strip(_PHP_WS) != '':
+                out.append((at, e))
+            if e >= n or self.code[e] != ',':
+                break
+            at = e + 1
+        return out
+
+    def last_value(self, v, fn, before):
+        for d in reversed(self.defs.get(v, [])):
+            if d['fn'] == fn and d['off'] < before and d['key'] is None:
+                return self.txt[d['from']:d['to']]
+        return ''
+
+    # -- where a value comes from --
+    def _step(self, d):
+        if d > 10:
+            return False
+        self.steps += 1
+        return self.steps <= self.MAX_STEPS
+
+    def holds(self, e, fn, before, callers=True, d=0):
+        if not self.ok or not self._step(d):
+            return False
+        if self.leaf(e, self, fn, before):
+            return True
+        names = []
+        for name in _PF_CALLED.findall(e):
+            if name not in names:
+                names.append(name)
+        for name in names[:16]:
+            if self._returns(name, None, d + 1):
+                return True
+        seen = set()
+        for v, prop, key in _PF_USE.findall(e):
+            k = prop or key or None
+            if (v, k) in seen or len(seen) >= 16:
+                continue
+            seen.add((v, k))
+            if self._variable(v, k, fn, before, callers, d + 1):
+                return True
+        return False
+
+    def _variable(self, v, k, fn, before, callers, d):
+        if v == 'this' or not self._step(d):
+            return False
+        for x in reversed(self.defs.get(v, [])):
+            if x['fn'] != fn or x['off'] >= before:
+                continue
+            if x['key'] == k:
+                if x['idx'] is not None:
+                    return k is None and self._element(x['from'], x['to'], x['idx'], fn, callers, d + 1)
+                if self.holds(self.txt[x['from']:x['to']], fn, x['off'], callers, d + 1):
+                    return True
+                if x['op'] == '.':
+                    continue
+                return False
+            if k is None:
+                continue
+            if x['key'] == '*' or x['each'] or x['idx'] is not None:
+                return False
+            if x['key'] is None:
+                return self._element(x['from'], x['to'], k, fn, callers, d + 1)
+        if fn < 0:
+            return False
+        f = self.fns[fn]
+        if re.search(r'\bglobal\b[^;]{0,400}\$' + v + r'\b', self.code[f['open']:f['close']], re.I | re.A):
+            return self._variable(v, k, -1, len(self.code), callers, d + 1)
+        if v not in f['params'] or not callers:
+            return False
+        i, calls = f['params'].index(v), self._calls(fn)
+        for o in calls:
+            args = self.args(o)
+            if i >= len(args):
+                return False
+            (a, z), into = args[i], self.fn_at(o)
+            if not (self.holds(self.txt[a:z], into, o, True, d + 1) if k is None
+                    else self._element(a, z, k, into, True, d + 1)):
+                return False
+        return bool(calls)
+
+    def _element(self, frm, to, k, fn, callers, d):
+        if d > 10:
+            return False
+        c = self.code[frm:to]
+        m = _PF_ARR.match(c)
+        if m:
+            for i, (a, z) in enumerate(self.args(frm + m.end())):
+                e = self.txt[a:z]
+                q = _PF_ELEM.match(e)
+                if q:
+                    if q.group(2) == k:
+                        return self.holds(e[q.end():], fn, frm, callers, d + 1)
+                elif str(i) == k:
+                    return self.holds(e, fn, frm, callers, d + 1)
+            return False
+        m = _PF_ONECALL.match(c)
+        if m:
+            return self._returns(m.group(1), k, d + 1)
+        m = _PF_LISTV.match(c)
+        if m:
+            return self._variable(m.group(1), k, fn, frm, callers, d + 1)
+        return False
+
+    def _returns(self, name, k, d):
+        for i, f in enumerate(self.fns):
+            if f['name'] == '' or f['class'] or f['name'].lower() != name.lower():
+                continue
+            n = 0
+            for m in list(_PF_RETURN.finditer(self.code[f['open']:f['close']])):
+                frm = f['open'] + m.end()
+                if self.fn_at(frm) != i:
+                    continue
+                n += 1
+                to = self.operand_end(frm)
+                if not (self.holds(self.txt[frm:to], i, frm, False, d + 1) if k is None
+                        else self._element(frm, to, k, i, False, d + 1)):
+                    return False
+            return n > 0
+        return False
+
+    def _calls(self, fn):
+        name = self.fns[fn]['name']
+        if name == '' or self.fns[fn]['class']:
+            return []
+        rx = _rx(r'(?<![\w>:' + ('' if name[0] == '$' else '$') + r'])' + re.escape(name) + r'\s*\(')
+        return [m.end() for m in list(rx.finditer(self.code))[:32]
+                if not _PF_DECL.search(self.code[max(0, m.start() - 16):m.start()])]
+
+    # -- what has to be true for it to run --
+    def ways(self, o, d=0):
+        if not self.ok or d > 5:
+            return []
+        fn = self.fn_at(o)
+        if fn >= 0 and self.fns[fn]['class']:
+            return []
+        here = self._conditions(o, fn)
+        if here is None:
+            return []
+        if fn < 0:
+            return [here]
+        out = []
+        for c in self._calls(fn):
+            if self.fn_at(c) == fn:
+                continue
+            for w in self.ways(c, d + 1):
+                out.append(here + w)
+                if len(out) >= 8:
+                    return out
+        return out
+
+    def _conditions(self, o, fn):
+        lo = -1 if fn < 0 else self.fns[fn]['open']
+        mine, out = set(), []
+        for i, b in enumerate(self.blocks):
+            if b[0] <= lo or b[0] >= o or b[1] <= o:
+                continue
+            mine.add(i)
+            h = self._header(b[2], b[0])
+            if h[0] != '' or _PF_BADHEAD.search(h[2]):
+                return None
+            out = out + h[1]
+        h = self._header(self._statement(o), o)
+        if h[0] != '' or _PF_BRANCH.search(h[2]):
+            return None
+        out = out + h[1]
+        leave = list(_PF_LEAVE.finditer(self.code[max(0, lo):o]))
+        if len(leave) > 32:
+            return None
+        for m in leave:
+            x = m.start() + max(0, lo)
+            if self.fn_at(x) != fn:
+                continue
+            h = self._header(self._statement(x), x)
+            if h[2].strip(_PHP_WS) != '':
+                continue
+            kind, c = h[0], h[1]
+            for i, b in enumerate(self.blocks):
+                if b[0] <= lo or b[0] >= x or b[1] <= x or i in mine:
+                    continue
+                h = self._header(b[2], b[0])
+                if h[0] != '':
+                    kind = h[0]
+                c = c + h[1]
+            if kind == 'catch':
+                continue
+            if kind != '' or not c:
+                return None
+            out = out + c
+        return out
+
+    def _statement(self, o):
+        lo, hi = 0, len(self.starts) - 1
+        while lo < hi:
+            mid = (lo + hi + 1) >> 1
+            if self.starts[mid][0] < o:
+                lo = mid
+            else:
+                hi = mid - 1
+        return self.starts[lo][1]
+
+    def _header(self, frm, to):
+        conds = []
+        for _q in range(16):
+            s = self.code[frm:to]
+            m = _PF_LEAD.match(s)
+            if m:
+                frm += m.end()
+                s = s[m.end():]
+            m = _PF_PLAIN.match(s)
+            if m:
+                frm += m.end()
+                continue
+            m = _PF_OTHER.match(s)
+            if m:
+                return m.group(1).lower(), conds, s
+            m = _PF_CTL.match(s)
+            if not m:
+                return '', conds, _PF_STR.sub(' ', s)
+            a, depth, e = frm + m.end(), 1, -1
+            for q in _PF_PAREN.finditer(self.code, a, to):
+                depth += 1 if q.group(0) == '(' else -1
+                if depth == 0:
+                    e = q.start()
+                    break
+            if e < 0:
+                return '', conds, _PF_STR.sub(' ', self.code[a:to])
+            if m.group(1).lower() == 'if':
+                conds.append((self.txt[a:e], a))
+            frm = e + 1
+        return 'deep', conds, ''
+
+
+# -- packed_web_shell (SERV-69): Heuristics::packedCode() --
+PACKED_LINE = 50000
+PACKED_PIECE = 20000
+_PACKED_RUN = re.compile(rb'(?<![\w>:$])(?:eval|assert|create_function)\s{0,16}\(')
+_PACKED_REQ = re.compile(rb'_(?:GET|POST|REQUEST|COOKIE)\b')
+_PACKED_SOLD = _rx(r'\bdefined\s*\(|ioncube|_il_exec|sg_load|SourceGuardian|ZendGuard|Zend\s?Optimizer')
+_PACKED_EVAL = _rx(r'(?<![\w>:$])(?:eval|assert|create_function)\s*\(')
+_PACKED_ASKS = _rx(r'\$_(?:GET|POST|REQUEST|COOKIE)\b', False)
+_PACKED_QUOTE = re.compile(rb'[\'"]')
+
+
+def packed_code(p, data, ld):
+    """'act', 'report' or None."""
+    if len(data) < PACKED_LINE:
+        return None
+    if b'base64_decode' not in ld and b'str_rot13' not in ld:
+        return None
+    if b'gzinflate' not in ld and b'gzuncompress' not in ld and b'gzdecode' not in ld:
+        return None
+    if _PACKED_RUN.search(ld) is None:
+        return None
+    i, n, short, frm, packed, too_long = 0, len(data), b'', 0, False, False
+    while n - i >= PACKED_LINE:
+        e = data.rfind(b'\n', i, i + PACKED_LINE)
+        if e >= 0:
+            i = e + 1
+            continue
+        e = data.find(b'\n', i)
+        if e < 0:
+            e = n
+        if data.count(b' ', i, e) * 200 < e - i:
+            packed = True
+            if len(short) + i - frm > _SQLA_MAX:
+                too_long = True
+            if not too_long:
+                short += data[frm:i] + _packed_short(data[i:e])
+            frm = e
+        i = e + 1
+    if not packed:
+        return None
+    if not _PACKED_REQ.search(data) or _SQLA_SKIP.search(p) or too_long or len(short) + n - frm > _SQLA_MAX:
+        return 'report'
+    try:
+        return 'act' if _packed_on_request((short + data[frm:]).decode('latin-1')) else 'report'
+    except Exception:
+        return 'report'
+
+
+def _packed_short(line):
+    for cut in (b"'.'", b"' . '", b'"."', b'" . "'):
+        line = line.replace(cut, b'')
+    out, size, i = [], 0, 0
+    for m in _PACKED_QUOTE.finditer(line):
+        if size > _SQLA_MAX:
+            break
+        s = line[i:m.start()]
+        out.append((b'SGPACKEDBLOB' if len(s) >= PACKED_PIECE else s) + m.group(0))
+        size += len(out[-1])
+        i = m.end()
+    if size <= _SQLA_MAX:
+        out.append(b'SGPACKEDBLOB' if len(line) - i >= PACKED_PIECE else line[i:])
+    return b''.join(out)
+
+
+def _packed_on_request(c):
+    if 'SGPACKEDBLOB' not in c or _PACKED_SOLD.search(c):
+        return False
+    mk = PhpFlow.masks(c)
+    if mk is None:
+        return False
+    f = PhpFlow(mk[0], mk[1], lambda e, _f, _n, _b: 'SGPACKEDBLOB' in e)
+    if not f.ok:
+        return False
+    for m in list(_PACKED_EVAL.finditer(mk[1]))[:16]:
+        a = m.end()
+        if not f.holds(mk[0][a:f.operand_end(a)], f.fn_at(a), a):
+            continue
+        for way in f.ways(a):
+            for cond, at in way:
+                if _PACKED_ASKS.search(cond):
+                    return True
+                if any(_PACKED_ASKS.search(f.last_value(x, f.fn_at(at), at)) for x in _PF_V.findall(cond)):
+                    return True
+    return False
+
+
+# -- sql_admin_creator (SERV-68) ---------------------------------------------
+# Heuristics::sqlAdminCreator(), step for step; read that docblock.
+_SQLA_SKIP = re.compile(r'/wp-content/(?:plugins|themes)/|/wp-(?:includes|admin)/|/vendor/|/node_modules/')
+_SQLA_MAX = 131072
+_SQLA_CORE = [_rx(r'(?<![\w>:$])(?:file_get_contents|file|fopen|token_get_all|readfile|php_strip_whitespace)\s*\(|SplFileObject'),
+              _rx(r'DB_NAME|DB_PASSWORD|table_prefix', False),
+              _rx(r'\bnew\s+\\?(?:mysqli|PDO)\b|\bmysqli?_connect\s*\('),
+              _rx(r'\b(?:INSERT|REPLACE)\s[^;]{0,300}?(?:users\b|user_login)'),
+              _rx(r'administrator', False)]
+_SQLA_WP = _rx(r'\b(?:require|include)(?:_once)?\b[^;]{0,200}wp-(?:load|blog-header|settings|config)\b')
+_SQLA_INPUT = _rx(
+    r'\$_(?:GET|POST|REQUEST|COOKIE|FILES)\b|php://(?:input|stdin)|\bfilter_input\s*\(|\$arg[vc]\b'
+    r'|[\'"]argv[\'"]|\bSTDIN\b|\bphp_sapi_name\s*\(|\bPHP_SAPI\b|\bgetopt\s*\(|\breadline\s*\(|PHP_AUTH_'
+    r'|\$_(?:SESSION|ENV)\b|\bgetenv\s*\(|\bdefined\s*\(|\$_SERVER\s*\[\s*[\'"](?!DOCUMENT_ROOT|HTTP_HOST|SERVER_NAME|HTTPS)')
+_SQLA_HUNT = _rx(r'(?<![\w>:$])(?:glob|scandir|opendir)\s*\('
+                 r'|\bnew\s+\\?(?:Recursive|Filesystem)?(?:Directory|Glob)?Iterator')
+_SQLA_COND = _rx(r'\b(?:is_file|file_exists|is_readable|filesize)\s*\(\s*(?:\$|[^;]{0,100}wp-config)|\b(?:preg_match\w*|strpos|stripos|str_contains'
+                 r'|file_get_contents|is_dir|mysqli\w*|basename|glob|scandir)\s*\(|connect_err'
+                 r'|->\s*(?:query|prepare|execute|fetch\w*|num_rows|insert_id|affected_rows)\b')
+_SQLA_LIST = _rx(r'(?<!\w)(\w+)\s*=\s*(?:\[|array\s*\(|explode\s*\()(?=\s*[\'"][^\'"]{0,400}[\'"]\s*,\s*[\'"])')
+_SQLA_SHUFFLE = _rx(r'(?<![\w$>:])shuffle\s*\(\s*\$(\w+)')
+_SQLA_RAND = _rx(r'(?<![\w>:$])(?:mt_rand|rand|random_int|array_rand)\s*\(')
+_SQLA_PICK = _rx(r'(?<!\w)(\w+)\s*\[([^\[\];]{1,120})\]')
+_SQLA_FLIP = _rx(r'(?<![\w>:$])array_rand\s*\(\s*array_flip\s*\(\s*(?:\$|\w+::)?(\w+)')
+_SQLA_STMT = _rx(r'\b(?:INSERT|REPLACE)\s|[\'"]user_login[\'"]\s*=>')
+_SQLA_SEND = _rx(r'(?:\b(?:query|exec|prepare|execute)|\w{0,40}insert\w{0,40})\s*\(')
+_SQLA_INTO = _rx(r'\$(\w+)\s*\.?=')
+_SQLA_INS = _rx(r'(?:INSERT|REPLACE)\s[^;]{0,300}?\(([^()]{0,800}?user_login[^()]{0,800})\)\s*VALUES\s*\(')
+_SQLA_BARE = _rx(r'(?:INSERT|REPLACE)\s[^;]{0,300}?users[`"\'\s.]{0,8}VALUES\s*\(')
+_SQLA_SET = _rx(r'(?:INSERT|REPLACE)\s[^;]{0,300}?\bSET\b[^;]{0,300}?user_login[`\s]{0,4}=\s*([^,;]{1,300})')
+_SQLA_BIND = _rx(r'bind_param\s*\(')
+_SQLA_EXEC = _rx(r'execute\s*\(\s*(?:\[|array\s*\()')
+_SQLA_RUN = _rx(r'\bexecute\s*\(')
+_SQLA_FMT = _rx(r'\)[^()\'"]{0,200}[\'"]\s*,')
+_SQLA_STOP = re.compile(r'[()\[\],;]')
+
+
+def _sqla_args(t, at):
+    out, depth, start = [], 0, at
+    end = min(len(t), at + 2048)
+    stop = end
+    for m in _SQLA_STOP.finditer(t, at, end):
+        c = m.group(0)
+        if c in '([':
+            depth += 1
+        elif c == ',':
+            if depth == 0:
+                out.append(t[start:m.start()])
+                start = m.end()
+        elif c == ';' or depth == 0:
+            stop = m.start()
+            break
+        else:
+            depth -= 1
+    out.append(t[start:stop])
+    return out
+
+
+def _sqla_at(a, i):
+    return a[i] if 0 <= i < len(a) else ''
+
+
+def _sqla_login_value(t):
+    """(the expression given to user_login or '', was it a placeholder)"""
+    idx, q = 1, _SQLA_INS.match(t)
+    if q:
+        idx = next(i for i, c in enumerate(q.group(1).split(',')) if 'user_login' in c.lower())
+    else:
+        q = _SQLA_BARE.match(t)
+        if not q:
+            q = _SQLA_SET.match(t)
+            return (q.group(1) if q else ''), False
+    at = q.end()
+    args = _sqla_args(t, at)
+    x, was, tail = _sqla_at(args, idx), ','.join(args[:idx]), t[at:at + 4096]
+    if re.match(r'[\s\'"`]*\?', x, re.A):
+        nth = was.count('?')
+        b = _SQLA_BIND.search(tail)
+        if b:
+            return _sqla_at(_sqla_args(tail, b.end()), nth + 1), True
+        b = _SQLA_EXEC.search(tail)
+        return (_sqla_at(_sqla_args(tail, b.end()), nth) if b else ''), True
+    ph = re.match(r'[\s\'"`]*:(\w+)', x, re.A)
+    if ph:
+        b = re.search(r'[\'"]:?' + ph.group(1) + r'[\'"]\s*(?:=>|,)\s*([^;]{1,300})', tail, re.A)
+        return (_sqla_args(b.group(1), 0)[0] if b else ''), True
+    ph = re.match(r'[\s\'"`]*%(?:(\d)\$)?s', x, re.A)
+    if ph:
+        nth = int(ph.group(1)) - 1 if ph.group(1) else q.group(0).count('%s') + was.count('%s')
+        b = _SQLA_FMT.search(tail)
+        return (_sqla_at(_sqla_args(tail, b.end()), nth) if b else ''), False
+    return x, False
+
+
+def _sqla_inserts(txt, code):
+    out = []
+    for m in list(_SQLA_STMT.finditer(txt))[:32]:
+        o = m.start()
+        frm = max([0, o - 4096] + [code.rfind(c, 0, o) for c in ';{}'])
+        head, end = code[frm:o], code.find(';', o)
+        if end < 0:
+            continue
+        used = run = o
+        if m.group(0)[0] in '\'"':
+            x = _sqla_args(txt, m.end())[0]
+        else:
+            x, bound = _sqla_login_value(_flow_text(txt[o:o + 6000].encode('latin-1')).decode('latin-1'))
+            if x == '':
+                continue
+            if bound:
+                b = _SQLA_RUN.search(code, end)
+                if not b:
+                    continue
+                used = run = b.start()
+        if not _SQLA_SEND.search(head):
+            v = _SQLA_INTO.search(head)
+            b = v and _rx(r'\b(?:query|exec|prepare|execute)\s*\([^;]{0,200}\$' + v.group(1) + r'\b').search(code, end)
+            if not b:
+                continue
+            run = max(run, b.start())
+        out.append((x, used, run))
+    return out
+
+
+def _sqla_on_open(content):
+    mk = PhpFlow.masks(content)
+    if mk is None or content.startswith('#!'):
+        return False
+    txt, code = mk
+    lists = set(_SQLA_LIST.findall(txt))
+    if not lists:
+        return False
+    mixed = set(_SQLA_SHUFFLE.findall(code))
+
+    def leaf(e, f, fn, before):
+        for name, at in _SQLA_PICK.findall(e):
+            if name not in lists:
+                continue
+            if name in mixed or _SQLA_RAND.search(at):
+                return True
+            if any(_SQLA_RAND.search(f.last_value(x, fn, before)) for x in _PF_V.findall(at)):
+                return True
+        m = _SQLA_FLIP.search(e)
+        return m is not None and m.group(1) in lists
+
+    f = PhpFlow(txt, code, leaf)
+    if not f.ok:
+        return False
+
+    def about(cond, at):
+        if _SQLA_COND.search(cond):
+            return True
+        return any(_SQLA_COND.search(f.last_value(x, f.fn_at(at), at))
+                   or _rx(r'\bpreg_match\w*\s*\([^;]{0,400}\$' + x + r'\b').search(code) for x in _PF_V.findall(cond))
+
+    for login, used, run in _sqla_inserts(txt, code):
+        if f.holds(login, f.fn_at(used), used) and any(all(about(c, at) for c, at in way) for way in f.ways(run)):
+            return True
+    return False
+
+
+def sql_admin_creator(p, data, ld):
+    """'act', 'report' or None."""
+    if len(data) > _SQLA_MAX:
+        return None
+    if not ((b'insert' in ld or b'replace' in ld) and b'user' in ld and b'admin' in ld and b'capabilities' in ld):
+        return None
+    try:
+        t = _flow_text(data).decode('latin-1')
+        low = t.lower()
+        if any(w not in low for w in ('wp-config', 'usermeta', 'capabilities')):
+            return None
+        if any(not r.search(t) for r in _SQLA_CORE) or _SQLA_WP.search(t):
+            return None
+        act = _SQLA_INPUT.search(t) is None and _SQLA_HUNT.search(t) is not None and _sqla_on_open(data.decode('latin-1'))
+        if _SQLA_SKIP.search(p):
+            return 'report' if act else None
+        return 'act' if act else 'report'
+    except Exception:
+        return None
+
+
 def prevent_hits(path, data):
     """[(name, severity)] for the SERV-45 rules. Heuristics::preventHits()."""
     p = path.replace('\\', '/')
@@ -1716,6 +2619,16 @@ def prevent_hits(path, data):
     if opn and ((b'm3fd' in ld and _P_M3FD.search(data)) or (base == 'connects.php' and _P_WPSC.search(data)
                                          and '/wp-content/plugins/wp-super-cache/' not in p)):
         hits.append(('fake_plugin_dropper', 'critical'))
+    sql = sql_admin_creator(p, data, ld) if php and opn else None
+    if sql == 'act':
+        hits.append(('sql_admin_creator', 'critical'))
+    elif sql == 'report':
+        hits.append(('sql_admin_creator_review', 'medium'))
+    pk = packed_code(p, data, ld) if php and opn else None
+    if pk == 'act':
+        hits.append(('packed_web_shell', 'critical'))
+    elif pk == 'report':
+        hits.append(('packed_code_review', 'medium'))
     if _P_NUMNAME.match(base):
         if _P_REQ.search(data) and _P_SEND.search(data):
             hits.append(('hidden_numeric_mailer', 'critical'))
@@ -2180,6 +3093,65 @@ def official_file(path, data):
     want = (sums or {}).get(p[len(root) + 1:])
     return ('core ' + v) if want and hashlib.md5(data).hexdigest() == want else None
 
+# -- PHP owned by another customer account (SERV-69): Scanner::foreignOwner() --
+CPUSERS_DIR = os.environ.get('SG_CPUSERS_DIR', '/var/cpanel/users')
+HOME_ROOTS = ('/home', '/home2', '/home3')
+FOREIGN_MAX = 25            # findings per pair of accounts per day
+_foreign = {'at': 0.0, 'homes': {}, 'seen': {}}
+
+
+def _home_uids():
+    """uid -> home of the customer account it owns, '' when two claim it."""
+    now = time.time()
+    if now - _foreign['at'] < 600 and _foreign['at']:
+        return _foreign['homes']
+    names = []
+    try:
+        names = [n for n in os.listdir(CPUSERS_DIR)
+                 if n != 'root' and os.path.isfile(CPUSERS_DIR + '/' + n)]
+    except OSError:
+        pass
+    homes = {}
+    for root in HOME_ROOTS:
+        try:
+            have = os.listdir(root)
+        except OSError:
+            continue
+        for n in (set(names) & set(have) if names else [x for x in have if not x.startswith('.')]):
+            h = root + '/' + n
+            try:
+                st = os.lstat(h)
+            except OSError:
+                continue
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid < 500 or st.st_uid >= 65534:
+                continue
+            homes[st.st_uid] = '' if st.st_uid in homes else h
+    _foreign.update(at=now, homes=homes)
+    return homes
+
+
+def foreign_owner(path):
+    """Name of the OTHER customer account that owns this file, or None."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if st.st_uid == 0 or not stat.S_ISREG(st.st_mode):
+        return None
+    homes = _home_uids()
+    own = homes.get(st.st_uid)
+    if not own or path.startswith(own + '/'):
+        return None
+    for u, h in homes.items():
+        if h and u != st.st_uid and path.startswith(h + '/'):
+            k = (own, h, int(time.time() // 86400))
+            if len(_foreign['seen']) > 4096:
+                _foreign['seen'].clear()
+            n = _foreign['seen'][k] = _foreign['seen'].get(k, 0) + 1
+            return own.rsplit('/', 1)[-1] if n <= FOREIGN_MAX else None
+    return None
+
+
 def scan(path, max_size=None):
     try:
         sz = os.path.getsize(path)
@@ -2226,6 +3198,8 @@ def scan(path, max_size=None):
         for n, p in PATTERNS:
             if p.search(data): return ('SG.RT.' + n, SEV.get(n, 'medium'))
         if h: return ('SG.WP.' + h[0], h[1])
+        if _PHP_NAME.search(path) and foreign_owner(path):
+            return ('SG.WP.foreign_owner_php', 'medium')
     except (PermissionError, OSError): pass
     return None
 
@@ -2303,6 +3277,12 @@ def handle(conn, path, limits=None, limiter=None, debouncer=None):
         return
     if t.split('.')[-1] in REPORT_ONLY:
         # Content rules (injected SEO): alert only, same as the scanner.
+        log.warning('THREAT id=%s LEFT IN PLACE at %s: report-only rule, review it', tid, path)
+        return
+    if rr in REPORT_RULES:
+        # The SERV-61 review rules, and any report-only rule on a file that
+        # came back: '.recurring' hid the rule's name from the check above, so
+        # a returning page went to the policy.
         log.warning('THREAT id=%s LEFT IN PLACE at %s: report-only rule, review it', tid, path)
         return
     if indicator_rule(t):

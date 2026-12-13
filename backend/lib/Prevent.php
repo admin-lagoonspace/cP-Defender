@@ -30,7 +30,7 @@ require_once __DIR__ . '/ThreatStore.php';
 class Prevent
 {
     /** The shipped, screened incident fingerprints (SERV-39 and SERV-45 R1.1). */
-    public const KIT_FROM = ['web-shell-kit-2026-12', 'web-shell-kit-2026-12b'];
+    public const KIT_FROM = ['web-shell-kit-2026-12', 'web-shell-kit-2026-12b', 'sql-admin-creator-2026-12', 'packed-shell-2026-12', 'incident-2026-12-12', 'incident-2026-12-13', 'cache-dropin-2026-12-13'];
 
     /** SERV-39 rules that count as SERV-45 indicators (R1.6, R1.7). */
     public const KIT_INDICATORS = ['random_dir_chain', 'kit_php_ini', 'lock_htaccess'];

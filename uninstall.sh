@@ -129,6 +129,9 @@ stop_service "serverscrub-monitor" "${MONITOR_SERVICE}"
 # Left running, this keeps a PHP process alive against a database that is
 # about to be deleted.
 stop_service "serverscrub-scans"   "${SCANS_SERVICE}"
+# The scanner's own ClamAV daemon, if a scan is running. Transient, so there is
+# no unit file. The server's shared clamd is not ours and is left alone.
+stop_service "serverscrub-scanav"  ""
 command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload 2>/dev/null || true
 
 # Kill any PID-file processes

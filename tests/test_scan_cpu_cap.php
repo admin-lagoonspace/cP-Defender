@@ -119,6 +119,8 @@ t_contains($rtm, "'cpu_cap_enabled'",
 preg_match('/function renderCpuCapMode\(d\).*?^}/ms', $js, $m4);
 $render = $m4[0] ?? '';
 t_ok($render !== '', 'renderCpuCapMode() exists');
+// The sentences moved to a helper of their own (SERV-62), one per running scan.
+$render .= t_fn_body($js, 'cpuCapText');
 t_contains($render, 'NOT a ceiling on this host',
      'NO FALSE CEILING: when only nice is in force the card says so in those '
    . 'words, instead of showing a percentage that caps nothing');
