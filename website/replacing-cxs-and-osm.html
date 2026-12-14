@@ -91,8 +91,13 @@
       <div class="row">
         <p>ServerScrub runs a daily scan and has a real-time monitor. Each detection is
            recorded, and a Quarantine button moves the file aside.</p>
-        <p>Automatic quarantine is off by default, so nothing is moved or deleted until you
-           decide. Switched on, it deletes high and critical findings by default and keeps no
+        <p>On WordPress sites, ServerScrub can by default put altered core files back to the
+           official version, remove code added to the end of <code>wp-config.php</code>, and
+           make locked files and folders writable again.</p>
+        <p>It also quarantines certain web shells and other suspicious files on its own. Both
+           are controlled by the setting "Stop reinfection automatically", which you can switch
+           off. Automatic quarantine for all other detections is off by default, so those wait
+           until you decide. Switched on, it deletes high and critical findings by default and keeps no
            copy of them.</p>
         <ul>
           <li><strong>Load.</strong> Scan CPU is set to 50% by default. Where the server allows
@@ -163,8 +168,9 @@
       <p>Read this part before you move.</p>
     </div>
     <div class="rows">
-      <div class="row"><p><strong>Nothing is quarantined for you by default.</strong> Out of the
-         box, someone has to look at detections and press the button.</p></div>
+      <div class="row"><p><strong>Not every detection is handled for you.</strong> By
+         default, ServerScrub quarantines only certain web shells and other suspicious files on
+         its own. For other detections, someone has to look and press the button.</p></div>
       <div class="row"><p><strong>Quarantine is not long-term storage.</strong> A daily clean-up
          removes quarantined files, and an older file can go at the first one. Don't count on
          restoring a file after that.</p></div>
