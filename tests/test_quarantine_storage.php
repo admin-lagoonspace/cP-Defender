@@ -87,7 +87,7 @@ t_contains($sc, 'disk_free_space(', 'free space is checked before quarantining')
 t_contains($sc, 'Refusing to quarantine',
     'quarantine refuses rather than filling the volume');
 $guardPos = strpos($sc, 'disk_free_space(');
-$renamePos = strpos($sc, '@rename($filePath, $dest)');
+$renamePos = strpos($sc, 'PathGuard::move($filePath, $dest, true)');   // the path guard writes it
 t_ok($guardPos !== false && $renamePos !== false && $guardPos < $renamePos,
     'the space check happens BEFORE the file is written');
 

@@ -9630,5 +9630,573 @@
   "source_sha256": "f9bd03d69d478d237cfcc182e3d28be261905637d8cae0eee272a06860bfeca7",
   "example": "malware removed from a production cPanel server, December 2026",
   "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "028a309658e64dfc28aff53f48d29bdaae90722b6d08fd6c984c8b372f4ac9fe",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "028a309658e64dfc28aff53f48d29bdaae90722b6d08fd6c984c8b372f4ac9fe",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "0689abfc14d7fe858d417f0793a124776e96249ffc0b1ce4852964e9caf64717",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "0689abfc14d7fe858d417f0793a124776e96249ffc0b1ce4852964e9caf64717",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "0b062051898beb832f971d9f8eb131552c708c7ff9061e85800e979f4662f3dd",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "0b062051898beb832f971d9f8eb131552c708c7ff9061e85800e979f4662f3dd",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "510a1744e159e953f2312d32982a21145a4f9fd285af6225fdf623c933e79190",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "510a1744e159e953f2312d32982a21145a4f9fd285af6225fdf623c933e79190",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "59d07d732695681f2f4f5827b3747684bcc39909d49e5e5f3e10a3bdbf1cd26a",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "59d07d732695681f2f4f5827b3747684bcc39909d49e5e5f3e10a3bdbf1cd26a",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "93f03f3818d0ab6a93ad5a0a0cf616b7c65848949df4af593b6994db5cd743bd",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "93f03f3818d0ab6a93ad5a0a0cf616b7c65848949df4af593b6994db5cd743bd",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "9e0746f839b5474928835ce0e8aa8b718aad50dc269e3af50f3aef6676410b66",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "9e0746f839b5474928835ce0e8aa8b718aad50dc269e3af50f3aef6676410b66",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "c58b9bee367641738078a9c3447be470ff9c0242e4da048ee47590013e6f5330",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "c58b9bee367641738078a9c3447be470ff9c0242e4da048ee47590013e6f5330",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "e04174bc574f2d30090e1f7d4148b5ca9ef89976f43b9748fb3c700027b006aa",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "e04174bc574f2d30090e1f7d4148b5ca9ef89976f43b9748fb3c700027b006aa",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "f2ffd06d4f6ccd4f5ad5da8f871aac1c286773cfa907a30ca891316079d54d2b",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "f2ffd06d4f6ccd4f5ad5da8f871aac1c286773cfa907a30ca891316079d54d2b",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "96a28d3112a374bb2306a90611ece3f7aa2b26dd812320e2b9f1555a56d5fd1c",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "96a28d3112a374bb2306a90611ece3f7aa2b26dd812320e2b9f1555a56d5fd1c",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "0d9b2a9c30e9b5de21bfe0f6f3f416908fdc7e2f3fcd5cec6c9249cd8d6a3a89",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "0d9b2a9c30e9b5de21bfe0f6f3f416908fdc7e2f3fcd5cec6c9249cd8d6a3a89",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "0eb60ab0ac2fdd63b9f340e580a0f25730ce51006e0993723227c49916300ddc",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "0eb60ab0ac2fdd63b9f340e580a0f25730ce51006e0993723227c49916300ddc",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "15aaa7274de65bde9ba2f4268b07fdcb2015792be825ed712016f99059ef42b2",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "15aaa7274de65bde9ba2f4268b07fdcb2015792be825ed712016f99059ef42b2",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "2f25e0366048ba84cfbfea0db2b9479baeb5bc1a1d9111d7fc52fe0e01808487",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "2f25e0366048ba84cfbfea0db2b9479baeb5bc1a1d9111d7fc52fe0e01808487",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "7646c7741a6e1f9acb32f2146ae355f82531d9b2a393b00e58f919e60f9dd86f",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "7646c7741a6e1f9acb32f2146ae355f82531d9b2a393b00e58f919e60f9dd86f",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "94e27bae292e46f9613434d9f85cb0443d24b7e2997c5c10fc3dfd622b9c6e12",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "94e27bae292e46f9613434d9f85cb0443d24b7e2997c5c10fc3dfd622b9c6e12",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "9668059ba936a08cc23a91bb0da10adbc4c32b46c21e60bc9956b1b05df3d9e6",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "9668059ba936a08cc23a91bb0da10adbc4c32b46c21e60bc9956b1b05df3d9e6",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "d8c0abc01760269c973897da7449383263fffce3acef3a7821fca711e79e8ff6",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "d8c0abc01760269c973897da7449383263fffce3acef3a7821fca711e79e8ff6",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "e113e8086d5f061ff6a56fc5f134972710c0890967303b42cc2990946f9b0196",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "e113e8086d5f061ff6a56fc5f134972710c0890967303b42cc2990946f9b0196",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "f55f72f02fff8a67c761be31b0bc6fedd2a54e582b2dedaf044f21158014b685",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "f55f72f02fff8a67c761be31b0bc6fedd2a54e582b2dedaf044f21158014b685",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "fa3437fbd8df9567bff9bda221c60f0dd0f416f44e33a8b5b858e7c8c4bbab72",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "fa3437fbd8df9567bff9bda221c60f0dd0f416f44e33a8b5b858e7c8c4bbab72",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "fb3e8b18f0104b65939a3a1d2c6b09f29a54f0e2acb0d426d769767766e4046c",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "fb3e8b18f0104b65939a3a1d2c6b09f29a54f0e2acb0d426d769767766e4046c",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "fc090bbb9ae5fea4a265713d1aff2e4507118502aa9e7334877e9a4960af6e2b",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "fc090bbb9ae5fea4a265713d1aff2e4507118502aa9e7334877e9a4960af6e2b",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "1e32bae635898e6b22d95bda65d1330241dfddeb7b790ac2876d110200e4cde0",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "1e32bae635898e6b22d95bda65d1330241dfddeb7b790ac2876d110200e4cde0",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "25a9dd4b46cbaef7f7cb5e92e613c2b6b2da95a57613434d3a7c1f7304a1ea7f",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "25a9dd4b46cbaef7f7cb5e92e613c2b6b2da95a57613434d3a7c1f7304a1ea7f",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "449583065a5d467ef69f7a245d852a180bd4a3ae92bb3bfc0899ad548c91d126",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "449583065a5d467ef69f7a245d852a180bd4a3ae92bb3bfc0899ad548c91d126",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "ca222ec56532d2fdb304630c6a1bbd2617d5ebcfac3f87ce0c550d0c2dd30d26",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "ca222ec56532d2fdb304630c6a1bbd2617d5ebcfac3f87ce0c550d0c2dd30d26",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "d4f760d05d0bc2dc47b3c4ca76b83d2fabdb359673f0531f70e926839e081125",
+  "from": "incident-2026-12-13b",
+  "source_sha256": "d4f760d05d0bc2dc47b3c4ca76b83d2fabdb359673f0531f70e926839e081125",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "064cd7e7129b83872d76114aa67991766b179f61a3407e23d362047f45223d9a",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "064cd7e7129b83872d76114aa67991766b179f61a3407e23d362047f45223d9a",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "10d3cdfe8af796ca5a52751f83da50be22fde77d4b4bcb76ee6e624a043b7923",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "10d3cdfe8af796ca5a52751f83da50be22fde77d4b4bcb76ee6e624a043b7923",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "126a765f1334aed01b098a60a0190ffd312e8414387de32ebe7a63f5744702b0",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "126a765f1334aed01b098a60a0190ffd312e8414387de32ebe7a63f5744702b0",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "15f509671ba37a51b2f1329b3e47cb0b5aac39af276ce68775e3774ca6590a19",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "15f509671ba37a51b2f1329b3e47cb0b5aac39af276ce68775e3774ca6590a19",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "1bbacae70b0e11e051783879bb63f667b4ee88b6b5676eabc7b09ea9afbc113c",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "1bbacae70b0e11e051783879bb63f667b4ee88b6b5676eabc7b09ea9afbc113c",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "1c7b0f89c85dd1d8f59e6bb65cf15cf1b8b0c0b5eb866fe138b119bf684d5ef2",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "1c7b0f89c85dd1d8f59e6bb65cf15cf1b8b0c0b5eb866fe138b119bf684d5ef2",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "248f68d24909c16673bd049416a441389d2faf565334a961499346de25f70a41",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "248f68d24909c16673bd049416a441389d2faf565334a961499346de25f70a41",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "2dbc7f505ebafb75fc88d8e35c1e89611c0118b7c84fbe17b9813e2b2da7efbe",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "2dbc7f505ebafb75fc88d8e35c1e89611c0118b7c84fbe17b9813e2b2da7efbe",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "2fa986404089aee400324bcdd12b793d3dc19eca7fd22342b2a2b75ca0d5f1fc",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "2fa986404089aee400324bcdd12b793d3dc19eca7fd22342b2a2b75ca0d5f1fc",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "34bba99dae637a55b5b60ab41c22fcb3c1b775df926a22c8b08fc2b81ff94f0a",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "34bba99dae637a55b5b60ab41c22fcb3c1b775df926a22c8b08fc2b81ff94f0a",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "48f6145a2a566f574a79e32312f451be7064556c8835c48c8afe31a6ae3c53d5",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "48f6145a2a566f574a79e32312f451be7064556c8835c48c8afe31a6ae3c53d5",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "4c4a8651bedb227815c914d30ee28b58ff7ff9975922b85a5875113f03b061b7",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "4c4a8651bedb227815c914d30ee28b58ff7ff9975922b85a5875113f03b061b7",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "4e630e75ad8fbab496a1f48124e2500c014ede69d187386032a6bf3fa5d685a1",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "4e630e75ad8fbab496a1f48124e2500c014ede69d187386032a6bf3fa5d685a1",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "563eaf1c151172c09ee52e18b381fea87286bd741ddb0daa72018bd3a4a44a88",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "563eaf1c151172c09ee52e18b381fea87286bd741ddb0daa72018bd3a4a44a88",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "5e7f89398376ced448a3da0265dec098dd4b6ddc9248e3fc96401f6969f32d07",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "5e7f89398376ced448a3da0265dec098dd4b6ddc9248e3fc96401f6969f32d07",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "60f168853638cb4fdf4e37f33b6317a8fbe71334bbcb938a09442c0e477c92e0",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "60f168853638cb4fdf4e37f33b6317a8fbe71334bbcb938a09442c0e477c92e0",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "69b8e658e9bf7625ffbad7d41532eb4324d785c0d8f92e41648a537ef1354193",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "69b8e658e9bf7625ffbad7d41532eb4324d785c0d8f92e41648a537ef1354193",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "7a64af8e4ba1deadebad215a98f104306f4948b25a8c0653e1bdec5db6320595",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "7a64af8e4ba1deadebad215a98f104306f4948b25a8c0653e1bdec5db6320595",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "83bfe7150dba16eaba8946839b31c49a6ead3ad2437d312c053fa026514423aa",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "83bfe7150dba16eaba8946839b31c49a6ead3ad2437d312c053fa026514423aa",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "8ca846322e5dfe2b74d56189ae83ac5a83627f3a26585b42a44aec70276ffba8",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "8ca846322e5dfe2b74d56189ae83ac5a83627f3a26585b42a44aec70276ffba8",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "907e14397ff3bf6767795a06e778fa871d6bc5af9a4de372fcab038c5e686914",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "907e14397ff3bf6767795a06e778fa871d6bc5af9a4de372fcab038c5e686914",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "908292ac5fb2b80b66e5d5fe9af8c1c0068aac97c2c7e1c990333a390e92bd09",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "908292ac5fb2b80b66e5d5fe9af8c1c0068aac97c2c7e1c990333a390e92bd09",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "913bfc91db15d9ffc56599fd2dae548f01f9bac8c0c6726ac2696a6f1d2ea89a",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "913bfc91db15d9ffc56599fd2dae548f01f9bac8c0c6726ac2696a6f1d2ea89a",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "91ee2bd359e7b37753cf7524dbac1d12dae2c8667b0cca9c358f0ce8b8848c93",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "91ee2bd359e7b37753cf7524dbac1d12dae2c8667b0cca9c358f0ce8b8848c93",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "9aa0cd1e8ef75b8133694fa1b3a103de1f18198064d73f170c826a5821d240ab",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "9aa0cd1e8ef75b8133694fa1b3a103de1f18198064d73f170c826a5821d240ab",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "9c08368f3fd712fc3344778891d7dfd2217c23f7921b718127894ebeda22b8e6",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "9c08368f3fd712fc3344778891d7dfd2217c23f7921b718127894ebeda22b8e6",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "9ecedb1b6430f77c59e13ed54f110518e14cb806bc9efc07d3637d558f9355f2",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "9ecedb1b6430f77c59e13ed54f110518e14cb806bc9efc07d3637d558f9355f2",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "a29827858571e3c35a0cffce10a63edb5ba0170b6795b5f8550a0da21d2bf99e",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "a29827858571e3c35a0cffce10a63edb5ba0170b6795b5f8550a0da21d2bf99e",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "a2b2d11669115dab24ee1f82295fce67f1f93e316efe11a2c95018491e5cc484",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "a2b2d11669115dab24ee1f82295fce67f1f93e316efe11a2c95018491e5cc484",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "aba195599ac6c96c4649b1700645d60c92ed09a487b56297de7b063397cb5bf6",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "aba195599ac6c96c4649b1700645d60c92ed09a487b56297de7b063397cb5bf6",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "b74b474446f839909f23291af0689ed72f0722043b3cc96b38777c1a98aca6a2",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "b74b474446f839909f23291af0689ed72f0722043b3cc96b38777c1a98aca6a2",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "bd7fe05269b27972af5cd6943631ab1442b80376e93d07d1d87b1e32a4c5be1d",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "bd7fe05269b27972af5cd6943631ab1442b80376e93d07d1d87b1e32a4c5be1d",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "c38504cbb1fe1c1fc5f83661d69f32b2bae4d3f27619dea3b81851444a358217",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "c38504cbb1fe1c1fc5f83661d69f32b2bae4d3f27619dea3b81851444a358217",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "cb3d6bfffdfa879f61c8c84e1d83d2286220a6aa568e2542118f28fd93c93b24",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "cb3d6bfffdfa879f61c8c84e1d83d2286220a6aa568e2542118f28fd93c93b24",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "d560d53646c5f4206c50a80f0cc89edeb0470c8fdd0b9196c7ba6006001a754a",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "d560d53646c5f4206c50a80f0cc89edeb0470c8fdd0b9196c7ba6006001a754a",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "dbf1f1d80a202b899a4396cd8902dfcf185bc5a8e2be129e74b43c77c397d086",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "dbf1f1d80a202b899a4396cd8902dfcf185bc5a8e2be129e74b43c77c397d086",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "dcd81dde003c2eafb8fe3b056209d3c6702d9ca90255ca0624a9ad2ca7e2ad5d",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "dcd81dde003c2eafb8fe3b056209d3c6702d9ca90255ca0624a9ad2ca7e2ad5d",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "e93349d97927a60e44f3ca5bb506b3ef2cce7b00c174bfb0b4b952a7ab5549d1",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "e93349d97927a60e44f3ca5bb506b3ef2cce7b00c174bfb0b4b952a7ab5549d1",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "f8716aa23f9494f8370bc709daa44eadd9d88632a259206695e468af0a5eda80",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "f8716aa23f9494f8370bc709daa44eadd9d88632a259206695e468af0a5eda80",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "fb82a6ddadc514800630e6f4139126614c11e61c5bfff86029074d79e77682ac",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "fb82a6ddadc514800630e6f4139126614c11e61c5bfff86029074d79e77682ac",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "fee545c1de1c3717fbdfd1325db5da24d4777929d43d7b4a7c7d216179792f8b",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "fee545c1de1c3717fbdfd1325db5da24d4777929d43d7b4a7c7d216179792f8b",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "ff2081014f86c3d3627e8b2788c66dcb3adb6ea209ae5f460e5db2529b8976d9",
+  "from": "incident-2026-12-13c",
+  "source_sha256": "ff2081014f86c3d3627e8b2788c66dcb3adb6ea209ae5f460e5db2529b8976d9",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-13"
  }
 ]

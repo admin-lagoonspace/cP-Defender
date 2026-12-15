@@ -127,8 +127,8 @@ $sc = t_code($repo . '/backend/lib/Scanner.php');
 t_contains($sc, "case 'critical':\n            case 'high':",
      'the policy still treats critical and high together');
 t_contains($sc, "(Database::setting('policy_high_action', 'delete') ?? 'delete') === 'delete'\n                    ? 0",
-     'CRITICAL MEANS DELETE: policy_high_action defaults to delete and maps '
-   . 'to zero days, which is the delete branch');
+     'policy_high_action defaults to delete and maps to zero days: the delete branch, '
+   . 'which since 14 Dec only exact copies of confirmed malware reach');
 t_contains($sc, '$r = $this->deleteInfected($filePath, $threatId,',
      'and zero days reaches deleteInfected');
 t_contains($sc, '$r = $this->quarantine($filePath, $threatId, $severity);',

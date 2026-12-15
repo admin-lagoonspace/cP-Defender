@@ -42,5 +42,6 @@ for d, _, fs in os.walk(root):
             name = hit[0]
             short = name[6:] if name.startswith('SG.WP.') else name
             print(json.dumps({'engine': 'monitor', 'path': p[len(root) + 1:], 'rule': name, 'severity': hit[1],
-                              'serv45': bool(mon.indicator_rule(name)) or short in mon.PREVENT_REPORT}))
+                              'serv45': bool(mon.indicator_rule(name)) or short in mon.PREVENT_REPORT,
+                              'acts': name.startswith('SG.WP.') and mon.acts(short)}))
 print(json.dumps({'summary': True, 'engine': 'monitor', 'files': files, 'read': read}))

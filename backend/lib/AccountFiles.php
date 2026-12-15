@@ -35,7 +35,7 @@ class AccountFiles
     /** Old notes are worth no more than this, whatever the number of accounts. */
     private const TIDY_SECS = 30;
     /** An operator is waiting for these, so they are always tried. */
-    private const ALWAYS = ['read', 'replace'];
+    private const ALWAYS = ['read', 'replace', 'place'];
 
     private const PYTHON = ['/usr/bin/python3', '/usr/libexec/platform-python', '/usr/local/bin/python3'];
 
@@ -74,6 +74,27 @@ class AccountFiles
     }
 
     /**
+     * Write one file of a site, 0644, never through a link: every folder on the
+     * way is opened by itself and must belong to the account.
+     *
+     * $user '' is for a site outside every account's home. $base is then the
+     * site itself, and every folder must belong to the owner of that one.
+     *
+     * @param string $base   the account's home, or the site
+     * @param string $site   the site, relative to $base, '' when it is $base
+     * @param string $sha256 what stands there now, '' for nothing
+     * @return string[]|null folders of the site made writable for it, relative
+     *                       to $base; null when nothing was written
+     */
+    public static function place(string $user, string $base, string $site, string $rel, string $sha256, string $data): ?array
+    {
+        $depth = $site === '' ? 0 : substr_count($site, '/') + 1;
+        $r = self::run('place', $user, '', $depth . "\0" . ($site === '' ? '' : $site . '/') . $rel . "\0" . $sha256 . "\0" . $data,
+                       self::TIMEOUT, '644', $base);
+        return $r === null ? null : (array) ($r['unlocked'] ?? []);
+    }
+
+    /**
      * Remove the notes older versions left beside a file, for these paths.
      *
      * One helper run per account, whatever the number of paths. Leaving one
@@ -105,11 +126,11 @@ class AccountFiles
     }
 
     /** @return array<string,mixed>|null */
-    private static function run(string $op, string $user, string $name, string $data, int $timeout): ?array
+    private static function run(string $op, string $user, string $name, string $data, int $timeout, string $mode = '600', string $base = ''): ?array
     {
         self::$error = '';
         try {
-            $r = self::attempt($op, $user, $name, $data, $timeout);
+            $r = self::attempt($op, $user, $name, $data, $timeout, $mode, $base);
         } catch (Throwable $e) {
             $r = ['ok' => false, 'error' => $e->getMessage()];
         }
@@ -128,10 +149,11 @@ class AccountFiles
     }
 
     /** @return array<string,mixed> */
-    private static function attempt(string $op, string $user, string $name, string $data, int $timeout): array
+    private static function attempt(string $op, string $user, string $name, string $data, int $timeout, string $mode, string $base): array
     {
-        if (!UserReport::validUsername($user)) { return ['ok' => false, 'error' => 'not an account name']; }
-        $home = UserReport::homeDir($user);
+        $site = $op === 'place' && $user === '';
+        if (!$site && !UserReport::validUsername($user)) { return ['ok' => false, 'error' => 'not an account name']; }
+        $home = $site ? $base : UserReport::homeDir($user);
         if ($home === null) { return ['ok' => false, 'error' => 'no usable home directory']; }
         if (!in_array($op, self::ALWAYS, true)
             && (int) (self::load('account_files_backoff')[$user] ?? 0) > time()) {
@@ -148,7 +170,7 @@ class AccountFiles
         // ours; and stderr away, so nothing inherits a terminal.
         $proc = @proc_open(
             [$py, '-I', '-S', '-B', dirname(__DIR__) . '/daemon/account_files.py',
-             $op, $user, $home, (string) $timeout, $name, '600'],
+             $op, $user, $home, (string) $timeout, $name, $mode],
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']],
             $pipes, '/', ['PATH' => '/usr/bin:/bin', 'LC_ALL' => 'C']);
         if (!is_resource($proc)) { return ['ok' => false, 'error' => 'the helper could not be started']; }

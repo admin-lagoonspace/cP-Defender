@@ -1,0 +1,6 @@
+{
+ "about": "Patterns that only see that something is encoded. Read by backend/lib/WeakPatterns.php and backend/daemon/monitor.py (SERV-85).",
+ "names": ["long_b64", "hex_str", "long_base64", "hex_string_long", "char_code_obf", "hex_decode_exec"],
+ "about_single": "Rules that describe what genuine login, backup, cache and SEO plugins do as well. In a plugin, a theme or a file WordPress ships they act only with a second sign of another kind.",
+ "single": ["session_cookie_harvest", "self_healing_dropper", "auth_cookie_from_request", "login_password_capture", "admin_creator", "seo_cloaking", "stdin_exec", "spam_mailer", "preg_replace_eval", "preg_eval"]
+}

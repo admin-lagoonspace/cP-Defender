@@ -13,6 +13,16 @@ import sqlite3
 import tempfile
 import importlib.util
 
+
+# monitor.py loads daemon/pathguard.py, which imports pwd: a Unix module the
+# product needs and has (servers are Linux only). On a host without it this
+# file cannot exercise anything. It says so on a NEEDS-LINUX line, which
+# tests/run.php does not count as a pass, and scripts/preflight.py fails the
+# run unless the Docker step ran this file and it passed there.
+if importlib.util.find_spec('pwd') is None:
+    print('NEEDS-LINUX needs Linux: run in the Docker step')
+    sys.exit(0)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 DAEMON = os.path.join(os.path.dirname(HERE), 'backend', 'daemon', 'monitor.py')
 _failed = 0

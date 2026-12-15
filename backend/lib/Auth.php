@@ -42,6 +42,8 @@ class Auth {
      * the fact that it returned true.
      */
     public static function validateWhmToken(string $user, string $token): bool {
+        // Both go into a header line. Anything else in them would add another.
+        if (!preg_match('/^[A-Za-z0-9._-]+$/D', $user) || !preg_match('/^[A-Za-z0-9]+$/D', $token)) { return false; }
         $url = 'https://localhost:2087/json-api/version';
         $ctx = stream_context_create([
             'ssl' => ['verify_peer' => false, 'verify_peer_name' => false],
@@ -54,7 +56,36 @@ class Auth {
         return $resp !== false && (strpos($resp, '"status":1') !== false);
     }
 
+    /**
+     * The key sessions are signed with: random, made on this server at the
+     * first sign-in, and kept beside the database in a directory only root can
+     * enter. Null when there is none, and then no session is valid. Deleting
+     * the file signs everybody out.
+     */
+    private static function key(bool $create): ?string {
+        $f    = SG_ROOT . '/database/session.key';
+        $read = static function () use ($f): ?string {
+            $k = is_file($f) ? (string) @file_get_contents($f) : '';
+            return preg_match('/^[0-9a-f]{64}$/D', $k) ? $k : null;
+        };
+        $key = $read();
+        if ($key !== null || !$create) { return $key; }
+
+        // Complete before it has its name, so that nobody reads half a key.
+        $tmp = $f . '.' . bin2hex(random_bytes(6));
+        $was = umask(0077);
+        $ok  = @file_put_contents($tmp, bin2hex(random_bytes(32))) === 64;
+        umask($was);
+        // link() gives way to a key another sign-in has just made; a damaged
+        // one is replaced.
+        if ($ok && !@link($tmp, $f) && $read() === null) { @rename($tmp, $f); }
+        @unlink($tmp);
+        return $read();
+    }
+
     public static function generateToken(string $username, string $role = 'user'): string {
+        $key = self::key(true);
+        if ($key === null) { throw new RuntimeException('The session key could not be written to ' . SG_ROOT . '/database'); }
         $header  = base64_encode(json_encode(['alg' => 'HS256', 'typ' => 'JWT']));
         $payload = base64_encode(json_encode([
             'sub'  => $username,
@@ -62,7 +93,7 @@ class Auth {
             'iat'  => time(),
             'exp'  => time() + JWT_EXPIRY,
         ]));
-        $sig = base64_encode(hash_hmac('sha256', "$header.$payload", JWT_SECRET, true));
+        $sig = base64_encode(hash_hmac('sha256', "$header.$payload", $key, true));
         return "$header.$payload.$sig";
     }
 
@@ -71,7 +102,9 @@ class Auth {
         if (count($parts) !== 3) return null;
 
         [$header, $payload, $sig] = $parts;
-        $expected = base64_encode(hash_hmac('sha256', "$header.$payload", JWT_SECRET, true));
+        $key = self::key(false);
+        if ($key === null) return null;
+        $expected = base64_encode(hash_hmac('sha256', "$header.$payload", $key, true));
         if (!hash_equals($expected, $sig)) return null;
 
         $data = json_decode(base64_decode($payload), true);
@@ -140,6 +173,11 @@ class Auth {
         }
 
         return $data;
+    }
+
+    /** May this caller use the panel? It works on the whole server, as root. */
+    public static function isAdmin(array $user): bool {
+        return in_array($user['role'] ?? '', ['admin', 'root'], true);
     }
 
     public static function requireRole(string $role, array $user): void {

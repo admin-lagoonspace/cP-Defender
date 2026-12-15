@@ -70,10 +70,15 @@ t_contains($missing['error'], 'no longer on disk', 'and says the file is not the
 // that fallback, quarantine fails on every server where /home is its own volume
 // -- which is the reported bug.
 $src = t_code(dirname(__DIR__) . '/backend/lib/Scanner.php');
-t_contains($src, '@rename($filePath, $dest)', 'rename is attempted first (atomic, cheap)');
-t_contains($src, '@copy($filePath, $dest)',   'copy is the cross-device fallback');
-t_contains($src, '@unlink($filePath)',        'the original is removed after a successful copy');
-t_ok(strpos($src, 'filesize($dest)') !== false,
+// Since the path guard (14 Dec) the move is done by daemon/pathguard.py.
+$pg = t_shell(dirname(__DIR__) . '/backend/daemon/pathguard.py');
+$mv = preg_match('/^def do_move\(.*?(?=^def )/ms', $pg, $mm) ? $mm[0] : '';
+$pos = function (string $s) use ($mv) { $p = strpos($mv, $s); return $p === false ? PHP_INT_MAX : $p; };
+t_contains($src, 'PathGuard::move($filePath, $dest, true)', 'quarantine() moves through the path guard');
+t_ok($pos('os.rename(pl.name') < $pos('copy_out(pl.fd'), 'rename is attempted first (atomic, cheap)');
+t_ok($pos('errno.EXDEV') < $pos('copy_out(pl.fd'), 'copy is the cross-device fallback');
+t_ok($pos('copy_out(pl.fd') < $pos('os.unlink(pl.name') && $pos('os.unlink(pl.name') < PHP_INT_MAX, 'the original is removed after a successful copy');
+t_ok($pos('n != pl.st.st_size') < $pos('os.unlink(pl.name'),
     'the copy is size-verified before the original is removed');
 
 // ── delete() must not claim success while the file remains ───────────────────
@@ -98,7 +103,7 @@ t_contains($nope['error'], 'not found', 'and says it was not found');
 
 // The regression itself: the status update must be reachable only after unlink.
 $body      = t_fn_body($src, 'deleteThreat', 'php');
-$unlinkPos = strpos($body, 'if (!@unlink($path))');
+$unlinkPos = strpos($body, "if (empty(\$u['ok']))");   // PathGuard::unlink() since 14 Dec
 $updatePos = strrpos($body, "status='deleted'");
 t_ok($unlinkPos !== false && $updatePos !== false && $unlinkPos < $updatePos,
     'the row is only marked deleted after unlink has been checked');

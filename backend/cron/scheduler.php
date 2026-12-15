@@ -866,7 +866,7 @@ $tasks = [
         },
     ],
 
-    // Installs the monitor saw core written to, once 15 minutes quiet. The
+    // Installs the monitor saw core written to, five minutes after it. The
     // monitor starts these itself; this catches what it left when stopped.
     'coredue' => [
         'schedule' => 'every',
@@ -875,7 +875,7 @@ $tasks = [
         'run'      => function () {
             $r = CoreIntegrity::runDue();
             if ($r['checked'] || $r['requeued']) {
-                slog('  core queue: ' . $r['checked'] . ' checked, ' . $r['requeued'] . ' still updating');
+                slog('  core queue: ' . $r['checked'] . ' checked, ' . $r['requeued'] . ' file(s) looked at again');
             }
         },
     ],

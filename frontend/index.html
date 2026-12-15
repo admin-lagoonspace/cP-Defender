@@ -4,17 +4,17 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ServerScrub — Security Dashboard</title>
-<link rel="icon" type="image/png" sizes="32x32" href="images/icon-32.png?v=4.40.2">
-<link rel="icon" type="image/png" sizes="64x64" href="images/icon-64.png?v=4.40.2">
-<link rel="apple-touch-icon" sizes="180x180" href="images/icon-180.png?v=4.40.2">
-<link rel="stylesheet" href="css/app.css?v=4.40.2">
+<link rel="icon" type="image/png" sizes="32x32" href="images/icon-32.png?v=4.40.3">
+<link rel="icon" type="image/png" sizes="64x64" href="images/icon-64.png?v=4.40.3">
+<link rel="apple-touch-icon" sizes="180x180" href="images/icon-180.png?v=4.40.3">
+<link rel="stylesheet" href="css/app.css?v=4.40.3">
 </head>
 <body>
 <!-- First-load splash. The full lockup, because this is the one moment the
      product introduces itself; everywhere else uses the icon alone. -->
 <div id="ss-splash">
-  <img class="on-light" src="images/logo.png?v=4.40.2" alt="ServerScrub">
-  <img class="on-dark" src="images/logo-dark.png?v=4.40.2" alt="ServerScrub">
+  <img class="on-light" src="images/logo.png?v=4.40.3" alt="ServerScrub">
+  <img class="on-dark" src="images/logo-dark.png?v=4.40.3" alt="ServerScrub">
   <div class="ss-cap">Loading…</div>
 </div>
 
@@ -41,16 +41,17 @@
       '<div style="min-height:100vh;display:flex;align-items:center;'
     + 'justify-content:center;background:var(--alu);color:var(--ink);text-align:center">'
     + '<div style="max-width:420px;padding:32px">'
-    + '<img class="on-light" src="images/icon-64.png?v=4.40.2" alt="" width="48" height="48" style="margin:0 auto 14px">'
-    + '<img class="on-dark" src="images/icon-64-dark.png?v=4.40.2" alt="" width="48" height="48" style="margin:0 auto 14px">'
+    + '<img class="on-light" src="images/icon-64.png?v=4.40.3" alt="" width="48" height="48" style="margin:0 auto 14px">'
+    + '<img class="on-dark" src="images/icon-64-dark.png?v=4.40.3" alt="" width="48" height="48" style="margin:0 auto 14px">'
     + '<h2 style="margin:0 0 10px;font-size:1.5rem">ServerScrub</h2>'
     + '<p style="color:var(--ink-2);font-size:.9rem;margin:0 0 22px">'
     + (opened ? 'Opened in a new tab.' : 'Opens in its own tab for the full dashboard.')
     + '</p>'
-    + '<a href="' + url + '" target="_blank" rel="noopener" '
+    + '<a href="#" target="_blank" rel="noopener" '
     + 'class="btn btn-primary" style="text-decoration:none">'
     + (opened ? 'Open again' : 'Open ServerScrub') + '</a>'
     + '</div></div>';
+    document.body.querySelector('a').href = window.location.href;
   });
 })();
 </script>
@@ -60,8 +61,8 @@
 
     <!-- Logo -->
     <div class="login-logo" style="margin-bottom:20px">
-      <img class="on-light" src="images/logo.png?v=4.40.2" alt="ServerScrub">
-      <img class="on-dark" src="images/logo-dark.png?v=4.40.2" alt="ServerScrub">
+      <img class="on-light" src="images/logo.png?v=4.40.3" alt="ServerScrub">
+      <img class="on-dark" src="images/logo-dark.png?v=4.40.3" alt="ServerScrub">
       <div id="login-mode-sub" style="font-size:.75rem;color:var(--signal);margin-top:5px;font-weight:600;letter-spacing:.03em">cPanel Security Suite</div>
     </div>
 
@@ -86,9 +87,18 @@
         Sign In &rarr;
       </button>
       <div id="login-hint" style="text-align:center;margin-top:14px;font-size:.72rem;color:var(--txt3);line-height:1.5">
-        Uses your cPanel / WHM credentials &middot; Demo: <code style="background:var(--alu-2);padding:1px 5px;border-radius:4px;font-size:.68rem">demo / demo</code>
+        Uses your cPanel / WHM credentials
       </div>
     </form>
+
+    <!-- Instead of the form, for somebody who is not the administrator. -->
+    <div id="no-access" class="hidden" role="alert" style="text-align:center;font-size:.85rem;line-height:1.6">
+      <div style="font-weight:700;font-size:1rem;margin-bottom:8px">This panel is for the server administrator</div>
+      <p id="no-access-user" style="margin:0 0 8px"></p>
+      <p style="margin:0 0 16px;color:var(--txt3)">It shows every account on this server, so only root can open it.
+        The scan results of your own account are in cPanel, under ServerScrub Security.</p>
+      <button type="button" class="btn btn-ghost" onclick="document.getElementById('no-access').classList.add('hidden');document.getElementById('login-form').classList.remove('hidden')">Sign in as administrator</button>
+    </div>
 
   </div>
 </div>
@@ -102,8 +112,8 @@
 <div id="activate-screen" class="hidden">
   <div class="activate-card">
     <div class="activate-mark">
-      <img class="on-light" src="images/icon.png?v=4.40.2" alt="ServerScrub">
-      <img class="on-dark" src="images/icon-dark.png?v=4.40.2" alt="ServerScrub">
+      <img class="on-light" src="images/icon.png?v=4.40.3" alt="ServerScrub">
+      <img class="on-dark" src="images/icon-dark.png?v=4.40.3" alt="ServerScrub">
     </div>
 
     <div class="activate-title">Activate ServerScrub</div>
@@ -149,8 +159,8 @@
   <div class="topbar-brand">
     <!-- The "Switch S" mark, light or dark by the OS scheme. -->
     <div class="brand-icon">
-      <img class="on-light" src="images/icon-64.png?v=4.40.2" alt="" aria-hidden="true" style="width:34px;height:34px;object-fit:contain;display:block">
-      <img class="on-dark" src="images/icon-64-dark.png?v=4.40.2" alt="" aria-hidden="true" style="width:34px;height:34px;object-fit:contain">
+      <img class="on-light" src="images/icon-64.png?v=4.40.3" alt="" aria-hidden="true" style="width:34px;height:34px;object-fit:contain;display:block">
+      <img class="on-dark" src="images/icon-64-dark.png?v=4.40.3" alt="" aria-hidden="true" style="width:34px;height:34px;object-fit:contain">
     </div>
     <div>
       <div class="brand-name">ServerScrub</div>
@@ -291,7 +301,7 @@
     </div>
 
     <div class="sidebar-footer">
-      <div id="sidebar-mode-label" style="font-size:.72rem;color:var(--txt3);letter-spacing:.03em">v4.40.2 · cPanel Plugin</div>
+      <div id="sidebar-mode-label" style="font-size:.72rem;color:var(--txt3);letter-spacing:.03em">v4.40.3 · cPanel Plugin</div>
       <div id="sidebar-update-dot" style="display:none;margin-top:6px">
         <button onclick="openPage('dashboard')" style="background:none;border:none;cursor:pointer;padding:0;display:flex;align-items:center;gap:6px;font-size:.7rem;color:var(--warn);font-weight:600">
           <span style="width:7px;height:7px;border-radius:50%;background:var(--warn);display:inline-block;animation:pulse 1.8s infinite"></span>
@@ -3532,11 +3542,11 @@
      as hard as one whose name never changes. icon-64.png held the
      old crop in 4.0.0 and the new mark in 4.1.0, so an updated
      server kept showing the old logo. -->
-<script>window.SG_ASSET_V = "4.40.2";</script>
+<script>window.SG_ASSET_V = "4.40.3";</script>
 <script src="config.js"></script>
-<script src="js/api.js?v=4.40.2"></script>
-<script src="js/charts.js?v=4.40.2"></script>
-<script src="js/app.js?v=4.40.2"></script>
+<script src="js/api.js?v=4.40.3"></script>
+<script src="js/charts.js?v=4.40.3"></script>
+<script src="js/app.js?v=4.40.3"></script>
 <script>
 // ── Bootstrap ─────────────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', async () => {
@@ -3564,7 +3574,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (State.installMode !== 'standalone') {
       try {
         const res = await API.autoLogin();
-        if (res?.success) {
+        if (res?.success && !Auth.mayEnter(res.user)) {
+          noAccess(res.user?.username);
+        } else if (res?.success) {
           localStorage.setItem('sg_token', res.token);
           localStorage.setItem('sg_user', JSON.stringify(res.user));
           State.installMode = res.user?.mode || 'cpanel';
@@ -3585,19 +3597,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     const errEl = document.getElementById('login-error');
     errEl.classList.add('hidden');
 
-    // Demo mode shortcut (client-side)
-    if (u === 'demo' && p === 'demo') {
-      Demo.active = true;
-      localStorage.setItem('sg_token', 'demo-token');
-      localStorage.setItem('sg_user', JSON.stringify({ username: 'demo', role: 'admin', mode: 'demo' }));
-      document.getElementById('login-screen').style.display = 'none';
-      applyModeUI(State.installMode);
-      openPage('dashboard');
-      return;
-    }
-
     const res = await API.login(u, p);
     if (res?.success) {
+      if (!Auth.mayEnter(res.user)) { noAccess(res.user?.username); return; }
       localStorage.setItem('sg_token', res.token);
       localStorage.setItem('sg_user', JSON.stringify(res.user));
       State.installMode = res.user?.mode || 'cpanel';
@@ -3693,8 +3695,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 <div id="sg-busy" role="status" aria-live="polite" aria-hidden="true">
   <div class="sg-busy-box">
     <div class="ss-load sm">
-      <img class="on-light" src="images/icon.png?v=4.40.2" alt="">
-      <img class="on-dark" src="images/icon-dark.png?v=4.40.2" alt="">
+      <img class="on-light" src="images/icon.png?v=4.40.3" alt="">
+      <img class="on-dark" src="images/icon-dark.png?v=4.40.3" alt="">
       <span class="ss-cap" id="sg-busy-text">Working…</span>
     </div>
   </div>
@@ -3928,6 +3930,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     <div class="wem-foot">
       <button class="btn btn-ghost btn-sm" style="margin-left:auto"
               id="uid-cancel" onclick="uiDialogResolve(false)">Cancel</button>
+      <button class="btn btn-danger btn-sm hidden" id="uid-alt"
+              onclick="uiDialogResolve('alt')"></button>
       <button class="btn btn-primary btn-sm" id="uid-ok"
               onclick="uiDialogResolve(true)">OK</button>
     </div>

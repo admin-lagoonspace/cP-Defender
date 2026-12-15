@@ -2,7 +2,10 @@
 /**
  * What happens to an infected file, by severity.
  *
- *   high / critical  disable, then delete outright
+ *   high / critical  disable, quarantine with a copy for the general period;
+ *                    deleted outright only as an exact copy of malware a
+ *                    person confirmed (14 Dec: a rule deleted a genuine
+ *                    login page for good)
  *   medium           disable, quarantine, delete after 5 days
  *   low              disable, quarantine, delete after 7 days
  *
@@ -64,12 +67,23 @@ t_ok(Scanner::policyDaysFor('low') <= 3,
     'a per-severity period is capped by the global retention');
 Database::setSetting('quarantine_retention_days', '7');
 
-// ── High severity: gone, with no copy kept ──────────────────────────────────
+// ── High severity: gone from the site, with a copy ──────────────────────────
 [$path, $id] = mk($work, 'high.php', 'high');
+$was = (string) file_get_contents($path);
+$r = $scanner->applyThreatPolicy($path, $id, 'high');
+$row = Database::fetchOne('SELECT * FROM threats WHERE id=?', [$id]);
+t_eq(['quarantined', false, $was], [$r['action'], is_file($path), (string) file_get_contents((string) $row['quarantine_path'])], 'a high-severity file is taken away, and can be put back');
+
+// ── Confirmed malware: gone, with no copy kept ──────────────────────────────
+[$path, $id] = mk($work, 'confirmed.php', 'high');
+file_put_contents($path, str_repeat("\n# confirmed by a person", 30), FILE_APPEND);
+LearnedSignatures::learn($path, 'operator:confirmed.php', 'taught by an operator');
+$name = (string) (LearnedSignatures::match((string) file_get_contents($path))['name'] ?? '');
+Database::query('UPDATE threats SET threat_name=? WHERE id=?', [$name, $id]);
 t_ok(is_file($path), 'the file exists before the policy runs');
 
-$r = $scanner->applyThreatPolicy($path, $id, 'high');
-t_eq('deleted', $r['action'], 'a high-severity file is deleted');
+$r = $scanner->applyThreatPolicy($path, $id, 'high', $name);
+t_eq('deleted', $r['action'], 'an exact copy of confirmed malware is deleted');
 t_ok(!is_file($path), 'and is actually gone from disk');
 
 $row = Database::fetchOne('SELECT * FROM threats WHERE id=?', [$id]);

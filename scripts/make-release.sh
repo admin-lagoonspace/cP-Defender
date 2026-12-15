@@ -135,6 +135,15 @@ done
 # sitting in it.
 find "$PKG" -type d -name '__pycache__' -prune -exec rm -rf {} + 2>/dev/null || true
 find "$PKG" -type f \( -name '*.pyc' -o -name '*.pyo' -o -name '.DS_Store' \) -delete 2>/dev/null || true
+# Written by a run of the product in this tree: that server's own patterns.
+rm -f "${PKG}/backend/signatures/signatures.json"
+
+# ── What is in it ─────────────────────────────────────────────────────────────
+# Last, when nothing in the payload changes any more. install.sh and update.sh
+# check it, and the scanner knows the product's own files by it.
+( cd "$PKG" && rm -f backend/data/package-files.sha256 \
+    && find . -type f | sed 's#^\./##' | LC_ALL=C sort | tr '\n' '\0' | xargs -0 sha256sum \
+    | sed 's/^\([0-9a-f]*\) \*/\1  /' > "${STAGE}/files" && mv "${STAGE}/files" backend/data/package-files.sha256 )
 
 mkdir -p "$OUT_DIR"
 ZIP_NAME="serverscrub-${VERSION}.zip"

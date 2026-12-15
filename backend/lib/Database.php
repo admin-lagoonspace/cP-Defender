@@ -408,6 +408,8 @@ class Database {
                 -- A single clamscan invocation that exceeds this is abandoned;
                 -- one was found holding 13 minutes of CPU on one file.
                 ('scan_batch_timeout',      '600'),
+                -- Seconds one file may take when it is tried on its own, 30 to 600.
+                ('scan_file_timeout',       '120'),
                 -- The bound on destructive action at scale: how many files ONE
                 -- signature may account for in one scan before the product
                 -- stops quarantining and asks a human. 0 disables it, which is
@@ -502,6 +504,11 @@ class Database {
                 -- limit. On by default: the setting already claimed to be a
                 -- limit, and honouring it is less surprising than not.
                 ('scan_cpu_hard_cap',       '1'),
+                -- cpu_limit_percent is of ONE core, a sixteenth of an 8-core
+                -- server, and scans ran at 20 files/s beside idle cores. Our own
+                -- clamd may go up to this share of the whole machine while the
+                -- server is quiet. 0 switches that off.
+                ('scan_cpu_share_max',      '25'),
                 -- What is ACTUALLY enforcing, written after the probe:
                 -- quota | cpulimit | nice | off. The panel shows this rather
                 -- than implying a ceiling the kernel never agreed to.
@@ -687,6 +694,13 @@ class Database {
         if (!in_array('scan_engine', $jobCols)) {
             $db->exec("ALTER TABLE scan_jobs ADD COLUMN scan_engine TEXT");
         }
+        // How fast it is going, as JSON, and how many files got no result (SERV-65).
+        if (!in_array('scan_speed', $jobCols)) {
+            $db->exec("ALTER TABLE scan_jobs ADD COLUMN scan_speed TEXT");
+        }
+        if (!in_array('files_unscanned', $jobCols)) {
+            $db->exec("ALTER TABLE scan_jobs ADD COLUMN files_unscanned INTEGER NOT NULL DEFAULT 0");
+        }
         // What a disabled file's permissions were before we took them away.
         // Without it, "disable" is a one-way door: nobody can put a false
         // positive back the way they found it, which makes the safe action
@@ -734,6 +748,12 @@ class Database {
         }
         if (!in_array('orig_gid', $thCols)) {
             $db->exec("ALTER TABLE threats ADD COLUMN orig_gid INTEGER");
+        }
+        // The bytes that were taken (hash is of those that were detected), where
+        // the file really was when a link led to it, and why a restore was
+        // refused. Null in rows written by older versions.
+        foreach (['quarantine_hash', 'orig_real', 'restore_refused'] as $c) {
+            if (!in_array($c, $thCols)) { $db->exec("ALTER TABLE threats ADD COLUMN $c TEXT"); }
         }
 
         // One-time repair of mail_activity written before 4.11.1.
@@ -1042,13 +1062,32 @@ class Database {
         $db->exec("CREATE INDEX IF NOT EXISTS idx_prevent_at ON prevent_actions(at)");
         $db->exec("CREATE INDEX IF NOT EXISTS idx_prevent_kind ON prevent_actions(kind, cpanel_user, at)");
 
-        // Core installs the monitor saw written to, checked after 15 quiet
-        // minutes (R3.9). The monitor writes it; core-check --due reads it.
+        // Core installs the monitor saw written to, checked five minutes after
+        // the first write, which last_write holds (R3.9). The monitor writes it; core-check --due reads it.
         $db->exec("
             CREATE TABLE IF NOT EXISTS core_queue (
                 install_path TEXT PRIMARY KEY,
                 last_write   INTEGER NOT NULL,
                 paths        TEXT
+            )");
+        // Core files waiting for a second look, and updates seen under way,
+        // with the hour they are given (SERV-84).
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS core_pending (
+                path         TEXT PRIMARY KEY,
+                install_path TEXT NOT NULL,
+                hash         TEXT,
+                hash_at      INTEGER,
+                first_at     INTEGER,
+                next_at      INTEGER,
+                said_at      INTEGER
+            )");
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS core_update (
+                install_path TEXT PRIMARY KEY,
+                first_at     INTEGER NOT NULL,
+                said_at      INTEGER,
+                next_at      INTEGER
             )");
         // Per install: what the daily core check last found (R3).
         $db->exec("
@@ -1059,6 +1098,24 @@ class Database {
                 checked_at   INTEGER,
                 state        TEXT,
                 detail       TEXT
+            )");
+        // Files a scan could not finish, by name, and files that were slow before (SERV-65).
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS scan_unscanned (
+                job_id  INTEGER NOT NULL,
+                path    TEXT NOT NULL,
+                size    INTEGER,
+                why     TEXT,
+                seconds INTEGER,
+                PRIMARY KEY (job_id, path)
+            )");
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS scan_slow (
+                path    TEXT PRIMARY KEY,
+                sig     TEXT,
+                hits    INTEGER,
+                job_id  INTEGER,
+                last_at INTEGER
             )");
     }
 

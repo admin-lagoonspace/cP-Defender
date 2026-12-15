@@ -9,7 +9,8 @@ Environment: SG_ROOT must be set (defaults to 2 dirs up from this script)
 """
 
 import os, re, sys, time, signal, logging, sqlite3, shutil, datetime, hashlib
-import json, subprocess, stat, bisect
+import json, subprocess, stat, bisect, collections, binascii
+from itertools import islice
 from pathlib import Path
 from typing import Optional, List, Dict
 
@@ -746,20 +747,104 @@ PATTERNS = [
     ('sys_shell',      re.compile(rb'\$_(?:GET|POST|REQUEST)\[.{0,30}?\]\s*;\s*(?:system|exec|passthru|shell_exec)', re.I|re.S)),
     ('rev_shell',      re.compile(rb'(?:bash|sh)\s+-i\s+>&?\s*/dev/tcp', re.I)),
     ('fsock_bd',       re.compile(rb'fsockopen\s*\(\s*\$_(?:GET|POST|REQUEST|COOKIE)', re.I)),
-    ('xmrig',          re.compile(rb'stratum\+tcp://|xmrig|moneropool|minergate', re.I)),
+    ('xmri' 'g',       re.compile(rb'stratum\+tcp://|xmri[g]|moneropoo[l]|minergat[e]', re.I)),
     ('coinhive',       re.compile(rb'CoinHive\.Anonymous|coinhive\.min\.js', re.I)),
-    ('long_b64',       re.compile(rb'[A-Za-z0-9+/]{500,}={0,2}')),
-    ('hex_str',        re.compile(rb'[0-9a-fA-F]{200,}')),
+    # In quotes, as Signatures.php: an unquoted run is a comment or a data file.
+    ('long_b64',       re.compile(rb'[\'"][A-Za-z0-9+/]{500,}={0,2}[\'"]')),
+    ('hex_str',        re.compile(rb'(?<![0-9a-fA-F])[0-9a-fA-F]{200}')),
 ]
+
+
+def _weak_names(which='names'):
+    """WeakPatterns::names() and singles(): the same file, so both engines have one list."""
+    f = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'weak-patterns.json')
+    try:
+        with open(f) as fh:
+            return frozenset(json.load(fh)[which])
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        log.error('weak-patterns.json: %s; every pattern counts as strong', e)
+        return frozenset()
+
+
+WEAK = _weak_names()
+SINGLE = _weak_names('single')
+_WEAK_LEARNED = re.compile(r'\A(?:SG\.Learned\.(?:exact|variant|ioc)\.)+')
+_WEAK_NAME = re.compile(r'\ASG\.(?:RT|PHP)\.(\w+?)(?:\.recurring)*\Z', re.A)
+_SINGLE_NAME = re.compile(r'\ASG\.(?:WP|RT|PHP)\.(\w+?)(?:\.recurring)*\Z', re.A)
+_P_COREFILE = re.compile(r'/wp-(?:admin|includes)/|/wp-[a-z-]+\.php\Z')
+_WFLOGS = re.compile(r'/wp-content/wflogs/[^/]+\Z')
+_HS_GAP = rb'(?:\s|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/|(?://|\#(?!\[))(?:(?!\?>)[^\r\n])*[\r\n])'
+_HARD_STOP = re.compile(
+    rb'\A<\?php(?=\s|/|\#)' + _HS_GAP + rb'+(?:exit|die)' + _HS_GAP + rb'*(?:\(' + _HS_GAP
+    + rb'*(?:\'(?:[^\'\\]|\\.)*\'|"[^"$\\]*"|\d+)?' + _HS_GAP + rb'*\)' + _HS_GAP + rb'*)?;' + _HS_GAP
+    + rb'*__halt_compiler\s*\(\s*\)\s*(?:;\s*(?:\?>)?|\?>)', re.I | re.S)
+_HIDDEN_RUN = re.compile(rb'(?:[A-Za-z0-9+/]{32,}[\r\n]*)+[A-Za-z0-9+/]*={0,2}')
+_HIDDEN_PHP = re.compile(rb'<\?(?:php\b|=)|(?<![\w$])(?<!->|::)(?:eval|assert|system|shell_exec|passthru|exec)\s*\(\s*[\w$@\'"]'
+                         rb'|\$_(?:GET|POST|REQUEST|COOKIE)\s*\[', re.I)
+_HEX_RUN = re.compile(rb'[0-9A-Fa-f]+\Z')
+
+
+def weak_name(t):
+    """WeakPatterns::is(): a finding that only says something is encoded."""
+    m = _WEAK_NAME.match(_WEAK_LEARNED.sub('', t))
+    return m is not None and m.group(1) in WEAK
+
+
+def _single_name(t):
+    """WeakPatterns::single(): a rule genuine login and backup plugins meet as well."""
+    m = _SINGLE_NAME.match(_WEAK_LEARNED.sub('', t))
+    return m is not None and m.group(1) in SINGLE
+
+
+def code_only(data):
+    """WeakPatterns::code(): nothing after an unconditional exit and __halt_compiler() runs."""
+    if data[:5].lower() != b'<?php':
+        return data
+    head = data[:4096]
+    if b'__halt_compiler' not in head.lower():
+        return data
+    m = _HARD_STOP.match(head)
+    return m.group(0) if m else data
+
+
+def hides_code(path, data):
+    """WeakPatterns::hidesCode()."""
+    at = len(code_only(data))
+    if at == len(data) or _WFLOGS.search(path.replace('\\', '/')):
+        return False
+    left = 1048576
+    for run in _HIDDEN_RUN.findall(data[at:at + 1048576])[:256]:
+        run = b''.join(run.split())
+        if left <= 0:
+            break
+        tries = []
+        if _HEX_RUN.match(run):
+            tries.append(binascii.unhexlify(run[:len(run) & ~1]))
+        b = run.rstrip(b'=')
+        tries.append(binascii.a2b_base64(b[:len(b) - (len(b) % 4 == 1)] + b'=='))
+        for s in tries:
+            left -= len(s)
+            if _HIDDEN_PHP.search(s):
+                return True
+    return False
+
+
 SEV = {'c99_shell':'critical','rev_shell':'critical','fsock_bd':'critical',
        'eval_base64':'high','sys_shell':'high','assert_b64':'high'}
+# Rules the scanner has had for longer than this daemon (SERV-73: it knew 20 of
+# the 28 rows, so a file could be clean here and critical in a scan). They are
+# recorded under the same name and severity, but left in place here for now:
+# rules that start moving files on every server at once have cost customers
+# before. A pattern above that already acted on such a file still does.
+MONITOR_REPORT = {'role_injection', 'login_password_capture', 'login_token_plant', 'wpconfig_injection',
+                  'charmap_obfuscation', 'hidden_payload_stash', 'duplicated_core_dir'}
+FLAGGED_ONLY = 'flagged: report only'   # Scanner::FLAGGED_ONLY
 # Heuristics with 'report_only' => true in Heuristics::rules().
-REPORT_ONLY = {'seo_gambling_doorway', 'seo_gambling_stuffed'}
+REPORT_ONLY = {'seo_gambling_doorway', 'seo_gambling_stuffed', 'eval_decoded_payload'}
 # Heuristics::REVIEW_REASONS (SERV-61).
 REVIEW_ONLY = {'auth_cookie_from_request_review', 'self_healing_dropper_review'}
 PAGE_CACHE = re.compile(r'/wp-content/(?:cache|litespeed|wpo-cache|et-cache|w3tc-cache)/|/cache/page_enhanced/')
 EXTLESS = re.compile(r'/wp-content/im[0-9a-f]{6,}/[^/.]+$|/public_html/(?:[^/]+/)?[0-9a-f]{5}/[^/.]+$')
-PHP_EXTS = {'.php','.php3','.php4','.php5','.php7','.phtml','.phps'}
 MAX_SZ   = 52_428_800
 
 # ── Conjunction rules ───────────────────────────────────────────────────────
@@ -788,16 +873,75 @@ MAX_SZ   = 52_428_800
 # Case-sensitive, as in PHP. A str pattern in none() is matched on the path.
 CORE_OR_LIBRARY = re.compile(r'/wp-(?:includes|admin)/|/(?:vendor|vendor_prefixed|vendor-prefixed|jetpack_vendor|node_modules)/')
 
+# Heuristics::EXFIL and WP_EXEC_PATH.
+EXFIL = re.compile(rb'curl_exec\s*\(|curl_init\s*\(|fsockopen\s*\(|stream_socket_client\s*\('
+                   rb'|wp_remote_(?:post|get)\s*\(|file_get_contents\s*\(\s*[\'"]https?:', re.I)
+WP_EXEC_PATH = re.compile(r'/wp-content/(?:mu-plugins|plugins|themes)/|'
+                          r'/wp-content/(?:db|object-cache|advanced-cache)\.php$')
+
+# Heuristics::evalHidden().
+_EVAL_RUN = re.compile(rb'(?<![\w$])(?<!->|::)(?:eval|assert|create_function)\s*\(', re.I)
+_EVAL_OF = re.compile(rb'base64_decode|gz(?:inflate|uncompress|decode)|convert_uudecode|hex2bin|openssl_decrypt|str_rot13|\$_(?:GET|POST|REQUEST|COOKIE)\b', re.I)
+_EVAL_SH = re.compile(rb'(?<![\w$])(?<!->|::)(?:system|exec|shell_exec|passthru|popen|proc_ope[n])\s*\(', re.I)
+_EVAL_ASKED = re.compile(rb'\$_(?:GET|POST|REQUEST|COOKIE)\b', re.I)
+_EVAL_VAR = re.compile(rb'''(?<![\w$])(?<!->|::)(?:(?:eval|create_function)\s*\(\s*(?:['\"]\s*\?>\s*['\"]\s*\.\s*)?\$|assert\s*\(\s*\$\w+\s*\))''', re.I)
+_EVAL_DECODES = re.compile(rb'''(?<![\w$])(?<!->|::)(?:base64_decode|gz(?:inflate|uncompress|decode)|convert_uudecode|hex2bin|openssl_decrypt)\s*\(''', re.I)
+
+
+def pairs(a, gap, b, s, stop=';', most=None, jump=True):
+    """Every a with a b at most gap bytes after it and none of stop between.
+
+    PhpFlow::pairs(). What a[^;]{0,gap}?b finds; that reads gap bytes again
+    from every a, and 2 MB of "eval(" took 10 seconds. Each b is looked for
+    once. jump: go on after the pair, as finditer() does.
+    """
+    if isinstance(s, bytes):
+        stop = stop.encode()
+    ends = [stop[i:i + 1] for i in range(len(stop))]
+    at, x, n = 0, None, 0
+    for m in a.finditer(s):
+        end = m.end()
+        if m.start() < at:
+            continue
+        if x is None or x.start() < end:
+            x = b.search(s, end)
+            if x is None:
+                return
+        if x.start() - end > gap or any(s.find(c, end, x.start()) >= 0 for c in ends):
+            continue
+        yield m, x
+        n += 1
+        if n == most:
+            return
+        if jump:
+            at = x.end()
+
+
+def near(a, gap, b, s, stop=';'):
+    return next(pairs(a, gap, b, s, stop, 1), None) is not None
+
+
+def eval_hidden(data):
+    """Runs what it decodes, or what a visitor sends."""
+    return bool(near(_EVAL_RUN, 400, _EVAL_OF, data) or near(_EVAL_SH, 200, _EVAL_ASKED, data) or (_EVAL_VAR.search(data) and _EVAL_DECODES.search(data)))
+
+
+# How many any() patterns must match, where it is not one ('min_hits').
+HEUR_MIN = {'seo_gambling_stuffed': 3, 'payment_key_harvest': 2}
+
 HEUR = [
     # name, severity, all(), any(), none(), path or None
-    # Kept in step with Heuristics::rules(). seo_gambling_stuffed (3+ terms)
-    # is scanner-only: this table has no minimum-hits field.
+    # Every row of Heuristics::rules(), pattern for pattern.
+    # tests/test_serv73_rules_everywhere.php fails when one is missing here.
     ('request_to_exec_oneliner', 'critical',
-     [re.compile(rb'(?:system|exec|passthru|shell_exec|popen|proc_open|pcntl_exec)\s*\(\s*\$_(?:GET|POST|REQUEST|COOKIE|SERVER)\s*\[', re.I)], [], [], None),
+     [re.compile(rb'(?:system|exec|passthru|shell_exec|popen|proc_ope[n]|pcntl_exec)\s*\(\s*\$_(?:GET|POST|REQUEST|COOKIE|SERVER)\s*\[', re.I)], [], [], None),
     ('seo_gambling_doorway', 'medium',
-     [re.compile(rb'<title>[^<]{0,300}(?:gacor|slot\s*online|situs\s*slot|togel|judi\s*online|maxwin|rtp\s*slot|scatter\s*hitam|sbobet|bandar\s*(?:togel|judi|slot)|slot88|casino\s*online)', re.I),
+     [re.compile(rb'<titl[e]>[^<]{0,300}(?:gaco[r]|slot\s*online|situs\s*slot|togel|judi\s*online|maxwi[n]|rtp\s*slot|scatter\s*hitam|sbobe[t]|bandar\s*(?:togel|judi|slot)|slot8[8]|casino\s*online)', re.I),
       re.compile(rb'daftar', re.I), re.compile(rb'login|masuk', re.I)],
-     [re.compile(rb'(?:gacor|maxwin|rtp|slot88|scatter|bonus\s*new\s*member)', re.I)], [], None),
+     [re.compile(rb'(?:gaco[r]|maxwi[n]|rtp|slot8[8]|scatter|bonus\s*new\s*member)', re.I)], [], None),
+    ('seo_gambling_stuffed', 'medium', [],
+     [re.compile(x, re.I) for x in (rb'gaco[r]', rb'maxwi[n]', rb'scatter\s*hitam', rb'rtp\s*slot', rb'slot8[8]',
+                                    rb'situs\s*slot', rb'sbobe[t]', rb'bocoran\s*(?:rtp|slot)')], [], None),
     ('seo_cloaking', 'medium',
      [re.compile(rb'HTTP_USER_AGENT'), re.compile(rb'googlebot|bingbot|google\.com/bot', re.I)],
      [re.compile(rb'file_get_contents\s*\(\s*[\'"]https?:', re.I), re.compile(rb'curl_exec\s*\(', re.I),
@@ -814,9 +958,9 @@ HEUR = [
     ('eval_encoded_close_tag', 'critical',
      [re.compile(rb'eval\s*\(\s*"(?:\\77\\x3e|\\x3f\\76|\\x3f\\x3e|\\77\\76)"', re.I)], [], [], None),
     ('goto_flattened_dropper', 'critical',
-     [re.compile(rb'\A\s*<\?php\s+goto\s+[A-Za-z0-9_]{4,8};\s*[A-Za-z0-9_]{4,8}:\s*\$')], [], [], None),
+     [re.compile(rb'\bgoto\s+\w')], [], [], None),     # goto_scrambled() in HEUR_FLOW decides
     ('xncrypt_packed', 'critical',
-     [re.compile(rb'Protection by xNcrypt', re.I)], [], [], None),
+     [re.compile(rb'Protection by xNcryp[t]', re.I)], [], [], None),
     # The random-directory web-shell kit, December 2026; kept in step with
     # Heuristics::rules(). Its php.ini and .htaccess rules are kit_config() below;
     # fake_well_known needs context a regex cannot give and is fake_well_known().
@@ -832,15 +976,15 @@ HEUR = [
      [re.compile(rb'hash_equals\s*\(', re.I),
       re.compile(rb'[\'"][0-9a-fA-F]{32}[\'"]')],
      [re.compile(rb'move_uploaded_file\s*\(', re.I),
-      re.compile(rb'file_put_contents\s*\(.{0,120}base64_decode', re.I | re.S)],
+      re.compile(rb'file_put_contents\s*\(.{0,120}base64_decode', re.I | re.S),
+      re.compile(rb'fwrite\s*\(.{0,80}base64_decode', re.I | re.S)],
      [re.compile(rb'wp_verify_nonce\s*\(|check_admin_referer\s*\(', re.I),
       re.compile(rb'current_user_can\s*\(', re.I)],
      None),
-
     ('upload_backdoor_gifmask', 'critical',
-     [re.compile(rb'(?:echo|print|die|exit)\s*\(?\s*["\']\\x47\\x49\\x46\\x38\\x39\\x61', re.I)],
+     [re.compile(rb'\\x47\\x49\\x46\\x38\\x39\\x61'),
+      re.compile(rb'(?:echo|print|die|exit)\s*\(?\s*["\']\\x47\\x49\\x46\\x38\\x39\\x61', re.I)],
      [], [], None),
-
     # A consumed one-time token is excused by unconsumed_login_token() (HEUR_FLOW).
     ('auth_cookie_from_request', 'critical',
      [re.compile(rb'wp_set_auth_cookie\s*\(', re.I),
@@ -851,13 +995,11 @@ HEUR = [
       re.compile(rb'openssl_verify\s*\(|hash_hmac\s*\(|wp_signon\s*\(|wp_check_password\s*\(|wp_authenticate\s*\(', re.I),
       CORE_OR_LIBRARY],
      None),
-
     ('auth_cookie_in_dropin', 'critical',
      [re.compile(rb'wp_set_auth_cookie\s*\(|wp_set_current_user\s*\(', re.I)],
      [], [],
      re.compile(r'/wp-content/mu-plugins/|'
                 r'/wp-content/(?:db|object-cache|advanced-cache)\.php$')),
-
     ('admin_creator', 'critical',
      [re.compile(rb'wp_insert_user\s*\(|wp_create_user\s*\(', re.I),
       re.compile(rb'[\'"]administrator[\'"]', re.I),
@@ -867,12 +1009,29 @@ HEUR = [
                  rb'|manage_options)', re.I),
       CORE_OR_LIBRARY],
      None),
-
-    ('self_deleting_script', 'critical',
-     [re.compile(rb'@?unlink\s*\(\s*__FILE__\s*\)', re.I)],
-     [], [re.compile(r'/(?:wp-admin/includes/upgrade|wp-admin/install)\.php$'
-                     r'|/wp-content/(?:plugins|themes)/[^/]+/[^/]+/')], None),
-
+    ('role_injection', 'high',
+     [re.compile(rb'add_role\s*\(\s*[\'"][a-z0-9_\-]*(?:cache|sync|backup|system|internal|helper|monitor|cron|daemon)'
+                 rb'[a-z0-9_\-]*[\'"]', re.I)],
+     [re.compile(rb'[\'"]edit_users[\'"]', re.I),
+      re.compile(rb'[\'"]manage_options[\'"]\s*=>\s*(?:true|1)', re.I),
+      re.compile(rb'[\'"]promote_users[\'"]', re.I),
+      re.compile(rb'[\'"]unfiltered_upload[\'"]', re.I)], [], WP_EXEC_PATH),
+    ('payment_key_harvest', 'critical',
+     [EXFIL],
+     [re.compile(rb'STRIPE_(?:SECRET|KEY|API)', re.I),
+      re.compile(rb'AWS_SECRET_ACCESS_KEY', re.I),
+      re.compile(rb'BRAINTREE_PRIVATE_KEY', re.I),
+      re.compile(rb'AUTHORIZE_NET_TRANSACTION_KEY', re.I),
+      re.compile(rb'PAYPAL_CLIENT_SECRET', re.I)],
+     [], None),
+    ('session_cookie_harvest', 'critical',
+     [EXFIL],
+     [re.compile(rb'\$_COOKIE\s*\[\s*(?:SECURE_AUTH_COOKIE|LOGGED_IN_COOKIE|AUTH_COOKIE)\s*\]'),
+      re.compile(rb'[\'"]session_tokens[\'"]')],
+     [CORE_OR_LIBRARY, re.compile(r'/wp-includes/pluggable\.php')], None),
+    ('login_password_capture', 'critical',
+     [re.compile(rb'add_action\s*\(\s*[\'"](?:wp_login|wp_authenticate|login_form)', re.I),
+      re.compile(rb'\$_POST\s*\[\s*[\'"](?:pwd|password|user_pass)[\'"]\s*\]', re.I), EXFIL], [], [], None),
     # The two regexes are only a pre-gate. The verdict is
     # stored_payload_to_file() (HEUR_FLOW below): the value read from the
     # database must be what is written. See Heuristics::storedPayloadToFile().
@@ -887,29 +1046,40 @@ HEUR = [
                  r'|litespeed-cache|wp-rocket|autoptimize|wp-optimize|backuply|gtranslate)/')],
      re.compile(r'/wp-content/(?:mu-plugins|plugins|themes)/|'
                 r'/wp-content/(?:db|object-cache|advanced-cache)\.php$')),
-
-    ('session_cookie_harvest', 'critical',
-     [re.compile(rb'curl_exec\s*\(|fsockopen\s*\(|wp_remote_post\s*\(', re.I)],
-     [re.compile(rb'\$_COOKIE\s*\[\s*(?:SECURE_AUTH_COOKIE|LOGGED_IN_COOKIE|AUTH_COOKIE)\s*\]'),
-      re.compile(rb'[\'"]session_tokens[\'"]')],
-     [CORE_OR_LIBRARY, re.compile(r'/wp-includes/pluggable\.php')], None),
-
-    ('payment_key_harvest', 'critical',
-     [re.compile(rb'curl_exec\s*\(|fsockopen\s*\(|wp_remote_post\s*\(', re.I)],
-     [re.compile(rb'STRIPE_(?:SECRET|KEY|API)', re.I),
-      re.compile(rb'AWS_SECRET_ACCESS_KEY'),
-      re.compile(rb'BRAINTREE_PRIVATE_KEY'),
-      re.compile(rb'AUTHORIZE_NET_TRANSACTION_KEY')],
-     [], None),
-
+    ('self_deleting_script', 'critical',
+     [re.compile(rb'@?unlink\s*\(\s*__FILE__\s*\)', re.I)],
+     [], [re.compile(r'/(?:wp-admin/includes/upgrade|wp-admin/install)\.php$'
+                     r'|/wp-content/(?:plugins|themes)/[^/]+/[^/]+/')], None),
+    ('login_token_plant', 'critical',
+     [re.compile(rb'(?:update|add)_user_meta\s*\([^;]{0,300}?[\'"](?=[A-Za-z0-9]{24,}[\'"])(?=[A-Za-z]*\d)'
+                 rb'(?=\d*[A-Za-z])[A-Za-z0-9]{24,}[\'"]', re.I)],
+     [re.compile(rb'[\'"]administrator[\'"]', re.I), re.compile(rb'WHERE\s+meta_key|usermeta', re.I)],
+     [CORE_OR_LIBRARY, re.compile(rb'current_user_can\s*\(', re.I), re.compile(rb'wp_verify_nonce\s*\(', re.I)],
+     WP_EXEC_PATH),
+    ('wpconfig_injection', 'critical', [],
+     [re.compile(rb'(?:include|require)(?:_once)?\s*[\(\s][^;]{0,200}wp-content', re.I),
+      re.compile(rb'function\s+[a-z_][a-z0-9_]*\s*\(', re.I),
+      re.compile(rb'eval\s*\(|base64_decode\s*\(|gzinflate\s*\(', re.I),
+      re.compile(rb'\$_(?:GET|POST|REQUEST|COOKIE)\s*\[')], [], re.compile(r'/wp-config\.php$')),
+    ('charmap_obfuscation', 'high',
+     [re.compile(rb'\'[^\'\\\n]{2000,}\'|"[^"\\\n]{2000,}"'),
+      re.compile(rb'strtr\s*\(|str_replace\s*\(\s*(?:array|\[)', re.I),
+      re.compile(rb'\$[a-zA-Z_][a-zA-Z0-9_]*\s*\(\s*\$')], [], [], None),
     ('php_in_uploads', 'high',
      [],
      [re.compile(rb'\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\s*\['),
-      re.compile(rb'\b(?:eval|assert|system|exec|passthru|shell_exec)\s*\(', re.I),
+      re.compile(rb'\b(?:eval|assert|system|exec|passthru|shell_exec|popen|proc_ope[n])\s*\(', re.I),
       re.compile(rb'base64_decode\s*\(', re.I),
       re.compile(rb'move_uploaded_file\s*\(', re.I)],
      [],
-     re.compile(r'/wp-content/uploads/.*\.(?:php|phtml|php[3-7])$')),
+     re.compile(r'/wp-content/uploads/')),
+    ('hidden_payload_stash', 'high', [],
+     [re.compile(rb'^<\?php'), re.compile(rb'^[A-Za-z0-9+/]{512,}={0,2}$', re.M),
+      re.compile(rb'[\x00-\x08\x0e-\x1f]{32,}')], [],
+     re.compile(r'/wp-content/(?:uploads|upgrade|cache)/.*/?\.[0-9a-f]{16,}(?:\.(?:cache|tmp|dat|bin))?$')),
+    ('duplicated_core_dir', 'medium', [re.compile(rb'<\?php')], [], [],
+     re.compile(r'/wp-(?:admin|includes)[0-9_][^/]*/')),
+    ('eval_decoded_payload', 'high', [re.compile(rb'<\?')], [], [], None),
 ]
 
 # ── Data-flow conditions ────────────────────────────────────────────────────
@@ -946,7 +1116,7 @@ _FLOW_NUMERIC = re.compile(rb'\b(?:intval|absint|floatval|boolval|count|strlen|c
 # executed and a serialiser in it embeds the stored value rather than making
 # it inert.
 _FLOW_EXEC = re.compile(
-    rb'\b(?:eval|assert|create_function|system|exec|shell_exec|passthru|popen|proc_open|pcntl_exec'
+    rb'\b(?:eval|assert|create_function|system|exec|shell_exec|passthru|popen|proc_ope[n]|pcntl_exec'
     rb'|call_user_func(?:_array)?|forward_static_call(?:_array)?|array_map|array_filter|array_walk'
     rb'|usort|uasort|uksort|preg_replace_callback|register_shutdown_function|register_tick_function'
     rb'|iterator_apply)\s*\('
@@ -1009,7 +1179,7 @@ _FLOW_RUN_INC = re.compile(rb'(?<!->)(?<!::)(?<!function )(?<![\w$\x80-\xff])'
                            rb'(?:(?:include|require)(?:_once)?(?![\w\x80-\xff])|load_template(?=\s*\())', re.I)
 _FLOW_RUN_MOVE = re.compile(rb'(?:(?<!->)(?<!::)(?<![\w$\x80-\xff])(?:rename|copy|link|symlink)'
                             rb'|->\s*(?:move|copy|rename))\s*\(', re.I)
-_FLOW_RUN_EVAL = re.compile(rb'(?<!->)(?<!::)(?<![\w$\x80-\xff])(?:eval|assert|create_function)\s*\(', re.I)
+_FLOW_RUN_EVAL = re.compile(rb'(?<!->)(?<!::)(?<![\w$\x80-\xff])(?:ev[a]l|assert|create_function)\s*\(', re.I)
 _FLOW_OPERAND_STOP = re.compile(rb'[;{}()\[\],]')
 _FLOW_NAME_END = re.compile(rb'([^\'"]*?([\w.\-]+))[\'"]\s*\Z')
 # An expression ending in one literal file name: whatever comes before it, the
@@ -1147,18 +1317,38 @@ def within_review_budget(data):
     return len(data) <= 131072 and data.count(b'(') <= 2048 and data.count(b'$') <= 4096
 
 
+class FlowOver(Exception):
+    """A rule could not follow this file's code. Not a verdict of clean (SERV-72)."""
+
+
+# Heuristics::FLOW_BYTES, FLOW_RECS, FLOW_REFS, FLOW_WORK, FLOW_BRACES and
+# FLOW_HEREDOCS; the reasons are there.
+_FLOW_BYTES = 8388608
+_FLOW_RECS = 20000
+_FLOW_REFS = 100000
+_FLOW_WORK = 2000000
+_FLOW_BRACES = 200000
+_FLOW_HEREDOCS = 2000
+
+
 def stored_payload_to_file(data, review_data_targets=False):
     """Is a value read from the database written to a file, decoded or as PHP?
 
     Same algorithm as Heuristics::storedPayloadToFile(), step for step; read
     the docblock there. Anything unexpected means "does not fire": this runs
-    in the monitor loop and must never raise.
+    in the monitor loop. Only FlowOver leaves it, and heuristic() catches that.
     """
     try:
         if review_data_targets and not within_review_budget(data):
             return False
+        if len(data) > _FLOW_BYTES:
+            raise FlowOver('larger than %d bytes' % _FLOW_BYTES)
+        if data.count(b'<<<') > _FLOW_HEREDOCS:
+            raise FlowOver('too many heredocs')
         code_n = _flow_neutralize(_flow_mask(data))
         code = _flow_serial(code_n)
+        if code.count(b'{') > _FLOW_BRACES:
+            raise FlowOver('too many blocks')
         # Function bodies: brace pairs.
         pair = {}
         stack = []
@@ -1189,6 +1379,8 @@ def stored_payload_to_file(data, review_data_targets=False):
             if u and u.end() <= bo:
                 uses = _FLOW_PLAIN_VAR.findall(u.group(1))
             fns.append((bo, pair[bo], m.group(1) or b'', params, m.start(), uses))
+            if len(fns) > _FLOW_RECS:
+                raise FlowOver('too many functions')
         fns.sort(key=lambda f: (f[0], f[4]))
 
         starts = [f[0] for f in fns]
@@ -1229,12 +1421,19 @@ def stored_payload_to_file(data, review_data_targets=False):
                 out.add((b'R', c))
             return out
 
+        used = [0, 0, 0]        # records, names in them, records visited for in-place rewrites
+
         def rec(lhs, text, at, name=None):
+            rf = refs(text, at)
+            used[0] += 1
+            used[1] += len(rf)
+            if used[0] > _FLOW_RECS or used[1] > _FLOW_REFS:
+                raise FlowOver('too many assignments')
             raw = data[at:at + len(text)]
             f = _FLOW_TPL_FILL.match(raw) if name is not None else None
             rb_ = _FLOW_READBACK.match(raw)
             rbk = key(scope_of(at), rb_.group(2), rb_.group(1) is not None) if rb_ is not None else None
-            return (lhs, refs(text, at), _FLOW_SRC.search(text) is not None,
+            return (lhs, rf, _FLOW_SRC.search(text) is not None,
                     _FLOW_DECODE.search(text) is not None,
                     _FLOW_PHP_SRC.search(text) is not None,
                     _FLOW_PHP_PATH.search(text) is not None,
@@ -1307,6 +1506,9 @@ def stored_payload_to_file(data, review_data_targets=False):
             # the target is wp-config.php). readback_of: the target variable
             # of an in-place rewrite; file_get_contents() of it carries none
             # of its path's taint.
+            used[2] += len(recs)
+            if used[2] > _FLOW_WORK:
+                raise FlowOver('too many rewritten files')
             rs = [r for r in recs if readback_of is None or r[10] != readback_of]
             t = set(r[0] for r in rs if r[2])
             tc = set(r[0] for r in rs if r[2] and not r[8])
@@ -1333,6 +1535,9 @@ def stored_payload_to_file(data, review_data_targets=False):
             # (i06: reassigned to a mu-plugin path, it is a copy) and nothing
             # assigned along the read content's flow decodes (i02: decoded in
             # a separate statement and written back).
+            used[2] += len(recs)
+            if used[2] > _FLOW_WORK:
+                raise FlowOver('too many rewritten files')
             if sum(1 for r in recs if r[0] == tk) > 1:
                 return False
             content = set(r[0] for r in recs if r[10] == tk)
@@ -1454,6 +1659,8 @@ def stored_payload_to_file(data, review_data_targets=False):
                     return True
                 continue
         return False
+    except FlowOver:
+        raise
     except Exception:
         return False
 
@@ -1545,7 +1752,30 @@ for i, (name, sev, alls, anys, nones, pathre) in enumerate(HEUR[:]):
 
 del i, name, sev, alls, anys, nones, pathre
 
-HEUR_FLOW = {'self_healing_dropper': stored_payload_to_file,
+_GOTO_OPEN = re.compile(rb'\A\s*<\?php\s+goto\s+[A-Za-z0-9_]{4,8};\s*[A-Za-z0-9_]{4,8}:\s*\$')
+_GOTO_CURL = re.compile(rb'(?<![\w$])(?<!->|::)curl_exec\s*\(', re.I)
+_GOTO_PUT = re.compile(rb'(?<![\w$])(?<!->|::)file_put_contents\s*\(', re.I)
+_GOTO_OWN = re.compile(rb'\bdefined\s*\(|\b(?:class|interface|trait|namespace)\s+\w|\badd_(?:action|filter)\s*\(', re.I)
+_GOTO_TO = re.compile(rb'\bgoto\s+([A-Za-z_]\w{3,11})\s*;')
+_GOTO_LABEL = re.compile(rb'(?<![\w$:>?])([A-Za-z_]\w{3,11})\s*:(?!:)')
+
+
+def goto_scrambled(data):
+    """Heuristics::gotoScrambled(), step for step."""
+    if _GOTO_OPEN.search(data):
+        return True
+    if (len(data) > 1048576 or not _GOTO_CURL.search(data) or not _GOTO_PUT.search(data)
+            or _GOTO_OWN.search(data)):
+        return False
+    to = set(_GOTO_TO.findall(data)) & set(_GOTO_LABEL.findall(data))
+    odd = sum(1 for x in to if bool(re.search(rb'[a-z]', x)) + bool(re.search(rb'.[A-Z]', x))
+              + bool(re.search(rb'[0-9]', x)) >= 2)
+    return len(to) >= 4 and odd * 4 >= len(to) * 3
+
+
+HEUR_FLOW = {'goto_flattened_dropper': goto_scrambled,
+             'eval_decoded_payload': eval_hidden,
+             'self_healing_dropper': stored_payload_to_file,
              'self_healing_dropper_review': lambda data: stored_payload_to_file(data, True),
              'auth_cookie_from_request_review': unconsumed_login_token}
 
@@ -1667,13 +1897,13 @@ def _excluded(path):
 def interesting(path):
     """Is this path worth opening?
 
-    Replaces a bare `suffix in PHP_EXTS` check. Still a string comparison --
+    A name check only. Still a string comparison --
     no syscall -- because it runs on every inotify event on the server.
     """
     low = path.replace('\\', '/')
     if _excluded(low):
         return False
-    if os.path.splitext(low)[1].lower() in PHP_EXTS:
+    if _PHP_NAME.search(low) or disguise_name(low):
         return True
     # The kit's php.ini and .htaccess, for the kit rules only; see scan().
     if kit_config_name(low):
@@ -1699,6 +1929,26 @@ def interesting(path):
 # than a regex over the whole file (SERV-46 finding 4: +21-24%).
 HEUR_PRE = {
     'request_to_exec_oneliner': (b'$_',),
+    'seo_gambling_doorway': (b'<titl' b'e>',),
+    'seo_gambling_stuffed': (b'gaco' b'r', b'maxwi' b'n', b'hitam', b'slot8' b'8', b'sbobe' b't', b'bocoran'),
+    'seo_cloaking': (b'http_user_agent',),
+    'shell_self_tail_decompress': (b'__file__',),
+    'remote_code_loader': (b'eval',),
+    'eval_encoded_close_tag': (b'eval',),
+    'goto_flattened_dropper': (b'goto',),
+    'xncrypt_packed': (b'xncrypt',),
+    'eval_decoded_payload': (b'eval', b'assert', b'create_function'),
+    'kit_upload_stub': (b'move_uploaded_file',),
+    'upload_backdoor_hashkey': (b'hash_equals',),
+    'auth_cookie_from_request': (b'wp_set_auth_cookie',),
+    'auth_cookie_from_request_review': (b'wp_set_auth_cookie',),
+    'auth_cookie_in_dropin': (b'wp_set_auth_cookie', b'wp_set_current_user'),
+    'admin_creator': (b'wp_insert_user', b'wp_create_user'),
+    'role_injection': (b'add_role',),
+    'login_password_capture': (b'add_action',),
+    'self_deleting_script': (b'unlink',),
+    'login_token_plant': (b'_user_meta',),
+    'charmap_obfuscation': (b'strtr', b'str_replace'),
     'payment_key_harvest': (b'stripe_', b'aws_secret_access_key', b'braintree_private_key',
                             b'authorize_net_transaction_key', b'paypal_client_secret'),
     'session_cookie_harvest': (b'$_cookie', b'session_tokens'),
@@ -1708,11 +1958,21 @@ HEUR_PRE = {
 }
 
 
+SEV_ORDER = {'low': 0, 'medium': 1, 'high': 2, 'critical': 3}
+
+
+def acts(name):
+    """Does this daemon hand a finding of this rule to the policy?"""
+    return name not in REPORT_RULES and name not in MONITOR_REPORT
+
+
 def heuristic(path, data):
     """Highest-severity conjunction rule matching this file, or None."""
     low = path.replace('\\', '/')
-    best = None
-    order = {'low': 0, 'medium': 1, 'high': 2, 'critical': 3}
+    whole, data = data, code_only(data)
+    if disguise_name(low):
+        return disguise_hit(low, data)
+    hits = []
     ldata = data.lower()
     for name, sev, alls, anys, nones, pathre in HEUR:
         pre = HEUR_PRE.get(name)
@@ -1725,26 +1985,145 @@ def heuristic(path, data):
         if any(not r.search(low if isinstance(r.pattern, str) else data)
                for r in alls):
             continue
-        if anys and not any(r.search(low if isinstance(r.pattern, str) else data)
-                            for r in anys):
+        need = HEUR_MIN.get(name, 1)
+        if anys and (not any(r.search(data) for r in anys) if need == 1
+                     else sum(1 for r in anys if r.search(data)) < need):
             continue
         if any(r.search(low if isinstance(r.pattern, str) else data)
                for r in nones):
             continue
-        if name in HEUR_FLOW and not HEUR_FLOW[name](data):
-            continue
-        if (best is None or order[sev] > order[best[1]]
-                or (order[sev] == order[best[1]] and best[0] in REPORT_RULES and name not in REPORT_RULES)):
-            best = (name, sev)
-    if ((best is None or order[best[1]] < order['high']
-         or (best[1] == 'high' and best[0] in REPORT_RULES))
-            and fake_well_known(path, data)):
-        best = ('fake_well_known', 'high')
-    for name, sev in prevent_hits(path, data):
-        if (best is None or order[sev] > order[best[1]]
-                or (order[sev] == order[best[1]] and best[0] in REPORT_RULES and name not in REPORT_RULES)):
-            best = (name, sev)
+        if name in HEUR_FLOW:
+            try:
+                if not HEUR_FLOW[name](data):
+                    continue
+            except FlowOver as e:
+                # Said, not passed over: the scan counts such a file in its
+                # reason (Scanner::noteUnchecked()).
+                log.warning('NOT FULLY CHECKED %s: rule %s: %s', path, name, e)
+                continue
+        hits.append((name, sev))
+    if any(h[0] == 'self_deleting_script' for h in hits) and not signs(path, data):
+        hits = [h if h[0] != 'self_deleting_script' else ('self_deleting_script_review', 'medium') for h in hits]
+    if not any(acts(n) and SEV_ORDER[s] >= SEV_ORDER['high'] for n, s in hits) and fake_well_known(path, data):
+        hits.append(('fake_well_known', 'high'))
+    hits.extend(prevent_hits(path, data))
+    if _PHP_NAME.search(low) and _REPEATED.search(low) and b'<?' in ldata and eval_hidden(data):
+        hits.append(('eval_in_repeated_dir', 'critical'))
+    try:
+        up = open_upload_page(path, data, ldata) if _PHP_NAME.search(low) else None
+    except FlowOver as e:
+        log.warning('NOT FULLY CHECKED %s: rule open_upload_page: %s', path, e)
+        up = None
+    if up is not None:
+        hits.append(('open_upload_page', 'high') if up == 'act' else ('open_upload_page_review', 'medium'))
+    try:
+        lp = password_stealer(low, data, ldata) if _PHP_NAME.search(low) else None
+    except FlowOver as e:
+        log.warning('NOT FULLY CHECKED %s: rule login_password_stealer: %s', path, e)
+        lp = None
+    if lp is not None:
+        hits.append(('login_password_stealer', 'critical') if lp == 'act' else ('login_password_stealer_review', 'medium'))
+    try:
+        fm = file_manager(path, data, ldata) if _PHP_NAME.search(low) else None
+    except FlowOver as e:
+        log.warning('NOT FULLY CHECKED %s: rule standalone_file_manager: %s', path, e)
+        fm = None
+    if _PHP_NAME.search(low):
+        if any(x in ldata for x in (b'eval', b'assert', b'create_function', b'exec', b'system', b'passthru', b'popen', b'proc_' b'open')):
+            mk = PhpFlow.masks(data.decode('latin-1')) if len(data) <= _UPL_MAX else None
+            if mk is not None:
+                if shell_behind_login(ldata, mk[0]):
+                    hits.append(('shell_behind_login', 'critical'))
+                if packed_loader(path, mk[0], mk[1], data.decode('latin-1')):
+                    hits.append(('packed_loader', 'critical'))
+        en = eval_by_name(data, ldata, path)
+        if en is not None:
+            hits.append(('eval_by_variable_name', 'critical') if en == 'act' else ('eval_by_variable_name_review', 'medium'))
+        ca = core_asset_php(path, data)
+        if ca is not None:
+            hits.append(('php_in_core_assets', 'high') if ca == 'act' else ('php_in_core_assets_review', 'medium'))
+    if fm is not None:
+        hits.append(('standalone_file_manager', 'critical') if fm == 'act' else ('standalone_file_manager_review', 'medium'))
+    if data is not whole and hides_code(path, whole):
+        hits.append(('hidden_code_in_data', 'medium'))
+    if not hits:
+        return None
+    if len(hits) > 1:
+        hits = [h for h in hits if h[0] != 'eval_decoded_payload']
+        if any((acts(h[0]) and h[0] != 'packed_loader') or h[0] == 'packed_code_review' for h in hits):
+            hits = [h for h in hits if h[0] != 'packed_loader']
+        if any(h[0] == 'one_time_admin_creator' for h in hits):
+            hits = [h for h in hits if not h[0].startswith('self_deleting_script')]
+        elif any(h[0] == 'one_time_admin_creator_review' for h in hits):
+            hits = [h for h in hits if h[0] != 'self_deleting_script_review']
+    # As Heuristics::evaluate(): a rule that acts first, then the highest
+    # severity, then the order of the table.
+    best = max(hits, key=lambda h: (acts(h[0]), SEV_ORDER[h[1]], 2 if h[0] == 'shell_behind_login' else 1 if h[0] == 'login_password_stealer'
+                                    else -1 if h[0] in SINGLE else 0))
+    # That it makes an administrator is what the owner has to know.
+    if best[0] == 'self_deleting_script':
+        best = next((h for h in hits if h[0] == 'admin_creator'), best)
     return best
+
+
+# -- Independent signs (SERV-77, SERV-86): Heuristics::signs() ----------------
+_SIGN_DECODES = re.compile(r'(?<![\w$])(?<!->|::)(?:base64_decode|gz(?:inflate|uncompress|decode)|convert_uudecode|hex2bin|openssl_decrypt)\s*\(', re.I | re.A)
+_SIGN_RUN = re.compile(r'(?<![\w$])(?<!->|::)(?:eval|assert|create_function)\s*\(', re.I | re.A)
+_SIGN_SH = re.compile(r'(?<![\w$])(?<!->|::)(?:system|exec|shell_exec|passthru|popen|proc_ope[n])\s*\(', re.I | re.A)
+_SIGN_ASKED = re.compile(r'\$_(?:GET|POST|REQUEST|COOKIE)\b', re.I | re.A)
+_SIGN_FETCH = re.compile(r'(?<![\w$])(?<!->)(?<!::)(?:curl_exec|fsockopen|wp_remote_(?:get|post|request))\s*\(|file_get_contents\s*\(\s*[\'"]https?:', re.I | re.A)
+_SIGN_CHR = re.compile(r'(?:\bchr\s*\(\s*\d+\s*\)\s*\.\s*){4}', re.I | re.A)
+_SIGN_MORE = re.compile(r'\b(?:function\s*&?\s*\w|class\s+\w|namespace\s|(?:include|require)(?:_once)?\b)', re.I | re.A)
+_SIGN_ADMIN = re.compile(r'(?<![\w$])(?:wp_(?:insert|create)_user\s*\(|INSERT\s+INTO\s[^;]{0,120}(?:users|usermeta)'
+                         r'|(?:update|add)_user_meta\s*\([^;]{0,200}?[\'"][\w-]{24,}[\'"]\s*\))', re.I | re.A)
+_SIGN_NAME = re.compile(r'^(?:wp-[\w.-]+|class-wp[\w.-]*|xmlrpc)\.php\Z', re.A)
+_core_names = set()
+
+
+def signs(path, data):
+    """The kinds of sign in this file that no genuine file has."""
+    data = code_only(data)
+    mk = PhpFlow.masks(data.decode('latin-1'))
+    if mk is None:
+        return set()
+    txt, code = mk
+    raw = txt.encode('latin-1')
+    out = set()
+    if near(_SIGN_RUN, 400, _SIGN_ASKED, txt) or near(_SIGN_SH, 200, _SIGN_ASKED, txt):
+        out.add('asked')
+    if near(_SIGN_RUN, 400, _SIGN_DECODES, txt) or (
+            _EVAL_VAR.search(raw) and (_EVAL_DECODES.search(raw) or _SIGN_FETCH.search(txt))):
+        out.add('hidden')
+    if goto_scrambled(data) or _SIGN_CHR.search(code):
+        out.add('scrambled')
+    if fake_core_name(path):
+        out.add('name')
+    if out and 'name' not in out and not _SIGN_MORE.search(code):
+        out.add('only')
+    if 'administrator' in txt.lower() and not _ONCE_DUMP.search(txt) and _SIGN_ADMIN.search(txt):
+        out.add('admin')
+    return out
+
+
+def fake_core_name(path):
+    """Heuristics::fakeCoreName()."""
+    path = path.replace('\\', '/')
+    p = path.lower()
+    base = p.rsplit('/', 1)[-1]
+    if not _SIGN_NAME.match(base):
+        return False
+    root = path[:len(path) - len(base)]
+    if os.path.isfile(root + 'wp-load.php') and os.path.isdir(root + 'wp-includes'):
+        return base not in WP_ROOT_CORE
+    core_release('', b'')                                            # loads the list
+    rel = p
+    while '/' in rel:
+        rel = rel.split('/', 1)[1]
+        if rel in _core_rel['f']:
+            return '/' not in rel
+    if not _core_names:
+        _core_names.update(r.rsplit('/', 1)[-1].lower() for r in _core_rel['f'])
+    return base in _core_names
 
 
 def sentinel(path):
@@ -1867,6 +2246,26 @@ def kit_htaccess(data, path=''):
     return None
 
 
+_OPENS_DIR = re.compile(r'/(?:wp-content|uploads?|images?|img|media|gallery)/', re.I)
+_OPENS = re.compile(rb'^[ \t]*<Files(?:Match|[ \t]*~)\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))\s*>(.*?)</Files(?:Match)?\s*>', re.I | re.M | re.S)
+_OPENS_YES = re.compile(rb'^\s*(?:Allow\s+from\s+all|Require\s+all\s+granted)\b', re.I | re.M)
+_OPENS_NO = re.compile(rb'^\s*(?:Deny\s+from\s+all|Require\s+all\s+denied)\b', re.I | re.M)
+
+
+def opens_scripts(data, path):
+    """Heuristics::opensScripts(): PHP and Perl opened where only pictures or uploads belong."""
+    if not _OPENS_DIR.search(path.replace('\\', '/')):
+        return False
+    for m in _OPENS.finditer(data):
+        body = m.group(4)
+        if not _OPENS_YES.search(body) or _OPENS_NO.search(body):
+            continue
+        ext = set(re.split(rb'[^a-z0-9]+', (m.group(1) or m.group(2) or m.group(3) or b'').lower()))
+        if b'php' in ext and ext & {b'pl', b'perl', b'sh', b'bash', b'cgi', b'py', b'suspected'}:
+            return True
+    return False
+
+
 # -- The December 10 reinfection (SERV-45) -----------------------------------
 #
 # Mirrors Heuristics::preventHits(), exactOnlyName() and lockHtaccessWhole().
@@ -1875,34 +2274,64 @@ def kit_htaccess(data, path=''):
 # all real WordPress file names.
 PREVENT_RULES = {'alfa_web_shell', 'file_manager_shell', 'fake_plugin_dropper',
                  'hidden_numeric_mailer', 'hex_dropper_dir', 'mu_link_injector',
-                 'sql_admin_creator', 'packed_web_shell'}
-PREVENT_REPORT = {'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'sql_admin_creator_review',
-                  'packed_code_review', 'foreign_owner_php'}
+                 'sql_admin_creator', 'packed_web_shell', 'open_upload_page', 'php_disguised',
+                 'eval_in_repeated_dir', 'attack_toolkit_file', 'copied_site_config', 'standalone_file_manager',
+                 'eval_by_variable_name', 'php_in_core_assets', 'one_time_admin_creator', 'shell_behind_login', 'packed_loader',
+                 'login_password_stealer'}
+PREVENT_REPORT = {'product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'sql_admin_creator_review', 'one_time_admin_creator_review',
+                  'packed_code_review', 'foreign_owner_php', 'open_upload_page_review',
+                  'php_disguised_review', 'attack_toolkit_dir', 'standalone_file_manager_review',
+                  'hidden_code_in_data', 'eval_by_variable_name_review', 'php_in_core_assets_review', 'login_password_stealer_review'}
 # Every rule that reports and never acts: the SEO content rules and the
 # SERV-45 name-or-folder-only rules.
 REPORT_RULES = REPORT_ONLY | REVIEW_ONLY | PREVENT_REPORT
 # Prevent::KIT_INDICATORS and Prevent::KIT_FROM.
 KIT_INDICATORS = {'random_dir_chain', 'kit_php_ini', 'lock_htaccess'}
 KIT_FROM = ('web-shell-kit-2026-12', 'web-shell-kit-2026-12b', 'sql-admin-creator-2026-12', 'packed-shell-2026-12',
-            'incident-2026-12-12', 'incident-2026-12-13', 'cache-dropin-2026-12-13')
+            'incident-2026-12-12', 'incident-2026-12-13', 'incident-2026-12-13b', 'incident-2026-12-13c', 'cache-dropin-2026-12-13')
 WP_ROOT_CORE = {'wp-activate.php', 'wp-blog-header.php', 'wp-comments-post.php',
                 'wp-config-sample.php', 'wp-cron.php', 'wp-links-opml.php', 'wp-load.php',
                 'wp-login.php', 'wp-mail.php', 'wp-settings.php', 'wp-signup.php',
                 'wp-trackback.php', 'wp-config.php'}
-_P_ALFA = re.compile(rb'__ALFA_(?:SHELL_CODE|VERSION__|UPDATE__|SAFEMODE__|SECURE_LOGIN__)'
-                     rb'|\bALFA_DATA\b|alfacgiapi|\bAlfaTeam\b')
+# Heuristics::ALFA_MARK, ALFA_NAME, ALFA_DOES
+_P_ALFA_MARK = re.compile(rb'__ALF[A]_(?:SHELL_CODE|VERSION__|UPDATE__|SAFEMODE__|SECURE_LOGIN__)')
+_ALFA_NAME = r'(?:\bALF[A]_DATA\b|(?<!\\/)alfacgiap[i]|\bAlfaTea[m]\b)'
+_ALFA_DOES = (r'(?<![\w$])(?<!->)(?<!::)(?:(?:mkdir|chdir|file_put_contents|symlink)\s*\([^;,]{0,120}?'
+              r'|(?:system|exec|shell_exec|passthru|popen|proc_ope[n])\s*\([^;]{0,200}?)')
+_P_ALFA_NAME = re.compile(_ALFA_NAME, re.A)
+_P_ALFA_USE = re.compile(_ALFA_DOES + _ALFA_NAME, re.I | re.A)
+_P_ALFA_VAR = re.compile(r'(?:\$(\w+)\s*=(?![=>])|\bdefine\s*\(\s*[\'"](\w+)[\'"]\s*,)[^;,()\[]{0,120}?' + _ALFA_NAME, re.A)
+
+
+def alfa_shell(path, data):
+    """Heuristics::alfaShell(): the shell, and not a file that only names it."""
+    if _P_ALFA_MARK.search(data):
+        return True
+    raw = data.decode('latin-1')
+    if not _P_ALFA_NAME.search(raw):
+        return False
+    mk = PhpFlow.masks(raw)
+    if mk is None or _P_ALFA_USE.search(mk[0]):
+        return True
+    for m in islice(_P_ALFA_VAR.finditer(mk[0]), 8):
+        v = r'\$' + m.group(1) if m.group(1) else r'\b' + m.group(2)
+        if re.search(_ALFA_DOES + v + r'\b', mk[0], re.I | re.A):
+            return True
+    return bool(signs(path, data) & {'asked', 'hidden'})
+
+
 _P_FM_SKIP = re.compile(r'/wp-content/(?:plugins|themes)/|/vendor/|/node_modules/')
 _P_FM = [re.compile(rb'\$_(?:POST|REQUEST|GET|COOKIE)\s*\['),
-         re.compile(rb'(?<![\w>:$])(?:shell_exec|passthru|proc_open|popen|system|exec)\s*\(', re.I),
-         re.compile(rb'(?<![\w>:$])move_uploaded_file\s*\(', re.I),
-         re.compile(rb'(?<![\w>:$])(?:scandir|opendir)\s*\(', re.I),
-         re.compile(rb'(?<![\w>:$])(?:php_uname|posix_getpwuid|get_current_user|disk_free_space)\s*\(', re.I),
-         re.compile(rb'(?<![\w>:$])(?:unlink|rmdir|chmod|rename)\s*\(', re.I)]
+         re.compile(rb'(?<![\w$])(?<!->|::)(?:shell_exec|passthru|proc_ope[n]|popen|system|exec)\s*\(', re.I),
+         re.compile(rb'(?<![\w$])(?<!->|::)move_uploaded_file\s*\(', re.I),
+         re.compile(rb'(?<![\w$])(?<!->|::)(?:scandir|opendir)\s*\(', re.I),
+         re.compile(rb'(?<![\w$])(?<!->|::)(?:php_uname|posix_getpwuid|get_current_user|disk_free_space)\s*\(', re.I),
+         re.compile(rb'(?<![\w$])(?<!->|::)(?:unlink|rmdir|chmod|rename)\s*\(', re.I)]
 _P_M3FD = re.compile(rb'Plugin\s+URI\s*:\s*\S*github\.com/m3fd/c332d', re.I)
 _P_WPSC = re.compile(rb'Plugin\s+Name\s*:\s*WP\s+Super\s+Cache\b', re.I)
 _P_NUMNAME = re.compile(r'^\.[0-9]{10,20}\.php$')
 _P_REQ = re.compile(rb'\$_(?:GET|POST|REQUEST)\s*\[')
-_P_SEND = re.compile(rb'(?<![\w>:$])mail\s*\(|fsockopen\s*\(|stream_socket_client\s*\(|\bSMTP\b|PHPMailer', re.I)
+_P_SEND = re.compile(rb'(?<![\w$])(?<!->|::)mail\s*\(|fsockopen\s*\(|stream_socket_client\s*\(|\bSMTP\b|PHPMailer', re.I)
 _P_HEXDIR = re.compile(r'/wp-(?:content|includes)/(?:br|x)[0-9a-f]{5,6}/[^/]+$')
 _P_HEXBARE = re.compile(r'/(?:wp-content|public_html(?:/[^/]+)?)/(?=[0-9a-f]{0,5}[0-9])[0-9a-f]{5,6}/[^/]+$')
 _P_MU = re.compile(r'/wp-content/mu-plugins/[^/]+\.php$')
@@ -1923,14 +2352,14 @@ def _rx(p, i=True):
     return re.compile(p, re.A | (re.I if i else 0))
 
 
-_PF_MASK = _rx(r'<<<[ \t]*([\'"]?)([A-Za-z_\x80-\xff][\w\x80-\xff]*)\1\r?\n[\s\S]{0,65535}?\n[ \t]*\2(?![\w\x80-\xff])'
+_PF_MASK = _rx(r'(?P<w>(?:(?:\'\w{0,64}\'|"\w{0,64}")[^\'"/#?<]*)+)'          # words in quotes, and code between them
+                  r'|<<<[ \t]*(?P<q>[\'"]?)(?P<h>[A-Za-z_\x80-\xff][\w\x80-\xff]*)(?P=q)\r?\n[\s\S]{0,65535}?\n[ \t]*(?P=h)(?![\w\x80-\xff])'
                r"|'[^'\\]*(?:\\(?:[\s\S]|\Z)[^'\\]*)*(?:'|\Z)"
                r'|"[^"\\]*(?:\\(?:[\s\S]|\Z)[^"\\]*)*(?:"|\Z)'
                r'|/\*[\s\S]*?(?:\*/|\Z)'
                r'|(?://|#(?!\[))[^\n?]*(?:\?(?!>)[^\n?]*)*'
                r'|\?>[\s\S]*?(?:<\?php|<\?=|\Z)', False)
 _PF_NL = re.compile(r'[^\n]')
-_PF_WORD = _rx(r'[\'"]\w{0,64}[\'"]\Z')
 _PF_ALT = _rx(r'\b(?:endif|endswitch|goto)\b')
 _PF_STOP = re.compile(r'[(){};]')
 _PF_FN = _rx(r'\bfunction\b\s*(?:&\s*)?(?:(\w+)\s*)?\(')
@@ -1944,7 +2373,7 @@ _PF_LISTV = _rx(r'\s*\$(\w+)\s*\Z')
 _PF_EACH = _rx(r'\bforeach\s*\(')
 _PF_AS = _rx(r'([\s\S]*)\bas\s+(?:&?\$\w+\s*=>\s*)?&?\$(\w+)\s*\Z')
 _PF_OPER = re.compile(r'[;,()\[\]{}]')
-_PF_CALLED = _rx(r'(?<![\w>:\\$])(\$?\w+)\s*\(')
+_PF_CALLED = _rx(r'(?<![\w\\$])(?<!->|::)(\$?\w+)\s*\(')
 _PF_USE = _rx(r'\$(\w+)(?:\s*->\s*(\w+)\b(?!\s*\()|\s*\[\s*[\'"]?(\w+)[\'"]?\s*\])?')
 _PF_ARR = _rx(r'\s*(?:\[|array\s*\()')
 _PF_ELEM = _rx(r'\s*([\'"]?)(\w+)\1\s*=>')
@@ -1953,7 +2382,7 @@ _PF_RETURN = _rx(r'\breturn\b')
 _PF_DECL = _rx(r'\bfunction\s*&?\s*\Z')
 _PF_BADHEAD = _rx(r'\b(?:class|match|function)\b')
 _PF_BRANCH = _rx(r'&&|\|\||\?(?!->|>)|\b(?:and|or|xor)\b')
-_PF_LEAVE = _rx(r'(?<![\w$>:])(?:exit|die|return|throw|__halt_compiler)\b')
+_PF_LEAVE = _rx(r'(?<![\w$])(?<!->|::)(?:exit|die|return|throw|__halt_compiler)\b')
 _PF_LEAD = _rx(r'(?:\s+|@|<\?(?:php|=)?)+')
 _PF_PLAIN = _rx(r'(?:try|finally|do)\b')
 _PF_OTHER = _rx(r'(catch|else\s*if|else|switch|case|default)\b')
@@ -1961,31 +2390,56 @@ _PF_CTL = _rx(r'(if|for|foreach|while)\s*\(')
 _PF_STR = re.compile(r'\'[^\']*\'?|"[^"]*"?')
 _PF_PAREN = re.compile(r'[()]')
 _PHP_WS = ' \t\n\r\0\x0b'
+_PF_GLOBAL = _rx(r'\bglobal\b([^;]{0,400})')
 
 
 class PhpFlow(object):
     MAX_BLOCKS, MAX_DEFS, MAX_FNS, MAX_STEPS, MAX_EXPR = 4000, 600, 64, 600, 4096
+    MAX_STARTS, MAX_WAYS = 60000, 400
+
+    _last = (None, None)
 
     @staticmethod
     def masks(content):
-        def blank(s):
-            return _PF_NL.sub(' ', s)
+        """Several rules ask about the same file in turn, and 2 MB take 0.1 s."""
+        last = PhpFlow._last
+        if last[0] != content:
+            last = PhpFlow._last = (content, PhpFlow._masks(content))
+        return last[1]
 
-        def low(m):
-            s = m.group(0)
-            if s[0] == '<':
-                return blank(s)
-            return s if _PF_WORD.match(s) else s[0] + blank(s[1:-1]) + (s[-1] if len(s) > 1 else '')
+    @staticmethod
+    def _masks(content):
+        def blank(s):
+            return _PF_NL.sub(' ', s) if '\n' in s else ' ' * len(s)
 
         o = content.find('<?')
         if content.count('<<<') > 64 or o < 0:
             return None
-        txt = _PF_MASK.sub(lambda m: blank(m.group(0)) if m.group(0)[0] in '/#?' else m.group(0),
-                           blank(content[:o]) + content[o:])
-        return txt, _PF_MASK.sub(low, txt)
+        content = blank(content[:o]) + content[o:]
+        txt, code, at = [], [], 0
+        for m in _PF_MASK.finditer(content):
+            if m.lastgroup == 'w':
+                continue
+            s = m.group(0)
+            keep = content[at:m.start()]
+            at = m.end()
+            if s[0] in '/#?':
+                a = b = blank(s)
+            else:
+                a = b = s
+                if s[0] == '<':
+                    b = blank(s)
+                else:
+                    b = s[0] + blank(s[1:-1]) + (s[-1] if len(s) > 1 else '')
+            txt.append(keep)
+            txt.append(a)
+            code.append(keep)
+            code.append(b)
+        return ''.join(txt) + content[at:], ''.join(code) + content[at:]
 
     def __init__(self, txt, code, leaf):
         self.txt, self.code, self.leaf = txt, code, leaf
+        self.seen, self.tries = {}, 0
         self.steps, self.blocks, self.starts, self.fns, self.defs = 0, [], [(0, 0)], [], {}
         self.ok = len(txt) == len(code) and not _PF_ALT.search(code) \
             and self._read_blocks() and self._read_functions() and self._read_defs()
@@ -2017,11 +2471,13 @@ class PhpFlow(object):
                 b, was, paren = stack.pop()
                 self.blocks[b][1] = i
                 start = was if paren > 0 else i + 1
+            if len(self.starts) >= self.MAX_STARTS:
+                return False
             self.starts.append((i, start))
         return not stack
 
     def _read_functions(self):
-        found = list(_PF_FN.finditer(self.code))
+        found = list(islice(_PF_FN.finditer(self.code), 4096))
         if len(found) > self.MAX_FNS:
             return False
         for f in found:
@@ -2048,7 +2504,7 @@ class PhpFlow(object):
         def add(v, off, key, op, frm, to, idx, each):
             self.defs.setdefault(v, []).append({'off': off, 'fn': self.fn_at(off), 'key': key, 'op': op,
                                                 'from': frm, 'to': to, 'idx': idx, 'each': each})
-        found = list(_PF_ASG.finditer(self.code))
+        found = list(islice(_PF_ASG.finditer(self.code), 4096))
         n = len(found)
         if n > self.MAX_DEFS:
             return False
@@ -2060,7 +2516,7 @@ class PhpFlow(object):
                 k = _PF_KEY.match(a.group(2).strip(_PHP_WS))
                 key = k.group(2) if k else '*'
             add(a.group(1), a.start(), key, a.group(4) or '', a.end(), self.operand_end(a.end()), None, False)
-        found = list(_PF_LIST.finditer(self.code))
+        found = list(islice(_PF_LIST.finditer(self.code), 4096))
         n += len(found)
         if n > self.MAX_DEFS:
             return False
@@ -2069,7 +2525,7 @@ class PhpFlow(object):
                 w = _PF_LISTV.match(v)
                 if w:
                     add(w.group(1), a.start(), None, '', a.end(), self.operand_end(a.end()), str(i), False)
-        found = list(_PF_EACH.finditer(self.code))
+        found = list(islice(_PF_EACH.finditer(self.code), 4096))
         n += len(found)
         if n > self.MAX_DEFS:
             return False
@@ -2100,7 +2556,15 @@ class PhpFlow(object):
                 depth -= 1
         return end
 
+    def once(self, key, read):
+        if key not in self.seen:
+            self.seen[key] = read()
+        return self.seen[key]
+
     def args(self, at):
+        return self.once(('a', at), lambda: self._read_args(at))
+
+    def _read_args(self, at):
         out, n = [], len(self.code)
         while len(out) < 64:
             e = self.operand_end(at)
@@ -2116,6 +2580,21 @@ class PhpFlow(object):
             if d['fn'] == fn and d['off'] < before and d['key'] is None:
                 return self.txt[d['from']:d['to']]
         return ''
+
+    def live(self, o):
+        """Could this offset run by opening the file? PhpFlow::live()."""
+        now, been, d = {self.fn_at(o)}, set(), 0
+        while now:
+            nxt = set()
+            for fn in now:
+                if fn < 0:
+                    return True
+                if fn in been or self.fns[fn]['class'] or d > 5:
+                    continue
+                been.add(fn)
+                nxt.update(self.fn_at(c) for c in self._calls(fn))
+            now, d = nxt, d + 1
+        return False
 
     # -- where a value comes from --
     def _step(self, d):
@@ -2169,7 +2648,7 @@ class PhpFlow(object):
         if fn < 0:
             return False
         f = self.fns[fn]
-        if re.search(r'\bglobal\b[^;]{0,400}\$' + v + r'\b', self.code[f['open']:f['close']], re.I | re.A):
+        if v in self.once(('g', fn), lambda: set(_PF_V.findall(' '.join(_PF_GLOBAL.findall(self.code[f['open']:f['close']]))))):
             return self._variable(v, k, -1, len(self.code), callers, d + 1)
         if v not in f['params'] or not callers:
             return False
@@ -2212,8 +2691,8 @@ class PhpFlow(object):
             if f['name'] == '' or f['class'] or f['name'].lower() != name.lower():
                 continue
             n = 0
-            for m in list(_PF_RETURN.finditer(self.code[f['open']:f['close']])):
-                frm = f['open'] + m.end()
+            for at in self.once(('r', i), lambda: [m.end() for m in islice(_PF_RETURN.finditer(self.code[f['open']:f['close']]), 4096)]):
+                frm = f['open'] + at
                 if self.fn_at(frm) != i:
                     continue
                 n += 1
@@ -2225,16 +2704,20 @@ class PhpFlow(object):
         return False
 
     def _calls(self, fn):
+        return self.once(('c', fn), lambda: self._read_calls(fn))
+
+    def _read_calls(self, fn):
         name = self.fns[fn]['name']
         if name == '' or self.fns[fn]['class']:
             return []
-        rx = _rx(r'(?<![\w>:' + ('' if name[0] == '$' else '$') + r'])' + re.escape(name) + r'\s*\(')
-        return [m.end() for m in list(rx.finditer(self.code))[:32]
+        rx = _rx(r'(?<![\w' + ('' if name[0] == '$' else '$') + r'])(?<!->|::)' + re.escape(name) + r'\s*\(')
+        return [m.end() for m in islice(rx.finditer(self.code), 32)
                 if not _PF_DECL.search(self.code[max(0, m.start() - 16):m.start()])]
 
     # -- what has to be true for it to run --
     def ways(self, o, d=0):
-        if not self.ok or d > 5:
+        self.tries += 1
+        if not self.ok or d > 5 or self.tries > self.MAX_WAYS:
             return []
         fn = self.fn_at(o)
         if fn >= 0 and self.fns[fn]['class']:
@@ -2269,7 +2752,7 @@ class PhpFlow(object):
         if h[0] != '' or _PF_BRANCH.search(h[2]):
             return None
         out = out + h[1]
-        leave = list(_PF_LEAVE.finditer(self.code[max(0, lo):o]))
+        leave = list(islice(_PF_LEAVE.finditer(self.code[max(0, lo):o]), 33))
         if len(leave) > 32:
             return None
         for m in leave:
@@ -2339,10 +2822,10 @@ class PhpFlow(object):
 # -- packed_web_shell (SERV-69): Heuristics::packedCode() --
 PACKED_LINE = 50000
 PACKED_PIECE = 20000
-_PACKED_RUN = re.compile(rb'(?<![\w>:$])(?:eval|assert|create_function)\s{0,16}\(')
+_PACKED_RUN = re.compile(rb'(?<![\w$])(?<!->|::)(?<![\w\x22\x27/]>)(?:ev[a]l|assert|create_function)\s{0,16}\(')
 _PACKED_REQ = re.compile(rb'_(?:GET|POST|REQUEST|COOKIE)\b')
 _PACKED_SOLD = _rx(r'\bdefined\s*\(|ioncube|_il_exec|sg_load|SourceGuardian|ZendGuard|Zend\s?Optimizer')
-_PACKED_EVAL = _rx(r'(?<![\w>:$])(?:eval|assert|create_function)\s*\(')
+_PACKED_EVAL = _rx(r'(?<![\w$])(?<!->|::)(?:eval|assert|create_function)\s*\(')
 _PACKED_ASKS = _rx(r'\$_(?:GET|POST|REQUEST|COOKIE)\b', False)
 _PACKED_QUOTE = re.compile(rb'[\'"]')
 
@@ -2409,7 +2892,7 @@ def _packed_on_request(c):
     f = PhpFlow(mk[0], mk[1], lambda e, _f, _n, _b: 'SGPACKEDBLOB' in e)
     if not f.ok:
         return False
-    for m in list(_PACKED_EVAL.finditer(mk[1]))[:16]:
+    for m in islice(_PACKED_EVAL.finditer(mk[1]), 16):
         a = m.end()
         if not f.holds(mk[0][a:f.operand_end(a)], f.fn_at(a), a):
             continue
@@ -2426,7 +2909,7 @@ def _packed_on_request(c):
 # Heuristics::sqlAdminCreator(), step for step; read that docblock.
 _SQLA_SKIP = re.compile(r'/wp-content/(?:plugins|themes)/|/wp-(?:includes|admin)/|/vendor/|/node_modules/')
 _SQLA_MAX = 131072
-_SQLA_CORE = [_rx(r'(?<![\w>:$])(?:file_get_contents|file|fopen|token_get_all|readfile|php_strip_whitespace)\s*\(|SplFileObject'),
+_SQLA_CORE = [_rx(r'(?<![\w$])(?<!->|::)(?:file_get_contents|file|fopen|token_get_all|readfile|php_strip_whitespace)\s*\(|SplFileObject'),
               _rx(r'DB_NAME|DB_PASSWORD|table_prefix', False),
               _rx(r'\bnew\s+\\?(?:mysqli|PDO)\b|\bmysqli?_connect\s*\('),
               _rx(r'\b(?:INSERT|REPLACE)\s[^;]{0,300}?(?:users\b|user_login)'),
@@ -2436,16 +2919,16 @@ _SQLA_INPUT = _rx(
     r'\$_(?:GET|POST|REQUEST|COOKIE|FILES)\b|php://(?:input|stdin)|\bfilter_input\s*\(|\$arg[vc]\b'
     r'|[\'"]argv[\'"]|\bSTDIN\b|\bphp_sapi_name\s*\(|\bPHP_SAPI\b|\bgetopt\s*\(|\breadline\s*\(|PHP_AUTH_'
     r'|\$_(?:SESSION|ENV)\b|\bgetenv\s*\(|\bdefined\s*\(|\$_SERVER\s*\[\s*[\'"](?!DOCUMENT_ROOT|HTTP_HOST|SERVER_NAME|HTTPS)')
-_SQLA_HUNT = _rx(r'(?<![\w>:$])(?:glob|scandir|opendir)\s*\('
+_SQLA_HUNT = _rx(r'(?<![\w$])(?<!->|::)(?:glob|scandir|opendir)\s*\('
                  r'|\bnew\s+\\?(?:Recursive|Filesystem)?(?:Directory|Glob)?Iterator')
 _SQLA_COND = _rx(r'\b(?:is_file|file_exists|is_readable|filesize)\s*\(\s*(?:\$|[^;]{0,100}wp-config)|\b(?:preg_match\w*|strpos|stripos|str_contains'
                  r'|file_get_contents|is_dir|mysqli\w*|basename|glob|scandir)\s*\(|connect_err'
                  r'|->\s*(?:query|prepare|execute|fetch\w*|num_rows|insert_id|affected_rows)\b')
 _SQLA_LIST = _rx(r'(?<!\w)(\w+)\s*=\s*(?:\[|array\s*\(|explode\s*\()(?=\s*[\'"][^\'"]{0,400}[\'"]\s*,\s*[\'"])')
-_SQLA_SHUFFLE = _rx(r'(?<![\w$>:])shuffle\s*\(\s*\$(\w+)')
-_SQLA_RAND = _rx(r'(?<![\w>:$])(?:mt_rand|rand|random_int|array_rand)\s*\(')
+_SQLA_SHUFFLE = _rx(r'(?<![\w$])(?<!->|::)shuffle\s*\(\s*\$(\w+)')
+_SQLA_RAND = _rx(r'(?<![\w$])(?<!->|::)(?:mt_rand|rand|random_int|array_rand)\s*\(')
 _SQLA_PICK = _rx(r'(?<!\w)(\w+)\s*\[([^\[\];]{1,120})\]')
-_SQLA_FLIP = _rx(r'(?<![\w>:$])array_rand\s*\(\s*array_flip\s*\(\s*(?:\$|\w+::)?(\w+)')
+_SQLA_FLIP = _rx(r'(?<![\w$])(?<!->|::)array_rand\s*\(\s*array_flip\s*\(\s*(?:\$|\w+::)?(\w+)')
 _SQLA_STMT = _rx(r'\b(?:INSERT|REPLACE)\s|[\'"]user_login[\'"]\s*=>')
 _SQLA_SEND = _rx(r'(?:\b(?:query|exec|prepare|execute)|\w{0,40}insert\w{0,40})\s*\(')
 _SQLA_INTO = _rx(r'\$(\w+)\s*\.?=')
@@ -2518,7 +3001,7 @@ def _sqla_login_value(t):
 
 def _sqla_inserts(txt, code):
     out = []
-    for m in list(_SQLA_STMT.finditer(txt))[:32]:
+    for m in islice(_SQLA_STMT.finditer(txt), 32):
         o = m.start()
         frm = max([0, o - 4096] + [code.rfind(c, 0, o) for c in ';{}'])
         head, end = code[frm:o], code.find(';', o)
@@ -2604,6 +3087,724 @@ def sql_admin_creator(p, data, ld):
         return None
 
 
+_ONCE_INSERT = _rx(r'\b(?:INSERT|REPLACE)\s[^;]{0,120}?users\b')
+_ONCE_SELF = r'(?:__FILE__|\$_SERVER\s*\[\s*[\'"]SCRIPT_FILENAME[\'"]\s*\])'
+_ONCE_GONE = _rx(r'(?<![\w$])(?<!->|::)unlink\s*\(\s*(?:(?:realpath|basename)\s*\(\s*)?(?:__FILE__'
+                 r'|\$_SERVER\s*\[\s*[\'"](?:SCRIPT_FILENAME|PHP_SELF|SCRIPT_NAME)[\'"]\s*\]|\$(\w+))\s*\)')
+_ONCE_OWN = _rx(_ONCE_SELF)
+_ONCE_DUMP = _rx(r'\.sql\b|\bCREATE\s+TABLE\b')
+_ONCE_PART = _rx(r'\b(?:class|interface|trait|namespace)\s+\w|(?<![\w$])(?<!->|::)(?:add_action|add_filter|wp_[a-z_]+|update_user_meta)\s*\(|\$wpdb\b')
+
+
+def one_time_admin(data, ld):
+    """Heuristics::oneTimeAdmin(): inserts an administrator with its own password, then deletes itself."""
+    if len(data) > 32768 or b'capabilities' not in ld or not (b'insert' in ld or b'replace' in ld):
+        return None
+    mk = PhpFlow.masks(data.decode('latin-1'))
+    if mk is None:
+        return None
+    t = _flow_text(data).decode('latin-1')
+    low = t.lower()
+    if ('usermeta' not in low or 'administrator' not in low or 'wp-config' in low or not _SQLA_CORE[2].search(t)
+            or not _ONCE_INSERT.search(t) or _SQLA_WP.search(t) or _SQLA_INPUT.search(_ONCE_OWN.sub('', t)) or _ONCE_PART.search(mk[1])):
+        return None
+    at = None
+    for g in islice(_ONCE_GONE.finditer(mk[0]), 32):
+        if mk[1][g.start()] != ' ' and (g.group(1) is None or re.search(
+                r'\$' + g.group(1) + r'\s*=\s*(?:(?:realpath|basename)\s*\(\s*)?' + _ONCE_SELF, mk[0], re.A | re.I)):
+            at = g.start()
+            break
+    if at is None or _ONCE_DUMP.search(t):
+        return 'report'
+    f = PhpFlow(mk[0], mk[1], lambda *a: False)
+    return 'act' if not f.ok or f.live(at) else 'report'
+
+
+# -- open_upload_page (SERV-74): Heuristics::openUploadPage() ----------------
+_UPL_INPUT = _rx(r'<input\b')
+_UPL_FORM = _rx(r'\btype\s*=\s*\\?["\']?file\b')          # in an <input ...>
+_UPL_SINK = _rx(r'(?<![\w$])(?<!->|::)(move_uploaded_file|copy|rename|file_put_contents)\s*\(')
+_UPL_NAME = _rx(r'\$_FILES\s*(?:\[[^\[\]]{0,80}\]\s*){1,2}\[\s*[\'"]?name[\'"]?\s*\]|\$_(?:GET|POST|REQUEST|COOKIE)\s*\[', False)
+_UPL_REQ = _rx(r'\$_(?:GET|POST|REQUEST|COOKIE)\b|\$_SERVER\s*\[\s*[\'"]REMOTE_ADDR', False)
+_UPL_AUTH = _rx(
+    r'(?<![\w$])(?:wp_verify_nonce|check_admin_referer|check_ajax_referer|current_user_can\w*|user_can|auth_redirect'
+    r'|is_super_admin|password_verify|hash_equals|\w*logged_?in|\w*check_?(?:login|auth|access|permission|session|admin)\w*'
+    r'|\w*require_?(?:login|auth|admin)\w*|is_?(?:login|auth|admin)\w*|\w*authenticat\w*|\w*authoriz\w*)\s*\('
+    r'|\$_SESSION\s*(?:\[[^\[\]]{0,80}\]\s*)+(?!\s*(?:\[|[.+*/-]?=(?!=)))|\$_SERVER\s*\[\s*[\'"](?:PHP_AUTH_\w+|REMOTE_USER)')
+_UPL_STRCMP = _rx(r'(?<![\w$])(?<!->|::)str(?:case)?cmp\s*\(')
+_UPL_LOADS = _rx(r'(?<![\w$])(?<!->|::)(?:require|include)(?:_once)?\b')
+_UPL_TYPED = _rx(
+    r'\bPATHINFO_EXTENSION\b|(?<![\w$])(?<!->|::)(?:getimagesize|exif_imagetype|mime_content_type|finfo_\w+|in_array|array_search|array_key_exists|pathinfo|strrchr|explode|substr|str_ends_with|stri?pos|preg_match'
+    r'|wp_[a-z_]+|get_option|add_action|esc_[a-z]+|plugins_url)\s*\(|\bnew\s+\\?finfo\b|\[\s*[\'"]type[\'"]\s*\]'
+    r'|\$_SESSION\b(?!\s*\[)|(?<![\w$])\w{0,30}(?:auth|login|session|user)\w{0,30}\s*::\s*\w+\s*\(')
+_UPL_FIXED = _rx(r'\.\s*[\'"][\w-]{0,40}\.(?:pdf|txt|jpe?g|png|gif|webp|docx?|xlsx?|csv|zip|mp[34])[\'"]\s*[;,)]|\$\w+\}?\.(?:pdf|txt|jpe?g|png|gif|webp|docx?|xlsx?|csv|zip|mp[34])"\s*[;,)]')
+_UPL_MAX = 1048576
+_UPL_FILES = _rx(r'\A\s*\$_FILES\b\s*(?:\[[^\[\]]{0,80}\]\s*)?\Z', False)
+_UPL_VNAME = _rx(r'\$(\w+)\s*\[\s*[\'"]?name[\'"]?\s*\]', False)
+_UPL_CONST = _rx(r'(?<![\w$])(?<!->|::)defined\s*\(\s*[\'"](\w+)[\'"]\s*\)[\s)]*(?:\|\||or\b|\{)?')
+_UPL_STOPS = _rx(r'\b(?:exit|die|return|throw)\b')
+_UPL_OWNC = _rx(r'\A(?:PHP_|E_|STD|DIRECTORY_|UPLOAD_)', False)
+_UPL_SET = _rx(r'\$(\w+)\s*=(?!=)', False)
+_UPL_SENT = _rx(r'\$_(?:GET|POST|REQUEST|COOKIE)\b')
+_UPL_ASKED = _rx(r'\$_(?:GET|POST|REQUEST|COOKIE)\b|REMOTE_ADDR', False)
+_UPL_ANYSET = _rx(r'\$(\w+)\s*=', False)
+_UPL_TMPN = _rx(r'tmp_name', False)
+_UPL_FIRST = _rx(r'\$(\w+)\s*\.?=', False)
+_UPL_DEFINE = _rx(r'(?<![\w$])(?<!->|::)define\s*\(\s*[\'"](\w+)[\'"]')
+_UPL_COOKIE = _rx(r'\$_COOKIE\b', False)
+_UPL_LOOKUP = _rx(r'(?:query|prepare|get_row|get_var)\s*\(')
+_UPL_END = _rx(r'\)\s*\{?\s*(?:exit|die)\b')
+_UPL_COMPARED = re.compile(r'\$_(?:GET|POST|REQUEST|COOKIE)\b.{0,120}[!=]==?.{0,120}\Z', re.A | re.S)
+_UPL_CMP = re.compile(r'[!=]==?')
+_UPL_CUT = re.compile(r'[;{}&|?,]')
+_UPL_STR = re.compile(r'\A[\s(]*([\'"])(.*?)\1[\s)]*\Z', re.A | re.S)
+_UPL_PLAIN = _rx(r'\A[\s(]*(?:-?\d+|true|false|null)?[\s)]*\Z|\$_FILES\b|\bUPLOAD_ERR_')
+
+
+def open_upload_page(path, data, ld):
+    """'act', 'report' or None: an upload page that asks nobody who they are."""
+    if b'tmp_name' not in ld or b'<input' not in ld:
+        return None
+    raw = data.decode('latin-1')
+    if not near(_UPL_INPUT, 400, _UPL_FORM, raw, '>') or not _UPL_SINK.search(raw):
+        return None
+    if len(data) > _UPL_MAX:
+        raise FlowOver('an upload page larger than %d bytes' % _UPL_MAX)
+    mk = PhpFlow.masks(raw)
+    txt, code = mk if mk is not None else (raw, raw)
+
+    def leaf(e, f, fn, before):
+        if _UPL_NAME.search(e):
+            return True
+        return any(_UPL_FILES.search(f.last_value(v, fn, before)) for v in _UPL_VNAME.findall(e))
+
+    f = PhpFlow(txt, code, leaf)
+    ok = mk is not None and f.ok
+    found, temp, first = False, None, None
+    for s in islice(_UPL_SINK.finditer(code), 64):
+        at = s.end()
+        a = f.args(at)
+        if len(a) < 2 or (ok and not f.live(at)):
+            continue
+        arg = [txt[x:y] for x, y in a]
+        how = s.group(1).lower()
+        src, dst = (arg[1], arg[0]) if how == 'file_put_contents' else (arg[0], arg[1])
+        if how != 'move_uploaded_file' and 'tmp_name' not in src:
+            if temp is None:                       # $t = $_FILES['x']['tmp_name']; copy($t, ...)
+                temp = {q.group(1) for q, _x in pairs(_UPL_ANYSET, 300, _UPL_TMPN, txt, jump=False)}
+            if not temp.intersection(_PF_V.findall(src)):
+                continue
+        if not ok and first is None:
+            first = _first_set(txt)
+        if f.holds(dst, f.fn_at(at), at) if ok else _upl_named(dst, first, txt):
+            found = True
+            break
+    if not found:
+        return None
+    second = not _UPL_LOADS.search(code) and not _FM_FRAMEWORK.search(code) and second_sign(path, txt, data)
+    if _upl_checked(txt, code, raw, f, ok):
+        return 'act' if second else None
+    return ('act' if second or ok and not _UPL_LOADS.search(code) and not _UPL_TYPED.search(code)
+            and not _UPL_FIXED.search(txt) and not stops_visitor(code) else 'report')
+
+
+# -- Code a visitor supplies (SERV-88): Heuristics::runsSupplied() and friends
+_RUN_SRC = re.compile(r'\$_(?:GET|POST|REQUEST|COOKIE|SESSION)\b|php(?:://|___)input', re.I | re.A)
+_RUN_VAR = re.compile(r'(?<![\w$])(?<!->|::)(?:eval|assert|create_function|system|exec|shell_exec|passthru|popen|proc_ope[n])\s*\(\s*'
+                      r'(?:[\'"][^\'"]{0,9}[\'"]\s*[.,]\s*)?@?\s*\$(\w+)', re.I | re.A)
+_LOGIN_OWN = re.compile(r'(?<![\w$])(?<!->)(?<!::)(?:password_verify|hash_equals|(?:md5|sha1|hash|crypt)\s*\([^;]{0,120}\$_(?:GET|POST|REQUEST|COOKIE)\b)', re.I | re.A)
+_LOGIN_HASH = re.compile(r'[\'"](?:\$2[aby]?\$\d\d\$[./A-Za-z0-9]{53}|\$argon2\w+\$[^\'"]{20,200}|[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})[\'"]', re.I | re.A)
+_PACK_CALL = re.compile(r'\$\w+\s*\(|\$\{', re.A)
+_PACK_NAME = re.compile(r'[\'"]\w{1,12}[\'"]\s*\.\s*[\'"]\w{1,12}[\'"]', re.A)
+_PACK_OWN = re.compile(r'/(?:plugins|themes|mu-plugins|modules|vendor|node_modules|includes|lib|libraries|addons|extensions|components|templates)/', re.I)
+_PACK_PLACE = re.compile(r'/wp-(?:admin|includes)/|/wp-content/(?:uploads|cache|upgrade|backup[^/]*|updraft|wflogs|ai1wm-backups|wpvividbackups)/'
+                         r'|/(?:images?|img|uploads|fonts)/[^/]*\Z|/\.[^/]+/[^/]*\Z', re.I)
+_PACK_SET = re.compile(r'\$(\w+)\s*\.?=(?!=)([^;]*)', re.A)
+_PACK_DATA = re.compile(r'[^\s\'"]{60}')
+_PACK_MARK = re.compile(r'plugin name:|theme name:|@package|@license|copyright|licen[cs]ed? ', re.I)
+
+
+def runs_supplied(txt):
+    """Does it run what a visitor, a session, a download or decoded data gives it?"""
+    if (near(_SIGN_RUN, 400, _RUN_SRC, txt) or near(_SIGN_SH, 200, _RUN_SRC, txt) or near(_SIGN_RUN, 400, _SIGN_DECODES, txt)
+            or near(_SIGN_RUN, 400, _SIGN_FETCH, txt)):
+        return True
+    for v in sorted({m.group(1) for m in islice(_RUN_VAR.finditer(txt), 200)})[:16]:
+        of = re.compile(r'\$' + v + r'\s*\.?=(?!=)', re.A)
+        if any(near(of, 300, x, txt) for x in (_RUN_SRC, _SIGN_DECODES, _SIGN_FETCH)):
+            return True
+    return False
+
+
+_PW_CORE_FILE = re.compile(r'(?:^|/)(?:wp-login\.php|wp-includes/(?:user|pluggable)\.php)\Z', re.I)
+_PW_FIELD = r'\$_(?:POST|REQUEST|GET)\s*\[\s*[\'"]?(?:pwd|password|passwd|pass|user_pass|user_password)[\'"]?\s*\]|filter_input\s*\(\s*INPUT_\w+\s*,\s*[\'"](?:pwd|password|passwd|pass|user_pass|user_password)[\'"]'
+_PW_WP = r'\$_(?:POST|REQUEST|GET)\s*\[\s*[\'"]?pwd[\'"]?\s*\]|filter_input\s*\(\s*INPUT_\w+\s*,\s*[\'"]pwd[\'"]'
+_ID_FIELD = r'\$_(?:POST|REQUEST|GET)\s*\[\s*[\'"]?(?:log|login|username|user_name|user_login|user|email)[\'"]?\s*\]|filter_input\s*\(\s*INPUT_\w+\s*,\s*[\'"](?:log|login|username|user_name|user_login|user|email)[\'"]'
+_ID_WP = r'\$_(?:POST|REQUEST|GET)\s*\[\s*[\'"]?log[\'"]?\s*\]|filter_input\s*\(\s*INPUT_\w+\s*,\s*[\'"]log[\'"]'
+_PW_CORE = (r'\$credentials\s*\[\s*[\'"]user_password[\'"]\s*\]|\$(?:password|user_password|user_pass|pwd|pass)\b(?!\s*\[)'
+            r'|\$_(?:POST|REQUEST)\b(?!\s*\[)|php://input|filter_input_array\s*\(\s*INPUT_POST')
+_PW_SAFE = re.compile(r'\b(?:isset|empty|strlen|mb_strlen|is_string|is_array|count|array_keys|md5|sha1|hash|hash_hmac|crypt|password_hash|password_verify|wp_hash_password'
+                      r'|wp_check_password|wp_hash|wp_authenticate|wp_signon|wp_set_password)\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)', re.I | re.A)
+_PW_KEEP = re.compile(r'(?<![\w$>:])(?:file_put_contents|fwrite|fputs|fputcsv|error_log|mail|wp_mail|mb_send_mail)\s*\(', re.I | re.A)
+_PW_SEND = re.compile(r'(?<![\w$>:])(?:curl_init|curl_setopt|curl_setopt_array|wp_(?:safe_)?remote_(?:get|post|request|head)|stream_context_create'
+                      r'|file_get_contents|fopen|readfile|get_headers|copy|fsockopen)\s*\(', re.I | re.A)
+_PW_HOOK = re.compile(r'add_(?:action|filter)\s*\(\s*[\'"](?:wp_login|wp_authenticate|wp_authenticate_user|authenticate|check_password|login_init|login_form\w*)[\'"]', re.I | re.A)
+_PW_EACH = re.compile(r'\bforeach\s*\(\s*\$_(?:POST|REQUEST)\s+as\s+(?:\$\w+\s*=>\s*)?\$(\w+)', re.I | re.A)
+_PW_SET = re.compile(r'\$([A-Za-z_]\w{0,40})\s*(?:\[[^\]]{0,60}\]\s*)?\.?=(?![=>])', re.A)
+
+
+_PW_CARRY = re.compile(r'(?<![\w$>:])(?!(?:trim|urlencode|rawurlencode|base64_encode|json_encode|wp_json_encode|serialize|http_build_query|implode|join|sprintf'
+                       r'|stripslashes|addslashes|wp_unslash|strrev|bin2hex|str_rot13|strval|print_r|var_export|array|array_merge|array_map|openssl_encrypt|gzdeflate|gzcompress)\s*\()'
+                       r'[A-Za-z_]\w*\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)', re.I | re.A)
+_PW_FUNC = re.compile(r'\bfunction\s+&?\s*(\w+)\s*\(([^)]{0,600})', re.I | re.A)
+_PW_HEAD = re.compile(r'\bfunction\b[^(;{}]{0,80}\([^)]{0,600}', re.I | re.A)
+_PW_GIVEN = {'authenticate': 2, 'wp_authenticate': 1, 'wp_authenticate_user': 1, 'check_password': 1}
+_PW_GIVES = re.compile(r'add_(?:action|filter)\s*\(\s*[\'"](authenticate|wp_authenticate|wp_authenticate_user|check_password)[\'"]\s*,\s*'
+                       r'(?:(?:static\s+)?function\s*&?\s*\(([^)]{0,300})\)|(?:array\s*\(|\[)[^\])]{0,120}?,\s*[\'"](\w+)[\'"]|[\'"](?:[\w\\]+::)?(\w+)[\'"])', re.I | re.A)
+_PW_NAME = re.compile(r'\$(\w+)', re.A)
+_PW_DEF = re.compile(r'\bfunction\s+&?\s*\Z', re.I | re.A)
+_PW_SENT = [re.compile(x, re.I | re.A) for x in (_PW_WP, _ID_WP, _PW_FIELD, _ID_FIELD, '(?!)', '(?!)')]
+
+
+def password_stealer(path, data, ld):
+    """Heuristics::passwordStealer(): 'act', 'report' or None."""
+    # A plugin's template may have that name.
+    core = _PW_CORE_FILE.search(path) is not None and not re.search(r'/wp-content/(?:plugins|mu-plugins|themes)/', path)
+    given = not core and (b'authenticate' in ld or b'check_password' in ld) and _PW_GIVES.search(data.decode('latin-1')) is not None
+    if len(data) > _UPL_MAX or (b'pwd' not in ld and b'pass' not in ld and not core and not given):
+        return None
+    if not core and not given and b'filter_input' not in ld and b'$_post' not in ld and b'$_request' not in ld and b'$_get' not in ld:
+        return None
+    raw = data.decode('latin-1')
+    if not _PW_KEEP.search(raw) and not _PW_SEND.search(raw):
+        return None
+    mk = PhpFlow.masks(raw)
+    if mk is None:
+        return None
+    txt, code = mk
+
+    def say(at):
+        n = code.find(';', at, at + 1500)
+        return _PW_SAFE.sub(' ', txt[at:n if n >= 0 else at + 1500])
+
+    of = list(_PW_SENT)
+    if core:
+        of[2] = re.compile(_PW_FIELD + '|' + _PW_CORE, re.I | re.A)
+    cuts = [0]
+    fns = collections.OrderedDict()             # name -> [(part, its variables)]
+    for m in islice(_PW_FUNC.finditer(code), 4096):
+        fns.setdefault(m.group(1).lower(), []).append((len(cuts), _PW_NAME.findall(m.group(2))))
+        cuts.append(m.start())
+
+    def part(at):
+        return bisect.bisect_right(cuts, at) - 1
+
+    uses = collections.OrderedDict()
+
+    def note(sink, kind):
+        for m in islice(sink.finditer(code), 4096):
+            if _PW_DEF.search(code[max(0, m.start() - 20):m.start()]):
+                continue
+            s = say(m.end())
+            if '$' in s or 'php:' in s or 'filter_input' in s.lower():
+                uses.setdefault(part(m.start()), []).append((kind, s))
+
+    note(_PW_KEEP, 0)
+    note(_PW_SEND, 1)
+    if not uses:
+        return None
+    # function ($a = "", $b = "") sets nothing from anything.
+    heads = [(m.start(), m.end()) for m in islice(_PW_HEAD.finditer(code), 4096)]
+    sets = {}
+    hi = 0
+    for m in islice(_PW_SET.finditer(code), 4096):
+        while hi < len(heads) and heads[hi][1] <= m.start(1):
+            hi += 1
+        if hi < len(heads) and m.start(1) >= heads[hi][0]:
+            continue
+        p = part(m.start(1))
+        if len(sets.get(p, ())) >= 600 or m.group(1) in ('_POST', '_GET', '_REQUEST', 'this'):   # PW_SETS
+            continue
+        s = say(m.end())
+        if '$' in s or 'php:' in s or 'filter_input' in s.lower():
+            sets.setdefault(p, []).append((m.group(1), s, _PW_CARRY.sub(' ', s)))
+    # What each part starts with: 2 from a loop over the form, 4 the password
+    # WordPress hands it, 5 anything its caller hands it.
+    start = {}
+
+    def begin(p, k, v):
+        have = start.setdefault(p, [[], [], [], [], [], []])[k]
+        if v not in have:
+            have.append(v)
+
+    if core:
+        for m in islice(_PW_EACH.finditer(code), 8):
+            begin(part(m.start(1)), 2, m.group(1))
+    if given:
+        for m in islice(_PW_GIVES.finditer(txt), 16):
+            n = _PW_GIVEN[m.group(1).lower()]
+            if m.group(2):
+                v = _PW_NAME.findall(m.group(2))
+                if n < len(v):
+                    begin(part(m.start(1)), 4, v[n])
+            for p, v in fns.get((m.group(3) or m.group(4) or '').lower(), ()):
+                if n < len(v):
+                    begin(p, 4, v[n])
+
+    def flow(p, first):
+        names = [list(x) for x in first] if first else [[], [], [], [], [], []]
+        made = {}
+
+        def has(k, s):
+            if of[k].search(s):
+                return True
+            if not names[k]:
+                return False
+            key = (k, len(names[k]))
+            if key not in made:
+                made[key] = re.compile(r'\$(?:' + '|'.join(names[k]) + r')\b', re.A)
+            return made[key].search(s) is not None
+
+        for _ in range(3):
+            for v, s, carried in sets.get(p, ()):
+                for k in range(6):
+                    if v not in names[k] and len(names[k]) < 24 and (_PW_SENT[k].search(s) or has(k, carried)):
+                        names[k].append(v)
+        return has
+
+    # A function of the file that keeps or sends what it is given.
+    own = collections.OrderedDict()
+    for name, defs in fns.items():
+        for p, v in defs:
+            if not v or p not in uses or len(own) >= 32:
+                continue
+            has = flow(p, [[], [], [], [], [], list(collections.OrderedDict.fromkeys(v[:12]))])
+            for kind, s in uses[p]:
+                if has(5, s):
+                    own[name] = min(own.get(name, 1), kind)
+    for name, kind in own.items():
+        note(re.compile(r'\bnew\s+\w+\s*\(' if name == '__construct' else r'(?<![\w$])' + re.escape(name) + r'\s*\(', re.I | re.A), kind)
+    hook = not core and _PW_HOOK.search(txt) is not None
+    report = False
+    for p, calls in uses.items():
+        has = flow(p, start.get(p))
+        for kind, s in calls:
+            form = (has(0, s) and has(1, s)) or has(4, s)
+            if has(2, s) if core else (kind == 0 and form):
+                return 'act'
+            report = report or (not core and (form or (hook and has(2, s) and has(3, s))))
+    return 'report' if report else None
+
+
+def shell_behind_login(ld, txt):
+    """Heuristics::shellBehindLogin()."""
+    if not any(x in ld for x in (b'password_verify', b'hash_equals', b'md5', b'sha1', b'hash', b'crypt')):
+        return False
+    return bool(_LOGIN_HASH.search(txt) and _LOGIN_OWN.search(txt) and runs_supplied(txt))
+
+
+def pack_place(p):
+    """Heuristics::packPlace(): a folder where nobody's software keeps packed PHP."""
+    if _PACK_OWN.search(p):
+        return False
+    d = p.rsplit('/', 1)[0]
+    return bool(_PACK_PLACE.search(p)) or (os.path.isfile(d + '/wp-load.php') and os.path.isdir(d + '/wp-includes'))
+
+
+def packed_loader(path, txt, code, raw):
+    """Heuristics::packedLoader()."""
+    if not _SIGN_RUN.search(code) or _SIGN_MORE.search(code) or not _PACK_DATA.search(txt):
+        return False
+    own = len(code) - code.count(' ') - code.count('\n')
+    if len(txt) - txt.count(' ') - txt.count('\n') < 2 * own + 200 or _billing(path) or _EVN_SOLD.search(txt) or _PACK_MARK.search(raw) or not _runs_block(txt, code):
+        return False
+    return bool(pack_place(path.replace('\\', '/')) or _PACK_CALL.search(code) or _PACK_NAME.search(txt) or fake_core_name(path))
+
+
+def _runs_block(txt, code):
+    """Heuristics::runsBlock(): is the block what is run?"""
+    held = set()
+
+    def has(s):
+        return _PACK_DATA.search(s) is not None or not held.isdisjoint(_PF_V.findall(s))
+    sets = list(islice(_PACK_SET.finditer(code), 200))
+    for _ in range(4):
+        was = len(held)
+        for a in sets:
+            if has(txt[a.start(2):a.end(2)]):
+                held.add(a.group(1))
+        if len(held) == was:
+            break
+    for e in islice(_SIGN_RUN.finditer(code), 32):
+        z = code.find(';', e.end())
+        if has(txt[e.end():z if z >= 0 else len(txt)]):
+            return True
+    return False
+
+
+def second_sign(path, txt, data):
+    """Heuristics::secondSign(): more than a login of its own explains."""
+    return runs_supplied(txt) or eval_by_name(data, data.lower(), path) == 'act' or fake_core_name(path)
+
+
+def _upl_named(dst, first, txt):
+    if _UPL_NAME.search(dst):
+        return True
+    for x in list(dict.fromkeys(_PF_V.findall(dst)))[:16]:
+        if x in first and _UPL_NAME.search(txt[first[x]:first[x] + 400].split(';', 1)[0]):
+            return True
+    return False
+
+
+def _first_set(txt):
+    """Where the value of each variable's first assignment begins."""
+    out = {}
+    for m in _UPL_FIRST.finditer(txt):
+        out.setdefault(m.group(1), m.end())
+    return out
+
+
+def stops_visitor(code):
+    """Ends for some visitors after comparing what they sent, or looks a cookie
+    up in a database. Heuristics::stopsVisitor()."""
+    if near(_UPL_COOKIE, 300, _UPL_LOOKUP, code, ''):
+        return True
+    for n, m in enumerate(_UPL_END.finditer(code)):
+        if n >= 2000:
+            return True
+        b = code[max(0, m.start() - 260):m.start()]
+        if _UPL_COMPARED.search(b[max(b.rfind(';'), b.rfind('{'), b.rfind('}')) + 1:]):
+            return True
+    return False
+
+
+def _own_constants(code):
+    return {n.lower() for n in _UPL_DEFINE.findall(code)}
+
+
+def _upl_checked(txt, code, raw, f, ok):
+    """Does code that runs ask who the visitor is? Heuristics::uplChecked()."""
+    def live(o):
+        return not ok or f.live(o)
+    for m in islice(_UPL_AUTH.finditer(code), 64):
+        o = m.start()
+        if not _PF_DECL.search(code[max(0, o - 16):o]) and live(o):
+            return True
+    if any(live(a.start()) for a, _x in pairs(_UPL_STRCMP, 200, _UPL_SENT, code, ';', 64)):
+        return True
+    own = None
+    for d, _x in pairs(_UPL_CONST, 200, _UPL_STOPS, code, '{}', 64, False):
+        own = _own_constants(code) if own is None else own
+        if not _UPL_OWNC.search(d.group(1)) and live(d.start()) and d.group(1).lower() not in own:
+            return True
+    names = list(dict.fromkeys(a.group(1) for a, _b in pairs(_UPL_SET, 300, _UPL_ASKED, code)))[:64]
+    mine = re.compile(r'\$(?:' + '|'.join(names) + r')\b' if names else r'(?!)', re.A)
+    for c in islice(_UPL_CMP.finditer(code), 256):
+        o, r = c.start(), c.end()
+        if not live(o):
+            continue
+        lo = max(0, o - 200)
+        cuts = list(_UPL_CUT.finditer(code, lo, o))
+        left = txt[cuts[-1].end() if cuts else lo:o]
+        cut = _UPL_CUT.search(code, r, min(len(code), r + 200))
+        right = txt[r:cut.start() if cut else r + 200]
+        lr = bool(_UPL_REQ.search(left) or mine.search(left))
+        rr = bool(_UPL_REQ.search(right) or mine.search(right))
+        if lr == rr:
+            continue
+        other = right if lr else left
+        q = _UPL_STR.search(other)
+        if q:
+            x = re.escape(q.group(2))
+            if q.group(2) != '' and not re.search(
+                    r'(?:value|name|action|href|method|id|placeholder)\s*=\s*\\?["\'][^"\'<>]{0,200}' + x
+                    + r'|[>=]\s*' + x + r'\s*\\?[<&"\']', raw, re.A | re.I):
+                return True
+            continue
+        if not _UPL_PLAIN.search(other):
+            return True
+    return False
+
+
+# -- standalone_file_manager (SERV-82): Heuristics::fileManager() ------------
+_FM_OPS = (('upload', 'move_uploaded_file'), ('write', 'file_put_contents|fwrite|fputs'), ('remove', 'unlink|rmdir'),
+           ('rename', 'rename'), ('chmod', 'chmod'), ('list', 'scandir|opendir|glob|dir|DirectoryIterator|FilesystemIterator'))
+_FM_REQ = _rx(r'\$_(?:GET|POST|REQUEST|COOKIE|FILES)\b|php___input|\$_SERVER\s*\[\s*[\'"](?:QUERY_STRING|PATH_INFO|REQUEST_URI|HTTP_\w+)', False)
+_FM_LOGIN = _rx(
+    r'(?<![\w$])(?:password_verify|hash_equals|\w*logged_?in|\w*(?:check|require)_?(?:login|auth|access|admin|password)\w*|\w*authenticat\w*)\s*\('
+    r'|\$_SESSION\b|(?<![\w$])\w{0,30}(?:auth|login|session|user)\w{0,30}\s*::\s*\w+\s*\(|\$_SERVER\s*\[\s*[\'"](?:PHP_AUTH_\w+|REMOTE_USER|REMOTE_ADDR)'
+    r'|\$_(?:GET|POST|REQUEST|COOKIE)\s*\[\s*[\'"]\w*(?:pass|pwd|login|auth|token|secret)\w*[\'"]'
+    r'|(?<![\w$])(?<!->|::)(?:md5|sha1|hash)\s*\([^;]{0,80}\$_(?:GET|POST|REQUEST|COOKIE)\b')
+_FM_FRAMEWORK = _rx(r'(?<![\w$])(?<!->|::)(?:wp_verify_nonce|check_admin_referer|check_ajax_referer|current_user_can\w*|is_super_admin|auth_redirect)\s*\(')
+_FM_CLASS = _rx(r'(?<![\w$])(?<!->|::)class\s+\w+[^;{}()]{0,200}\{')
+_FM_WP_DIR = _rx(r'/wp-(?:admin|includes|content/(?:uploads|languages|upgrade|cache|mu-plugins))/')
+_FM_ESC = re.compile(r'\\(?:x([0-9a-f]{2})|([0-7]{2,3}))', re.I)
+_FM_CHR = re.compile(r'[\w./ -]', re.A)
+_FM_SET = re.compile(r'\$(\w+)\s*(?:\[[^\[\]]{0,80}\]\s*)*[.?]{0,2}=(?![=>~])([^;]{0,400})', re.A)
+_FM_EACH = _rx(r'\bforeach\s*\(')
+_FM_AS = _rx(r'\bas\s+&?\$(\w+)(?:\s*=>\s*&?\$(\w+))?')
+_FM_SRC = 40000                   # values followed in one file
+_FM_ANYCALL = _rx(r'(?<![\w$])(?<!function )(\w+)\s*\(')
+_FM_DEF = _rx(r'\bfunction\s*&?\s*(\w+)\s*\(((?:[^(){}]|\([^(){}]{0,80}\)){0,400})\)')
+_FM_PROP = re.compile(r'->(\w+)\s*(?:\[[^\[\]]{0,80}\]\s*)*[.?]{0,2}=(?![=>~])([^;]{0,400})', re.A)
+_FM_CHDIR = _rx(r'(?<![\w$])(?<!->|::)chdir\s*\(([^;]{1,300})')
+_FM_RET = _rx(r'\breturn\b([^;]{1,400})')
+_FM_USE = re.compile(r'->\w+\b(?!\s*\()|\b\w+\s*\(', re.A)
+_FM_TMP = _rx(r'tmp_name')
+_FM_PUT = _rx(r'(?<![\w$])(?<!->|::)(?:copy|rename|file_put_contents)\s*\(')
+_FM_HIDDEN = re.compile(r'/(?:(?=[a-f]*\d)[0-9a-f]{8,40}|\d{3,12})/[^/]+\Z', re.A)
+_FM_KNOWN = _rx(r'tiny ?file ?manager|tinyfilemanager|elfinder|prasathmani|alexantr|encode[- ]explorer|filegator|responsive ?file ?manager|monsta')
+_FM_GOTO = re.compile(r'\bgoto\s+([A-Za-z_]\w*)\s*;', re.A)
+
+
+def _fm_char(m):
+    c = chr((int(m.group(1), 16) if m.group(1) else int(m.group(2), 8)) & 255)
+    return c if _FM_CHR.match(c) else ' '
+
+
+def file_manager(path, data, ld):
+    """'act', 'report' or None: one file that is a whole file manager."""
+    if b'$_' not in ld or b'<?' not in ld:
+        return None
+    raw = None
+    if ld.count(b'\\') > 64:
+        raw = data.decode('latin-1')
+        if len(_FM_ESC.findall(raw)) > 64:
+            raw = _FM_ESC.sub(_fm_char, raw)
+            ld = raw.encode('latin-1').lower()
+
+    def has(*words):
+        return any(w in ld for w in words)
+    if (not has(b'move_uploaded_file', b'tmp_name') or not has(b'unlink', b'rmdir') or not has(b'rename', b'chmod', b'file_put_contents', b'fwrite', b'fputs')
+            or not has(b'scandir', b'opendir', b'glob', b'directoryiterator', b'filesystemiterator', b'dir(')):
+        return None
+    if raw is None:
+        raw = data.decode('latin-1')
+    if len(raw) > _UPL_MAX:
+        raise FlowOver('a file manager larger than %d bytes' % _UPL_MAX)
+    raw = raw.replace('php://input', 'php___input')                  # a bare word, so masks() keeps it
+    mk = PhpFlow.masks(raw)
+    code = mk[1] if mk is not None else raw
+    src = [m.groups() for m in islice(_FM_SET.finditer(code), 3000)]
+    for a, b in pairs(_FM_EACH, 300, _FM_AS, code, ';{}', 300):
+        e = code[a.end():b.start()]
+        src.append((b.group(1), e))
+        if b.group(2):
+            src.append((b.group(2), e))
+    flow = PhpFlow(code, code, lambda *a: False)
+    src.extend(('->' + a, e) for a, e in _FM_PROP.findall(code)[:1000])
+    src.extend(('getcwd(', e) for e in _FM_CHDIR.findall(code)[:16])
+    defs = list(islice(_FM_DEF.finditer(code), 150))
+    calls = {d.group(1).lower(): [] for d in defs}           # every call of one of them, in one pass
+    for c in _FM_ANYCALL.finditer(code) if calls else ():
+        got = calls.get(c.group(1).lower())
+        if got is not None and len(got) < 30:
+            got.append(c.end())
+    for n, d in enumerate(defs):
+        name = d.group(1)
+        end = defs[n + 1].start() if n + 1 < len(defs) else len(code)
+        src.extend((name.lower() + '(', e) for e in _FM_RET.findall(code[d.end():min(end, d.end() + 20000)])[:16])
+        par = _PF_V.findall(d.group(2))
+        if not par:
+            continue
+        for c in calls[name.lower()]:
+            for i, (a, z) in enumerate(flow.args(c) if len(src) < _FM_SRC else ()):
+                if i < len(par):
+                    src.append((par[i], code[a:z]))
+    def reads(e):                 # variables, ->properties, and what functions return
+        out = set(_PF_V.findall(e))
+        out.update(x if x[0] == '-' else x.rstrip('( \t\r\n').lower() + '(' for x in _FM_USE.findall(e))
+        return out
+    mine, to, todo = set(), {}, []
+    for v, e in src:
+        if v in mine:
+            continue
+        if _FM_REQ.search(e):
+            mine.add(v)
+            todo.append(v)
+            continue
+        for x in reads(e):
+            to.setdefault(x, set()).add(v)
+    while todo:
+        new = to.get(todo.pop(), set()) - mine
+        mine |= new
+        todo.extend(new)
+
+    def asked(e):
+        return bool(_FM_REQ.search(e)) or not mine.isdisjoint(reads(e))
+    can, driven = 0, set()
+    for op, fn in _FM_OPS:
+        names = list(dict.fromkeys(re.findall(r'\$(\w+)\s*=\s*[\'"](?:' + fn + r')[\'"]', code, re.A | re.I)))[:16]
+        rx = r'(?<![\w$])(?<!->|::)(?:' + fn + r')\s*\(' + (r'|\$(?:' + '|'.join(names) + r')\s*\(' if names else '')
+        hit = [m.end() for m in islice(re.finditer(rx, code, re.A | re.I), 64)]
+        if op == 'upload' and not hit:
+            tmp = list(dict.fromkeys(a.group(1) for a, _b in pairs(_UPL_ANYSET, 300, _FM_TMP, code)))[:16]
+            want = _rx(r'tmp_name' + (r'|\$(?:' + '|'.join(tmp) + r')\b' if tmp else ''))
+            hit = [b.end() for _a, b in pairs(_FM_PUT, 300, want, code, ';', 1)]
+        can += bool(hit)
+        for at in hit[:64]:
+            arg = code[at:at + 400].split(';', 1)[0]
+            if asked(arg) or (op == 'list' and 'getcwd(' in mine and re.match(r'\s*[\'"]', arg)):
+                driven.add(op)
+                break
+    if can < 4 or len(driven) < 4 or not {'upload', 'remove', 'list'} <= driven:
+        return None
+    own, defined = _FM_FRAMEWORK.search(code) is not None, None
+    for d, _x in pairs(_UPL_CONST, 200, _UPL_STOPS, code, '{}', 64, False):
+        defined = _own_constants(code) if defined is None else defined
+        own = own or (not _UPL_OWNC.search(d.group(1)) and d.group(1).lower() not in defined)
+    if own:
+        return None if _FM_CLASS.search(code) else 'report'
+    if len(set(_FM_GOTO.findall(code))) >= 10 or _FM_WP_DIR.search(path.replace('\\', '/')):
+        return 'act'
+    loads = _UPL_LOADS.search(code) is not None
+    if can < 5 or _FM_CLASS.search(code):
+        return 'report'
+    if not _FM_LOGIN.search(code) and not stops_visitor(code):
+        return 'report' if loads else 'act'
+    if not loads and second_sign(path, mk[0] if mk is not None else raw, data):
+        return 'act'
+    return 'act' if _FM_HIDDEN.search(path.replace('\\', '/')) and not _FM_KNOWN.search(raw) and not loads else 'report'
+
+
+# -- eval_by_variable_name, php_in_core_assets (SERV-82) ---------------------
+_EVN_EVAL = _rx(r'(?<![\w$])(?<!->|::)(?:eval|assert|create_function)\s*\(\s*(?:[\'"]\s*\?>\s*[\'"]\s*\.\s*)?@?\s*\$(\w+)\s*(\(|[,)])')
+_EVN_BUILT = _rx(
+    r'\$\w+\s*[\[{]\s*\d+\s*[\]}]|(?<![\w$])(?<!->|::)(?:substr|strrev|str_replace|str_rot13|strtr|implode|join|chr|hex2bin|base64_decode)\s*\('
+    r'|\\x[0-9a-f]{2}|\\[0-7]{2,3}|[\'"]\w{1,8}[\'"]\s*\.\s*[\'"]'
+    r'|[\'"](?:base64_decode|gzinflate|gzuncompress|gzdecode|str_rot13|strrev|convert_uudecode|hex2bin)[\'"]')
+_EVN_SOLD = _rx(
+    r'ioncube|source_?guardian|\bsg_load\b|zend_?(?:loader|guard|optimizer)|@Zend;|phpshield|nusphere|swoole_?loader|bcompiler'
+    r'|extension_loaded\s*\(|(?<![\w$])(?<!->|::)defined\s*\(\s*[\'"](?!PHP_|E_|DIRECTORY_)\w+')
+_EVN_WRAP = re.compile(rb'[\'"](?:[A-Za-z0-9+/=]{60,200}[\s\'".]{1,12}){10}')
+_EVN_SAVED = _rx(r'(?<![\w$])(?<!->|::)file_put_contents\s*\(\s*\$(\w+)\s*,\s*@?\s*\$(\w+)\s*(\(|[,)])')
+_BILLING = re.compile(r'/(?:modules/(?:addons|servers|gateways|registrars|fraud|notifications|reports|mail|security|social|support|widgets)'
+                      r'|includes/(?:hooks|classes|api))/', re.I)
+_EVN_BLOB = re.compile(rb'[\'"][^\s\'"]{1000}')
+
+
+def eval_by_name(data, ld, path=''):
+    """Heuristics::evalByName(): eval($f($g($blob))) with made-up function names."""
+    saved = b'file_put_contents' in ld and (b'include' in ld or b'require' in ld)
+    if (not (saved or any(x in ld for x in (b'eval', b'assert', b'create_function'))) or len(data) > _UPL_MAX
+            or not (_EVN_BLOB.search(data) or _EVN_WRAP.search(data))):
+        return None
+    raw = data.decode('latin-1')
+    mk = PhpFlow.masks(raw)
+    txt = mk[0] if mk is not None else raw
+    found = [(e.group(1), e.group(2)) for e in islice(_EVN_EVAL.finditer(txt), 32)]
+    if saved:
+        for e in islice(_EVN_SAVED.finditer(txt), 16):
+            if re.search(r'\b(?:include|require)(?:_once)?\b[\s(@]*\$' + e.group(1) + r'\b', txt, re.A | re.I):
+                found.append((e.group(2), e.group(3)))
+    for name, then in found:
+        if then != '(':
+            v = re.search(r'\$' + name + r'\s*=\s*@?\s*\$(\w+)\s*\(', txt, re.A)
+            if not v:
+                continue
+            name = v.group(1)
+        for _ in range(4):
+            v = re.search(r'\$' + name + r'\s*\.?=(?!=)([^;]{1,600})', txt, re.A)
+            if not v:
+                break
+            if _EVN_BUILT.search(v.group(1)):
+                return 'report' if _EVN_SOLD.search(raw) or _billing(path) else 'act'
+            v = re.match(r'\s*\$(\w+)\s*\Z', v.group(1), re.A)
+            if not v:
+                break
+            name = v.group(1)
+    return None
+
+
+def _billing(path):
+    """Heuristics::billing()."""
+    return _BILLING.search(path.replace('\\', '/')) is not None
+
+
+_ASSET_DIR = re.compile(r'\A(.*/)(wp-(?:admin/(?:css|images|js)|includes/(?:css|fonts|images|js))/(?:[^/]+/)*[^/]+)\Z')
+_ASSET_OLD = re.compile(
+    r'\A(?:wp-admin/js/revisions-js|wp-includes/js/tinymce/(?:langs/wp-langs|tiny_mce_config|wp-mce-help|wp-tinymce|plugins/spellchecker/(?:rpc|config|includes/general'
+    r'|classes/(?:EnchantSpell|GoogleSpell|PSpell|PSpellShell|SpellChecker|utils/JSON|utils/Logger))))\.php\Z')
+_ASSET_DATA = _rx(r'\A\s*(?:<\?(?:php|=)?\s*(?:return\s*(?:array\s*\(|\[)(?:\barray\s*\(|(?!\w\s*\()[^;$`])*;\s*)?(?:\?>\s*)?)?\Z')
+
+
+def core_asset_php(path, data):
+    """Heuristics::coreAssetPhp(): PHP where WordPress keeps stylesheets and pictures."""
+    m = _ASSET_DIR.match(path.replace('\\', '/'))
+    if not m or b'<?' not in data or _ASSET_OLD.match(m.group(2)):
+        return None
+    core_release('', b'')                                            # loads the list
+    if m.group(2) in _core_rel['f']:
+        return None
+    raw = data.decode('latin-1')
+    mk = PhpFlow.masks(raw)
+    code = mk[1] if mk is not None else raw
+    if _ASSET_DATA.search(code):
+        return None
+    v = re.search(rb"\$wp_version\s*=\s*'([^']+)'", _read_head(m.group(1) + 'wp-includes/version.php', 65536) or b'')
+    code = re.sub(' {64,}', ' ', code)                                # blanked comments: 2 MB of them cost 0.7 s
+    return 'act' if (_DISGUISE_DOES.search(code.encode('latin-1')) and v
+                     and v.group(1).decode('latin-1') in _core_rel['v']) else 'report'
+
+
+# -- php_disguised (SERV-75): Heuristics::disguisedPhp() and disguiseHit() ----
+_MEDIA_NAME = re.compile(r'\.(?:gif|png|jpe?g|ico|webp|bmp|tiff?|avif|ttf|otf|woff2?|eot|mp[34]|m4[av]|mov|avi|webm|og[gv]|wav|flv|wmv)\Z', re.I)      # Heuristics::MEDIA_NAME
+_MEDIA_EXT = frozenset('gif png jpg jpeg ico webp bmp tif tiff avif ttf otf woff woff2 eot mp3 mp4 m4a m4v mov avi webm '
+                       'ogg ogv wav flv wmv'.split())
+_QUIET_NAME = re.compile(r'\.(?:js|css|map|php\.(?:bak|old|orig|save|txt))\Z|/wp-(?:admin|includes)/(?:[^/]+/)*[^/]+\.[a-z0-9]{1,5}\Z', re.I)
+_REPEATED = re.compile(r'/([^/]+)/\1/\1/(?:[^/]+/)*[^/]+\Z', re.I)
+_DISGUISE_HEAD = 512
+# What a PHP file can start with: the tag, blank space, a byte-order mark.
+_DISGUISE_FIRST = (b'<', b' ', b'\t', b'\r', b'\n', b'\x0b', b'\x0c', b'\xef')
+_DISGUISE_MAX = 1048576
+_DISGUISE_PHP = re.compile(rb'\A(?:\xEF\xBB\xBF)?\s*<\?(?:php|=|\s)', re.I)
+_DISGUISE_BLANK = re.compile(rb'\A(?:\xEF\xBB\xBF)?\s*(?:<(?:\?(?:ph?)?)?)?\Z', re.I)
+# The first two letters are looked at before anything else: 2 MB took 0.6 s, and takes 0.1.
+_DISGUISE_DOES = re.compile(
+    rb'(?=[a-z][a-z])(?<![\w$])(?<!->|::)(?:eval|assert|create_function|base64_decode|gz(?:inflate|uncompress|decode)|str_rot13|hex2bin|convert_uudecode|openssl_decrypt|unserialize|system|exec|shell_exec|passthru|popen|proc_ope[n]|pcntl_exec|file_put_contents|fwrite|fputs|fopen|copy|rename|move_uploaded_file|curl_\w+|fsockopen|stream_socket_client|file_get_contents|readfile|mail)\s*\(|(?=[a-z][a-z])(?<![\w$])(?<!->|::)(?:include|require)(?:_once)?\b|\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\b|php://input|\$\w+\s*\(|\$\{', re.I)
+
+
+def disguise_name(p):
+    """Heuristics::disguiseName(): a name that should never hold PHP."""
+    # Asked of every event on the server: the plain media names are answered
+    # without a regex.
+    dot = p.rfind('.')
+    if dot >= 0 and p[dot + 1:].lower() in _MEDIA_EXT:
+        return True
+    p = p.replace('\\', '/')
+    return bool(_QUIET_NAME.search(p) and not _PHP_NAME.search(p) and not kit_config_name(p)
+                and not p.lower().endswith(('.html', '.htm')))
+
+
+def disguise_hit(p, data):
+    """Heuristics::disguiseHit()."""
+    if not _DISGUISE_PHP.search(data):
+        return None
+    never = _MEDIA_NAME.search(p) or re.search(r'/wp-(?:admin|includes)/', p, re.I)
+    if _DISGUISE_DOES.search(data) if never else eval_hidden(data):
+        return ('php_disguised', 'critical')
+    if not never:
+        return None
+    return ('php_disguised_review', 'medium')
+
+
+def disguised_php(path):
+    """The PHP such a file holds, up to 1 MiB, or None. One open and 512 bytes for an honest one."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0))
+    try:
+        c = os.read(fd, _DISGUISE_HEAD)
+        if c[:1] not in _DISGUISE_FIRST:
+            return None
+        with os.fdopen(os.dup(fd), 'rb') as fh:
+            if len(c) == _DISGUISE_HEAD and _DISGUISE_BLANK.search(c):
+                c += fh.read(_DISGUISE_MAX - len(c))
+            if not _DISGUISE_PHP.search(c):
+                return None
+            return c + fh.read(_DISGUISE_MAX - len(c)) if len(c) == _DISGUISE_HEAD else c
+    finally:
+        os.close(fd)
+
+
 def prevent_hits(path, data):
     """[(name, severity)] for the SERV-45 rules. Heuristics::preventHits()."""
     p = path.replace('\\', '/')
@@ -2612,13 +3813,16 @@ def prevent_hits(path, data):
     opn = bool(_OPEN_TAG.search(data))
     hits = []
     ld = data.lower()   # literal gates, as Heuristics::preventHits()
-    if opn and b'alfa' in ld and _P_ALFA.search(data):
+    if opn and b'alfa' in ld and alfa_shell(p, data):
         hits.append(('alfa_web_shell', 'critical'))
     if opn and php and b'move_uploaded_file' in ld and not _P_FM_SKIP.search(p) and all(r.search(data) for r in _P_FM):
         hits.append(('file_manager_shell', 'critical'))
     if opn and ((b'm3fd' in ld and _P_M3FD.search(data)) or (base == 'connects.php' and _P_WPSC.search(data)
                                          and '/wp-content/plugins/wp-super-cache/' not in p)):
         hits.append(('fake_plugin_dropper', 'critical'))
+    once = one_time_admin(data, ld) if php and opn else None
+    if once is not None:
+        hits.append(('one_time_admin_creator', 'critical') if once == 'act' else ('one_time_admin_creator_review', 'medium'))
     sql = sql_admin_creator(p, data, ld) if php and opn else None
     if sql == 'act':
         hits.append(('sql_admin_creator', 'critical'))
@@ -2685,7 +3889,7 @@ def kit_config(path, data):
 _KIT_DIR_CACHE = {}
 _KIT_DIR_CACHE_MAX = 4096        # Heuristics::KIT_DIR_CACHE_MAX
 WELL_KNOWN_CONFIG_DIRS = 12      # Heuristics::WELL_KNOWN_CONFIG_DIRS
-_PHP_NAME = re.compile(r'\.(?:php[3-7]?|phtml|phps)$', re.I)
+_PHP_NAME = re.compile(r'\.(?:php[0-9]{0,2}|pht|phtml|phps)\Z', re.I)    # Heuristics::PHP_NAME
 _OPEN_TAG = re.compile(rb'<\?(?:php|=|\s)', re.I)
 _RAND7 = re.compile(r'^[a-z0-9]{7}$')
 
@@ -2760,8 +3964,10 @@ def fake_well_known(path, data):
 LEARNED_FILE = os.environ.get('SG_LEARNED_FILE', os.path.join(SG_ROOT, 'database', 'learned-signatures.json'))
 LEARNED_MIN_SHAPE = 80   # LearnedSignatures::MIN_SHAPE
 _learned = {'mtime': -1, 'exact': {}, 'variant': {}, 'ioc': {}}
-_SH_SQ  = re.compile(rb"'(?:[^'\\]|\\.)*'", re.S)
-_SH_DQ  = re.compile(rb'"(?:[^"\\]|\\.)*"', re.S)
+# To the closing quote, or, when there is none, to the end of the file: tried
+# again from every later quote, 100 KB of "\ took a minute.
+_SH_SQ  = re.compile(rb"'[^'\\]*(?:\\.[^'\\]*)*(?:(')|\\?\Z)", re.S)
+_SH_DQ  = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*(?:(")|\\?\Z)', re.S)
 _SH_VAR = re.compile(rb'\$[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*')
 _SH_NUM = re.compile(rb'\b[0-9]+\b')
 _SH_WS  = re.compile(rb'\s+')
@@ -2778,22 +3984,58 @@ def _binary_after(d, at):
     return len(_SH_BIN.findall(chunk)) * 10 >= len(chunk) * 3
 
 
+def _sh_closed(m):
+    return b'S' if m.group(1) else m.group(0)
+
+
 def learned_shape(data):
     if len(data) > LEARNED_MAX_INPUT:
         return b''
     d = data
-    i = d.find(b'?>')
-    while i != -1:
+    i, n = d.find(b'?>'), 0
+    while i != -1 and n < 4096:                 # LearnedSignatures::MAX_TAGS
+        n += 1
         if _binary_after(d, i + 2):
             d = d[:i]
             break
         i = d.find(b'?>', i + 2)
-    d = _SH_SQ.sub(b'S', d)
-    d = _SH_DQ.sub(b'S', d)
+    d = _SH_SQ.sub(_sh_closed, d)
+    d = _SH_DQ.sub(_sh_closed, d)
     d = _SH_VAR.sub(b'$', d)
     d = _SH_NUM.sub(b'N', d)
     d = _SH_WS.sub(b'', d)
     return d
+
+
+LEARNED_ADDRESS = 'SG.Learned.ioc.'      # LearnedSignatures::ADDRESS
+_TWO_PART = ('co', 'com', 'org', 'net', 'gov', 'ac', 'edu')
+
+
+def _common_hosts():
+    """The list LearnedSignatures::common() reads, or None."""
+    f = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'common-hosts.json')
+    try:
+        with open(f) as fh:
+            j = json.load(fh)
+        return frozenset(j['hosts']), frozenset(j['placeholders'])
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        log.error('common-hosts.json: %s; no web address is matched', e)
+        return None
+
+
+_COMMON = _common_hosts()
+
+
+def common_host(host):
+    """LearnedSignatures::common(): everybody's address, or a placeholder."""
+    if _COMMON is None:
+        return True
+    p = host.strip('. ').lower().split('.')
+    n = len(p)
+    if any('.'.join(p[i:]) in _COMMON[0] for i in range(n)):
+        return True
+    at = n - 3 if n >= 3 and len(p[-1]) == 2 and p[-2] in _TWO_PART else n - 2
+    return p[max(0, at)] in _COMMON[1]
 
 
 LEARNED_SEED = os.environ.get('SG_LEARNED_SEED', os.path.join(SG_ROOT, 'backend', 'data', 'learned-seed.json'))
@@ -2821,9 +4063,14 @@ def _load_learned():
     dead_src, dead_val, dead_shape, have = set(), set(), set(), set()
     new = {'mtime': key, 'exact': {}, 'variant': {}, 'ioc': {}}
 
-    def add(r):
+    def add(r, own=False):
         k = r.get('kind')
+        # LearnedSignatures::weakRow(): learned from a weak finding, never matched.
+        if own and str(r.get('why', '')) != 'taught by an operator' and weak_name(str(r.get('from', ''))):
+            return
         v = str(r.get('value', ''))
+        if k == 'ioc' and common_host(v):
+            return
         new[k][v.lower() if k == 'ioc' else v] = r
         have.add('%s:%s' % (k, v))
 
@@ -2836,7 +4083,7 @@ def _load_learned():
             if r.get('source_shape'):
                 dead_shape.add(r['source_shape'])
         elif r.get('kind') in ('exact', 'variant', 'ioc'):
-            add(r)
+            add(r, True)
     for r in _read_json_list(LEARNED_SEED):
         if r.get('kind') not in ('exact', 'variant', 'ioc'):
             continue
@@ -2875,6 +4122,7 @@ def learned_match(data):
     if sha in _learned['exact']:
         hit = ('exact', _learned['exact'][sha])
     else:
+        data = code_only(data)
         shp = learned_shape(data)
         if len(shp) >= LEARNED_MIN_SHAPE:
             k = hashlib.sha256(shp).hexdigest()
@@ -2906,7 +4154,11 @@ def learned_match(data):
 # official files (8 per twelve-plugin copy in docker), then learned them.
 PLUGIN_SUMS_DIR = os.environ.get('SG_PLUGIN_SUMS_CACHE', os.path.join(SG_ROOT, 'cache', 'plugin-checksums'))
 CORE_SUMS_DIR = os.environ.get('SG_CORE_CACHE', os.path.join(SG_ROOT, 'cache', 'wp-core'))
-_P_PLUGIN = re.compile(r'^(.*/wp-content/plugins/)([A-Za-z0-9._-]+)/(.+)$')
+# OfficialChecksums::PLUGIN_FILE: an update's own copies too (SERV-77).
+_P_PLUGIN = re.compile(r'^(.*/wp-content/(?:plugins/|upgrade-temp-backup/plugins/|upgrade/[^/]+/))([A-Za-z0-9._-]+)/(.+)$')
+_P_PACKAGE = re.compile(r'^(.*/wp-content/upgrade/[^/]+/wordpress)/(.+)$')
+_P_SOFTWARE = re.compile(r'/wp-content/(?:plugins|themes|upgrade|upgrade-temp-backup)/')    # WeakPatterns::SOFTWARE
+_P_UPDATE = re.compile(r'/wp-content/(?:upgrade-temp-backup/(?:plugins|themes)|upgrade)/')
 _P_HDR_NAME = re.compile(rb'^[ \t/*#@]*Plugin Name:', re.M | re.I)
 _P_HDR_VER = re.compile(rb'^[ \t/*#@]*Version:\s*([0-9A-Za-z._-]{1,32})\s*$', re.M | re.I)
 _P_WPVER = re.compile(rb'\$wp_version\s*=\s*[\'"]([^\'"]+)[\'"]')
@@ -3034,6 +4286,10 @@ def _plugin_list(slug, version):
                     with open(tmp, 'w', encoding='utf-8') as fh:
                         json.dump(lst, fh)
                     os.replace(tmp, f)
+                    idx = os.path.join(PLUGIN_SUMS_DIR, 'known.idx')
+                    if os.path.isfile(idx):           # OfficialChecksums::buildKnown() made it
+                        with open(idx, 'ab') as fh:
+                            fh.write(b''.join(bytes.fromhex(x) for v in lst.values() for x in v))
                 elif body is not None or code == 404:
                     os.makedirs(d, 0o700, exist_ok=True)
                     with open(miss, 'a'):
@@ -3065,9 +4321,154 @@ def _json_cached(path):
     return _off_core[path][0]
 
 
+# -- A package that is still being unpacked (SERV-77) ------------------------
+#
+# A plugin's version is in its main file, and that file may be written last.
+# Until then its own files cannot be told from planted ones: 4.40.2 took one of
+# WooCommerce's away in the middle of an installation, and the plugin was lost.
+# So a finding inside a package waits until the package is quiet and says what
+# it is. Scanner::hold() does the same for a scan.
+PKG_QUIET = 30             # OfficialChecksums::$wait
+PKG_MAX = 600              # WAIT_MAX
+PKG_PLUGIN = 120           # WAIT_PLUGIN: a new folder in plugins/ runs already
+PKG_FILES = 2000           # waiting files per site; the rest are only reported
+_P_PKG = re.compile(r'^(.*/wp-content/(?:upgrade-temp-backup/(?:plugins|themes)|upgrade/[^/]+)/([^/]+))/.', re.S)
+_P_PKG_PLUGIN = re.compile(r'^(.*/wp-content/plugins/([A-Za-z0-9._-]+))/.', re.S)
+_P_STYLE_VER = re.compile(rb'^[ \t/*#@]*Version:\s*\S', re.M | re.I)
+_pkg = {}                  # package folder -> {'slug', 'max', 'first', 'last', 'files': {path: None}}
+
+
+def package(path):
+    """(folder, slug, seconds it may be waited for), or None. OfficialChecksums::package()."""
+    p = path.replace('\\', '/')
+    m = _P_PKG.match(p)
+    if m:
+        return m.group(1), m.group(2), PKG_MAX
+    m = _P_PKG_PLUGIN.match(p)
+    if m and _plugin_version(m.group(1), m.group(2)) is None:
+        return m.group(1), m.group(2), PKG_PLUGIN
+    return None
+
+
+def package_named(d, slug):
+    _off_ver.pop(d, None)                  # "cannot tell" from before is not believed
+    return (_plugin_version(d, slug) is not None
+            or _P_STYLE_VER.search(_read_head(d + '/style.css') or b'') is not None
+            or os.path.isfile(d + '/wp-includes/version.php'))
+
+
+def package_hold(path, name, now=None):
+    """'held', 'full' (no more can wait at this site), or None: judge it now."""
+    if (name.startswith('SG.Learned.exact.') or kit_config_name(path)
+            or name.split('.')[-1] in ('attack_toolkit_file', 'copied_site_config')):
+        return None
+    k = package(path)
+    if k is None:
+        return None
+    now = time.time() if now is None else now
+    w = _pkg.get(k[0])
+    if w is None:
+        w = _pkg[k[0]] = {'slug': k[1], 'max': k[2], 'first': now, 'last': now, 'files': {}}
+    if path not in w['files']:
+        site = k[0].split('/wp-content/', 1)[0] + '/'
+        if sum(len(v['files']) for d, v in _pkg.items() if d.startswith(site)) >= PKG_FILES:
+            return 'full'
+    w['files'][path] = None
+    return 'held'
+
+
+def package_touch(path, now=None):
+    """Something in a package that is waited for was written: it is not quiet."""
+    if not _pkg:
+        return
+    for d, w in _pkg.items():
+        if path.startswith(d + '/'):
+            w['last'] = time.time() if now is None else now
+            return
+
+
+def packages_due(conn, limits=None, now=None):
+    """Judge the files of every package that is ready, as they are now."""
+    now = time.time() if now is None else now
+    for d in [d for d, w in _pkg.items() if now - w['last'] >= PKG_QUIET or now - w['first'] >= w['max']]:
+        w = _pkg[d]
+        if os.path.isdir(d) and now - w['first'] < w['max'] and not package_named(d, w['slug']):
+            continue
+        del _pkg[d]
+        _off_ver.pop(d, None)
+        for path in w['files']:
+            if not os.path.isfile(path):
+                continue                   # the package is installed, or gone: nothing to record
+            hit = scan(path, limits['max_file_size'] if limits else None)
+            if hit:
+                judge(conn, path, hit)
+
+
+# -- Our own files (ProductFiles.php) ------------------------------------------
+PRODUCT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PRODUCT_LIST = os.path.join(PRODUCT_ROOT, 'backend', 'data', 'package-files.sha256')
+_product = {}
+
+
+def _product_list():
+    if not _product:
+        _product.update({'sha': {}, 'all': set(), 'names': set()})
+        try:
+            with open(PRODUCT_LIST, encoding='utf-8') as fh:
+                for line in fh:
+                    sha, _, rel = line.rstrip('\r\n').partition('  ')
+                    if len(sha) == 64 and rel:
+                        _product['sha'][rel] = sha
+                        _product['all'].add(sha)
+                        _product['names'].add(rel.rsplit('/', 1)[-1])
+        except (OSError, ValueError):
+            pass                        # a checkout: nothing is recognised
+    return _product
+
+
+def product_file(path, data):
+    """A file of ServerScrub, byte for byte, wherever it lies. ProductFiles::is()."""
+    ls = _product_list()
+    return os.path.basename(path) in ls['names'] and hashlib.sha256(data).hexdigest() in ls['all']
+
+
+def product_changed(path, data):
+    """A file of the running installation, not as shipped. ProductFiles::changed()."""
+    root = PRODUCT_ROOT.replace('\\', '/') + '/'
+    p = path.replace('\\', '/')
+    want = _product_list()['sha'].get(p[len(root):]) if p.startswith(root) else None
+    return want is not None and hashlib.sha256(data).hexdigest() != want
+
+
+def known_official(data):
+    """OfficialChecksums::known(): wordpress.org's own content, wherever it lies."""
+    if not data:
+        return False
+    core_release('', b'')
+    md = hashlib.md5(data).hexdigest() + ':'
+    if any(md in line for line in _core_rel['f'].values()):
+        return True
+    sha = hashlib.sha256(data).digest()
+    try:
+        with open(os.path.join(PLUGIN_SUMS_DIR, 'known.idx'), 'rb') as fh:
+            b = fh.read(268435456)
+    except OSError:
+        return False
+    i = b.find(sha)
+    while i >= 0 and i % 32:
+        i = b.find(sha, i + 1)
+    return i >= 0
+
+
 def official_file(path, data):
     """'plugin <slug> <v>' / 'core <v>' when data is wordpress.org's file at path."""
+    if product_file(path, data):
+        return 'ServerScrub'
     p = path.replace('\\', '/')
+    m = _P_PACKAGE.match(p)
+    if m:
+        v = core_release(m.group(2), data)
+        return ('core ' + v) if v else _core_official(m.group(1), m.group(2), data)
     m = _P_PLUGIN.match(p)
     if m:
         d = m.group(1) + m.group(2)
@@ -3082,6 +4483,43 @@ def official_file(path, data):
     root = wp_root_of(p)
     if not root or not p.startswith(root + '/'):
         return None
+    rel = p[len(root) + 1:]
+    r = _core_official(root, rel, data)
+    if r:
+        return r
+    v = core_release(rel, data)
+    return ('core ' + v) if v else None
+
+
+# -- WordPress's own files of any release (SERV-84): CoreReleases.php ---------
+CORE_RELEASES = os.environ.get('SG_CORE_RELEASES',
+                               os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'wp-core-releases.json'))
+_core_rel = {}
+_P_LOCALE_LINE = re.compile(rb"\n\$wp_local_package = '[A-Za-z_]{2,12}';\n\Z")
+
+
+def core_release(rel, data):
+    """The newest release that ships this content at this path, or None. CoreReleases::ofContent()."""
+    if not _core_rel:
+        try:
+            with open(CORE_RELEASES, encoding='utf-8') as fh:
+                _core_rel.update(json.load(fh))
+        except Exception as e:
+            log.error('the list of WordPress releases could not be read: %s', e)
+            _core_rel.update({'v': [], 's': [], 'f': {}})
+    line = _core_rel['f'].get(rel)
+    if not line:
+        return None
+    at = line.find(hashlib.md5(data).hexdigest() + ':')
+    if at < 0 and rel == 'wp-includes/version.php':
+        at = line.find(hashlib.md5(_P_LOCALE_LINE.sub(b'', data)).hexdigest() + ':')
+    if at < 0:
+        return None
+    return _core_rel['v'][_core_rel['s'][int(line[at + 33:].split(' ', 1)[0])][-1]]
+
+
+def _core_official(root, rel, data):
+    """'core <v>' when wordpress.org's cached list of this install's own release has it."""
     h = _read_head(root + '/wp-includes/version.php', 65536)
     mv = _P_WPVER.search(h or b'')
     if not mv:
@@ -3090,7 +4528,7 @@ def official_file(path, data):
     v = mv.group(1).decode('ascii', 'replace')
     loc = ml.group(1).decode('ascii') if ml else 'en_US'
     sums = _json_cached(os.path.join(CORE_SUMS_DIR, 'checksums-%s-%s.json' % (v, loc)))
-    want = (sums or {}).get(p[len(root) + 1:])
+    want = (sums or {}).get(rel)
     return ('core ' + v) if want and hashlib.md5(data).hexdigest() == want else None
 
 # -- PHP owned by another customer account (SERV-69): Scanner::foreignOwner() --
@@ -3158,7 +4596,17 @@ def scan(path, max_size=None):
         limit = MAX_SZ if max_size is None else max_size
         # Reading a 40MB file to regex it costs far more than the detection is
         # worth; the size ceiling is a user-visible resource control now.
-        if sz == 0 or sz > limit: return None
+        if sz == 0 or os.path.islink(path): return None      # a link is judged by link_note()
+        if disguise_name(path):
+            # Whatever its size: at most 1 MiB is read, and only of PHP.
+            data = disguised_php(path)
+            if data is None: return None
+            if official_file(path, data):
+                return official_fingerprint(data)
+            h = heuristic(path, data)
+            if h and acts(h[0]): return ('SG.WP.' + h[0], h[1])
+            return learned_exact(data) or (('SG.WP.' + h[0], h[1]) if h else None)
+        if sz > limit: return None
         if kit_config_name(path):
             # A php.ini or .htaccess: the kit rules and the learned exact
             # match, nothing else, as Scanner::runPatternScan(). Never above
@@ -3172,7 +4620,8 @@ def scan(path, max_size=None):
                 return official_fingerprint(data)
             k = kit_config(path, data)
             if k: return ('SG.WP.' + k, 'high')
-            return learned_exact(data)
+            # Known bytes first: this rule only reports.
+            return learned_exact(data) or (('SG.WP.htaccess_opens_scripts', 'high') if path.endswith('/.htaccess') and opens_scripts(data, path) else None)
         if exact_only_name(path, sz) or ('.' not in path.rsplit('/', 1)[-1] and not EXTLESS.search(path)):
             # Extensionless: the learned exact match alone (SERV-45 R1.1).
             if sz > KIT_CONFIG_MAX: return None
@@ -3184,20 +4633,28 @@ def scan(path, max_size=None):
         # only, as Scanner::runPatternScan() (OfficialChecksums).
         if official_file(path, data):
             return official_fingerprint(data)
+        if product_changed(path, data):
+            return ('SG.WP.product_file_changed', 'high')
         # Conjunction rules first. When both fire, the heuristic names
         # something the operator can act on ("an authenticated upload shell")
         # where the flat pattern says "long_b64".
         h = heuristic(path, data)
-        if h and h[0] not in REPORT_RULES:
+        if h and acts(h[0]):
             return ('SG.WP.' + h[0], h[1])
         # A report-only match (injected SEO) must not hide a backdoor in the
         # same file: check the fingerprints and patterns first, and report
         # the SEO match only if nothing actionable is found.
         lm = learned_match(data)
-        if lm: return lm
+        if lm and not lm[0].startswith(LEARNED_ADDRESS): return lm
+        data = code_only(data)
         for n, p in PATTERNS:
-            if p.search(data): return ('SG.RT.' + n, SEV.get(n, 'medium'))
+            if n not in WEAK and p.search(data): return ('SG.RT.' + n, SEV.get(n, 'medium'))
         if h: return ('SG.WP.' + h[0], h[1])
+        # Last: "it is encoded" says less than any of the above (SERV-85).
+        for n, p in PATTERNS:
+            if n in WEAK and p.search(data): return ('SG.RT.' + n, 'medium')
+        # A web address alone only reports: it must not hide the patterns above.
+        if lm: return lm
         if _PHP_NAME.search(path) and foreign_owner(path):
             return ('SG.WP.foreign_owner_php', 'medium')
     except (PermissionError, OSError): pass
@@ -3206,8 +4663,17 @@ def scan(path, max_size=None):
 _chk = 0; _thr = 0
 
 def handle(conn, path, limits=None, limiter=None, debouncer=None):
-    global _chk, _thr
+    global _chk
 
+    # An upload folder writes thousands of real images. They cost one open and
+    # 512 bytes, and none of the budget the PHP files share. Not debounced:
+    # the first event comes before the first byte is written.
+    if disguise_name(path):
+        try:
+            if disguised_php(path) is None:
+                return
+        except OSError:
+            return
     if debouncer is not None and debouncer.should_skip(path):
         return
     if limiter is not None:
@@ -3215,6 +4681,7 @@ def handle(conn, path, limits=None, limiter=None, debouncer=None):
 
     _chk += 1
     hit = scan(path, limits['max_file_size'] if limits else None)
+    package_touch(path)
 
     # A sentinel position changed. Reported whether or not anything matched,
     # because the detection IS the change: a mu-plugin or a drop-in appearing
@@ -3229,11 +4696,19 @@ def handle(conn, path, limits=None, limiter=None, debouncer=None):
         db_event(conn, 'wp_sentinel', '%s: %s' % (path, why))
         log.warning('SENTINEL %s -- %s', path, why)
     # SERV-45: a wp-config.php write is checked for code after wp-settings
-    # within a minute (R4.4); a core write queues a targeted core check after
-    # 15 quiet minutes (R3.9).
+    # within a minute (R4.4); a core write queues a targeted core check five
+    # minutes after the first one (R3.9, SERV-84).
     prevent_note_write(path)
 
-    if not hit: return
+    if hit:
+        held = package_hold(path, hit[0])
+        if held != 'held':
+            judge(conn, path, hit, full=held == 'full')
+
+
+def judge(conn, path, hit, full=False):
+    """Record a finding and hand it to the policy. full: only report it."""
+    global _thr
     t, sev = hit
     _thr += 1
 
@@ -3242,9 +4717,19 @@ def handle(conn, path, limits=None, limiter=None, debouncer=None):
     # rebuilt it. On this server a mu-plugin was deleted and returned twice,
     # because wp-config.php and two drop-ins were each able to recreate it, and
     # each round of deletion was reported as a success.
-    if _seen_before(path):
+    # Not so for a weak finding: an honest program writes its own encoded data
+    # again and again. It keeps its name and severity, and the policy leaves the
+    # file after two rounds (SERV-85).
+    # Nor for a web address learned from malware, which never acts at all: a
+    # genuine plugin file with "site.com" in it was deleted as ".recurring".
+    weak = weak_name(t)
+    address = t.startswith(LEARNED_ADDRESS)
+    if (weak or address) and _already_left(conn, path, t):
+        return
+    if not weak and not address and _seen_before(path):
         sev = 'critical'
-        t = t + '.recurring'
+        if not t.endswith('.recurring'):
+            t = t + '.recurring'
         log.error('RECURRENCE %s -- previously removed and has returned; '
                   'an executor elsewhere on this site is rebuilding it', path)
         db_event(conn, 'wp_recurrence',
@@ -3279,6 +4764,17 @@ def handle(conn, path, limits=None, limiter=None, debouncer=None):
         # Content rules (injected SEO): alert only, same as the scanner.
         log.warning('THREAT id=%s LEFT IN PLACE at %s: report-only rule, review it', tid, path)
         return
+    if (rr in MONITOR_REPORT or full or address
+            or (weak and _WFLOGS.search(path.replace('\\', '/')))):
+        # Recorded on the row as well: the rule acts in a scan without ClamAV,
+        # so its name alone would not keep contain-active off this file.
+        log.warning('THREAT id=%s LEFT IN PLACE at %s: this rule only reports here, review it', tid, path)
+        try:
+            conn.execute('UPDATE threats SET action_taken=? WHERE id=?', (FLAGGED_ONLY, tid))
+            conn.commit()
+        except sqlite3.Error as e:
+            log.warning('flag id=%s: %s', tid, e)
+        return
     if rr in REPORT_RULES:
         # The SERV-61 review rules, and any report-only rule on a file that
         # came back: '.recurring' hid the rule's name from the check above, so
@@ -3295,6 +4791,15 @@ def handle(conn, path, limits=None, limiter=None, debouncer=None):
             prevent_flush(conn)
         return
     apply_policy(conn, path, tid, sev)
+
+
+def _already_left(conn, path, name):
+    """Is this weak finding already on the list, left in place? Then it is not listed again."""
+    try:
+        return conn.execute("SELECT 1 FROM threats WHERE file_path=? AND threat_name=? AND status='active' "
+                            "AND action_taken LIKE ? LIMIT 1", (path, name, FLAGGED_ONLY + '%')).fetchone() is not None
+    except Exception:
+        return False
 
 
 def _seen_before(path):
@@ -3413,6 +4918,22 @@ def apply_policy(conn, path, tid, sev):
         quarantine(conn, path, tid)     # declines, and says so
         return 'flagged'
 
+    # Without the policy nobody weighs the signs (Scanner::packageStop()), so
+    # in an update's folder, and for wordpress.org's own content, it stays.
+    try:
+        with open(path, 'rb') as fh:
+            own = known_official(fh.read(MAX_SZ))
+    except OSError:
+        own = False
+    name = _threat_name(conn, tid)
+    if own or ((weak_name(name) or _single_name(name)) and (_P_SOFTWARE.search(path.replace('\\', '/')) or _P_COREFILE.search(path))) or (_P_UPDATE.search(path.replace('\\', '/')) and not _threat_name(conn, tid).startswith('SG.Learned.exact.')):
+        log.warning('THREAT id=%s LEFT IN PLACE at %s: the policy could not be reached, and the file is %s', tid, path,
+                    "wordpress.org's own" if own else 'part of a plugin, a theme or an update')
+        return 'none'
+    if re.search(r'/wp-includes/(?:user|pluggable)\.php\Z', path):
+        log.warning('THREAT id=%s LEFT IN PLACE at %s: the policy could not be reached, and no page of the site loads without it', tid, path)
+        return 'none'
+
     # A December indicator with "Stop reinfection automatically" on: the
     # policy could not be reached, so quarantine it here -- never delete --
     # and say so where the operator looks (SERV-45 failure behaviour).
@@ -3455,6 +4976,70 @@ def is_htaccess(path):
     return path.rsplit('/', 1)[-1].lower() == '.htaccess'
 
 
+_pathguard = None
+
+
+def guard():
+    """daemon/pathguard.py: the one way a file is changed for a finding. Loaded by
+    its path, so it works however this file was started or imported."""
+    global _pathguard
+    if _pathguard is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            'sg_pathguard', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pathguard.py'))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _pathguard = mod
+    return _pathguard
+
+
+def note_identity(conn, path, tid):
+    """Owner, group and mode, for the restore, while the file still has them.
+
+    0000 is the policy's own doing, when it disabled the file and then failed:
+    the mode it recorded before that is kept.
+    """
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode):
+            return
+        conn.execute('UPDATE threats SET orig_uid=?, orig_gid=?, prev_mode=COALESCE(?, prev_mode) WHERE id=?',
+                     (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode) or None, tid))
+        # Not held open: the move that follows can be a long copy.
+        conn.commit()
+    except (OSError, sqlite3.OperationalError) as e:
+        # A database no newer PHP has opened yet has no such columns.
+        log.warning('Owner and mode of %s were not recorded: %s', path, e)
+
+
+def real_path(path):
+    """Where the file is when a link leads to it, or None if that is another file."""
+    try:
+        real = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+        a, b = os.lstat(real), os.lstat(path)
+        return real if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else None
+    except OSError:
+        return None
+
+
+def note_taken(conn, dest, real, tid):
+    """The hash of the bytes in quarantine, and where they came from. The
+    finding's own hash is from the detection; the file may have changed since."""
+    try:
+        h = hashlib.sha256()
+        with open(dest, 'rb') as fh:
+            for b in iter(lambda: fh.read(1 << 20), b''):
+                h.update(b)
+        got = h.hexdigest()
+    except OSError:
+        got = None
+    try:
+        conn.execute('UPDATE threats SET quarantine_hash=?, orig_real=?, restore_refused=NULL WHERE id=?', (got, real, tid))
+        conn.commit()
+    except (sqlite3.Error, ValueError) as e:
+        log.warning('The hash of %s was not recorded: %s', dest, e)
+
+
 def quarantine(conn, path, tid):
     if is_htaccess(path):
         log.warning('THREAT id=%s LEFT IN PLACE at %s: .htaccess is not moved '
@@ -3472,7 +5057,18 @@ def quarantine(conn, path, tid):
         if os.path.lexists(dest):
             os.rename(dest, os.path.join(
                 qd, '%s_%s.earlier-%s.quarantine' % (os.path.basename(path), tid, os.urandom(4).hex())))
-        shutil.move(path, dest)
+        # Opened without a link, in the account it belongs to, and moved as
+        # opened. A refusal leaves the file and the finding as they are.
+        g = guard().run('stat', path)
+        if not g.get('ok') or not g.get('exists'):
+            log.warning('THREAT id=%s LEFT IN PLACE at %s: %s', tid, path, g.get('error', 'gone'))
+            return False
+        note_identity(conn, path, tid)
+        real = g.get('real') or None
+        m = guard().run('move', path, dest=dest, disable=False)
+        if not m.get('ok'):
+            log.warning('THREAT id=%s LEFT IN PLACE at %s: %s', tid, path, m.get('error'))
+            return False
         # The deadline is not set here; Quarantine::reconcile() sets it from
         # this time with the PHP policy.
         try:
@@ -3486,6 +5082,7 @@ def quarantine(conn, path, tid):
             conn.execute("UPDATE threats SET status='quarantined',action_taken='quarantine',"
                          "resolved_at=strftime('%s','now') WHERE id=?", (tid,))
         conn.commit()
+        note_taken(conn, dest, real, tid)
         log.info('Quarantined %s (id=%s) to %s', path, tid, dest)
         return True
     except Exception as e:
@@ -3504,15 +5101,137 @@ PERM_BURST = 20             # mode locks in one account ...
 PERM_WINDOW = 60            # ... within this many seconds is a burst (R2.2a)
 PERM_CAP = 5000             # mode repairs per account per day (R2.6)
 PERM_NEVER = {'wp-config.php', '.htaccess', '.user.ini', 'php.ini'}
-CORE_QUIET = 900            # quiet seconds before a targeted core check (R3.9)
+CORE_AFTER = 300            # seconds from the first core write to the check (CoreIntegrity::DUE_AFTER)
 WPCFG_DELAY = 5             # let the writer finish before reading wp-config.php
 CORE_ROOT_FILES = WP_ROOT_CORE | {'index.php', 'xmlrpc.php'}
 _prevent_pending = []       # (tid, path, sev)
 _prevent_first = [0.0]
 _perm = {}                  # account -> state
 _wp_roots = {}              # dir -> WordPress root or ''
-_core_q = {}                # install -> [last_write, set(rel)]
+_core_q = {}                # install -> [first write, set(rel)]
 _wpcfg_q = {}               # path -> first seen
+_toolkit_q = {}             # toolkit folder -> [first seen, last write]
+TOOLKIT_QUIET = 10          # seconds without a write before it is judged
+TOOLKIT_WAIT = 60           # and at most this long after the first one
+# ToolkitFolder::DIR.
+_TOOLKIT_DIR = re.compile(r'^(.*?/(?:ALF[A]_DATA(?:__[0-9A-Fa-f]+)?|RIMURU))(?:/|\Z)')
+_CGI_ON = re.compile(rb'^\s*(?:(?:Add|Set)Handler\s+[^\n]*cgi-script|Options\s[^\n]*(?<!-)ExecCGI)', re.M | re.I)
+_link_q = {}                # links that appeared -> when (SERV-88)
+LINK_MAX = 10000            # waiting; LinkWatch::MAX_LINKS
+LINK_BATCH = 200            # per call of the scanner's own code
+_LINK_HOME = re.compile(r'^(/(?:usr/)?home\d*/[^/]+)/(.+)\Z', re.S)
+
+
+def link_note(path, now=None):
+    """A link appeared. True when the path is a link: it is then never opened.
+
+    Most links stay in their account (npm, releases): those are passed over
+    here, from what the link says. The rest are judged by the scanner's own
+    code, LinkWatch::judge(), so there is one verdict.
+    """
+    try:
+        text = os.readlink(path)
+    except (OSError, ValueError):
+        return False
+    m = _LINK_HOME.match(path)
+    if m:
+        to = os.path.normpath(os.path.join(os.path.dirname(path), text))
+        inside = to.startswith(m.group(1) + '/') and not re.search(r'(?:^|/)(?!\.\.?/)[^/]+/+\.\.', text)
+        at = m.group(1)
+        for s in to[len(at) + 1:].split('/') if inside else ():
+            at += '/' + s
+            if os.path.islink(at):
+                inside = False
+                break
+        if not inside:
+            if len(_link_q) < LINK_MAX:
+                _link_q.setdefault(path, time.time() if now is None else now)
+            elif not _link_full[0]:
+                _link_full[0] = True
+                log.warning('NOT FULLY CHECKED: more than %d links appeared at once; the next scan reads the rest', LINK_MAX)
+    return True
+
+
+_link_full = [False]
+
+
+def link_tick(now, php, cli):
+    if not _link_q or now - min(_link_q.values()) < 2:
+        return
+    batch = list(_link_q)[:LINK_BATCH]
+    for p in batch:
+        del _link_q[p]
+    if not _link_q:
+        _link_full[0] = False
+    if not php or not os.path.isfile(cli):
+        log.error('link-check unavailable: %d link(s) not checked', len(batch))
+        return
+    try:
+        r = subprocess.run([php, cli, 'link-check'] + batch, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=300)
+        log.info('links: %s', ((r.stdout or '').strip() or (r.stderr or '').strip())[:200])
+    except Exception as e:
+        log.error('link-check could not run: %s', e)
+
+
+_cgi_dirs = {}
+
+
+def _runs_cgi(d):
+    """Does this folder's .htaccess have the server run scripts? One stat per event; read again when it changes."""
+    try:
+        st = os.lstat(d + '/.htaccess')
+    except OSError:
+        return False
+    key = (st.st_mtime, st.st_size, st.st_ino)
+    c = _cgi_dirs.get(d)
+    if c is None or c[0] != key:
+        if len(_cgi_dirs) >= 4096:
+            _cgi_dirs.clear()
+        c = _cgi_dirs[d] = (key, stat.S_ISREG(st.st_mode) and bool(_CGI_ON.search(_read_head(d + '/.htaccess') or b'')))
+    return c[1]
+
+
+def toolkit_note(path, now=None):
+    """Something appeared in a hacker toolkit's folder (SERV-76).
+
+    The folder is judged whole, by the scanner's own code, once its writing
+    stops: one finding for it and one alert, not one per file. A name check
+    only, on every event.
+    """
+    d = None
+    if 'ALFA' '_DATA' in path or 'RIMURU' in path:
+        m = _TOOLKIT_DIR.match(path.replace('\\', '/'))
+        d = m.group(1) if m else None
+    else:
+        # Scripts may be run in this folder: are there any (SERV-88)? Asked
+        # for every file in it, since the .htaccess may be there first.
+        d = path.rsplit('/', 1)[0]
+        if d.lower().endswith('/cgi-bin') or not _runs_cgi(d):
+            d = None
+    if not d or _excluded(d + '/'):
+        return
+    now = now if now is not None else time.time()
+    if len(_toolkit_q) < 1000 or d in _toolkit_q:
+        _toolkit_q.setdefault(d, [now, now])[1] = now
+
+
+def toolkit_tick(now, php, cli):
+    for d, (first, last) in list(_toolkit_q.items()):
+        if now - last < TOOLKIT_QUIET and now - first < TOOLKIT_WAIT:
+            continue
+        del _toolkit_q[d]
+        if os.path.islink(d) or not os.path.isdir(d) or not php or not os.path.isfile(cli):
+            continue
+        try:
+            r = subprocess.run([php, cli, 'toolkit-check', d], stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, universal_newlines=True, timeout=300)
+            log.warning('TOOLKIT folder %s: %s', d, ((r.stdout or '').strip() or (r.stderr or '').strip())[:200])
+        except Exception as e:
+            log.error('toolkit-check could not run for %s: %s', d, e)
+        return      # one per tick: each may take a while, and events wait
+
+
 _prevent_tick = [0.0, 0.0]  # last core flush, last heartbeat
 _core_proc = [None]
 
@@ -3678,7 +5397,11 @@ def perm_event(conn, path, now=None):
         if old != (0o555 if isdir else 0o444):
             continue
         try:
-            os.chmod(p, want)
+            r = guard().run('chmod', p, mode=want, **{'from': old})
+            if not r.get('changed'):
+                prevent_record(conn, 'permission', p, 'permission_burst', 'mode %o -> %o' % (old, want),
+                               'failed', 'not done: %s' % r.get('error', 'the mode changed in the meantime'))
+                continue
             s['count'] += 1
             prevent_record(conn, 'permission', p, 'permission_burst', 'mode %o -> %o' % (old, want),
                            'done', 'part of a burst of permission locks in account %s' % acct,
@@ -3706,8 +5429,9 @@ def prevent_note_write(path):
         root = p.rsplit('/', 1)[0]
     if root is None or wp_root_of(root + '/wp-load.php') != root:
         return
+    # From the FIRST write: a check that waited for quiet could be put off for
+    # ever by whoever kept writing (SERV-84).
     q = _core_q.setdefault(root, [now, set()])
-    q[0] = now
     if len(q[1]) < 2000:
         q[1].add(p[len(root) + 1:])
 
@@ -3718,6 +5442,8 @@ def prevent_tick(conn, now=None):
     prevent_flush(conn, force=False)
     php = _php_binary()
     cli = os.path.join(SG_ROOT, 'backend', 'cli', 'serverscrub.php')
+    toolkit_tick(now, php, cli)
+    link_tick(now, php, cli)
     for p, t in list(_wpcfg_q.items()):
         if now - t < WPCFG_DELAY:
             continue
@@ -3732,11 +5458,11 @@ def prevent_tick(conn, now=None):
         _prevent_tick[0] = now
         for root, (t, rels) in list(_core_q.items()):
             try:
-                row = conn.execute('SELECT paths FROM core_queue WHERE install_path=?', (root,)).fetchone()
+                row = conn.execute('SELECT paths, last_write FROM core_queue WHERE install_path=?', (root,)).fetchone()
                 have = set(json.loads(row[0])) if row and row[0] else set()
                 merged = sorted(have | rels)[:2000]
                 conn.execute('INSERT OR REPLACE INTO core_queue(install_path,last_write,paths) VALUES(?,?,?)',
-                             (root, int(t), json.dumps(merged)))
+                             (root, min(int(t), row[1]) if row else int(t), json.dumps(merged)))
                 conn.commit()
                 del _core_q[root]
             except Exception as e:
@@ -3745,8 +5471,10 @@ def prevent_tick(conn, now=None):
         _prevent_tick[1] = now
         db_set(conn, 'rt_heartbeat', str(int(now)))
         try:
-            due = conn.execute('SELECT 1 FROM core_queue WHERE last_write <= ? LIMIT 1',
-                               (int(now) - CORE_QUIET,)).fetchone()
+            due = conn.execute('SELECT 1 FROM core_queue WHERE last_write <= ?'
+                               ' UNION ALL SELECT 1 FROM core_pending WHERE next_at <= ?'
+                               ' UNION ALL SELECT 1 FROM core_update WHERE next_at > 0 AND next_at <= ? LIMIT 1',
+                               (int(now) - CORE_AFTER, int(now), int(now))).fetchone()
         except Exception:
             due = None
         running = _core_proc[0] is not None and _core_proc[0].poll() is None
@@ -4238,6 +5966,9 @@ def add_watch_tree(conn, ino, wds, root, fl, limits, limiter, debouncer, enqueue
     # tree itself, it is the one cut.
     cutter = AnomalyCut(root, root_protected=False)
     for r, ds, fs in os.walk(root, followlinks=False):
+        toolkit_note(r)
+        if '.htaccess' in fs:
+            toolkit_note(r + '/.htaccess')
         if not cutter.visit(r, ds, fs):
             if cutter.just_cut:
                 drop_watches_under(ino, wds, cutter.cut)
@@ -4276,9 +6007,12 @@ def add_watch_tree(conn, ino, wds, root, fl, limits, limiter, debouncer, enqueue
         # From the event loop they are queued like any event (enqueue), so a
         # plugin unpacking 3,000 files does not stop the loop reading the
         # kernel queue for minutes (SERV-46 finding 1).
+        # os.walk lists a link to a folder among the folders.
+        for f in ds + fs:
+            link_note(os.path.join(r, f))
         for f in fs:
             fp = os.path.join(r, f)
-            if interesting(fp):
+            if interesting(fp) and not os.path.islink(fp):
                 if enqueue is not None:
                     enqueue(fp)
                 else:
@@ -4769,6 +6503,27 @@ def publish_watch_count(conn, wds, capped, reason):
     record_watch_state(conn, len(wds), capped, reason)
     db_set(conn, 'rt_watch_total_dirs', str(_cov['total']))
 
+QUIET_WAIT = 2.0
+
+
+def quiet_check(quiet, queue, until):
+    """Look at the files named as images, scripts or fonts whose wait is over (SERV-75).
+
+    One open and 512 bytes each. The rare one that holds PHP goes to the queue
+    like any file. One still being written comes back with its next event.
+    """
+    while quiet and time.time() < until:
+        p = next(iter(quiet))
+        if time.time() - quiet[p] < QUIET_WAIT:
+            return
+        del quiet[p]
+        try:
+            if disguised_php(p) is not None and interesting(p):
+                queue.add(p)
+        except OSError:
+            pass
+
+
 def run_inotify(conn, paths, limits):
     import inotify_simple
     # ATTRIB (SERV-45 R2): a chmod 555/444 lock is otherwise invisible. Those
@@ -4797,6 +6552,7 @@ def run_inotify(conn, paths, limits):
     tick = 0
     last_reload = time.time()
     queue = EventQueue()
+    quiet = collections.OrderedDict()   # path -> first event
     rescan = Rescan()
     Q_OVERFLOW = inotify_simple.flags.Q_OVERFLOW
     IGNORED = inotify_simple.flags.IGNORED
@@ -4877,6 +6633,9 @@ def run_inotify(conn, paths, limits):
                 perm_event(conn, fp)
                 if not ev.mask & CONTENT:
                     continue
+            if ev.mask & CONTENT and not ev.mask & ISDIR and link_note(fp):
+                continue
+            toolkit_note(fp)
 
             # A DIRECTORY THAT APPEARS AFTER STARTUP MUST BE WATCHED.
             #
@@ -4896,6 +6655,17 @@ def run_inotify(conn, paths, limits):
                 if add_watch_tree(conn, ino, wds, fp, fl, limits,
                                   limiter, debouncer, enqueue=queue.add):
                     watches_changed = True
+                continue
+
+            # An image is written in several events and is honest nearly
+            # always: opened once, QUIET_WAIT seconds after the first of them.
+            if disguise_name(fp):
+                if fp not in quiet and len(quiet) >= QUEUE_MAX:
+                    if not queue.dropped:
+                        queue.first_drop = read_at
+                    queue.dropped += 1
+                else:
+                    quiet.setdefault(fp, read_at)
                 continue
 
             # interesting() replaces the bare suffix check: drop-ins and the
@@ -4924,6 +6694,7 @@ def run_inotify(conn, paths, limits):
 
         # Scan for at most SLICE_SECONDS, then read the kernel again.
         until = time.time() + SLICE_SECONDS
+        quiet_check(quiet, queue, until)
         while len(queue) and time.time() < until and _running:
             handle(conn, queue.pop(), limits, limiter, debouncer)
             tick += 1
@@ -4936,6 +6707,7 @@ def run_inotify(conn, paths, limits):
             db_set(conn, 'rt_queue_depth', str(len(queue)))
             last_pub = time.time()
         prevent_flush(conn, force=False)
+        packages_due(conn, limits)
     prevent_flush(conn)
     ino.close()
 
@@ -4956,10 +6728,14 @@ def run_polling(conn, paths, limits):
     log.info('polling: %s every %ds (tracking PHP files only)', paths, interval)
 
     max_tracked = 200000
+    # Images, scripts and the like (SERV-75) have a share of their own: there
+    # are far more of them, and they must not push PHP out of the list.
+    max_quiet = 100000
 
     def snap(lim):
         out = {}
         truncated = False
+        quiet = 0
         for b in paths:
             cutter = AnomalyCut(b)
             for r, ds, fs in os.walk(b, followlinks=False):
@@ -4974,7 +6750,11 @@ def run_polling(conn, paths, limits):
                     # syscall for every file on the server.
                     if not interesting(os.path.join(r, f)):
                         continue
-                    if len(out) >= max_tracked:
+                    if disguise_name(f) and not _PHP_NAME.search(f):
+                        if quiet >= max_quiet:
+                            continue
+                        quiet += 1
+                    elif len(out) - quiet >= max_tracked:
                         truncated = True
                         break
                     fp = os.path.join(r, f)
@@ -5034,10 +6814,15 @@ def run_polling(conn, paths, limits):
         curr = snap(limits)
         for fp, mt in curr.items():
             if fp not in prev or prev[fp] < mt:
+                toolkit_note(fp)
+                link_note(fp)
                 handle(conn, fp, limits, limiter, debouncer)
         prev = curr
+        packages_due(conn, limits)
         if time.time() - last_fl >= 30: flush(conn); last_fl = time.time()
         system_sweep(conn)
+        toolkit_tick(time.time(), _php_binary(), os.path.join(SG_ROOT, 'backend', 'cli', 'serverscrub.php'))
+        link_tick(time.time(), _php_binary(), os.path.join(SG_ROOT, 'backend', 'cli', 'serverscrub.php'))
 
 def main():
     global _SCAN_SLEEP

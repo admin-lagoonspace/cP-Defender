@@ -14,7 +14,7 @@
  */
 const chartPaint = c => {
   const m = /^var\((--[\w-]+)\)$/.exec(String(c || '').trim());
-  return m ? 'var(' + m[1] + ', currentColor)' : 'currentColor';
+  return m ? 'var(' + esc(m[1]) + ', currentColor)' : 'currentColor';
 };
 
 const Charts = {
@@ -113,7 +113,7 @@ const Charts = {
         const x = ptX(i);
         const label = String(d).slice(5); // MM-DD
         svg += `<text x="${x}" y="${H - 4}" text-anchor="middle"
-                  font-size="10" class="ch-label">${label}</text>`;
+                  font-size="10" class="ch-label">${esc(label)}</text>`;
       }
     });
 
@@ -205,7 +205,7 @@ const Charts = {
         .map(ds => `${ds.label || 'series'}: ${fmt(ds.values[i] ?? 0)}`)
         .join('\n');
       svg += `<rect x="${ptX(i) - band / 2}" y="${PAD.top}" width="${band}" height="${cH}"
-                fill="transparent"><title>${d}\n${lines}</title></rect>`;
+                fill="transparent"><title>${esc(d)}\n${esc(lines)}</title></rect>`;
     });
 
     // innerHTML, not outerHTML.
@@ -257,17 +257,17 @@ const Charts = {
         const x1 = C + R * Math.cos(a1), y1 = C + R * Math.sin(a1);
         out += `<path d="M ${x0} ${y0} A ${R} ${R} 0 ${big} 1 ${x1} ${y1}"
                   fill="none" style="stroke:${chartPaint(sl.color)}" stroke-width="${TH}"
-                  stroke-linecap="butt"><title>${sl.label}: ${Number(v).toLocaleString()}</title></path>`;
+                  stroke-linecap="butt"><title>${esc(sl.label)}: ${Number(v).toLocaleString()}</title></path>`;
         a0 = a1;
       });
     }
 
-    const big = centre && centre.value !== undefined ? String(centre.value) : '';
+    const shown = centre && centre.value !== undefined ? String(centre.value) : '';
     out += `<text x="${C}" y="${C + 2}" text-anchor="middle" dominant-baseline="middle"
-              font-size="30" font-weight="600" class="ch-total">${big}</text>`;
+              font-size="30" font-weight="600" class="ch-total">${esc(shown)}</text>`;
     if (centre && centre.caption) {
       out += `<text x="${C}" y="${C + 26}" text-anchor="middle"
-                font-size="11" class="ch-cap">${centre.caption}</text>`;
+                font-size="11" class="ch-cap">${esc(centre.caption)}</text>`;
     }
 
     svgEl.setAttribute('viewBox', `0 0 ${S} ${S}`);
@@ -317,12 +317,12 @@ const Charts = {
         const x = PAD.left + i * slot + (slot - bw * series.length) / 2 + si * bw;
         const y = PAD.top + cH - h;
         out += `<rect x="${x}" y="${y}" width="${Math.max(1, bw - 1)}" height="${h}"
-                  style="fill:${chartPaint(sr.color)}" rx="1"><title>${lb}\n${sr.label || ''}: ${Number(v).toLocaleString()}</title></rect>`;
+                  style="fill:${chartPaint(sr.color)}" rx="1"><title>${esc(lb)}\n${esc(sr.label || '')}: ${Number(v).toLocaleString()}</title></rect>`;
       });
       // Every fourth label, or they collide on a 30-day chart.
       if (i % 4 === 0 || i === labels.length - 1) {
         out += `<text x="${PAD.left + i * slot + slot / 2}" y="${H - 6}" text-anchor="middle"
-                  font-size="10" class="ch-label">${String(lb).slice(5)}</text>`;
+                  font-size="10" class="ch-label">${esc(String(lb).slice(5))}</text>`;
       }
     });
 
@@ -336,7 +336,7 @@ const Charts = {
     if (!container) return;
     container.innerHTML =
       '<div style="padding:22px 4px;text-align:center;color:var(--txt3);font-size:.8rem">'
-      + message + '</div>';
+      + esc(message) + '</div>';
   },
 
   /**
@@ -367,8 +367,8 @@ const Charts = {
       return `
         <div style="margin-bottom:12px">
           <div style="display:flex;justify-content:space-between;margin-bottom:4px">
-            <span style="font-size:.78rem;text-transform:capitalize">${name}</span>
-            <span style="font-size:.78rem;font-family:monospace;color:${col}">${count}</span>
+            <span style="font-size:.78rem;text-transform:capitalize">${esc(name)}</span>
+            <span style="font-size:.78rem;font-family:monospace;color:${col}">${fmtNum(count)}</span>
           </div>
           <div class="progress-bar">
             <div class="progress-fill" style="width:${pct}%;background:${col}"></div>
@@ -391,8 +391,8 @@ const Charts = {
       return `
         <div style="margin-bottom:10px">
           <div style="display:flex;justify-content:space-between;margin-bottom:3px">
-            <span style="font-size:.75rem;text-transform:capitalize">${severity}</span>
-            <span style="font-size:.75rem;font-family:monospace;color:${col}">${count.toLocaleString()}</span>
+            <span style="font-size:.75rem;text-transform:capitalize">${esc(severity)}</span>
+            <span style="font-size:.75rem;font-family:monospace;color:${col}">${fmtNum(count)}</span>
           </div>
           <div class="progress-bar" style="height:6px">
             <div class="progress-fill" style="width:${pct}%;background:${col}"></div>
@@ -404,7 +404,8 @@ const Charts = {
   /**
    * IP risk score gauge (simple colored bar)
    */
-  ipRiskGauge(score) {
+  ipRiskGauge(value) {
+    const score = Number(value) || 0;
     const col  = score >= 75 ? 'var(--bad)' : score >= 50 ? 'var(--warn)' : score >= 25 ? 'var(--signal)' : 'var(--ok)';
     const label = score >= 75 ? 'Critical' : score >= 50 ? 'High' : score >= 25 ? 'Medium' : 'Low';
     return `

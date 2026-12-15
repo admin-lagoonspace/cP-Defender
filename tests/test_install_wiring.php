@@ -126,10 +126,11 @@ t_ok(strpos($test, 'perl -cw "$WHM_CGI"') === false,
 t_contains($test, '_INTERP', 'the interpreter is taken from the shebang');
 t_contains($test, '-x "$_INTERP"', 'and checked to exist');
 
-// acls=any is deliberate; the check looked for acls=all and called it missing.
-t_ok(strpos($test, 'grep -q "acls=all" "$APPCONF" && pass') === false,
-    'the acls check no longer demands acls=all specifically');
-t_contains($install, 'acls=any', 'the installer still writes acls=any');
+// The self-test and the installer name the same value. They once did not, and
+// every correct install was called broken. It is acls=all now: see
+// test_panel_admin_only.php.
+t_contains($test, 'grep -qx \'acls=all\' "$APPCONF"', 'the acls check asks for what the installer writes');
+t_contains($install, "\nacls=all\n", 'and the installer writes it');
 
 // cpsrvd rewrites its process title, so an exact-name match never finds it.
 t_ok(strpos($test, 'pgrep -x cpsrvd') === false,

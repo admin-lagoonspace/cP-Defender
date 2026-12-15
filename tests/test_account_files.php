@@ -285,9 +285,12 @@ Database::setSetting('auto_quarantine', '1');
 $s = new Scanner();
 $f = $h . '/public_html/x.php';
 foreach (['quarantine', 'delete'] as $how) {
-    file_put_contents($f, t_inert_payload('x'));
+    file_put_contents($f, t_inert_payload('x') . str_repeat("\n# confirmed by a person", 30));
     chown($f, $a['uid']);
-    $id = Database::insert('threats', ['file_path' => $f, 'threat_name' => 'T', 'severity' => 'high', 'status' => 'active']);
+    // Only an exact copy of confirmed malware is deleted without a copy.
+    LearnedSignatures::learn($f, 'operator:x.php', 'taught by an operator');
+    $name = (string) (LearnedSignatures::match((string) file_get_contents($f))['name'] ?? 'T');
+    $id = Database::insert('threats', ['file_path' => $f, 'threat_name' => $name, 'severity' => 'high', 'status' => 'active']);
     AccountFiles::$interpreters = ['/nonexistent'];
     $how === 'quarantine' ? $s->quarantine($f, $id) : $s->applyThreatPolicy($f, $id, 'high');
     AccountFiles::$interpreters = null;

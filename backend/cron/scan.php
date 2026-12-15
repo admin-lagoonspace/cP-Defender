@@ -177,6 +177,16 @@ Logger::info("scan.php: Starting job $jobId ({$job['scan_type']}) on $scanPath"
            . " (pid $workerPid, pgid $workerPgid)");
 $t = microtime(true);
 
+// SERV-72: one crafted file took the process past PHP's memory limit. No catch
+// block runs for that, so the job stayed "running" and the rest of the server
+// was never read. $reserve is given back so this still has room to run.
+$reserve = str_repeat('x', 2097152);
+register_shutdown_function(function () use (&$reserve, $jobId) {
+    $reserve = null;
+    @ini_set('memory_limit', '-1');      // first: on 7.4 the handler itself ran out
+    Scanner::closeAfterFatal((int) $jobId, error_get_last());
+});
+
 try {
     // One worker covers every configured path.
     //

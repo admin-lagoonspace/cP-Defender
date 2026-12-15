@@ -26,11 +26,12 @@ require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/Heuristics.php';
 require_once __DIR__ . '/ThreatStore.php';
+require_once __DIR__ . '/PathGuard.php';
 
 class Prevent
 {
     /** The shipped, screened incident fingerprints (SERV-39 and SERV-45 R1.1). */
-    public const KIT_FROM = ['web-shell-kit-2026-12', 'web-shell-kit-2026-12b', 'sql-admin-creator-2026-12', 'packed-shell-2026-12', 'incident-2026-12-12', 'incident-2026-12-13', 'cache-dropin-2026-12-13'];
+    public const KIT_FROM = ['web-shell-kit-2026-12', 'web-shell-kit-2026-12b', 'sql-admin-creator-2026-12', 'packed-shell-2026-12', 'incident-2026-12-12', 'incident-2026-12-13', 'incident-2026-12-13b', 'incident-2026-12-13c', 'cache-dropin-2026-12-13'];
 
     /** SERV-39 rules that count as SERV-45 indicators (R1.6, R1.7). */
     public const KIT_INDICATORS = ['random_dir_chain', 'kit_php_ini', 'lock_htaccess'];
@@ -287,28 +288,21 @@ class Prevent
     {
         $root = self::wpRoot($path);
         if ($root === null) { return 0; }
-        $n = 0;
-        $d = dirname(str_replace('\\', '/', $path));
-        for ($i = 0; $i < 16 && strlen($d) >= strlen($root); $i++) {
-            if (is_link($d)) { break; }
-            $st = @stat($d);
-            if (is_array($st) && ($st['mode'] & 0777) === 0555) {
-                if (@chmod($d, 0755)) {
-                    $n++;
-                    self::record(['kind' => 'permission', 'path' => $d, 'rule' => 'parent_unlock',
-                                  'action' => 'mode 0555 -> 0755', 'status' => 'done',
-                                  'detail' => 'made writable so ' . $why . ' could complete',
-                                  'old_mode' => 0555, 'new_mode' => 0755]);
-                } else {
-                    self::record(['kind' => 'permission', 'path' => $d, 'rule' => 'parent_unlock',
-                                  'action' => 'mode 0555 -> 0755', 'status' => 'failed',
-                                  'detail' => 'chmod failed: ' . (error_get_last()['message'] ?? 'unknown')]);
-                }
-            }
-            if ($d === $root) { break; }
-            $d = dirname($d);
+        // By the helper, on folders it opened without following a link, and
+        // only the account's own.
+        $r = PathGuard::unlock(DIRECTORY_SEPARATOR === '/' ? $path : str_replace('\\', '/', $path), $root);
+        if (empty($r['ok'])) {
+            self::record(['kind' => 'permission', 'path' => dirname($path), 'rule' => 'parent_unlock',
+                          'action' => 'mode 0555 -> 0755', 'status' => 'failed', 'detail' => 'not done: ' . $r['error']]);
+            return 0;
         }
-        return $n;
+        foreach ((array) $r['unlocked'] as $d) {
+            self::record(['kind' => 'permission', 'path' => $d, 'rule' => 'parent_unlock',
+                          'action' => 'mode 0555 -> 0755', 'status' => 'done',
+                          'detail' => 'made writable so ' . $why . ' could complete',
+                          'old_mode' => 0555, 'new_mode' => 0755]);
+        }
+        return count((array) $r['unlocked']);
     }
 
     /**
@@ -322,9 +316,11 @@ class Prevent
     {
         if (($p = self::storeProblem()) !== null) { return ['ok' => false, 'error' => 'no backup taken: ' . $p]; }
         if (is_link($path) || !is_file($path)) { return ['ok' => false, 'error' => 'not a regular file']; }
-        $st   = @stat($path);
+        // Where the helper can reach it, through no link: the copy is made from what it opens.
+        $st = PathGuard::stat($path);
+        if (empty($st['ok']) || empty($st['exists'])) { return ['ok' => false, 'error' => 'not taken: ' . ($st['error'] ?? 'gone')]; }
         $hash = @hash_file('sha256', $path);
-        if (!is_array($st) || $hash === false) { return ['ok' => false, 'error' => 'it could not be read'];  }
+        if ($hash === false) { return ['ok' => false, 'error' => 'it could not be read'];  }
         try {
             // Through the verdict gate like every other writer: bytes an
             // operator has already marked not-malware at this path are theirs,
@@ -354,53 +350,38 @@ class Prevent
             return ['ok' => false, 'error' => 'the quarantine directory could not be created'];
         }
         $dest = $qDir . '/' . basename($path) . '_' . $tid . '.quarantine';
-        if (!@copy($path, $dest) || @hash_file('sha256', $dest) !== $hash) {
+        $c = PathGuard::copy($path, $dest);
+        if (empty($c['ok']) || ($c['sha256'] ?? '') !== $hash || [$c['dev'], $c['ino']] !== [$st['dev'], $st['ino']]) {
             @unlink($dest);
             Database::query('DELETE FROM threats WHERE id=?', [$tid]);
             return ['ok' => false, 'error' => 'the backup copy could not be written and verified'];
         }
         @chmod($dest, 0600);
         $at = time();
+        // Where it really is, as Scanner::quarantine() records it: without
+        // this, a link changed later would lead the restore somewhere else.
+        $real = (string) ($c['real'] ?? '') ?: null;
         Database::query(
             "UPDATE threats SET status='quarantined', action_taken='backup before repair', resolved_at=?,
                     quarantined_at=?, quarantine_path=?, quarantine_expires_at=?, quarantine_state='known',
-                    orig_uid=?, orig_gid=?, prev_mode=? WHERE id=?",
+                    quarantine_hash=?, orig_real=?, orig_uid=?, orig_gid=?, prev_mode=? WHERE id=?",
             [$at, $at, $dest, Quarantine::deadline($at, null, self::BACKUP_PREFIX . $kind),
-             (int) $st['uid'], (int) $st['gid'], ((int) $st['mode']) & 07777, $tid]);
+             $hash, $real, (int) $st['uid'], (int) $st['gid'], ((int) $st['mode']) & 07777, $tid]);
         return ['ok' => true, 'threat_id' => $tid, 'dest' => $dest, 'hash' => $hash];
     }
 
     /**
      * Write $bytes over $path atomically (temp file and rename in the same
      * directory), keeping owner and group; $mode null keeps the current mode.
+     * A file that is not there gets the owner and group of $like.
      */
-    public static function atomicWrite(string $path, string $bytes, ?int $mode): bool
+    public static function atomicWrite(string $path, string $bytes, ?int $mode, string $like = ''): bool
     {
-        $st = @stat($path);
-        $tmp = dirname($path) . '/.sg-prevent-' . bin2hex(random_bytes(6)) . '.tmp';
-        if (@file_put_contents($tmp, $bytes) !== strlen($bytes)) { @unlink($tmp); return false; }
-        if (is_array($st)) {
-            if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
-                @chown($tmp, (int) $st['uid']);
-                @chgrp($tmp, (int) $st['gid']);
-            }
-            @chmod($tmp, $mode !== null ? $mode : (((int) $st['mode']) & 07777));
-        } elseif ($mode !== null) {
-            @chmod($tmp, $mode);
-        }
-        if (!@rename($tmp, $path)) {
-            // A read-only target refuses on some filesystems (and on Windows);
-            // the lock is exactly what is being repaired, so lift it once.
-            $was = is_array($st) ? (((int) $st['mode']) & 07777) : null;
-            @chmod($path, 0644);
-            if (!@rename($tmp, $path)) {
-                if ($was !== null) { @chmod($path, $was); }
-                @unlink($tmp);
-                return false;
-            }
-        }
+        // The owner a new file gets is all that is read from $like.
+        $l = $like !== '' ? PathGuard::stat($like) : [];
+        $r = PathGuard::write($path, $bytes, $mode, isset($l['uid']) ? (int) $l['uid'] : null, isset($l['gid']) ? (int) $l['gid'] : null);
         clearstatcache(true, $path);
-        return true;
+        return !empty($r['ok']);
     }
 
     /**
@@ -420,7 +401,8 @@ class Prevent
         $path = (string) $a['path'];
         if ($a['kind'] === 'permission') {
             if ($a['old_mode'] === null || !file_exists($path)) { return ['success' => false, 'error' => 'nothing to put back']; }
-            if (!@chmod($path, (int) $a['old_mode'])) { return ['success' => false, 'error' => 'chmod failed'];  }
+            $c = PathGuard::chmod($path, (int) $a['old_mode']);
+            if (empty($c['ok'])) { return ['success' => false, 'error' => 'not undone: ' . $c['error']];  }
         } else {
             $tid = (int) ($a['threat_id'] ?? 0);
             if ($tid <= 0) { return ['success' => false, 'error' => 'this action kept no copy'];  }
@@ -429,11 +411,16 @@ class Prevent
                 if ($now === false || !hash_equals((string) $a['new_hash'], $now)) {
                     return ['success' => false, 'error' => 'the file has changed since the repair; restore the backup by hand (finding #' . $tid . ')'];
                 }
-                $aside = $path . '.sg-undo-' . bin2hex(random_bytes(4));
-                if (!@rename($path, $aside)) { return ['success' => false, 'error' => 'the repaired file could not be moved aside']; }
+                // Aside into our own store, not beside it: the folder is the account's.
+                if (($sp = self::storeProblem()) !== null) { return ['success' => false, 'error' => $sp]; }
+                $aside = Database::storagePath('quarantine') . '/undo-' . bin2hex(random_bytes(6));
+                $st = PathGuard::stat($path);
+                $m = PathGuard::move($path, $aside, false);
+                if (empty($m['ok'])) { return ['success' => false, 'error' => 'the repaired file could not be moved aside: ' . $m['error']]; }
                 $r = QuarantineRestore::run(['id' => (string) $tid], ['apply' => true, 'by' => $by]);
                 if ((int) ($r['restored'] ?? 0) !== 1) {
-                    @rename($aside, $path);
+                    PathGuard::write($path, (string) @file_get_contents($aside), (int) ($st['mode'] ?? 0644), $st['uid'] ?? null, $st['gid'] ?? null, '');
+                    @unlink($aside);
                     return ['success' => false, 'error' => 'the backup could not be restored; the repaired file was put back'];
                 }
                 @unlink($aside);

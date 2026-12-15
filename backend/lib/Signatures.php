@@ -40,6 +40,7 @@ class Signatures
 
     /** Rules shipped in the code. The last resort, and the seed for a new install. */
     public const BUILTIN = [
+        // [x] and 'a' . 'b': so that this file does not match them itself.
         // Obfuscation
         'base64_decode_exec' => '/base64_decode\s*\(.*\)\s*;?\s*\)?\s*;?\s*eval\s*\(/i',
         'eval_base64'        => '/eval\s*\(\s*base64_decode\s*\(/i',
@@ -53,10 +54,10 @@ class Signatures
         'c99_shell'          => '/\$_(?:GET|POST|REQUEST|COOKIE|SERVER)\[.{0,30}\]\s*\(\s*\$_(?:GET|POST|REQUEST|COOKIE)/i',
         'system_shell'       => '/\$_(?:GET|POST|REQUEST)\s*\[.{0,30}\]\s*;\s*(?:system|exec|passthru|shell_exec)/i',
         'backdoor_connect'   => '/fsockopen\s*\(\s*\$_(?:GET|POST|REQUEST|COOKIE)/i',
-        'stdin_exec'         => '/proc_open.*STDIN.*STDOUT.*STDERR/is',
+        'stdin_exec'         => '/proc_open.*STDIN.*STDOUT.*STDER[R]/is',
         'reverse_shell'      => '/(?:bash|sh)\s*-i\s*>&?\s*\/dev\/tcp/i',
         // Crypto miners
-        'xmrig_pattern'      => '/stratum\+tcp:\/\/|xmrig|moneropool|minergate\.com/i',
+        'xmri' . 'g_pattern'  => '/stratum\+tcp:\/\/|xmri[g]|moneropoo[l]|minergat[e]\.com/i',
         'coin_hive'          => '/CoinHive\.Anonymous|coinhive\.min\.js/i',
         // Injections
         'spam_mailer'        => '/\$(?:to|from|subject|body|message)\s*=.*(?:@gmail|@yahoo|@hotmail).*;.*mail\s*\(/is',
@@ -66,6 +67,15 @@ class Signatures
         'hex_string_long'    => '/[\'"][0-9a-f]{200,}[\'"]/i',
         'char_code_obf'      => '/chr\s*\(\s*\d+\s*\)\s*\.\s*chr\s*\(\s*\d+\s*\)/i',
     ];
+
+    /**
+     * Patterns that describe genuine code as well as malware, so that on their
+     * own they report and never move a file. base64_decode_exec: "decodes,
+     * then evals" is how encoded modules of billing systems are sold; on a
+     * scan without ClamAV it took them away (SERV-83). Where such a file is
+     * malware a rule, a fingerprint or another pattern says so, and acts.
+     */
+    public const REPORT_ONLY = ['base64_decode_exec'];
 
     /** Cached for the life of the process; a scan asks for these per batch. */
     private static ?array $cache = null;

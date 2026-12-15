@@ -24,6 +24,7 @@ class PhpFlow
     private const MAX_FNS    = 64;
     private const MAX_STEPS  = 600;
     private const MAX_EXPR   = 4096;
+    private const MAX_WAYS   = 400;      // offsets ways() looks at in one file
 
     /** False when the file is too big or too dense to follow: nothing may act on it. */
     public bool $ok = true;
@@ -33,6 +34,7 @@ class PhpFlow
     /** @var callable fn(string $expr, PhpFlow $f, int $fn, int $before): bool */
     private $leaf;
     private int $steps = 0;
+    private int $tries = 0;
     /** @var array<int,array{0:int,1:int,2:int}> open, close, header start */
     private array $blocks = [];
     /** @var array<int,array{0:int,1:int}> from this offset on, a statement began there */
@@ -41,6 +43,8 @@ class PhpFlow
     private array $fns = [];
     /** @var array<string,array<int,array{off:int,fn:int,key:?string,op:string,from:int,to:int,idx:?string,each:bool}>> */
     private array $defs = [];
+    /** @var array<string,array> what was already read once: calls, returns and globals of a function, arguments at an offset */
+    private array $seen = [];
 
     /**
      * @param string $txt  the file with comments and HTML blanked
@@ -49,7 +53,7 @@ class PhpFlow
     public function __construct(string $txt, string $code, callable $leaf)
     {
         $this->txt = $txt; $this->code = $code; $this->leaf = $leaf;
-        $this->ok = strlen($txt) === strlen($code) && !preg_match('/\b(?:endif|endswitch|goto)\b/i', $code)
+        $this->ok = strlen($txt) === strlen($code) && !self::has('/\b(?:endif|endswitch|goto)\b/i', $code)
                     && $this->readBlocks() && $this->readFunctions() && $this->readDefs();
     }
 
@@ -69,6 +73,14 @@ class PhpFlow
      */
     public static function masks(string $content): ?array
     {
+        // Several rules ask about the same file in turn, and 2 MB take 0.1 s.
+        static $last = [null, null];
+        if ($last[0] !== $content) { $last = [$content, self::masksOf($content)]; }
+        return $last[1];
+    }
+
+    private static function masksOf(string $content): ?array
+    {
         $blank = function (string $s): string { return (string) preg_replace('/[^\n]/', ' ', $s); };
         // An unclosed heredoc is searched for to the end of its window, once for each <<<.
         if (substr_count($content, '<<<') > 64) { return null; }
@@ -81,11 +93,119 @@ class PhpFlow
         if (!is_string($txt)) { return null; }
         $code = preg_replace_callback(self::MASK, function (array $m) use ($blank): string {
             $s = $m[0];
-            if ($s[0] === '<') { return $blank($s); }
-            return preg_match('/\A[\'"]\w{0,64}[\'"]\z/', $s) ? $s : $s[0] . $blank((string) substr($s, 1, -1)) . (strlen($s) > 1 ? substr($s, -1) : '');
-        }, $txt);
+            if (strpos('</#?', $s[0]) !== false) { return $blank($s); }
+            return preg_match('/\A([\'"])\w{0,64}\1\z/', $s) ? $s : $s[0] . $blank((string) substr($s, 1, -1)) . (strlen($s) > 1 ? substr($s, -1) : '');
+        }, $content);
         return is_string($code) ? [$txt, $code] : null;
     }
+
+    /** Matches one call of all() keeps: more than any caller reads. */
+    private const MAX_FOUND = 4096;
+
+    /** all() stopped at MAX_FOUND since this was last cleared: the rest was not read. */
+    public static bool $cut = false;
+
+    /**
+     * The same pattern, written so that a file made for it cannot make it slow.
+     *
+     * PCRE looks for a character every match must contain, up to 5,000 bytes
+     * ahead, again from each place a match could begin. 2 MB of "user " took
+     * /eval\s*\(\s*"/ 8 seconds that way, and 29 with other words. A second
+     * branch that can never match means there is no such character; what is
+     * found, and where, stays the same. Short texts do not need it.
+     */
+    public static function fast(string $rx, string $s): string
+    {
+        static $made = [];
+        if (strlen($s) < 16384) { return $rx; }
+        if (isset($made[$rx])) { return $made[$rx]; }
+        if (count($made) > 1024) { $made = []; }
+        $end = strrpos($rx, ['(' => ')', '{' => '}', '[' => ']', '<' => '>'][$rx[0]] ?? $rx[0]);
+        // One that only looks at the start must go on looking only there.
+        return $made[$rx] = preg_match('/\A.(?:\\\\A|\^|\(\*)/', $rx) ? $rx
+            : $rx[0] . '(?:' . substr($rx, 1, $end - 1) . '|\\xff\\xfe(?!))' . substr($rx, $end);
+    }
+
+    /** preg_match() on a whole file: never slow, and "gave up" is not "no". */
+    public static function has(string $rx, string $s, ?array &$m = null, int $flags = 0, int $at = 0): bool
+    {
+        $r = preg_match(self::fast($rx, $s), $s, $m, $flags, $at);
+        if ($r === false) { throw new \RuntimeException('a pattern gave up (error ' . preg_last_error() . ')'); }
+        return $r === 1;
+    }
+
+    /**
+     * Is there an $a with a $b no more than $gap bytes after it, and none of
+     * $stop between them? What /$a[^;]{0,gap}?$b/ asks; that reads $gap bytes
+     * again from every $a, and 2 MB of "eval(" took 20 seconds.
+     */
+    public static function near(string $a, int $gap, string $b, string $s, string $stop = ';'): bool
+    {
+        return self::pairs($a, $gap, $b, $s, $stop, 1) !== [];
+    }
+
+    /**
+     * The same, every such pair: [$a's match, $b's match], both with offsets.
+     * Each $b is looked for once. $b must not match any of $stop. $jump: go on
+     * after the pair, as preg_match_all() does, not at the next $a. Mirrors
+     * pairs() in monitor.py.
+     * @return array<int,array{0:array,1:array}>
+     */
+    public static function pairs(string $a, int $gap, string $b, string $s, string $stop = ';', int $max = self::MAX_FOUND, bool $jump = true): array
+    {
+        $out = []; $at = 0; $next = -1; $n = strlen($s); $x = [];
+        while ($at <= $n && self::has($a, $s, $m, PREG_OFFSET_CAPTURE, $at)) {
+            $end = $m[0][1] + strlen($m[0][0]);
+            if ($next < $end) {
+                if (!self::has($b, $s, $x, PREG_OFFSET_CAPTURE, $end)) { break; }
+                $next = $x[0][1];
+            }
+            $at = max($end, $m[0][1] + 1);
+            $len = $next - $end;
+            if ($len > $gap || ($stop !== '' && strcspn($s, $stop, $end, $len) !== $len)) { continue; }
+            $out[] = [$m, $x];
+            if (count($out) >= $max) { if ($max === self::MAX_FOUND) { self::$cut = true; } break; }
+            if ($jump) { $at = max($at, $next + strlen($x[0][0])); }
+        }
+        return $out;
+    }
+
+    /**
+     * preg_match_all() that stops after MAX_FOUND matches. 1 MB of "$a=$b;" is
+     * 170,000 matches; PHP ran out of its 128 MB holding them, which no catch can
+     * stop, and one such file ended the scan (SERV-72). A pattern the engine
+     * gives up on throws: that rule did not judge the file, and the scan says so.
+     */
+    public static function all(string $rx, string $s, ?array &$m = null, int $flags = 0): int
+    {
+        $sets = []; $at = 0; $n = strlen($s); $fast = self::fast($rx, $s);
+        $one = $flags & (PREG_OFFSET_CAPTURE | PREG_UNMATCHED_AS_NULL);
+        while ($at <= $n && count($sets) < self::MAX_FOUND) {
+            $r = preg_match($fast, $s, $x, $one | PREG_OFFSET_CAPTURE, $at);
+            if ($r === false) { throw new \RuntimeException('a pattern gave up (error ' . preg_last_error() . ')'); }
+            if ($r === 0) { break; }
+            $len = strlen($x[0][0]);
+            $at  = $x[0][1] + max(1, $len);
+            if (!($one & PREG_OFFSET_CAPTURE)) { $x = array_map(function (array $g) { return $g[0]; }, $x); }
+            $sets[] = $x;
+        }
+        if (count($sets) >= self::MAX_FOUND) { self::$cut = true; }
+        $m = $sets;
+        if (!($flags & PREG_SET_ORDER)) {
+            $none = $one & PREG_OFFSET_CAPTURE ? ['', -1] : '';
+            $groups = 1 + (int) max(0, preg_match_all('/(?<!\\\\)\((?!\?)/', $rx));
+            foreach ($sets as $x) { $groups = max($groups, count($x)); }
+            $m = [];
+            for ($g = 0; $g < $groups; $g++) {
+                $m[$g] = [];
+                foreach ($sets as $x) { $m[$g][] = $x[$g] ?? $none; }
+            }
+        }
+        return count($sets);
+    }
+
+    /** Statements read of one file; 1 MB of ";" would not fit in memory. */
+    private const MAX_STARTS = 60000;
 
     private function readBlocks(): bool
     {
@@ -106,6 +226,7 @@ class PhpFlow
                 $this->blocks[$b][1] = $i;
                 $start = $paren > 0 ? $was : $i + 1;
             }
+            if (count($this->starts) >= self::MAX_STARTS) { return false; }
             $this->starts[] = [$i, $start];
         }
         return !$stack;
@@ -113,7 +234,7 @@ class PhpFlow
 
     private function readFunctions(): bool
     {
-        preg_match_all('/\bfunction\b\s*(?:&\s*)?(?:(\w+)\s*)?\(/i', $this->code, $m, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
+        self::all('/\bfunction\b\s*(?:&\s*)?(?:(\w+)\s*)?\(/i', $this->code, $m, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
         if (count($m) > self::MAX_FNS) { return false; }
         foreach ($m as $f) {
             $o = $f[0][1] + strlen($f[0][0]);
@@ -147,7 +268,7 @@ class PhpFlow
                                  'from' => $from, 'to' => $to, 'idx' => $idx, 'each' => $each];
         };
         $n = 0;
-        preg_match_all('/\$(\w+)(?:\s*\[([^\]]{0,64})\]|\s*->\s*(\w+))?\s*(\.|\?\?)?=(?![=>])/', $this->code, $m,
+        self::all('/\$(\w+)(?:\s*\[([^\]]{0,64})\]|\s*->\s*(\w+))?\s*(\.|\?\?)?=(?![=>])/', $this->code, $m,
                        PREG_SET_ORDER | PREG_OFFSET_CAPTURE | PREG_UNMATCHED_AS_NULL);
         $n += count($m);
         if ($n > self::MAX_DEFS) { return false; }
@@ -161,7 +282,7 @@ class PhpFlow
             }
             $add($a[1][0], $a[0][1], $key, (string) $a[4][0], $from, $this->operandEnd($from), null, false);
         }
-        preg_match_all('/(?:\blist\s*\(|(?<![\w\])$])\[)([^\[\]()=;]{1,200})[\])]\s*=(?![=>])/i', $this->code, $m, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
+        self::all('/(?:\blist\s*\(|(?<![\w\])$])\[)([^\[\]()=;]{1,200})[\])]\s*=(?![=>])/i', $this->code, $m, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
         $n += count($m);
         if ($n > self::MAX_DEFS) { return false; }
         foreach ($m as $a) {
@@ -170,7 +291,7 @@ class PhpFlow
                 if (preg_match('/\A\s*\$(\w+)\s*\z/', $v, $w)) { $add($w[1], $a[0][1], null, '', $from, $this->operandEnd($from), (string) $i, false); }
             }
         }
-        preg_match_all('/\bforeach\s*\(/i', $this->code, $m, PREG_OFFSET_CAPTURE);
+        self::all('/\bforeach\s*\(/i', $this->code, $m, PREG_OFFSET_CAPTURE);
         $n += count($m[0]);
         if ($n > self::MAX_DEFS) { return false; }
         foreach ($m[0] as [$t, $off]) {
@@ -182,6 +303,29 @@ class PhpFlow
         }
         foreach ($this->defs as &$d) { usort($d, function ($a, $b) { return $a['off'] <=> $b['off']; }); }
         return true;
+    }
+
+    /**
+     * Could this offset run by opening the file? False inside a class and in a
+     * function nothing here calls. Looser than ways(): what has to be true
+     * first is not asked, so an else branch counts. Each function is looked at
+     * once: five functions that call the next one 32 times each are 33 million
+     * ways to get there.
+     */
+    public function live(int $o): bool
+    {
+        $now = [$this->fnAt($o)]; $been = [];
+        for ($d = 0; $now; $d++) {
+            $next = [];
+            foreach ($now as $fn) {
+                if ($fn < 0) { return true; }
+                if (isset($been[$fn]) || $this->fns[$fn]['class'] || $d > 5) { continue; }
+                $been[$fn] = true;
+                foreach ($this->calls($fn) as $c) { $next[] = $this->fnAt($c); }
+            }
+            $now = array_unique($next);
+        }
+        return false;
     }
 
     /** Innermost function at an offset, -1 for the top level. */
@@ -212,6 +356,11 @@ class PhpFlow
     /** Arguments from just inside a bracket. @return array<int,array{0:int,1:int}> */
     public function args(int $at): array
     {
+        return $this->seen['a' . $at] ?? ($this->seen['a' . $at] = $this->readArgs($at));
+    }
+
+    private function readArgs(int $at): array
+    {
         $out = []; $n = strlen($this->code);
         while (count($out) < 64) {
             $e = $this->operandEnd($at);
@@ -240,7 +389,7 @@ class PhpFlow
     {
         if (!$this->ok || $d > 10 || ++$this->steps > self::MAX_STEPS) { return false; }
         if (($this->leaf)($e, $this, $fn, $before)) { return true; }
-        preg_match_all('/(?<![\w>:\\\\$])(\$?\w+)\s*\(/', $e, $m);
+        preg_match_all('/(?<![\w\\\\$])(?<!->|::)(\$?\w+)\s*\(/', $e, $m);
         foreach (array_slice(array_unique($m[1]), 0, 16) as $name) {
             if ($this->returns($name, null, $d + 1)) { return true; }
         }
@@ -273,7 +422,12 @@ class PhpFlow
         }
         if ($fn < 0) { return false; }
         $f = $this->fns[$fn];
-        if (preg_match('/\bglobal\b[^;]{0,400}\$' . $v . '\b/i', substr($this->code, $f['open'], $f['close'] - $f['open']))) {
+        if (!isset($this->seen['g' . $fn])) {
+            self::all('/\bglobal\b([^;]{0,400})/i', substr($this->code, $f['open'], $f['close'] - $f['open']), $m);
+            preg_match_all('/\$(\w+)/', implode(' ', $m[1]), $m);
+            $this->seen['g' . $fn] = array_fill_keys($m[1], true);
+        }
+        if (isset($this->seen['g' . $fn][$v])) {
             return $this->variable($v, $k, -1, strlen($this->code), $callers, $d + 1);
         }
         $i = array_search($v, $f['params'], true);
@@ -315,9 +469,12 @@ class PhpFlow
     {
         foreach ($this->fns as $i => $f) {
             if ($f['name'] === '' || $f['class'] || strcasecmp($f['name'], $name) !== 0) { continue; }
-            preg_match_all('/\breturn\b/i', substr($this->code, $f['open'], $f['close'] - $f['open']), $m, PREG_OFFSET_CAPTURE);
+            if (!isset($this->seen['r' . $i])) {
+                self::all('/\breturn\b/i', substr($this->code, $f['open'], $f['close'] - $f['open']), $m, PREG_OFFSET_CAPTURE);
+                $this->seen['r' . $i] = $m[0];
+            }
             $n = 0;
-            foreach ($m[0] as [$t, $at]) {
+            foreach ($this->seen['r' . $i] as [$t, $at]) {
                 $from = $f['open'] + $at + strlen($t);
                 if ($this->fnAt($from) !== $i) { continue; }
                 $n++;
@@ -333,9 +490,14 @@ class PhpFlow
     /** Offsets just inside the bracket of every call to a function. @return int[] */
     private function calls(int $fn): array
     {
+        return $this->seen['c' . $fn] ?? ($this->seen['c' . $fn] = $this->readCalls($fn));
+    }
+
+    private function readCalls(int $fn): array
+    {
         $name = $this->fns[$fn]['name'];
         if ($name === '' || $this->fns[$fn]['class']) { return []; }
-        preg_match_all('/(?<![\w>:' . ($name[0] === '$' ? '' : '$') . '])' . preg_quote($name, '/') . '\s*\(/i', $this->code, $m, PREG_OFFSET_CAPTURE);
+        self::all('/(?<![\w' . ($name[0] === '$' ? '' : '$') . '])(?<!->|::)' . preg_quote($name, '/') . '\s*\(/i', $this->code, $m, PREG_OFFSET_CAPTURE);
         $out = [];
         foreach (array_slice($m[0], 0, 32) as [$t, $o]) {
             if (!preg_match('/\bfunction\s*&?\s*\z/i', substr($this->code, max(0, $o - 16), min(16, $o)))) { $out[] = $o + strlen($t); }
@@ -355,7 +517,7 @@ class PhpFlow
      */
     public function ways(int $o, int $d = 0): array
     {
-        if (!$this->ok || $d > 5) { return []; }
+        if (!$this->ok || $d > 5 || ++$this->tries > self::MAX_WAYS) { return []; }
         $fn = $this->fnAt($o);
         if ($fn >= 0 && $this->fns[$fn]['class']) { return []; }
         $here = $this->conditions($o, $fn);
@@ -386,7 +548,7 @@ class PhpFlow
         $out = array_merge($out, $h[1]);
 
         // exit, die, return and throw earlier in the same function.
-        preg_match_all('/(?<![\w$>:])(?:exit|die|return|throw|__halt_compiler)\b/i', substr($this->code, max(0, $lo), $o - max(0, $lo)), $m, PREG_OFFSET_CAPTURE);
+        self::all('/(?<![\w$])(?<!->|::)(?:exit|die|return|throw|__halt_compiler)\b/i', substr($this->code, max(0, $lo), $o - max(0, $lo)), $m, PREG_OFFSET_CAPTURE);
         if (count($m[0]) > 32) { return null; }
         foreach ($m[0] as [$t, $x]) {
             $x += max(0, $lo);

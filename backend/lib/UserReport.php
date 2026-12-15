@@ -20,6 +20,7 @@ require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/UserScanRequest.php';
 require_once __DIR__ . '/AccountFiles.php';
+require_once __DIR__ . '/ToolkitFolder.php';
 
 /**
  * Per-user security reports for the cPanel-side plugin.
@@ -258,6 +259,8 @@ class UserReport
             if (($t['status'] ?? '') === 'active') {
                 $active++;
             }
+            // A hacker toolkit names its files after OTHER accounts (SERV-76).
+            $t['file_path'] = ToolkitFolder::forCustomer((string) $t['file_path']);
             // Relative paths: the absolute path adds nothing for someone who
             // only has one home directory, and it is longer than the column.
             $t['relative_path'] = $home !== null && strpos($t['file_path'], $prefix) === 0
@@ -285,6 +288,7 @@ class UserReport
         unset($c);
 
         foreach ($changes as &$ch) {
+            $ch['file_path'] = ToolkitFolder::forCustomer((string) $ch['file_path']);
             $ch['relative_path'] = $home !== null && strpos($ch['file_path'], $prefix) === 0
                 ? substr($ch['file_path'], strlen($prefix))
                 : $ch['file_path'];
@@ -441,6 +445,7 @@ class UserReport
                     if (!isset($byScan[$jid])) { continue; }
                     if (count($byScan[$jid]) >= 50) { continue; }
                     unset($t['scan_job_id']);
+                    $t['file_path'] = ToolkitFolder::forCustomer((string) $t['file_path']);
                     // The path is already inside this account; show it
                     // relative to home so it reads like their own file tree.
                     $t['relative_path'] = (strpos((string) $t['file_path'], $prefix) === 0)

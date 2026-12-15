@@ -170,13 +170,13 @@ $sc = t_code($repo . '/backend/lib/Scanner.php');
  * for a reason that has nothing to do with whether a batch is bounded. Same
  * three claims, asserted against the whole function and the accessor it now
  * calls. */
-$batch = t_fn_body($sc, 'scanBatch', 'php');
-t_ok($batch !== '', 'scanBatch is still where the batch is built');
+$batch = t_fn_body($sc, 'ask', 'php');                        // scanBatch() until SERV-65
+t_ok($batch !== '', 'ask() is where the batch is built');
 t_contains($batch, 'timeout %d', 'each clamscan batch is bounded by timeout(1)');
-t_contains($batch, 'self::batchTimeout()', 'with a limit read from the settings');
+t_contains(t_fn_body($sc, 'answerAll', 'php'), 'self::batchTimeout()', 'with a limit read from the settings');
 t_contains(t_fn_body($sc, 'batchTimeout', 'php'), 'scan_batch_timeout',
     'which is the configurable one, clamped in one place');
-t_contains($batch, '$rc === 124', 'and a batch that is cut off is logged');
+t_contains($batch, "\$r['cut']", 'and a batch that is cut off is logged');
 
 // -- Reaping orphans must not touch cPanel's own clamscan -------------------
 // cPanel runs clamscan for mail. A reaper matching on the process name alone

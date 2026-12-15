@@ -73,6 +73,12 @@ class OwnClamd
     private static $cgroupDir = '/sys/fs/cgroup';
     private static $runBase   = '/run';
     private static $binDirs   = ['/usr/bin/', '/bin/', '/usr/sbin/', '/sbin/'];
+    /** The quota this process last saw in force, in percent of one core. Null: not followed. */
+    private static $quota = null;
+    /** What it falls back to: cpu_limit_percent of one core. */
+    private static $floor = null;
+    /** The last look at the server: [when, all ticks, idle ticks, the daemon's ticks]. */
+    private static $look = null;
     /** How long a unit that has not ended may be without its runtime directory. */
     private static $runDirGrace = 60;
 
@@ -104,7 +110,7 @@ class OwnClamd
      * job's heartbeat going: the stall watchdog would otherwise see ten silent
      * minutes.
      *
-     * @return array{ok:bool,conf:?string,socket:?string,pct:?int,reason:string}
+     * @return array{ok:bool,conf:?string,socket:?string,pct:?int,max?:?int,reason:string}
      */
     public static function acquire(string $clamscan, bool $mayStart, string $notStarting, callable $tick): array
     {
@@ -170,6 +176,10 @@ class OwnClamd
     /** Done with it. The supervisor stops the daemon once nobody else holds a lease. */
     public static function release(): void
     {
+        // Nobody follows the load from here on, so it goes back to its old limit.
+        // Another scan still on it raises it again within seconds.
+        if (self::$quota !== null && self::$quota > self::$floor) { self::setQuota((int) self::$floor); }
+        self::$quota = self::$floor = self::$look = null;
         if (self::$lease !== null) {
             @flock(self::$lease, LOCK_UN);
             @fclose(self::$lease);
@@ -180,11 +190,12 @@ class OwnClamd
     /**
      * A batch failed on it. Stopped if it no longer answers; if it does, the
      * fault was with the batch, and another job may be using it happily.
+     * $hung: it answers, and cannot finish even one line of text. Stopped too.
      */
-    public static function failed(): void
+    public static function failed(bool $hung = false): void
     {
         if (is_dir(self::runDir())
-            && self::talk(self::socket(), 'PING', self::PING_SECONDS) !== 'PONG') { self::stopUnit(); }
+            && ($hung || self::talk(self::socket(), 'PING', self::PING_SECONDS) !== 'PONG')) { self::stopUnit(); }
         self::release();
     }
 
@@ -220,6 +231,129 @@ class OwnClamd
             return ['running' => false, 'known' => false, 'pct' => null, 'memory' => null];
         }
         return ['running' => true] + self::cgroupLimits($pid);
+    }
+
+    /* ══ A share of the machine ═════════════════════════════════════════════ */
+
+    /** Seconds between two looks at the server, and after how many a look is too old. */
+    private const LOOK_EVERY = 3;
+    private const LOOK_OLD   = 60;
+    /** How much the quota may rise at one look. It falls at once. */
+    private const RISE = 50;
+    /** Files scanned at once, at most. Below the daemon's MaxThreads 4 there is no point in more. */
+    private const STREAMS = 4;
+
+    /**
+     * The most it may use on a quiet server, in percent of one core.
+     *
+     * cpu_limit_percent of the machine, but no more than scan_cpu_share_max
+     * percent of it (25, a quarter of the cores), and never less than
+     * cpu_limit_percent of one core, which is all it ever had before.
+     */
+    public static function ceiling(int $pct, ?int $cores = null): int
+    {
+        $cores = $cores ?? self::cores();
+        $share = max(0, min(50, (int) (Database::setting('scan_cpu_share_max', '25') ?? 25)));
+        return max($pct, min($pct, $share) * $cores);
+    }
+
+    private static function cores(): int
+    {
+        return (int) preg_match_all('/^cpu\d+ /m', (string) @file_get_contents(self::$procDir . '/stat'));
+    }
+
+    /**
+     * The quota for the next seconds: half of what is spare, where spare is
+     * what stands idle now plus what the daemon itself is using.
+     *
+     * @param float $idle share of the machine that did nothing, 0 to 1
+     * @param float $ours cores the daemon used
+     * @param float $load the one-minute load average
+     */
+    public static function want(int $floor, int $ceiling, int $now, int $cores, float $idle, float $ours, float $load): int
+    {
+        // More work waiting than there are cores, our own not counted.
+        if ($load - $ours > $cores) { return $floor; }
+        $half = (int) round(($idle * $cores + $ours) * 50);
+        return max($floor, min($ceiling, $half, $now + self::RISE));
+    }
+
+    /**
+     * Follow the load. Called every few seconds while a scan runs; does nothing
+     * until LOOK_EVERY seconds after the last look. When it cannot tell how busy
+     * the server is, it goes back to $floor.
+     *
+     * The kernel's file is written, not systemctl set-property: that leaves a
+     * drop-in behind for the next start. If systemd writes its own value again
+     * (daemon-reload), that is the old limit, and the next look raises it.
+     *
+     * @param int|null $floor what the daemon was started with; null is no quota
+     */
+    public static function pace(?int $floor, ?float $now = null): void
+    {
+        if ($floor === null) { return; }
+        $now = $now ?? microtime(true);
+        if (self::$look !== null && $now >= self::$look[0] && $now - self::$look[0] < self::LOOK_EVERY) { return; }
+        $ceiling = self::ceiling($floor);
+        $f = self::inForce();
+        if (!$f['known'] || $f['pct'] === null) { self::$quota = self::$look = null; return; }
+        self::$quota = $f['pct'];
+        self::$floor = $floor;
+
+        $pid  = (int) @file_get_contents(self::runDir() . '/av.pid');
+        $stat = (string) @file_get_contents(self::$procDir . '/stat');
+        $own  = (string) @file_get_contents(self::$procDir . '/' . $pid . '/stat');
+        $load = (string) @file_get_contents(self::$procDir . '/loadavg');
+        $cpu  = preg_match('/^cpu +([\d ]+)$/m', $stat, $m) ? array_map('intval', explode(' ', $m[1])) : [];
+        $own  = explode(' ', substr($own, (int) strrpos($own, ')') + 2));
+        if (count($cpu) < 4 || !isset($own[12]) || !is_numeric(strtok($load, ' '))) {
+            self::$look = null;
+            if (self::$quota > $floor) { self::setQuota($floor); }
+            return;
+        }
+        // The first eight; guest time is in user time already. Waiting for the
+        // disk is not idle here.
+        $look = [$now, array_sum(array_slice($cpu, 0, 8)), $cpu[3], (int) $own[11] + (int) $own[12]];
+        $last = self::$look;
+        self::$look = $look;
+        $all  = $last === null ? 0 : $look[1] - $last[1];
+        if ($all <= 0 || $now - $last[0] > self::LOOK_OLD) { return; }
+        $cores = self::cores();
+        $want  = self::want($floor, $ceiling, self::$quota, $cores, max(0, $look[2] - $last[2]) / $all,
+                            max(0, $look[3] - $last[3]) / $all * $cores, (float) $load);
+        if ($want === self::$quota || (abs($want - self::$quota) < 10 && $want !== $floor && $want !== $ceiling)) { return; }
+        self::setQuota($want);
+    }
+
+    /** One connection is one file at a time, so more than one core needs more of them. */
+    public static function streams(): int
+    {
+        return self::$quota === null || self::$quota < 100 ? 1
+             : min(self::STREAMS, (int) ceil(self::$quota / 100) + 1);
+    }
+
+    /** Change the quota of OUR unit, and of nothing else. */
+    private static function setQuota(int $pct): void
+    {
+        $pid = (int) @file_get_contents(self::runDir() . '/av.pid');
+        $raw = (string) @file_get_contents(self::$procDir . '/' . $pid . '/cgroup');
+        $u   = preg_quote('/' . self::UNIT, '#');
+        if (preg_match('#^\d+:((?:[^:\n]*,)?cpu(?:,[^:\n]*)?):(/[^\n]*' . $u . ')$#m', $raw, $m)) {
+            foreach ([$m[1], 'cpu'] as $mount) {
+                $d = self::$cgroupDir . '/' . $mount . $m[2];
+                $period = (int) @file_get_contents($d . '/cpu.cfs_period_us');
+                if ($period > 0) {
+                    @file_put_contents($d . '/cpu.cfs_quota_us', (string) (int) ($period * $pct / 100));
+                    break;
+                }
+            }
+        } elseif (!preg_match('#^\d+:(?:[^:\n]*,)?cpu[,:]#m', $raw) && preg_match('#^0::(/[^\n]*' . $u . ')$#m', $raw, $m)) {
+            $file = self::$cgroupDir . $m[1] . '/cpu.max';
+            if (is_file($file)) { @file_put_contents($file, $pct * 1000 . ' 100000'); }
+        }
+        // What the kernel says now, not what was asked for.
+        $f = self::inForce();
+        self::$quota = $f['known'] ? $f['pct'] : null;
     }
 
     /* ══ What it needs ══════════════════════════════════════════════════════ */
@@ -417,14 +551,18 @@ class OwnClamd
         // it, that is now; otherwise the value in force is what is reported.
         if ($mayStart && $had !== $pct && self::alone()) { return null; }
         $f = self::inForce();
-        if (!$f['known'] || $f['pct'] !== $had) { return $bad('is not under its CPU limit'); }
+        // Another scan may have raised it (pace()), but never past the ceiling.
+        $in = $f['pct'] === $had || ($had !== null && $f['pct'] !== null
+            && $f['pct'] > $had && $f['pct'] <= self::ceiling((int) $had));
+        if (!$f['known'] || !$in) { return $bad('is not under its CPU limit'); }
         return self::ready($had);
     }
 
     private static function ready(?int $pct): array
     {
         return ['ok' => true, 'conf' => self::workDir() . '/client.conf',
-                'socket' => self::socket(), 'pct' => $pct, 'reason' => ''];
+                'socket' => self::socket(), 'pct' => $pct,
+                'max' => $pct === null ? null : self::ceiling($pct), 'reason' => ''];
     }
 
     /** Start it and prove what it is running under. Null when ready, else why not. */
@@ -509,7 +647,8 @@ class OwnClamd
         $work  = self::workDir();
         $props = [
             'MemoryMax=' . self::MEMORY_MAX, 'MemorySwapMax=0', 'CPUWeight=10', 'IOWeight=10',
-            'Nice=' . (int) round(19 * (1.0 - ($pct ?? 100) / 100.0)),
+            // With a limit it is always last in line: the limit now moves with the load.
+            'Nice=' . ($pct === null ? 0 : 19),
             'IOSchedulingClass=idle', 'OOMScoreAdjust=500',
             'RuntimeDirectory=' . self::RUN_NAME, 'RuntimeDirectoryMode=0700', 'UMask=0077',
             'KillMode=control-group', 'TimeoutStopSec=10',

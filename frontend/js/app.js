@@ -43,7 +43,7 @@ function applyModeUI(mode) {
   if (userEl) userEl.placeholder = isStandalone ? 'admin' : 'root';
   if (hint)  hint.textContent  = isStandalone
     ? 'Local admin credentials set during installation'
-    : 'Uses your existing cPanel / WHM credentials  ·  Demo: demo / demo';
+    : 'Uses your existing cPanel / WHM credentials';
   if (badge) badge.innerHTML = isStandalone
     ? '<span style="font-size:.68rem;padding:3px 10px;border-radius:20px;background:var(--ok-bg);color:var(--ok);border:1px solid var(--ok);letter-spacing:.05em">⚡ STANDALONE LINUX</span>'
     : '<span style="font-size:.68rem;padding:3px 10px;border-radius:20px;background:var(--signal-bg);color:var(--signal);border:1px solid var(--rule);letter-spacing:.05em">🖥 cPANEL / WHM</span>';
@@ -72,7 +72,16 @@ const Auth = {
     location.reload();
   },
 
+  // The panel is for the administrator. The server decides; this only spares
+  // everybody else eighteen pages of nothing.
+  mayEnter(u) { return !!u && (u.role === 'admin' || u.role === 'root'); },
+
   init() {
+    if (this.isLoggedIn() && !this.mayEnter(JSON.parse(localStorage.getItem('sg_user') || '{}'))) {
+      // Not kept: root may be the next one to sign in with this browser.
+      localStorage.removeItem('sg_token');
+      localStorage.removeItem('sg_user');
+    }
     if (this.isLoggedIn()) {
       document.getElementById('login-screen').style.display = 'none';
       const u = JSON.parse(localStorage.getItem('sg_user') || '{}');
@@ -96,14 +105,35 @@ const Auth = {
   }
 };
 
+// Signed in, and not an administrator: say so, where the sign-in form was.
+function noAccess(username) {
+  localStorage.removeItem('sg_token');
+  localStorage.removeItem('sg_user');
+  if (typeof dismissSplash === 'function') dismissSplash();
+  const who = document.getElementById('no-access-user');
+  if (who) who.textContent = username ? 'You are signed in as ' + username + '.' : '';
+  document.getElementById('login-form').classList.add('hidden');
+  document.getElementById('no-access').classList.remove('hidden');
+  document.getElementById('login-screen').style.display = '';
+}
+
 // ── Toast Notifications ───────────────────────────────────────────────────────
-function toast(msg, type = 'info') {
+function toast(msg, type = 'info', ms = 3500) {
   const el = document.createElement('div');
   el.className = `toast ${type}`;
   const icons = { success: '✓', error: '✕', info: 'ℹ', warn: '⚠' };
-  el.innerHTML = `<span style="font-size:1rem">${icons[type]||'ℹ'}</span><span>${msg}</span>`;
+  // Text, never HTML. Messages carry file names, attachment names and answers of
+  // the server, and those hold whatever a stranger put there. A caller must not
+  // escape them either: it would be read as written.
+  const icon = document.createElement('span');
+  icon.style.fontSize = '1rem';
+  icon.textContent = icons[type] || 'ℹ';
+  const text = document.createElement('span');
+  text.style.whiteSpace = 'pre-line';
+  text.textContent = String(msg ?? '');
+  el.append(icon, text);
   document.getElementById('toast-container').appendChild(el);
-  setTimeout(() => el.remove(), 3500);
+  setTimeout(() => el.remove(), ms);
 }
 
 // ── Page Navigation ───────────────────────────────────────────────────────────
@@ -144,8 +174,8 @@ function assetUrl(path) {
 
 function loadingMark(caption) {
   return '<div class="ss-load" style="padding:28px 0">'
-       + '<img class="on-light" src="' + assetUrl('images/icon.png') + '" alt="">'
-       + '<img class="on-dark" src="' + assetUrl('images/icon-dark.png') + '" alt="">'
+       + '<img class="on-light" src="' + safeUrl(assetUrl('images/icon.png')) + '" alt="">'
+       + '<img class="on-dark" src="' + safeUrl(assetUrl('images/icon-dark.png')) + '" alt="">'
        + '<span class="ss-cap">' + esc(caption || 'Loading…') + '</span>'
        + '</div>';
 }
@@ -294,7 +324,8 @@ function reltime(ts) {
 }
 
 function fmtBytes(b) {
-  if (b < 1024)     return `${b} B`;
+  b = Number(b) || 0;
+  if (b < 1024)     return `${Number(b)} B`;
   if (b < 1048576)  return `${(b/1024).toFixed(1)} KB`;
   return `${(b/1048576).toFixed(1)} MB`;
 }
@@ -304,7 +335,8 @@ function fmtNum(n) {
 }
 
 function sevBadge(sev) {
-  return `<span class="sev sev-${sev}">${sev.toUpperCase()}</span>`;
+  const s = String(sev ?? '');
+  return `<span class="sev sev-${esc(s)}">${esc(s.toUpperCase())}</span>`;
 }
 
 // The element lookup every handler uses.
@@ -344,8 +376,8 @@ function uiDialogResolve(result) {
 
 /**
  * @param {{title:string, body:string, pre?:string, ok?:string,
- *          danger?:boolean, cancel?:string|null}} o
- * @returns {Promise<boolean>}
+ *          danger?:boolean, cancel?:string|null, alt?:string}} o
+ * @returns {Promise<boolean|'alt'>} 'alt' for the extra, red button
  */
 function uiConfirm(o) {
   return new Promise(resolve => {
@@ -363,6 +395,10 @@ function uiConfirm(o) {
     const ok = g('uid-ok');
     ok.textContent = o.ok || 'OK';
     ok.className   = 'btn btn-sm ' + (o.danger ? 'btn-danger' : 'btn-primary');
+
+    const alt = g('uid-alt');
+    alt.textContent = o.alt || '';
+    alt.classList.toggle('hidden', !o.alt);
 
     const cancel = g('uid-cancel');
     if (o.cancel === null) { cancel.classList.add('hidden'); }
@@ -411,7 +447,7 @@ async function checkForUpdates(forceLive = false) {
       // no notes url.
       if (relLink) {
         if (d.release_url) {
-          relLink.href = d.release_url;
+          relLink.href = webUrl(d.release_url);
           relLink.style.display = '';
         } else {
           relLink.removeAttribute('href');
@@ -1254,11 +1290,16 @@ function followScan(jobId) {
       // existed. Each worker writes to logs/scan_<job>.log.
       const txt = document.getElementById('scan-progress-text');
       if (txt) {
-        if (State._scanStallTicks >= 15) {               // ~30s of no movement
+        // The worker reports every 20 s also while one file takes long, so a
+        // count that stands still is not enough to call it dead.
+        const beat = Number(job.progress_at || 0);
+        if (State._scanStallTicks >= 15 && (!beat || Date.now() / 1000 - beat > 90)) {
           txt.textContent = 'No new files scanned for 30s \u2014 the scan process may '
                           + 'have stopped. Check ' + (st.data?.log || 'the scan log') + '.';
         } else {
-          txt.textContent = 'Scanning\u2026';
+          const say = scanStateText(job, !!st.data?.paused, Math.floor(Date.now() / 1000));
+          txt.textContent = 'Scanning' + say[0];
+          txt.style.color = say[1] ? 'var(--amber)' : '';
         }
       }
     }
@@ -1649,6 +1690,47 @@ function scanTriggerLabel(by) {
  * Zero stays plain text. A link that opens an empty dialog is worse than no
  * link: it promises something and then wastes the click.
  */
+/**
+ * A running scan in one sentence, and whether it is a warning (SERV-65). A scan
+ * at a fifth of its speed looked like any other for hours. Starts after the word
+ * "Scanning". No DOM, so it can be tested as it is.
+ */
+function scanStateText(job, paused, now) {
+  const read = s => { try { return JSON.parse(s || '') || {}; } catch (e) { return {}; } };
+  const e = read(job.scan_engine), v = read(job.scan_speed);
+  const who = { own: 'ServerScrub\u2019s own ClamAV service', shared: 'the server\u2019s shared ClamAV service',
+                clamscan: 'clamscan (the slower engine)', pattern: 'the built-in pattern scan' }[e.kind];
+  const out = [who ? ' with ' + who : '\u2026'];
+  if (who && e.since) { out[0] += ' since ' + reltime(Number(e.since)); }
+  if (v.rate) {
+    out.push(Number(v.rate10 || 0).toLocaleString() + ' files an hour in the last 10 minutes, '
+           + Number(v.rate).toLocaleString() + ' on average');
+  }
+  const left = Number(job.files_unscanned || 0);
+  if (left) { out.push(left.toLocaleString() + ' file(s) not scanned'); }
+  if (paused) { out.push('Paused for a backup'); return [out.join('. ') + '.', false]; }
+  // A note that nobody has renewed for 10 minutes says nothing about now.
+  const warn = v.warn && now - Number(v.at || 0) < 600 ? String(v.warn) : '';
+  if (warn) { out.push('Slower than before: ' + warn); }
+  return [out.join('. ') + '.', warn !== ''];
+}
+
+/** The files a scan could not finish, by name. */
+async function showUnscanned(jobId, ev) {
+  if (ev) { ev.preventDefault(); }
+  openModal('scan-threats-modal');
+  const list = document.getElementById('stm-list');
+  const sub  = document.getElementById('stm-sub');
+  if (sub) { sub.textContent = 'Scan #' + jobId + ': files not scanned'; }
+  const res  = await API.get('scanner/unscanned?job_id=' + encodeURIComponent(jobId));
+  const rows = res?.data || [];
+  if (!list) { return; }
+  list.innerHTML = rows.map(r => '<div style="padding:6px 14px"><span class="mono">' + esc(r.path) + '</span> '
+      + '<span class="dim">' + esc((Number(r.size || 0) / 1048576).toFixed(1) + ' MB, ' + r.why
+      + (Number(r.seconds) ? ', ' + Number(r.seconds) + ' s' : '')) + '</span></div>').join('')
+    || '<div class="dim" style="padding:14px">No names are kept for this scan</div>';
+}
+
 function threatCountCell(j) {
   const n = Number(j.threats_found || 0);
   if (!n) { return '<span style="color:var(--green)">0</span>'; }
@@ -1712,7 +1794,7 @@ async function showScanThreats(jobId, ev) {
       +   '<div><span class="dim">Detected as</span><br>' + esc(t.threat_name || t.threat_type || 'unknown') + '</div>'
       +   '<div><span class="dim">Severity</span><br><span style="color:' + sevCol + '">'
       +     esc(t.severity || '?') + '</span></div>'
-      +   '<div><span class="dim">What happened</span><br><span style="color:' + colour + '">'
+      +   '<div><span class="dim">What happened</span><br><span style="color:' + esc(colour) + '">'
       +     esc(what) + '</span></div>'
       +   '<div><span class="dim">Detected</span><br>' + esc(reltime(Number(t.detected_at) || 0)) + '</div>'
       + '</div>'
@@ -1722,6 +1804,7 @@ async function showScanThreats(jobId, ev) {
           ? '<div class="dim" style="font-size:.74rem;margin-top:8px">Action: '
             + esc(t.action_taken) + '</div>'
           : '')
+      + coreNote(t, false)
       + (t.hash
           ? '<div class="dim mono" style="font-size:.7rem;margin-top:4px">sha256 ' + esc(t.hash) + '</div>'
           : '')
@@ -1854,7 +1937,7 @@ async function loadScanJobs() {
 
     return '<tr>' +
       '<td class="dim">' + esc(reltime(started)) + '</td>' +
-      '<td style="color:' + whoColor + '">' + esc(who) + '</td>' +
+      '<td style="color:' + esc(whoColor) + '">' + esc(who) + '</td>' +
       '<td>' + esc(j.scan_type || '') + '</td>' +
       '<td class="mono" title="' + esc(path) + '">' + esc(scope) + '</td>' +
       // "cancelled" with nothing behind it is unreadable: our own updater
@@ -1865,7 +1948,9 @@ async function loadScanJobs() {
         esc(j.status || '') +
         (j.stop_reason ? ' <span class="dim" style="font-size:.72rem">(' + esc(j.stop_reason) + ')</span>' : '') +
       '</td>' +
-      '<td>' + Number(j.files_scanned || 0).toLocaleString() + '</td>' +
+      '<td>' + Number(j.files_scanned || 0).toLocaleString()
+        + (Number(j.files_unscanned || 0) ? '<br><a href="#" style="color:var(--amber);font-size:.72rem" onclick="showUnscanned('
+        + Number(j.id) + ',event);return false">' + Number(j.files_unscanned).toLocaleString() + ' not scanned</a>' : '') + '</td>' +
       '<td>' + threatCountCell(j) + '</td>' +
       '<td class="dim">' + esc(took) + '</td>' +
       '</tr>';
@@ -2005,9 +2090,11 @@ async function loadThreats() {
   // and non-ASCII; there is no safe way to put one in an onclick attribute,
   // and the attempt is what broke the exclude button.
   State.threatPaths = {};
+  State.threatCore  = {};
   threats.forEach(t => {
     const tid = Number(t.id);
     if (tid) State.threatPaths[tid] = t.file_path || '';
+    if (tid && t.core) State.threatCore[tid] = t.core;
   });
 
   if (!threats.length) {
@@ -2053,6 +2140,7 @@ async function loadThreats() {
     </tr>`;
     }
 
+    const note = coreNote(t, true);
     return `
     <tr>
       <td style="width:34px">
@@ -2068,7 +2156,8 @@ async function loadThreats() {
       <td><span class="badge badge-amber">${esc(t.threat_type || '')}</span></td>
       <td class="dim">${fmtBytes(t.size || 0)}</td>
       <td class="dim">${reltime(t.detected_at)}</td>
-      <td>${threatStatusBadge(t.status)}</td>
+      <td>${threatStatusBadge(t.status)}${t.status === 'quarantined' && t.restore_refused
+        ? `<div class="dim" style="max-width:220px;white-space:normal;font-size:.7rem">Kept, not restored: ${esc(t.restore_refused)}</div>` : ''}</td>
       <td style="white-space:nowrap">
         <button class="btn btn-ghost btn-xs" onclick="viewThreatFile(${id})"
                 title="View contents (does not run the file)">👁</button>
@@ -2082,15 +2171,15 @@ async function loadThreats() {
              nothing at all. A path must never be inlined into an attribute. -->
         <button class="btn btn-ghost btn-xs" onclick="markNotMalware(${id})"
                 title="Not malware — keep scanning this file, but stop reporting it while its contents are unchanged">🚫</button>
-        ${t.status === 'active' ? `
+        ${t.status === 'active' && !String(t.threat_name || '').endsWith('product_file_changed') ? `
           <button class="btn btn-ghost btn-xs" onclick="quarantineThreat(${id})" title="Quarantine">🔒</button>
           <button class="btn btn-danger btn-xs" onclick="deleteThreat(${id})" title="Delete file">🗑</button>
         ` : ''}
-        ${t.status === 'quarantined' ? `
+        ${t.status === 'quarantined' || (t.status === 'resolved' && String(t.action_taken || '').startsWith('link removed')) ? `
           <button class="btn btn-ghost btn-xs" onclick="restoreThreat(${id})" title="Restore">↺</button>
         ` : ''}
       </td>
-    </tr>`;
+    </tr>` + (note ? `<tr><td></td><td colspan="9">${note}</td></tr>` : '');
   }).join('');
 
   const master = document.getElementById('threat-check-all');
@@ -2114,28 +2203,143 @@ function threatStatusBadge(status) {
   return map[status] || `<span class="badge badge-gray">${esc(status || '')}</span>`;
 }
 
+/* ── Files WordPress cannot do without ───────────────────────────────────────
+ *
+ * wp-login.php was quarantined and the row said "Quarantined"; that nobody
+ * could sign in any more was written down and shown nowhere. And one click
+ * took wp-includes/user.php, and the whole site with it, without a question.
+ *
+ * What the file is and whether it is there comes from the server (`core`,
+ * CoreFiles.php), read from the disk for this request. The server also refuses
+ * to take such a file until its finding is confirmed by number; the questions
+ * here are how that confirmation is obtained. */
+const lowerFirst = s => String(s || '').replace(/^./, x => x.toLowerCase());
+
+function coreNote(t, withButton) {
+  const c = t.core;
+  if (!c) return '';
+  const missing = c.state === 'missing';
+  // Somebody judged this file and kept it. It is there; nothing to add.
+  if (t.status === 'not_malware' && !missing) return '';
+
+  const name   = esc(c.rel || '');
+  const effect = esc(c.effect || '');
+  let colour = 'var(--amber)';
+  let text;
+  if (missing) {
+    colour = 'var(--red)';
+    text = `<b>${name} is missing.</b> It is ${esc(c.what)}. <b>${effect}</b>`;
+  } else if (c.state === 'official') {
+    colour = 'var(--green)';
+    text = `The official ${name} is in place.`;
+  } else {
+    text = `${name} is ${esc(c.what)}`
+         + (c.state === 'changed' ? ', and this is not the official one' : '')
+         + `. If you take it away: <b>${esc(lowerFirst(c.effect))}</b>`;
+  }
+  if (c.state !== 'official' && (missing || !c.fix)) { text += ' ' + esc(c.how || ''); }
+  if (c.passwords) { text += ' Everybody who signed in here should change the password.'; }
+
+  return `<div class="core-note" style="border-left:3px solid ${colour};padding:4px 10px;`
+       + 'font-size:.76rem;line-height:1.5;white-space:normal;overflow-wrap:anywhere">' + text
+       + (withButton && c.fix
+          ? ` <button class="btn btn-primary btn-xs" onclick="putOfficialBack(${parseInt(t.id, 10) || 0})">Put the official file back</button>`
+          : '')
+       + '</div>';
+}
+
+async function putOfficialBack(id) {
+  const res = Demo.active ? { success: true } : await API.officialFile(id);
+  if (res?.success) { toast(res.note || 'The official file is back in place.', 'success', 6000); }
+  else { toast(res?.error || 'The official file was not put back', 'error', 20000); }
+  loadThreats();
+}
+
+/**
+ * Ask before a file a site needs is taken away.
+ *
+ * @param {Array} files  what the server says is at stake
+ * @param {number} total how many files the action was for
+ * @returns {Promise<'cancel'|'anyway'|'fix'|'rest'>}
+ */
+async function askCoreFiles(files, action, total) {
+  const verb = action === 'delete' ? 'Delete' : 'Quarantine';
+  const line = f => '<div class="mono" style="font-size:.78rem;word-break:break-all">' + esc(f.file) + '</div>'
+                  + '<div style="margin:2px 0 12px">This is ' + esc(f.what) + '. Without it: <b>' + esc(lowerFirst(f.effect)) + '</b></div>';
+  const gone = action === 'delete' ? '<div>A deleted file cannot be brought back.</div>' : '';
+
+  if (total === 1) {
+    const f = files[0];
+    const r = await uiConfirm({
+      title: verb + ' ' + String(f.file).split('/').pop() + '?',
+      body:  line(f) + (f.fix
+        ? '<div>Better: put the official file back. The file that is there now is kept in quarantine.</div>' : '') + gone,
+      ok:    f.fix ? 'Put the official file back' : 'Leave it in place',
+      alt:   verb + ' anyway',
+      cancel: f.fix ? 'Cancel' : null,
+    });
+    return r === 'alt' ? 'anyway' : (r === true && f.fix ? 'fix' : 'cancel');
+  }
+
+  const SHOWN = 10;
+  const r = await uiConfirm({
+    title: verb + ' files that websites need?',
+    body:  '<div style="margin-bottom:12px">' + files.length + ' of the ' + fmtNum(total)
+         + ' selected files belong to WordPress itself, or hold the settings of a site:</div>'
+         + files.slice(0, SHOWN).map(line).join('')
+         + (files.length > SHOWN ? '<div style="margin-bottom:12px">and ' + (files.length - SHOWN) + ' more</div>' : '')
+         + gone,
+    ok:  files.length < total ? 'Leave them out' : 'Leave them in place',
+    alt: verb + ' them too',
+  });
+  return r === 'alt' ? 'anyway' : (r === true && files.length < total ? 'rest' : 'cancel');
+}
+
+/** One finding. Returns the server's answer, or null when there is nothing more to say. */
+async function actOnThreat(id, action) {
+  const call = yes => action === 'delete' ? API.deleteThreat(id, yes) : API.quarantineThreat(id, yes);
+  if (Demo.active) { return { success: true }; }
+  let res = await call([]);
+  if (res?.needs_confirm) {
+    const a = await askCoreFiles(res.core || [], action, 1);
+    if (a === 'fix') { await putOfficialBack(id); return null; }
+    if (a !== 'anyway') { return null; }
+    res = await call([id]);
+  }
+  return res;
+}
+
 async function quarantineThreat(id) {
-  const res = Demo.active ? { success: true } : await API.quarantineThreat(id);
-  if (res?.success) { toast('File quarantined', 'success'); loadThreats(); return; }
+  const res = await actOnThreat(id, 'quarantine');
+  if (!res) return;
+  if (res.success) { toast('File quarantined', 'success'); loadThreats(); return; }
   // "Quarantine failed" with no reason is what made this look like a mystery.
   // The API now explains itself -- cross-device move, unwritable directory, an
   // immutable file -- so show that.
-  toast('Quarantine failed: ' + ((res && (res.error || res.detail)) || 'no reason given'),
+  toast('Quarantine failed: ' + (res.error || res.detail || 'no reason given'),
         'error', 10000);
 }
 
 async function restoreThreat(id) {
-  if (!confirm('Restore this file from quarantine?')) return;
-  const res = Demo.active ? { success: true } : await API.restoreThreat(id);
+  const core = (State.threatCore || {})[id];
+  if (!confirm('Restore this file from quarantine?'
+      + (core && core.rel !== 'wp-config.php'
+         ? '\n\nThis puts back the file that was found, not the official WordPress file.' : ''))) return;
+  let res = Demo.active ? { success: true } : await API.restoreThreat(id);
+  if (res?.confirm === 'changed') {
+    if (!confirm(res.error + '\n\nRestore it all the same?')) { loadThreats(); return; }
+    res = await API.restoreThreat(id, true);
+  }
   if (res?.success) { toast('File restored', 'success'); loadThreats(); }
-  else toast('Restore failed', 'error');
+  else { toast(res?.error || 'Restore failed', 'error'); loadThreats(); }
 }
 
 async function deleteThreat(id) {
   if (!confirm('Permanently delete this file? This cannot be undone.')) return;
-  const res = Demo.active ? { success: true } : await API.deleteThreat(id);
-  if (res?.success) { toast(esc(res.note || 'File deleted'), 'success'); loadThreats(); }
-  else toast(esc(res?.error || 'Delete failed'), 'error');
+  const res = await actOnThreat(id, 'delete');
+  if (!res) return;
+  if (res.success) { toast(res.note || 'File deleted', 'success'); loadThreats(); }
+  else toast(res?.error || 'Delete failed', 'error', 10000);
 }
 
 async function updateSignatures() {
@@ -2204,10 +2408,10 @@ async function loadFirewallStages() {
   if (recentEl && blocked?.data?.length) {
     recentEl.innerHTML = blocked.data.slice(0, 8).map(b => `
       <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border)">
-        <span class="mono" style="font-size:.72rem">${b.ip_address}</span>
+        <span class="mono" style="font-size:.72rem">${esc(b.ip_address)}</span>
         <div style="display:flex;gap:6px;align-items:center">
           <span class="dim" style="font-size:.65rem">${reltime(b.blocked_at)}</span>
-          <button class="btn btn-ghost btn-xs" onclick="unblockIP('${b.ip_address}')">Unblock</button>
+          <button class="btn btn-ghost btn-xs" onclick="unblockIP(${jsArg(b.ip_address)})">Unblock</button>
         </div>
       </div>`).join('');
   } else if (recentEl) {
@@ -2224,7 +2428,7 @@ function actionBadge(action) {
     ACCEPT: 'badge-green', DROP: 'badge-red',
     REJECT: 'badge-red',   LIMIT: 'badge-amber',
   };
-  return `<span class="badge ${map[action] || 'badge-gray'}">${action}</span>`;
+  return `<span class="badge ${map[action] || 'badge-gray'}">${esc(action)}</span>`;
 }
 
 async function blockIP() {
@@ -2655,8 +2859,8 @@ async function loadWAFEvents() {
   tbody.innerHTML = events.map(e => `
     <tr class="waf-row" tabindex="0" role="button"
         style="cursor:pointer"
-        onclick="showWafEvent('${esc(String(e.id))}')"
-        onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();showWafEvent('${esc(String(e.id))}')}"
+        onclick="showWafEvent(${jsArg(e.id)})"
+        onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();showWafEvent(${jsArg(e.id)})}"
         title="Show full details">
       <td>${sevBadge(e.severity)}</td>
       <td class="mono">${esc(e.rule_id)}</td>
@@ -2844,9 +3048,9 @@ async function loadOverview() {
     cards.innerHTML = d.cards.map(c => `
       <div class="card" style="position:relative;overflow:hidden">
         <div class="card-body" style="display:flex;align-items:center;gap:14px">
-          <img class="on-light" src="${assetUrl('images/icon.png')}" alt="" aria-hidden="true"
+          <img class="on-light" src="${safeUrl(assetUrl('images/icon.png'))}" alt="" aria-hidden="true"
                style="width:62px;height:62px;object-fit:contain;opacity:.13;flex:none">
-          <img class="on-dark" src="${assetUrl('images/icon-dark.png')}" alt="" aria-hidden="true"
+          <img class="on-dark" src="${safeUrl(assetUrl('images/icon-dark.png'))}" alt="" aria-hidden="true"
                style="width:62px;height:62px;object-fit:contain;opacity:.13;flex:none">
           <div style="flex:1;min-width:0">
             <div style="display:flex;align-items:baseline;gap:9px;flex-wrap:wrap">
@@ -2878,7 +3082,7 @@ async function loadOverview() {
   if (legend) {
     legend.innerHTML = slices.map(s => `
       <div style="display:flex;align-items:center;gap:7px">
-        <span style="width:9px;height:9px;border-radius:2px;background:${s.color};flex:none"></span>
+        <span style="width:9px;height:9px;border-radius:2px;background:${esc(s.color)};flex:none"></span>
         <span style="flex:1">${esc(s.label)}</span>
         <span class="dim">${fmtNum(s.value)}</span>
       </div>`).join('');
@@ -2935,7 +3139,7 @@ async function loadOverview() {
   const sum = document.getElementById('ov-summary');
   if (sum) {
     sum.innerHTML = d.summary.map(r => `
-      <div onclick="openPage('${esc(r.page)}')"
+      <div onclick="openPage(${jsArg(r.page)})"
            style="display:flex;align-items:center;justify-content:space-between;
                   padding:13px 18px;border-bottom:1px solid var(--line);
                   cursor:pointer;font-size:.84rem">
@@ -2977,7 +3181,7 @@ function renderOverviewAlerts() {
 
   el.innerHTML = items.length
     ? items.map(i => `
-        <div onclick="openPage('${esc(i.page)}')"
+        <div onclick="openPage(${jsArg(i.page)})"
              style="display:flex;align-items:center;gap:11px;padding:12px 14px;border-radius:9px;
                     cursor:pointer;font-size:.82rem;
                     background:${i.tone === 'red' ? 'var(--bad-bg)' : 'var(--warn-bg)'};
@@ -3665,7 +3869,7 @@ async function hfAnalyse() {
       + 'Nothing above the thresholds in the last '
       + Math.round((d.window || 300) / 60) + ' minute(s)'
       + (d.scanned ? ' (' + fmtNum(d.scanned) + ' requests read from '
-                     + (d.logs || 0) + ' log(s))' : '')
+                     + fmtNum(d.logs || 0) + ' log(s))' : '')
       + '.</td></tr>';
   } else {
     tb.innerHTML = rows.map((f, i) => {
@@ -3699,7 +3903,7 @@ async function hfAnalyse() {
           + fmtNum(e.sources) + ' address(es)'
           + '<div class="dim" style="font-size:.74rem">'
           + Object.keys(e.top || {}).slice(0, 6).map(ip =>
-              esc(ip) + ' (' + e.top[ip] + ')').join(', ')
+              esc(ip) + ' (' + fmtNum(e.top[ip]) + ')').join(', ')
           + '</div></div>').join('')
       : '<span class="dim">None above the threshold. A distributed flood shows '
         + 'here even when no single address is busy enough to stand out.</span>';
@@ -3923,7 +4127,7 @@ async function mqSearch(offset) {
       + '<td>' + dir + '</td>'
       + '<td>' + state + '</td>'
       + '<td style="white-space:nowrap">'
-        + '<button class="btn btn-ghost btn-xs" onclick="viewMessage(\'' + esc(m.id) + '\')"'
+        + '<button class="btn btn-ghost btn-xs" onclick="viewMessage(' + jsArg(m.id) + ')"'
         + ' title="Sender, recipients, subject, attachments and the first 1,000 characters">View</button> '
         + '<button class="btn btn-ghost btn-xs" onclick="mqLog(' + i + ')"'
         + ' title="What the exim main log says about this message">Log</button>'
@@ -4271,14 +4475,13 @@ async function unflagFromLog(id) {
 // address with 398 port-scan hits would expect. A row that is not blocked
 // needs a way to block it, not a way to forget it.
 function bfRowActions(r) {
-  const ip = esc(r.ip_address);
   if (Number(r.blocked)) {
     return `<button class="btn btn-ghost btn-xs" title="Unblock at the firewall and `
-         + `clear its strike history" onclick="bfRelease('${ip}')">Release</button>`;
+         + `clear its strike history" onclick="bfRelease(${jsArg(r.ip_address)})">Release</button>`;
   }
   const forget = ` <button class="btn btn-ghost btn-xs" title="Forget this address and `
        + `its strike history. It is NOT blocked, so nothing is unblocked." `
-       + `onclick="bfRelease('${ip}')">Forget</button>`;
+       + `onclick="bfRelease(${jsArg(r.ip_address)})">Forget</button>`;
 
   // No Block button on an allow-listed address. Offering one directly
   // contradicts the allow list the operator configured, and acting on it
@@ -4286,7 +4489,7 @@ function bfRowActions(r) {
   if (r.state === 'allowlisted') { return forget; }
 
   return `<button class="btn btn-ghost btn-xs" title="Block this address now, `
-       + `without waiting for the threshold" onclick="bfBlockNow('${ip}')">Block</button>`
+       + `without waiting for the threshold" onclick="bfBlockNow(${jsArg(r.ip_address)})">Block</button>`
        + forget;
 }
 
@@ -4366,7 +4569,7 @@ async function checkIP() {
     ? { success: true, data: { ip, score: 78, risk: 'high', country: 'RU', asn: 'AS12345 Demo ISP', rbl_hits: ['spamhaus', 'sorbs'] } }
     : await API.ipCheck(ip);
 
-  if (!res?.success) { container.innerHTML = `<div style="color:var(--red)">${res?.error || 'Failed'}</div>`; return; }
+  if (!res?.success) { container.innerHTML = `<div style="color:var(--red)">${esc(res?.error || 'Failed')}</div>`; return; }
 
   const d = res.data;
   const riskCol = { critical:'var(--red)', high:'var(--red)', medium:'var(--amber)', low:'var(--green)' }[d.risk] || 'var(--blue)';
@@ -4374,19 +4577,19 @@ async function checkIP() {
   container.innerHTML = `
     <div class="card" style="padding:16px">
       <div style="display:flex;align-items:center;gap:16px;margin-bottom:14px">
-        <div style="font-size:1.5rem;font-family:var(--font-mono);font-weight:800">${d.ip}</div>
+        <div style="font-size:1.5rem;font-family:var(--font-mono);font-weight:800">${esc(d.ip)}</div>
         <span class="badge" style="background:${riskCol}20;color:${riskCol};border-color:${riskCol}40">
-          ${d.risk?.toUpperCase()} RISK
+          ${esc(String(d.risk || 'unknown').toUpperCase())} RISK
         </span>
-        <span class="badge badge-gray">${d.country || 'XX'}</span>
+        <span class="badge badge-gray">${esc(d.country || 'XX')}</span>
       </div>
       ${Charts.ipRiskGauge(d.score || 0)}
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px;font-size:.78rem">
-        <div><span class="dim">ASN: </span>${d.asn || '—'}</div>
-        <div><span class="dim">RBL Hits: </span>${d.rbl_hits?.join(', ') || 'None'}</div>
+        <div><span class="dim">ASN: </span>${esc(d.asn || '—')}</div>
+        <div><span class="dim">RBL Hits: </span>${esc(d.rbl_hits?.join(', ') || 'None')}</div>
       </div>
       <div style="display:flex;gap:8px;margin-top:14px">
-        <button class="btn btn-danger btn-sm" onclick="blockIPDirect('${d.ip}')">Block this IP</button>
+        <button class="btn btn-danger btn-sm" onclick="blockIPDirect(${jsArg(d.ip)})">Block this IP</button>
       </div>
     </div>`;
 }
@@ -4413,21 +4616,21 @@ async function loadTopAttackers() {
     const scoreCol = r.score >= 75 ? 'var(--red)' : r.score >= 50 ? 'var(--amber)' : 'var(--green)';
     return `
       <tr>
-        <td class="mono primary">${r.ip_address}</td>
-        <td><span class="cc-badge" style="background:var(--blue-dim);color:var(--blue2)">${r.country || 'XX'}</span></td>
+        <td class="mono primary">${esc(r.ip_address)}</td>
+        <td><span class="cc-badge" style="background:var(--blue-dim);color:var(--blue2)">${esc(r.country || 'XX')}</span></td>
         <td>
           <div style="display:flex;align-items:center;gap:8px">
             <div class="progress-bar" style="width:80px;height:6px">
-              <div class="progress-fill" style="width:${r.score}%;background:${scoreCol}"></div>
+              <div class="progress-fill" style="width:${Number(r.score) || 0}%;background:${scoreCol}"></div>
             </div>
-            <span style="font-family:var(--font-mono);font-size:.72rem;color:${scoreCol}">${r.score}</span>
+            <span style="font-family:var(--font-mono);font-size:.72rem;color:${scoreCol}">${Number(r.score) || 0}</span>
           </div>
         </td>
-        <td class="dim">${rblHits.join(', ') || '—'}</td>
+        <td class="dim">${esc(rblHits.join(', ') || '—')}</td>
         <td class="mono">${fmtNum(r.hits || 0)}</td>
         <td class="dim">${r.last_seen ? reltime(r.last_seen) : '—'}</td>
         <td>
-          <button class="btn btn-danger btn-xs" onclick="blockIPDirect('${r.ip_address}')">Block</button>
+          <button class="btn btn-danger btn-xs" onclick="blockIPDirect(${jsArg(r.ip_address)})">Block</button>
         </td>
       </tr>`;
   }).join('');
@@ -4583,7 +4786,7 @@ function updateCpuSliderLabel(val) {
     else                { label = 'Maximum — fastest scans, unrestricted CPU';  color = 'var(--bad)'; }
 
     descEl.innerHTML =
-      '<span style="color:' + color + ';font-weight:600">' + label + '</span><br>' +
+      '<span style="color:' + esc(color) + ';font-weight:600">' + esc(label) + '</span><br>' +
       '<span style="color:var(--txt3)">Process priority: </span><code>nice ' + niceVal + '</code>' +
       ' &nbsp;·&nbsp; ' +
       '<span style="color:var(--txt3)">Scan throttle: </span><code>' + (sleepMs ? sleepMs + 'ms between files' : 'no throttle') + '</code>';
@@ -5140,9 +5343,9 @@ async function loadMonitor() {
       '<div style="display:flex;justify-content:space-between;align-items:center;' +
       'padding:6px 10px;background:var(--bg1);border-radius:6px;margin-bottom:6px;' +
       'font-size:.78rem;font-family:monospace">' +
-      '<span style="color:var(--txt1)">' + p + '</span>' +
+      '<span style="color:var(--txt1)">' + esc(p) + '</span>' +
       '<button class="btn btn-ghost btn-sm" style="padding:2px 8px;font-size:.7rem" ' +
-      'onclick="removeWatchPath(\'' + p + '\')">✕ Remove</button></div>'
+      'onclick="removeWatchPath(' + jsArg(p) + ')">✕ Remove</button></div>'
     ).join('') || '<div style="color:var(--txt3);font-size:.8rem">No paths configured</div>';
   }
 
@@ -5334,6 +5537,8 @@ function cpuCapText(scan, limit, running) {
   const kind = scan ? scan.kind : '';
   const mode = scan ? scan.cap : 'unknown';
   const pct  = (scan && scan.pct) || limit;
+  const max  = scan && scan.max > limit ? ' The limit moves with the load: ' + limit
+             + '% when the server is busy, up to ' + scan.max + '% when it is quiet.' : '';
   const lead = running ? 'Scan running now: ' : 'Last scan (none is running now): ';
   const who  = kind === 'own' ? 'ServerScrub\u2019s own ClamAV service'
              : kind === 'clamscan' ? 'clamscan' : 'the scanner';
@@ -5350,8 +5555,9 @@ function cpuCapText(scan, limit, running) {
   if (mode === 'quota') {
     return [running
       ? lead + 'In force: ' + who + ' is under a cgroup CPU quota at ' + pct
-        + '% of one core. Enforced by the kernel whether the server is busy or idle.'
-      : lead + who + ' ran under a cgroup CPU quota at ' + pct + '% of one core.', 'var(--green)'];
+        + '% of one core. ' + (max ? 'Enforced by the kernel.' + max
+                           : 'Enforced by the kernel whether the server is busy or idle.')
+      : lead + who + ' ran under a cgroup CPU quota at ' + pct + '% of one core.' + max, 'var(--green)'];
   }
   if (mode === 'cpulimit') {
     return [lead + who + (running ? ' is' : ' was') + ' held to about ' + pct
@@ -5639,9 +5845,9 @@ async function loadMonitorDetections() {
     : rows.map(r =>
         '<tr>' +
         '<td>' + sevBadge(r.severity) + '</td>' +
-        '<td style="font-family:monospace;font-size:.75rem;word-break:break-all">' + r.file_path + '</td>' +
-        '<td><span class="badge badge-red" style="font-size:.7rem">' + r.threat_name + '</span></td>' +
-        '<td><span class="sev sev-' + (r.status === 'quarantined' ? 'medium' : 'critical') + '">' + r.status + '</span></td>' +
+        '<td style="font-family:monospace;font-size:.75rem;word-break:break-all">' + esc(r.file_path) + '</td>' +
+        '<td><span class="badge badge-red" style="font-size:.7rem">' + esc(r.threat_name) + '</span></td>' +
+        '<td><span class="sev sev-' + (r.status === 'quarantined' ? 'medium' : 'critical') + '">' + esc(r.status) + '</span></td>' +
         '<td style="color:var(--txt3)">' + reltime(r.detected_at) + '</td>' +
         '</tr>'
       ).join('');
@@ -5991,7 +6197,7 @@ async function runStoragePrune() {
     const msg = `Cleanup done — Quarantine: ${d.quarantine_deleted||0} files, Logs: ${d.logs_deleted||0} files, WAF rows pruned: ${d.waf_pruned||0}, Event rows pruned: ${d.events_pruned||0}`;
     const trouble = d.quarantine_error
       || (d.retention_invalid ? 'Quarantine retention is not a whole number, so no quarantined file was deleted' : '');
-    toast(trouble ? msg + '. ' + esc(trouble) : msg, trouble ? 'warn' : 'success');
+    toast(trouble ? msg + '. ' + trouble : msg, trouble ? 'warn' : 'success');
     loadStorageStats();
   } else {
     toast(res?.error || 'Prune failed', 'error');
@@ -6042,8 +6248,8 @@ function renderBotWhitelist(items) {
   if (!items.length) { el.innerHTML = '<div class="dim">No whitelist entries. Good bots (Googlebot etc.) are detected automatically.</div>'; return; }
   el.innerHTML = items.map(w => `
     <div style="display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid var(--border)">
-      <span class="mono" style="font-size:.78rem">${w.pattern}</span>
-      <button class="btn btn-ghost btn-xs" onclick="removeBotWhitelist(${w.id})">x</button>
+      <span class="mono" style="font-size:.78rem">${esc(w.pattern)}</span>
+      <button class="btn btn-ghost btn-xs" onclick="removeBotWhitelist(${Number(w.id) || 0})">x</button>
     </div>`).join('');
 }
 
@@ -6249,11 +6455,11 @@ async function loadRootkit() {
       tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--txt3);padding:20px">No scan history</td></tr>';
     } else {
       tbody.innerHTML = scans.map(s => '<tr>' +
-        '<td class="mono">' + s.tool + '</td>' +
+        '<td class="mono">' + esc(s.tool) + '</td>' +
         '<td class="dim">' + reltime(s.finished_at || s.started_at) + '</td>' +
-        '<td style="color:' + (s.warnings_count > 0 ? 'var(--amber)' : 'var(--green)') + '">' + s.warnings_count + '</td>' +
-        '<td style="color:' + (s.infected_count > 0 ? 'var(--red)' : 'var(--green)') + '">' + s.infected_count + '</td>' +
-        '<td><button class="btn btn-ghost btn-xs" onclick="viewRootkitFindings(' + s.id + ')">View</button></td>' +
+        '<td style="color:' + (s.warnings_count > 0 ? 'var(--amber)' : 'var(--green)') + '">' + fmtNum(s.warnings_count || 0) + '</td>' +
+        '<td style="color:' + (s.infected_count > 0 ? 'var(--red)' : 'var(--green)') + '">' + fmtNum(s.infected_count || 0) + '</td>' +
+        '<td><button class="btn btn-ghost btn-xs" onclick="viewRootkitFindings(' + (Number(s.id) || 0) + ')">View</button></td>' +
         '</tr>').join('');
       const last = scans[0];
       const badge = document.getElementById('rk-last-badge');
@@ -6292,9 +6498,9 @@ async function viewRootkitFindings(scanId) {
   if (!findings.length) { container.innerHTML = '<div class="dim" style="font-size:.78rem">No findings for this scan.</div>'; return; }
   container.innerHTML = '<div class="label" style="font-size:.72rem;margin-bottom:8px">Findings</div>' +
     findings.map(f => '<div style="display:flex;gap:10px;align-items:flex-start;padding:6px 0;border-bottom:1px solid var(--border)">' +
-      '<span class="badge ' + (f.finding_type==='infected' ? 'badge-red' : f.finding_type==='warning' ? 'badge-amber' : 'badge-green') + '" style="font-size:.62rem;white-space:nowrap">' + f.finding_type + '</span>' +
-      '<div><div style="font-size:.75rem;font-weight:600;color:var(--txt2)">' + (f.category||'General') + '</div>' +
-      '<div style="font-size:.72rem;color:var(--txt3);margin-top:2px">' + f.description + '</div></div>' +
+      '<span class="badge ' + (f.finding_type==='infected' ? 'badge-red' : f.finding_type==='warning' ? 'badge-amber' : 'badge-green') + '" style="font-size:.62rem;white-space:nowrap">' + esc(f.finding_type) + '</span>' +
+      '<div><div style="font-size:.75rem;font-weight:600;color:var(--txt2)">' + esc(f.category||'General') + '</div>' +
+      '<div style="font-size:.72rem;color:var(--txt3);margin-top:2px">' + esc(f.description) + '</div></div>' +
       '</div>').join('');
 }
 
@@ -6318,7 +6524,7 @@ async function loadIntegrity() {
   const pathEl = document.getElementById('int-paths-list');
   if (pathEl) {
     pathEl.innerHTML = paths.length
-      ? paths.map(p => '<div class="mono" style="font-size:.75rem;padding:3px 0;color:var(--txt2)">/ ' + (p.path||p) + ' <span class="dim">(' + fmtNum(p.count||0) + ' files)</span></div>').join('')
+      ? paths.map(p => '<div class="mono" style="font-size:.75rem;padding:3px 0;color:var(--txt2)">/ ' + esc(p.path||p) + ' <span class="dim">(' + fmtNum(p.count||0) + ' files)</span></div>').join('')
       : '<div class="dim">No baseline created yet</div>';
   }
 
@@ -6339,12 +6545,12 @@ async function loadIntegrityChanges(status) {
   }
   const stMap = { modified: 'badge-amber', new: 'badge-blue', missing: 'badge-red', acknowledged: 'badge-gray' };
   tbody.innerHTML = changes.map(c => '<tr>' +
-    '<td><span class="badge ' + (stMap[c.status]||'badge-gray') + '">' + c.status + '</span></td>' +
-    '<td class="mono" style="font-size:.72rem;max-width:260px;overflow:hidden;text-overflow:ellipsis" title="' + c.file_path + '">' + c.file_path + '</td>' +
+    '<td><span class="badge ' + (stMap[c.status]||'badge-gray') + '">' + esc(c.status) + '</span></td>' +
+    '<td class="mono" style="font-size:.72rem;max-width:260px;overflow:hidden;text-overflow:ellipsis" title="' + esc(c.file_path) + '">' + esc(c.file_path) + '</td>' +
     '<td class="dim">' + fmtBytes(c.size||0) + '</td>' +
-    '<td class="mono" style="font-size:.72rem">' + (c.owner||'-') + '</td>' +
+    '<td class="mono" style="font-size:.72rem">' + esc(c.owner||'-') + '</td>' +
     '<td class="dim">' + (c.last_check ? reltime(c.last_check) : '-') + '</td>' +
-    '<td>' + (c.status !== 'acknowledged' ? '<button class="btn btn-ghost btn-xs" onclick="acknowledgeIntegrityChange(' + c.id + ')">Acknowledge</button>' : '') + '</td>' +
+    '<td>' + (c.status !== 'acknowledged' ? '<button class="btn btn-ghost btn-xs" onclick="acknowledgeIntegrityChange(' + (Number(c.id) || 0) + ')">Acknowledge</button>' : '') + '</td>' +
     '</tr>').join('');
 }
 
@@ -6418,13 +6624,13 @@ async function loadPHPHardening() {
     } else {
       const sevClass = { critical:'badge-red', high:'badge-amber', medium:'badge-blue', low:'badge-gray' };
       recsEl.innerHTML = recs.map(r => '<div style="display:flex;align-items:flex-start;gap:12px;padding:12px 16px;border-bottom:1px solid var(--border)">' +
-        '<span class="badge ' + (sevClass[r.severity]||'badge-gray') + '" style="white-space:nowrap;font-size:.65rem">' + r.severity.toUpperCase() + '</span>' +
+        '<span class="badge ' + (sevClass[r.severity]||'badge-gray') + '" style="white-space:nowrap;font-size:.65rem">' + esc(String(r.severity || '').toUpperCase()) + '</span>' +
         '<div style="flex:1">' +
-          '<div style="font-weight:700;font-size:.82rem;font-family:var(--font-mono)">' + r.setting + '</div>' +
-          '<div style="font-size:.75rem;color:var(--txt2);margin-top:2px">' + r.description + '</div>' +
-          '<div style="font-size:.72rem;color:var(--txt3);margin-top:4px">Current: <code style="background:var(--bad-bg);color:var(--red);padding:1px 4px;border-radius:3px">' + r.current_value + '</code> &rarr; Recommended: <code style="background:var(--ok-bg);color:var(--green);padding:1px 4px;border-radius:3px">' + r.recommended_value + '</code></div>' +
+          '<div style="font-weight:700;font-size:.82rem;font-family:var(--font-mono)">' + esc(r.setting) + '</div>' +
+          '<div style="font-size:.75rem;color:var(--txt2);margin-top:2px">' + esc(r.description) + '</div>' +
+          '<div style="font-size:.72rem;color:var(--txt3);margin-top:4px">Current: <code style="background:var(--bad-bg);color:var(--red);padding:1px 4px;border-radius:3px">' + esc(r.current_value) + '</code> &rarr; Recommended: <code style="background:var(--ok-bg);color:var(--green);padding:1px 4px;border-radius:3px">' + esc(r.recommended_value) + '</code></div>' +
         '</div>' +
-        (r.can_apply ? '<button class="btn btn-primary btn-xs" onclick="applyPHPSetting(\'' + r.setting + '\',\'' + r.recommended_value + '\')">Apply</button>' : '') +
+        (r.can_apply ? '<button class="btn btn-primary btn-xs" onclick="applyPHPSetting(' + jsArg(r.setting) + ',' + jsArg(r.recommended_value) + ')">Apply</button>' : '') +
         '</div>').join('');
     }
   }
@@ -6435,7 +6641,7 @@ async function loadPHPHardening() {
     const dangerKeys = ['allow_url_include','allow_url_fopen','display_errors','expose_php','register_globals'];
     tbody.innerHTML = Object.entries(settings).map(([k, v]) => {
       const isDanger = ['On','1'].includes(String(v)) && dangerKeys.includes(k);
-      return '<tr><td class="mono" style="font-size:.75rem">' + k + '</td><td class="mono" style="color:' + (isDanger ? 'var(--red)' : 'var(--txt2)') + ';font-size:.75rem">' + (v||'(empty)') + '</td></tr>';
+      return '<tr><td class="mono" style="font-size:.75rem">' + esc(k) + '</td><td class="mono" style="color:' + (isDanger ? 'var(--red)' : 'var(--txt2)') + ';font-size:.75rem">' + esc(v||'(empty)') + '</td></tr>';
     }).join('');
   }
 
@@ -6444,10 +6650,10 @@ async function loadPHPHardening() {
   if (accTbody) {
     accTbody.innerHTML = accounts.length
       ? accounts.map(a => '<tr>' +
-          '<td class="mono">' + (a.username||a.user||'-') + '</td>' +
-          '<td class="mono">' + (a.php_version||'Default') + '</td>' +
+          '<td class="mono">' + esc(a.username||a.user||'-') + '</td>' +
+          '<td class="mono">' + esc(a.php_version||'Default') + '</td>' +
           '<td>' + (a.hardened ? '<span class="badge badge-green">Yes</span>' : '<span class="badge badge-gray">No</span>') + '</td>' +
-          '<td><button class="btn btn-ghost btn-xs" onclick="applyAccountHardening(\'' + (a.username||a.user) + '\')">Harden</button></td>' +
+          '<td><button class="btn btn-ghost btn-xs" onclick="applyAccountHardening(' + jsArg(a.username||a.user) + ')">Harden</button></td>' +
           '</tr>').join('')
       : '<tr><td colspan="4" style="text-align:center;color:var(--txt3);padding:20px">No accounts found</td></tr>';
   }
@@ -6796,6 +7002,25 @@ function esc(v) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
+/* A value handed to a function in an on... attribute, written there without
+   quotes around it. esc alone does not help there: the browser undoes it
+   before it reads the script. */
+function jsArg(v) {
+  return esc(JSON.stringify(String(v ?? '')));
+}
+
+/* An address from outside, for .href and .src: a web address or one of our own
+   files. Anything else, javascript: above all, becomes a link to nowhere. */
+function webUrl(v) {
+  const u = String(v ?? '').trim();
+  return new RegExp('^(https?://|[\\w.-]+/)', 'i').test(u) ? u : '#';
+}
+
+/* The same, for an address written into HTML. */
+function safeUrl(v) {
+  return esc(webUrl(v));
+}
+
 /* ══════════════════════════════════════════════════════════════════════════════
    Blocklist matrix
    ══════════════════════════════════════════════════════════════════════════════
@@ -6854,7 +7079,7 @@ async function checkAllServerIps() {
         <td>${fmtNum(r.score || 0)}</td>
         <td>${verdict}</td>
         <td><button class="btn btn-ghost btn-xs"
-                    onclick="inspectServerIp('${esc(r.ip)}')">Details</button></td>
+                    onclick="inspectServerIp(${jsArg(r.ip)})">Details</button></td>
       </tr>`;
   }).join('');
 }
@@ -6919,7 +7144,7 @@ async function runBlocklistCheck() {
   document.getElementById('bl-tbody').innerHTML = rows.map(function (r) {
     const hl = r.status === 'listed' ? ' style="background:var(--red-dim)"' : '';
     const link = r.site
-      ? '<a href="' + esc(r.site) + '" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">Delist</a>'
+      ? '<a href="' + safeUrl(r.site) + '" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">Delist</a>'
       : '—';
     return '<tr' + hl + '>'
       + '<td class="primary">' + esc(r.name)
@@ -7531,6 +7756,10 @@ function updateBulkBar() {
 async function bulkThreatAction(action) {
   const ids = selectedThreatIds();
   if (!ids.length) { toast('Nothing selected', 'info'); return; }
+  if (ids.length > 500) {
+    toast('Nothing was done. ' + ids.length + ' files are selected, and at most 500 can be handled at a time.', 'error', 10000);
+    return;
+  }
 
   const verb = action === 'delete' ? 'Delete' : 'Quarantine';
   const warn = action === 'delete'
@@ -7541,9 +7770,22 @@ async function bulkThreatAction(action) {
   const btns = Array.from(document.querySelectorAll('.threat-bulk-btn'));
   btns.forEach(b => { b.disabled = true; });
 
-  const res = Demo.active
+  let res = Demo.active
     ? { success: true, ok: ids.length, failed: 0, results: [] }
     : await API.bulkThreats(ids, action);
+
+  // The server did nothing yet: some of these are files a site needs.
+  if (res?.needs_confirm) {
+    const core = (res.core || []).map(f => f.id);
+    const a    = await askCoreFiles(res.core || [], action, ids.length);
+    if (a === 'cancel' || a === 'fix') {
+      btns.forEach(b => { b.disabled = false; });
+      if (a === 'fix') { await putOfficialBack(core[0]); }
+      return;
+    }
+    res = a === 'rest' ? await API.bulkThreats(ids.filter(i => !core.includes(i)), action)
+                       : await API.bulkThreats(ids, action, core);
+  }
 
   btns.forEach(b => { b.disabled = false; });
 
@@ -7555,6 +7797,12 @@ async function bulkThreatAction(action) {
   const ok     = res.ok || 0;
   const failed = res.failed || 0;
 
+  // A refusal has no counts. Without this it read "Quarantined 0 file(s)", in green.
+  if (ok === 0 && failed === 0) {
+    toast(res.error || 'Nothing was done.', 'error', 10000);
+    return;
+  }
+
   if (failed === 0) {
     toast(verb + 'd ' + ok + ' file(s)', 'success');
   } else {
@@ -7564,7 +7812,7 @@ async function bulkThreatAction(action) {
       .filter(r => !r.success)
       .slice(0, 3)
       .map(r => '#' + r.id + ': ' + (r.error || 'unknown reason'));
-    toast(ok + ' succeeded, ' + failed + ' failed — ' + esc(reasons.join(' | ')),
+    toast(ok + ' succeeded, ' + failed + ' failed — ' + reasons.join(' | '),
           'error', 12000);
     console.error('bulk ' + action + ' failures:', res.results);
   }

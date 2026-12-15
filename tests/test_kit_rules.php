@@ -280,7 +280,9 @@ t_ok(in_array(hash('sha256', $KIT_INI), $vals, true),
 // SERV-70 argues for it: 181 fingerprints confirmed on one live server make
 // 1,204 rows. Measured, the last 67 cost 65 KB and about 17 ms once per process.
 // 1,250, so that the next batch has to come here again.
-t_ok(count($seed) <= 1250, 'the seed stays under 1,250 rows: every process that scans loads all of it');
+// It did: 42 more of the same incident, 1,275 rows, 444 KB. Reading all of it
+// takes 2 ms (PHP 8.5, 50 runs). 1,300, for the same reason.
+t_ok(count($seed) <= 1300, 'the seed stays under 1,300 rows: every process that scans loads all of it');
 
 define('SG_LEARNED_FILE', $ctx['sandbox'] . '/learned/learned-signatures.json');
 define('SG_LEARNED_SEED', $ctx['repo'] . '/backend/data/learned-seed.json');

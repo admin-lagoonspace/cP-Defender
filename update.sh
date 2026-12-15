@@ -958,7 +958,17 @@ PRESERVE=(
 )
 
 for item in "${PRESERVE[@]}"; do
-    [[ -e "$item" ]] && cp -a "$item" "$BACKUP_DIR/" && info "Backed up: $item"
+    [[ -e "$item" ]] || continue
+    if [[ "$item" == */database ]]; then
+        # Without scan-av/: the scan daemon runs its program from there. Copied
+        # back while a scan ran, cp said "Text file busy" and every update
+        # during a scan was rolled back. The next scan makes a new one.
+        mkdir -p "${BACKUP_DIR}/database" && chmod --reference="$item" "${BACKUP_DIR}/database"
+        find "$item" -mindepth 1 -maxdepth 1 ! -name scan-av -exec cp -a -t "${BACKUP_DIR}/database" {} + || true
+        info "Backed up: $item"
+        continue
+    fi
+    cp -a "$item" "$BACKUP_DIR/" && info "Backed up: $item"
 done
 
 # Snapshot installed version for rollback reference
@@ -1223,6 +1233,19 @@ for file in "${UPDATE_FILES[@]}"; do
     ok "Updated: ${file}"
 done
 
+# Is everything there, as it was packed? (custom.sig is the operator's own.)
+if [[ -s "${INSTALL_DIR}/backend/data/package-files.sha256" ]]; then
+    _SG_BAD="$(cd "$INSTALL_DIR" && LC_ALL=C sha256sum -c backend/data/package-files.sha256 2>/dev/null \
+               | grep -v -e ': OK$' -e '^backend/signatures/custom\.sig:' | head -20 || true)"
+    if [[ -n "$_SG_BAD" ]]; then
+        echo "$_SG_BAD" | sed 's/^/    /'
+        err "The files above did not arrive as they were packed."
+        state_failed "Update failed: files missing or damaged"
+        rollback || true
+        exit 1
+    fi
+fi
+
 # Make scripts executable
 chmod +x "${INSTALL_DIR}/install.sh"   2>/dev/null || true
 chmod +x "${INSTALL_DIR}/uninstall.sh" 2>/dev/null || true
@@ -1255,6 +1278,9 @@ section "Restoring user data"
 for item in "${PRESERVE[@]}"; do
     src="${BACKUP_DIR}/$(basename "$item")"
     [[ -e "$src" ]] || continue
+    # An update does not touch database/. Writing the copy over it would undo
+    # what a running scan has recorded since, under its hands.
+    [[ "$item" == */database && -s "$item/serverscrub.db" ]] && continue
     dst_parent="$(dirname "$item")"
     mkdir -p "$dst_parent"
     cp -a "$src" "$dst_parent/"

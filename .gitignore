@@ -52,3 +52,4 @@ php/
 
 # Plugin fixtures keep their upstream paths, some of which contain lib/php/.
 !/tests/fixtures/plugin-fp/**/php/
+backend/data/package-files.sha256

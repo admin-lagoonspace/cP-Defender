@@ -180,6 +180,12 @@ const API = (() => {
         Auth.logout();
       }
 
+      // This session may not use the panel. One message instead of one per call.
+      if (r.status === 403 && json && json.admin_only) {
+        if (typeof noAccess === 'function') noAccess('');
+        return json;
+      }
+
       // A server-side failure must be visible. Callers overwhelmingly do
       // `if (!res?.success) return;`, which renders nothing and logs nothing, so
       // a failing endpoint is indistinguishable from a button that is not wired
@@ -261,12 +267,15 @@ const API = (() => {
                         const qs = p.toString();
                         return req('GET', `scanner/threats${qs ? '?' + qs : ''}`);
                       },
-    quarantineThreat: (id)          => req('POST',   `scanner/quarantine/${id}`, {}),
-    restoreThreat:    (id)          => req('POST',   `scanner/restore/${id}`, {}),
-    deleteThreat:     (id)          => req('DELETE', `scanner/delete/${id}`),
+    // confirmed: findings on files a site needs, which the operator was shown.
+    quarantineThreat: (id, confirmed = []) => req('POST', `scanner/quarantine/${id}`, { confirm_core: confirmed }),
+    restoreThreat:    (id, changed) => req('POST',   `scanner/restore/${id}`, changed ? { confirm_changed: true } : {}),
+    deleteThreat:     (id, confirmed = []) => req('DELETE', `scanner/delete/${id}`
+                        + (confirmed.length ? '?confirm_core=' + confirmed.join(',') : '')),
+    officialFile:     (id)          => req('POST',   `scanner/official/${id}`, {}, { label: 'Putting the official file back…' }),
     updateSigs:       ()            => req('POST',   'scanner/update-sigs', {}),
     viewThreat:       (id)          => req('GET',    `scanner/view/${id}`),
-    bulkThreats:      (ids, action) => req('POST',   'scanner/bulk', { ids, action }),
+    bulkThreats:      (ids, action, confirmed = []) => req('POST', 'scanner/bulk', { ids, action, confirm_core: confirmed }),
 
     // Firewall
     fwStats:      ()           => req('GET',  'firewall/stats'),
@@ -569,7 +578,7 @@ const Demo = {
       { id:1, file_path:'/home/user1/public_html/wp-content/uploads/shell.php',   threat_name:'SG.PHP.c99_shell',        threat_type:'webshell',   severity:'critical', status:'active',      size:24880, detected_at: Date.now()/1000 - 7200 },
       { id:2, file_path:'/home/user2/public_html/config.php',                     threat_name:'SG.PHP.eval_base64',      threat_type:'obfuscated', severity:'high',     status:'quarantined', size:3120,  detected_at: Date.now()/1000 - 14400 },
       { id:3, file_path:'/home/user1/public_html/images/thumb.php',               threat_name:'SG.PHP.backdoor_connect', threat_type:'backdoor',   severity:'critical', status:'active',      size:1820,  detected_at: Date.now()/1000 - 21600 },
-      { id:4, file_path:'/home/user3/public_html/wp-includes/class-cache.php',    threat_name:'SG.PHP.xmrig_pattern',    threat_type:'cryptominer', severity:'high',    status:'deleted',     size:8940,  detected_at: Date.now()/1000 - 86400 },
+      { id:4, file_path:'/home/user3/public_html/wp-includes/class-cache.php',    threat_name:'SG.PHP.coin_hive',        threat_type:'cryptominer', severity:'high',    status:'deleted',     size:8940,  detected_at: Date.now()/1000 - 86400 },
       { id:5, file_path:'/home/user2/public_html/wp-admin/includes/media.php',    threat_name:'SG.PHP.eval_gzinflate',   threat_type:'obfuscated', severity:'medium',   status:'active',      size:2340,  detected_at: Date.now()/1000 - 3600 },
     ]};
   },

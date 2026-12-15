@@ -109,6 +109,53 @@ echo -e "${NC}"
 echo -e "  ${BOLD}SERVERSCRUB v${SG_VERSION}${NC} — Security Suite"
 echo ""
 
+# ── Is the package whole? ─────────────────────────────────────────────────────
+# A running ServerScrub once quarantined a file out of the unpacked package.
+# This script then copied what was left over the old installation, said it had
+# succeeded, and no command worked any more. Every package lists its files with
+# their sha256; nothing is touched before they have all been checked.
+
+# _sg_check_files DIR: print the files listed there that are missing or not as
+# they were packed. Returns 0 when there are none.
+_sg_check_files() {
+  local out
+  out="$(cd "$1" && LC_ALL=C sha256sum -c backend/data/package-files.sha256 2>/dev/null | grep -v ': OK$' | head -20)"
+  [[ -z "$out" ]] && return 0
+  echo "$out" | sed 's/: FAILED open or read$/  (missing)/; s/: FAILED$/  (not as packed)/; s/^/  /'
+  return 1
+}
+
+# What --register-only may ask of an installation: install.sh does not copy
+# whm/, cpanel/, upgrade.sh and test.sh, and custom.sig is the operator's.
+_sg_check_installed() {
+  local tmp rc=0
+  tmp="$(mktemp -d)" || return 1
+  mkdir -p "$tmp/backend/data"
+  grep -E '  (backend/|frontend/|VERSION$|install\.sh$|update\.sh$)' "$1/backend/data/package-files.sha256" \
+    | grep -v '  backend/signatures/custom\.sig$' | sed "s#  #  $1/#" > "$tmp/backend/data/package-files.sha256"
+  _sg_check_files "$tmp" || rc=1
+  rm -rf "$tmp"
+  return $rc
+}
+
+_sg_check_package() {
+  command -v sha256sum >/dev/null 2>&1 || error "sha256sum not found (coreutils), so the package cannot be checked. $1"
+  if [[ ! -s "${SCRIPT_DIR}/backend/data/package-files.sha256" ]]; then
+    # Only a source checkout has none. It carries the tests, a package does not.
+    [[ -d "${SCRIPT_DIR}/tests" ]] && { warn "Source checkout: no package-files.sha256, files not checked"; return 0; }
+    error "This package is not whole: backend/data/package-files.sha256 is missing. $1 Unpack it again and run install.sh from there."
+  fi
+  if $REGISTER_ONLY; then _sg_check_installed "$SCRIPT_DIR"; else _sg_check_files "$SCRIPT_DIR"; fi && return 0
+  echo ""
+  error "The files above are missing or not as they were packed. $1 Unpack the package again, for example below /root, and run install.sh from there."
+}
+
+if $REGISTER_ONLY; then
+  _sg_check_package "This installation is damaged: install the package again (bash install.sh from the unpacked package)."
+else
+  _sg_check_package "Nothing was changed."
+fi
+
 # ── Pre-flight checks ──────────────────────────────────────────────────────────
 # ── Migrating a Sentinel Gate install ─────────────────────────────────────────
 # The product was called Sentinel Gate and lived in /usr/local/sentinel-gate.
@@ -377,6 +424,8 @@ if ! $REGISTER_ONLY && command -v systemctl >/dev/null 2>&1; then
     fi
   done
 fi
+# Again: until the monitor was stopped it could still take a file away.
+$REGISTER_ONLY || _sg_check_package "The installed version was not changed, its monitor was stopped."
 if ! $REGISTER_ONLY && [[ -d "${INSTALL_DIR}" ]]; then
   info "Existing installation detected — refreshing code, keeping data"
   for _OLD in "${INSTALL_DIR}/backend" "${INSTALL_DIR}/frontend"; do
@@ -610,6 +659,50 @@ _sg_withdraw_learned() {
     warn "  Could not withdraw the known false positives — run by hand:"
     warn "    serverscrub learned withdraw self_healing_dropper"
   fi
+  # SERV-85: fingerprints learned from genuine files that are merely encoded.
+  # Before contain-active as well, and once; a damaged file is left as it is.
+  if _SG_WD_OUT="$(timeout 120 "${SG_PHP:-php}" "${INSTALL_DIR}/backend/cli/serverscrub.php" \
+        learned withdraw-weak 2>&1)"; then
+    printf '%s\n' "$_SG_WD_OUT" | sed 's/^/    /'
+  else
+    printf '%s\n' "$_SG_WD_OUT" | sed 's/^/    /'
+    warn "  Could not forget the fingerprints of encoded files; the next update tries again"
+  fi
+  # Web addresses anybody may use, learned from links in malware: "site.com"
+  # took a genuine plugin file. Before contain-active, and at every update.
+  if _SG_WD_OUT="$(timeout 120 "${SG_PHP:-php}" "${INSTALL_DIR}/backend/cli/serverscrub.php" \
+        learned withdraw-hosts 2>&1)"; then
+    printf '%s\n' "$_SG_WD_OUT" | sed 's/^/    /'
+  else
+    printf '%s\n' "$_SG_WD_OUT" | sed 's/^/    /'
+    warn "  Could not forget common web addresses; they no longer act, and the next update tries again"
+  fi
+  # What was learned from WordPress's and plugins' own files: 4.39.2 learned
+  # WordPress 7.2's user.php, and the monitor went on removing it. Before
+  # contain-active, and at every update.
+  if _SG_WD_OUT="$(timeout 300 "${SG_PHP:-php}" "${INSTALL_DIR}/backend/cli/serverscrub.php" \
+        learned withdraw-official 2>&1)"; then
+    printf '%s\n' "$_SG_WD_OUT" | sed 's/^/    /'
+  else
+    printf '%s\n' "$_SG_WD_OUT" | sed 's/^/    /'
+    warn "  Could not forget the fingerprints of official files; run by hand: serverscrub learned withdraw-official"
+  fi
+  # SERV-77: genuine wordpress.org files an earlier version took. Listed and
+  # marked in the panel; nothing is restored here.
+  if _SG_WD_OUT="$(timeout 300 "${SG_PHP:-php}" "${INSTALL_DIR}/backend/cli/serverscrub.php" \
+        quarantine genuine 2>&1)"; then
+    printf '%s\n' "$_SG_WD_OUT" | sed -n '1,12s/^/    /p'
+  else
+    warn "  Could not look for genuine files in quarantine; run by hand: serverscrub quarantine genuine"
+  fi
+  # Official files that are gone from the sites, with or without a copy. A
+  # list only: putting them back is the administrator's decision.
+  if _SG_WD_OUT="$(timeout 300 "${SG_PHP:-php}" "${INSTALL_DIR}/backend/cli/serverscrub.php" \
+        quarantine missing 2>&1)"; then
+    printf '%s\n' "$_SG_WD_OUT" | sed -n '1,12s/^/    /p'
+  else
+    warn "  Could not list official files missing from the sites; run by hand: serverscrub quarantine missing"
+  fi
 }
 _sg_withdraw_learned
 
@@ -770,6 +863,9 @@ if [[ "$(readlink -f "${SCRIPT_DIR}" 2>/dev/null)" != "$(readlink -f "${INSTALL_
   [[ -f "${SCRIPT_DIR}/install.sh"   ]] && cp "${SCRIPT_DIR}/install.sh"   "$INSTALL_DIR/"
   [[ -f "${SCRIPT_DIR}/update.sh"    ]] && cp "${SCRIPT_DIR}/update.sh"    "$INSTALL_DIR/"
   [[ -f "${SCRIPT_DIR}/uninstall.sh" ]] && cp "${SCRIPT_DIR}/uninstall.sh" "$INSTALL_DIR/"
+  if [[ -s "${INSTALL_DIR}/backend/data/package-files.sha256" ]] && ! _sg_check_installed "$INSTALL_DIR"; then
+    error "The files above did not arrive in ${INSTALL_DIR}. The installation is NOT complete. Run install.sh again."
+  fi
 else
   info "Running from ${INSTALL_DIR} — files are already in place, not copying"
 fi
@@ -869,13 +965,13 @@ mkdir -p /var/lib/serverscrub 2>/dev/null || true
 
 # ── Initialize database ────────────────────────────────────────────────────────
 section "Initialising database"
-"$SG_PHP" -r "define('SG_ROOT', '$INSTALL_DIR'); define('SG_DB', '$INSTALL_DIR/database/serverscrub.db'); define('SG_LOGS', '$INSTALL_DIR/logs'); define('SG_TMP', '/tmp/serverscrub'); define('CPANEL_BASE', '/usr/local/cpanel'); define('CPANEL_USER', 'root'); define('SCAN_MAX_SIZE', 52428800); define('SIG_DIR', '$INSTALL_DIR/backend/signatures'); define('QUARANTINE_DIR', '$INSTALL_DIR/quarantine'); define('RBL_FEEDS', serialize([])); define('JWT_SECRET', hash('sha256', gethostname() . 'serverscrub_secret_2024')); define('JWT_EXPIRY', 28800); define('INSTALL_MODE', '${INSTALL_MODE}'); define('SG_PORT', ${SG_PORT}); require_once '$INSTALL_DIR/backend/lib/Database.php'; \$db = Database::get(); Database::setSetting('install_mode', '${INSTALL_MODE}'); echo 'Database initialised' . PHP_EOL;"
+"$SG_PHP" -r "define('SG_ROOT', '$INSTALL_DIR'); define('SG_DB', '$INSTALL_DIR/database/serverscrub.db'); define('SG_LOGS', '$INSTALL_DIR/logs'); define('SG_TMP', '/tmp/serverscrub'); define('CPANEL_BASE', '/usr/local/cpanel'); define('CPANEL_USER', 'root'); define('SCAN_MAX_SIZE', 52428800); define('SIG_DIR', '$INSTALL_DIR/backend/signatures'); define('QUARANTINE_DIR', '$INSTALL_DIR/quarantine'); define('RBL_FEEDS', serialize([])); define('JWT_EXPIRY', 28800); define('INSTALL_MODE', '${INSTALL_MODE}'); define('SG_PORT', ${SG_PORT}); require_once '$INSTALL_DIR/backend/lib/Database.php'; \$db = Database::get(); Database::setSetting('install_mode', '${INSTALL_MODE}'); echo 'Database initialised' . PHP_EOL;"
 ok "SQLite database ready"
 
 # ── Set standalone admin credentials ──────────────────────────────────────────
 if [[ "$INSTALL_MODE" == "standalone" ]]; then
   PASS_HASH=$("$SG_PHP" -r "echo password_hash('${ADMIN_PASS}', PASSWORD_BCRYPT, ['cost'=>12]);")
-  "$SG_PHP" -r "define('SG_ROOT', '$INSTALL_DIR'); define('SG_DB', '$INSTALL_DIR/database/serverscrub.db'); define('SG_LOGS', '$INSTALL_DIR/logs'); define('SG_TMP', '/tmp/serverscrub'); define('CPANEL_BASE', '/usr/local/cpanel'); define('CPANEL_USER', 'root'); define('SCAN_MAX_SIZE', 52428800); define('SIG_DIR', '$INSTALL_DIR/backend/signatures'); define('QUARANTINE_DIR', '$INSTALL_DIR/quarantine'); define('RBL_FEEDS', serialize([])); define('JWT_SECRET', hash('sha256', gethostname() . 'serverscrub_secret_2024')); define('JWT_EXPIRY', 28800); define('INSTALL_MODE', 'standalone'); define('SG_PORT', ${SG_PORT}); require_once '$INSTALL_DIR/backend/lib/Database.php'; require_once '$INSTALL_DIR/backend/lib/Auth.php'; Auth::setLocalCredentials('${ADMIN_USER}', '${ADMIN_PASS}'); echo 'Admin credentials stored' . PHP_EOL;"
+  "$SG_PHP" -r "define('SG_ROOT', '$INSTALL_DIR'); define('SG_DB', '$INSTALL_DIR/database/serverscrub.db'); define('SG_LOGS', '$INSTALL_DIR/logs'); define('SG_TMP', '/tmp/serverscrub'); define('CPANEL_BASE', '/usr/local/cpanel'); define('CPANEL_USER', 'root'); define('SCAN_MAX_SIZE', 52428800); define('SIG_DIR', '$INSTALL_DIR/backend/signatures'); define('QUARANTINE_DIR', '$INSTALL_DIR/quarantine'); define('RBL_FEEDS', serialize([])); define('JWT_EXPIRY', 28800); define('INSTALL_MODE', 'standalone'); define('SG_PORT', ${SG_PORT}); require_once '$INSTALL_DIR/backend/lib/Database.php'; require_once '$INSTALL_DIR/backend/lib/Auth.php'; Auth::setLocalCredentials('${ADMIN_USER}', '${ADMIN_PASS}'); echo 'Admin credentials stored' . PHP_EOL;"
   ok "Admin credentials stored (bcrypt)"
 fi
 
@@ -917,7 +1013,7 @@ done
 if [[ -n "${CLAMSCAN_BIN}" ]]; then
   ok "ClamAV found: ${CLAMSCAN_BIN}"
   # Record path so the scanner backend can use it directly
-  "$SG_PHP" -r "define('SG_ROOT','${INSTALL_DIR}'); define('SG_DB','${INSTALL_DIR}/database/serverscrub.db'); define('SG_LOGS','${INSTALL_DIR}/logs'); define('SG_TMP','/tmp/serverscrub'); define('CPANEL_BASE','/usr/local/cpanel'); define('CPANEL_USER','root'); define('SCAN_MAX_SIZE',52428800); define('SIG_DIR','${INSTALL_DIR}/backend/signatures'); define('QUARANTINE_DIR','${INSTALL_DIR}/quarantine'); define('RBL_FEEDS',serialize([])); define('JWT_SECRET',hash('sha256',gethostname().'serverscrub_secret_2024')); define('JWT_EXPIRY',28800); define('INSTALL_MODE','${INSTALL_MODE}'); define('SG_PORT',${SG_PORT}); require_once '${INSTALL_DIR}/backend/lib/Database.php'; Database::setSetting('clamscan_path','${CLAMSCAN_BIN}'); echo 'ClamAV path stored' . PHP_EOL;" 2>/dev/null || true
+  "$SG_PHP" -r "define('SG_ROOT','${INSTALL_DIR}'); define('SG_DB','${INSTALL_DIR}/database/serverscrub.db'); define('SG_LOGS','${INSTALL_DIR}/logs'); define('SG_TMP','/tmp/serverscrub'); define('CPANEL_BASE','/usr/local/cpanel'); define('CPANEL_USER','root'); define('SCAN_MAX_SIZE',52428800); define('SIG_DIR','${INSTALL_DIR}/backend/signatures'); define('QUARANTINE_DIR','${INSTALL_DIR}/quarantine'); define('RBL_FEEDS',serialize([])); define('JWT_EXPIRY',28800); define('INSTALL_MODE','${INSTALL_MODE}'); define('SG_PORT',${SG_PORT}); require_once '${INSTALL_DIR}/backend/lib/Database.php'; Database::setSetting('clamscan_path','${CLAMSCAN_BIN}'); echo 'ClamAV path stored' . PHP_EOL;" 2>/dev/null || true
   if [[ -n "${FRESHCLAM_BIN}" ]]; then
     # On Debian/Ubuntu the clamav-freshclam DAEMON starts automatically on
     # install and holds a lock on the database directory. A manual freshclam run
@@ -1905,12 +2001,11 @@ ENDCFG
     # Fields follow CSF's exact format (the reference implementation):
     #   url      = path registered with AppConfig (cgi/ prefix required)
     #   entryurl = clickable link shown in WHM nav (relative to cgi/, no prefix)
-    #   acls     = all — root + all resellers with the 'all' ACL can access
+    #   acls     = all — only who has root-level rights in WHM: root, and a
+    #              reseller given the 'all' ACL. The panel itself then asks for
+    #              root, so such a reseller gets a message and nothing else.
     # No target= field: WHM opens the plugin in the main content area (embedded),
     # matching how CSF, CPGuard, and MagicSpam appear in WHM.
-    # acls=any — visible to ALL authenticated WHM users: root AND every reseller.
-    # (acls=all means only users with the 'all' ACL i.e. root + superadmin
-    #  resellers; acls=any means every reseller regardless of their ACL set.)
     # target=_blank — opens the plugin in a new browser tab (not embedded in WHM).
     # Do NOT include 'icon=...' unless you have an actual installed icon file.
     # ── Install the plugin icon into WHM's addon_plugins directory ───────────
@@ -1936,7 +2031,7 @@ name=serverscrub
 service=whostmgr
 url=/cgi/serverscrub/serverscrub.cgi
 entryurl=serverscrub/serverscrub.cgi
-acls=any
+acls=all
 displayname=ServerScrub Security
 icon=serverscrub.png
 target=_blank
@@ -2218,7 +2313,7 @@ CPANELEOF
     sleep 3
     _VERIFIED=false
     if command -v whmapi1 >/dev/null 2>&1; then
-      _APP_LIST=$(whmapi1 appconfig_get_apps 2>/dev/null)
+      _APP_LIST=$(whmapi1 get_appconfig_application_list 2>/dev/null)
       if echo "${_APP_LIST}" | grep -q "serverscrub"; then
         ok "  VERIFIED via whmapi1: ServerScrub is live in WHM Plugins menu"
         _VERIFIED=true
@@ -2232,6 +2327,28 @@ CPANELEOF
       _VERIFIED=true
     fi
     $_VERIFIED || warn "  Registration could not be verified — check WHM manually"
+
+    # Who gets in: what WHM holds now, and what the panel answers.
+    if grep -qx 'acls=all' /var/cpanel/apps/serverscrub.conf 2>/dev/null; then
+      ok "  WHM shows the panel to root-level users only"
+    else
+      warn "  WHM does not hold the entry for root-level users only: /var/cpanel/apps/serverscrub.conf"
+      warn "  The panel refuses everybody but root all the same. Run install.sh --register-only again."
+    fi
+    _panel_as() {
+      (cd "${WHM_CGI_DIR}" && REQUEST_METHOD=GET QUERY_STRING="r=$2" REMOTE_USER="$1" \
+        SERVER_PROTOCOL=HTTP/1.1 "${WHM_CGI}" 2>/dev/null) || true
+    }
+    if _panel_as root auth/me | grep -q '"role":"admin"'; then
+      ok "  root is let in"
+    else
+      warn "  The panel did not recognise root. Try: ${WHM_CGI} with REMOTE_USER=root QUERY_STRING=r=auth/me"
+    fi
+    if _panel_as not-an-administrator scanner/stats | grep -q '"admin_only":true'; then
+      ok "  anybody else is refused"
+    else
+      warn "  The panel did not refuse a user who is not an administrator. Please report this."
+    fi
 
   fi  # end: if [[ ! -d /usr/local/cpanel ]]
 

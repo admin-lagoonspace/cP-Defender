@@ -28,6 +28,10 @@ putenv('SG_WPORG_API=file://' . $ORG . '/api');
 putenv('SG_WPORG_DL=file://' . $ORG . '/dl');
 putenv('SG_CORE_CACHE=' . $S . '/core-cache');
 putenv('SG_CORE_MIN_FREE=1');
+// The releases below are made up, so the product's own list of real ones must
+// not answer for them (SERV-84): here it is empty.
+file_put_contents($S . '/releases.json', json_encode(['v' => [], 's' => [], 'f' => new stdClass()]));
+putenv('SG_CORE_RELEASES=' . $S . '/releases.json');
 
 // A miniature WordPress: what the checksums cover, and a zip of it.
 $core = [
@@ -79,6 +83,12 @@ $dirHash = function (string $d): string {
 };
 $acts = function (string $path): array { return Database::fetchAll('SELECT * FROM prevent_actions WHERE path=? ORDER BY id', [$path]); };
 
+// Releases newer than our own list (SERV-84): there are none.
+@mkdir($ORG . '/api/core/stable-check/1.0', 0777, true);
+file_put_contents($ORG . '/api/core/stable-check/1.0/index.json', json_encode(['6.4.3' => 'latest']));
+// Two minutes on: a file changed this second may be half written and waits a minute (SERV-84).
+$check = function (string $root): array { return CoreIntegrity::checkInstall($root, null, time() + 120); };
+
 $en = $mk('6.4.3', 'en_US');
 $de = $mk('6.4.3', 'de_DE');
 $mk('6.3.5', 'en_US');
@@ -97,7 +107,7 @@ foreach (['current' => $en, 'older' => $old, 'locale' => $de] as $label => $file
     $wc = $dirHash($root . '/wp-content');
     $cfg = md5_file($root . '/wp-config.php');
 
-    $r = CoreIntegrity::checkInstall($root);
+    $r = $check($root);
     t_eq('repaired', $r['state'], "$label: the install is repaired: " . $r['detail']);
     t_eq(md5($files['index.php']), md5_file($ix), "$label: the 0444 root index.php is back to the official bytes");
     if (DIRECTORY_SEPARATOR === '/') { t_eq(0644, fileperms($ix) & 0777, "$label: and mode 0644 (R2 b)"); }
@@ -121,14 +131,12 @@ foreach (['current' => $en, 'older' => $old, 'locale' => $de] as $label => $file
 $root = $install('maint', $en);
 file_put_contents($root . '/index.php', "<?php /* changed */\n");
 file_put_contents($root . '/.maintenance', "<?php \$upgrading = time();\n");
-t_eq('skipped', CoreIntegrity::checkInstall($root)['state'], '.maintenance present: skipped, update in progress (R3.6)');
-t_eq(md5("<?php /* changed */\n"), md5_file($root . '/index.php'), 'and nothing was restored');
+// SERV-84 replaced R3.6 ("skip an install that is being updated"): anybody could
+// leave such a sign and switch repair off. Files of another release are told by
+// their content, see test_serv84_core_updates.php.
+t_eq('repaired', $check($root)['state'], '.maintenance present: a file no release has is repaired all the same');
+t_eq(md5($en['index.php']), md5_file($root . '/index.php'), 'with the official bytes');
 unlink($root . '/.maintenance');
-touch($root . '/wp-includes/version.php');
-t_eq('skipped', CoreIntegrity::checkInstall($root)['state'], 'version.php changed in the last 30 minutes: skipped');
-touch($root . '/wp-includes/version.php', time() - 7200);
-@mkdir($root . '/wp-content/upgrade/wordpress-6.4.4-new', 0777, true);
-t_eq('skipped', CoreIntegrity::checkInstall($root)['state'], 'a fresh entry in wp-content/upgrade/: skipped');
 
 $big = $en;
 for ($i = 0; $i < 60; $i++) { $big["wp-includes/f$i.php"] = "<?php // $i\n"; }
@@ -140,7 +148,7 @@ $sums['wp-includes/version.php'] = md5($big['wp-includes/version.php']);
 file_put_contents($ORG . '/api/core/checksums/1.0/6.4.9-en_US.json', json_encode(['checksums' => $sums]));
 $root = $install('sixty', $big);
 for ($i = 0; $i < 60; $i++) { file_put_contents($root . "/wp-includes/f$i.php", "<?php // changed $i\n"); }
-$r = CoreIntegrity::checkInstall($root);
+$r = $check($root);
 t_eq('too_many', $r['state'], '60 differing files: nothing restored (R3.7)');
 t_eq("<?php // changed 0\n", file_get_contents($root . '/wp-includes/f0.php'), 'not even one');
 t_ok((bool) Database::fetchOne("SELECT id FROM security_events WHERE severity='critical' AND description LIKE ?", ['%core differs in 60 files%']),
@@ -149,19 +157,19 @@ t_ok((bool) Database::fetchOne("SELECT id FROM security_events WHERE severity='c
 $fr = $en; $fr['wp-includes/version.php'] = "<?php\n\$wp_version = '6.4.3';\n\$wp_local_package = 'fr_FR';\n";
 $root = $install('nolocale', $fr);
 file_put_contents($root . '/index.php', "<?php /* changed */\n");
-$r = CoreIntegrity::checkInstall($root);
+$r = $check($root);
 t_eq('not_verified', $r['state'], 'a locale with no checksums: not verified (R3.8)');
 t_eq(md5("<?php /* changed */\n"), md5_file($root . '/index.php'), 'and en_US checksums were NOT used instead');
 
 $rc = $en; $rc['wp-includes/version.php'] = "<?php\n\$wp_version = '6.5-RC1';\n";
-t_eq('not_verified', CoreIntegrity::checkInstall($install('rc', $rc))['state'], 'a pre-release version: not verified');
+t_eq('not_verified', $check($install('rc', $rc))['state'], 'a pre-release version: not verified');
 
 putenv('SG_WPORG_API=file://' . $S . '/nowhere');
 Database::setSetting('core_http_count', '0');
 @unlink($S . '/core-cache/checksums-6.3.5-en_US.json');
 $root = $install('offline', $old);
 file_put_contents($root . '/index.php', "<?php /* changed */\n");
-$r = CoreIntegrity::checkInstall($root);
+$r = $check($root);
 t_eq('not_verified', $r['state'], 'wordpress.org unreachable and nothing cached: not verified');
 t_contains($r['detail'], 'not verified', 'and the reason says so, for the morning report');
 t_eq(md5("<?php /* changed */\n"), md5_file($root . '/index.php'), 'and nothing changed');
@@ -171,7 +179,7 @@ putenv('SG_WPORG_API=file://' . $ORG . '/api');
 Database::setSetting('auto_prevent', '0');
 $root = $install('off', $en);
 file_put_contents($root . '/index.php', "<?php /* changed */\n");
-$r = CoreIntegrity::checkInstall($root);
+$r = $check($root);
 t_eq('differs', $r['state'], 'with auto_prevent off the difference is found');
 t_eq(md5("<?php /* changed */\n"), md5_file($root . '/index.php'), 'and left in place');
 t_eq('report', $acts($root . '/index.php')[0]['status'] ?? null, 'and listed as reported');

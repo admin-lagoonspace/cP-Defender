@@ -64,6 +64,8 @@ require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/Heuristics.php';
 require_once __DIR__ . '/LearnedSignatures.php';
+require_once __DIR__ . '/OfficialChecksums.php';
+require_once __DIR__ . '/CoreReleaseData.php';
 
 class RuleWithdrawal
 {
@@ -94,6 +96,95 @@ class RuleWithdrawal
         $k = array_keys(self::knownFalsePositives($rule));
         sort($k);
         return 'withdrawn_fp:' . $rule . ':' . substr(hash('sha256', implode(',', $k)), 0, 16);
+    }
+
+    // ── Fingerprints of official files (SERV-77) ────────────────────────────
+
+    /** Seconds one run may take; sources it did not reach wait for the next update. */
+    const OFFICIAL_SECS = 200;
+
+    /**
+     * Forget everything this server learned by itself from a file wordpress.org
+     * publishes, whatever rule taught it. 4.39.2 learned WordPress 7.2's own
+     * wp-includes/user.php, and the fingerprint outlived the corrected rule.
+     * Rows an operator taught stay. Run at every update, since it needs the
+     * lists and the sites as they are then; with nothing to forget it writes
+     * nothing.
+     *
+     * @return array{dry_run:bool,sources:int,rows:int,operator_kept:int,unchecked:int}
+     */
+    public static function official(bool $dry = false): array
+    {
+        $out = ['dry_run' => $dry, 'sources' => 0, 'rows' => 0, 'operator_kept' => 0, 'unchecked' => 0];
+        $n = $paths = $operator = [];
+        foreach (LearnedSignatures::all() as $r) {
+            $src = strtolower((string) ($r['source_sha256'] ?? ''));
+            if (!empty($r['seed']) || !preg_match('/^[0-9a-f]{64}$/D', $src)) { continue; }
+            $n[$src] = ($n[$src] ?? 0) + 1;
+            if (self::operatorTaught($r)) { $operator[$src] = true; }
+            if (($r['example'] ?? '') !== '') { $paths[$src][(string) $r['example']] = true; }
+        }
+        foreach (array_keys($operator) as $src) { $out['operator_kept'] += $n[$src]; unset($n[$src]); }
+        foreach (array_chunk(array_keys($n), 400) as $some) {
+            foreach (Database::fetchAll('SELECT DISTINCT hash, file_path FROM threats WHERE hash IN (' . implode(',', array_fill(0, count($some), '?')) . ') LIMIT 20000',
+                                        array_map('strval', $some)) as $t) {
+                if (count($paths[$t['hash']] ?? []) < 20) { $paths[$t['hash']][(string) $t['file_path']] = true; }
+            }
+        }
+        $listed = [];
+        foreach (array_keys((array) json_decode((string) @file_get_contents(self::dataFile()), true)) as $rule) { $listed += self::knownFalsePositives((string) $rule); }
+        $start = microtime(true); $forget = [];
+        foreach (array_keys($n) as $src) {
+            $src = (string) $src;
+            $yes = isset($listed[$src]);
+            if (!$yes && microtime(true) - $start > self::OFFICIAL_SECS) { $out['unchecked']++; continue; }
+            if ($yes || self::officialSource($src, array_map('strval', array_keys($paths[$src] ?? [])))) { $forget[] = $src; $out['rows'] += $n[$src]; }
+        }
+        $out['sources'] = count($forget);
+        if ($dry || !$forget) { return $out; }
+        LearnedSignatures::forgetSources($forget);
+        Logger::event('official_unlearned', 'medium', '', '', 'Forgot ' . $out['rows'] . ' fingerprint(s) this server had learned from '
+            . count($forget) . ' genuine WordPress or plugin file(s). Files already removed because of them: serverscrub quarantine missing');
+        return $out;
+    }
+
+    /** Is the file with this sha256, last seen at one of these places, one that wordpress.org publishes? */
+    private static function officialSource(string $sha, array $paths): bool
+    {
+        if (OfficialChecksums::listed((string) hex2bin($sha))) { return true; }
+        foreach ($paths as $p) {
+            $p = str_replace('\\', '/', $p);
+            if (is_file($p) && !is_link($p) && (int) @filesize($p) <= SCAN_MAX_SIZE) {
+                $c = (string) @file_get_contents($p);
+                if (hash('sha256', $c) === $sha && OfficialChecksums::anywhere($p, $c) !== null) { return true; }
+            }
+            // Gone from there. The same plugin, in its folder or a renamed one.
+            if (preg_match('#^(.*/wp-content/(?:upgrade/)?[^/]+/([A-Za-z0-9._-]+))/(.+)$#Ds', $p, $m)
+                && OfficialChecksums::versionsOfHash($m[2], $m[3], $sha, is_dir($m[1]) ? OfficialChecksums::pluginVersion($m[1], $m[2]) : null, true)) { return true; }
+            // The same file of WordPress, as another site here still has it.
+            for ($at = 0; ($i = strpos($p, '/', $at)) !== false; $at = $i + 1) {
+                $rel = substr($p, $i + 1);
+                if (CoreReleaseData::ships($rel)) { if (isset(self::coreHashes($rel)[$sha])) { return true; } break; }
+            }
+        }
+        return false;
+    }
+
+    /** sha256 of every official content one core path has in the installs of this server. @return array<string,true> */
+    private static function coreHashes(string $rel): array
+    {
+        static $have = [];
+        if (isset($have[$rel])) { return $have[$rel]; }
+        $out = [];
+        try { $sites = Database::fetchAll("SELECT install_path FROM cms_installs WHERE cms_type='wordpress' LIMIT 2000"); }
+        catch (\Throwable $e) { $sites = []; }       // no discovery has run yet
+        foreach ($sites as $s) {
+            $f = rtrim((string) $s['install_path'], '/') . '/' . $rel;
+            if (!is_file($f) || is_link($f) || (int) @filesize($f) > SCAN_MAX_SIZE) { continue; }
+            $c = (string) @file_get_contents($f);
+            if (CoreReleaseData::ofContent($rel, $c)) { $out[hash('sha256', $c)] = true; }
+        }
+        return $have[$rel] = $out;
     }
 
     /** Is this learned row one an operator taught by hand? Never removed. */

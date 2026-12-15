@@ -19,12 +19,17 @@ account has a usable shell, or is suspended, makes no difference.
 
 Operations: put (stdin -> HOME/.serverscrub/NAME), remove (HOME/.serverscrub/
 NAME), read and replace (HOME/public_html/NAME), tidy (NUL-separated paths
-relative to HOME on stdin, regular files only).
+relative to HOME on stdin, regular files only), place (one file of a site).
+
+place is also used for a site outside every account's home: USER is then empty
+and HOME the site. There is no account to become, so only files in folders
+of the owner of that folder are written, and they keep the owner files have there.
 
 Prints one JSON object. Python 3.6.
 """
 import base64
 import errno
+import hashlib
 import json
 import os
 import pwd
@@ -111,7 +116,7 @@ def own_dir(home, uid):
     return d
 
 
-def write_new(d, name, data, mode):
+def write_new(d, name, data, mode, owner=None):
     """A new file under a name nobody has, then renamed over the old one."""
     tmp = '.%s.%s' % (name, base64.b16encode(os.urandom(8)).decode().lower())
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
@@ -120,6 +125,8 @@ def write_new(d, name, data, mode):
         view = memoryview(data)
         while view:
             view = view[os.write(fd, view):]
+        if owner:
+            os.fchown(fd, *owner)
         os.fchmod(fd, mode)
         os.close(fd)
         fd = -1
@@ -230,7 +237,79 @@ def op_tidy(home, uid, name, mode, data):
     return {'removed': n}
 
 
-OPS = {'put': op_put, 'remove': op_remove, 'read': op_read, 'replace': op_replace, 'tidy': op_tidy}
+def open_walk(path):
+    """A folder by its full path, opened part by part, never through a link."""
+    d = os.open('/', DIR_FLAGS | os.O_PATH)
+    for part in path.strip('/').split('/'):
+        nd = os.open(part, DIR_FLAGS | os.O_PATH, dir_fd=d)
+        os.close(d)
+        d = nd
+    return d
+
+
+def sha256_at(d, name):
+    """(sha256, (uid, gid)) of a regular file, or ('', None) if there is none."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=d)
+    except FileNotFoundError:
+        return '', None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_IN:
+            raise Refused('not a regular file')
+        h = hashlib.sha256()
+        left = MAX_IN
+        while left > 0:
+            b = os.read(fd, 1 << 18)
+            if not b:
+                break
+            h.update(b)
+            left -= len(b)
+        return h.hexdigest(), (st.st_uid, st.st_gid)
+    finally:
+        os.close(fd)
+
+
+def op_place(home, uid, name, mode, data, opened_home=None):
+    """stdin: DEPTH NUL PATH NUL SHA256 NUL bytes.
+
+    PATH is relative to HOME and its first DEPTH folders lead to the site. Every
+    folder on the way must be a real one of this owner. SHA256 is what stands
+    there now, empty for nothing. Read-only (0555) folders of the site are made
+    writable first, and named in the answer."""
+    depth, rel, want, data = data.split(b'\0', 3)
+    depth = int(depth)
+    parts = os.fsdecode(rel).split('/')
+    if any(p in ('', '.', '..') for p in parts):
+        raise Refused('unsafe name')
+    h = open_home(home, uid) if opened_home is None else opened_home
+    way = [h]
+    for p in parts[:-1]:
+        way.append(open_sub(way[-1], p, uid))
+    d = way[-1]
+    was, owner = sha256_at(d, parts[-1])
+    if was != want.decode():
+        raise Refused('the file changed in the meantime')
+    opened = []
+    for i in range(depth, len(way)):
+        if stat.S_IMODE(os.fstat(way[i]).st_mode) == 0o555:
+            os.fchmod(way[i], 0o755)
+            opened.append('/'.join(parts[:i]))
+    if os.geteuid() != 0:
+        owner = None                # the account's own file, whatever it was
+    elif owner is None:             # nothing there: whose the rest of WordPress is
+        owner = sha256_at(open_sub(h, 'wp-includes', uid), 'version.php')[1] or (uid, os.fstat(h).st_gid)
+    write_new(d, parts[-1], data, mode, owner)
+    return {'unlocked': opened}
+
+
+def op_place_site(home, uid, name, mode, data):
+    d = os.open('.', DIR_FLAGS, dir_fd=open_walk(home))
+    return op_place(home, os.fstat(d).st_uid, name, mode, data, d)
+
+
+OPS = {'put': op_put, 'remove': op_remove, 'read': op_read, 'replace': op_replace, 'tidy': op_tidy,
+       'place': op_place, 'place_site': op_place_site}
 
 
 def child(w, op, uid, gid, home, name, mode, data):
@@ -243,7 +322,8 @@ def child(w, op, uid, gid, home, name, mode, data):
         os.chdir('/')
         os.umask(0o077)
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-        become(uid, gid)
+        if uid is not None:
+            become(uid, gid)
         out = OPS[op](home, uid, name, mode, data)
         out['ok'] = True
     except Refused as e:
@@ -283,10 +363,14 @@ def read_stdin(deadline):
 def supervise(argv):
     op, user, home, limit, name, mode = argv
     deadline = time.monotonic() + max(1.0, min(30.0, float(limit)))
-    if op not in OPS:
+    if op not in OPS or op == 'place_site':
         raise Refused('unknown operation')
     if name and ('/' in name or '\0' in name or name in ('.', '..')):
         raise Refused('unsafe name')
+    if op == 'place' and not user:
+        if not home.startswith('/') or home != os.path.realpath(home) or home == '/':
+            raise Refused('a path is a link')
+        return run('place_site', None, None, home, '', mode, read_stdin(deadline), deadline)
     if os.geteuid() != 0:
         raise Refused('not running as root, so the account cannot be assumed')
     try:
@@ -298,12 +382,15 @@ def supervise(argv):
         raise Refused('a system user, not an account')
     if home != pw.pw_dir.rstrip('/') or not home.startswith('/'):
         raise Refused('the home directory does not match the account record')
-    data = read_stdin(deadline)
+    return run(op, pw.pw_uid, pw.pw_gid, home, name, mode, read_stdin(deadline), deadline)
 
+
+
+def run(op, uid, gid, home, name, mode, data, deadline):
     r, w = os.pipe()
     pid = os.fork()
     if pid == 0:
-        child(w, op, pw.pw_uid, pw.pw_gid, home, name, int(mode, 8), data)
+        child(w, op, uid, gid, home, name, int(mode, 8), data)
         os._exit(1)
     os.close(w)
     os.set_blocking(r, False)

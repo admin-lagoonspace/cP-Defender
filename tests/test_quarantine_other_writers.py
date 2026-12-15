@@ -10,6 +10,7 @@ finds one. Without rsync it copied the tree and then ran rm -rf on the source,
 so anything quarantined between the two was deleted without ever having been
 copied. With or without rsync it overwrote files already at the destination.
 """
+import hashlib
 import importlib.util
 import os
 import re
@@ -19,6 +20,16 @@ import subprocess
 import sys
 import tempfile
 import time
+
+
+# monitor.py loads daemon/pathguard.py, which imports pwd: a Unix module the
+# product needs and has (servers are Linux only). On a host without it this
+# file cannot exercise anything. It says so on a NEEDS-LINUX line, which
+# tests/run.php does not count as a pass, and scripts/preflight.py fails the
+# run unless the Docker step ran this file and it passed there.
+if importlib.util.find_spec('pwd') is None:
+    print('NEEDS-LINUX needs Linux: run in the Docker step')
+    sys.exit(0)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -106,6 +117,40 @@ p = put(c, 3)
 mon.quarantine(c, p, 3)
 eq('quarantined', c.execute('SELECT status FROM threats WHERE id=3').fetchone()[0],
    'and on a database no newer PHP has opened, it still records what it can')
+
+# The restore needs the mode, owner and group. The monitor recorded none of
+# them, so whatever it took came back with a guess.
+c = conn(True)
+for col in ('orig_uid', 'orig_gid', 'prev_mode'):
+    c.execute('ALTER TABLE threats ADD COLUMN %s INTEGER' % col)
+p = put(c, 4)
+os.chmod(p, 0o640)
+if os.name == 'posix' and os.geteuid() == 0:
+    os.chown(p, 1501, 1502)
+was = os.stat(p)
+mon.quarantine(c, p, 4)
+r = c.execute('SELECT * FROM threats WHERE id=4').fetchone()
+eq((was.st_mode & 0o7777, was.st_uid, was.st_gid), (r['prev_mode'], r['orig_uid'], r['orig_gid']),
+   'the monitor records mode, owner and group')
+if os.name == 'posix':
+    # The policy disabled the file, recorded its mode, and then timed out.
+    p = put(c, 5)
+    c.execute('UPDATE threats SET prev_mode=420 WHERE id=5')
+    os.chmod(p, 0)
+    mon.quarantine(c, p, 5)
+    eq(420, c.execute('SELECT prev_mode FROM threats WHERE id=5').fetchone()[0],
+       'and keeps the mode from before the file was disabled')
+
+# The hash of what was taken, not of what was detected, and the real path.
+for col in ('quarantine_hash', 'orig_real', 'restore_refused'):
+    c.execute('ALTER TABLE threats ADD COLUMN %s TEXT' % col)
+p = put(c, 6, 'edited since it was detected')
+c.execute("UPDATE threats SET quarantine_hash='old', restore_refused='old' WHERE id=6")
+where = os.path.realpath(p)
+mon.quarantine(c, p, 6)
+r = c.execute('SELECT * FROM threats WHERE id=6').fetchone()
+eq(hashlib.sha256(b'edited since it was detected').hexdigest(), r['quarantine_hash'], 'the monitor records the hash of the bytes it took')
+eq((where, None), (r['orig_real'], r['restore_refused']), 'and where the file really was')
 
 # ── The upgrade step runs on an update ──────────────────────────────────────
 # An update runs `install.sh --register-only`. The first placement was inside

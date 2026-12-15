@@ -47,6 +47,9 @@ require_once __DIR__ . '/../lib/ThreatStore.php';
 require_once __DIR__ . '/../lib/Scanner.php';
 require_once __DIR__ . '/../lib/Firewall.php';
 require_once __DIR__ . '/../lib/Quarantine.php';
+require_once __DIR__ . '/../lib/QuarantineRestore.php';
+require_once __DIR__ . '/../lib/GenuineQuarantine.php';
+require_once __DIR__ . '/../lib/LinkWatch.php';
 require_once __DIR__ . '/../lib/WAF.php';
 require_once __DIR__ . '/../lib/BruteForce.php';
 require_once __DIR__ . '/../lib/IPReputation.php';
@@ -70,6 +73,7 @@ require_once __DIR__ . '/../lib/BlocklistRegistry.php';
 require_once __DIR__ . '/../lib/WAFInstaller.php';
 require_once __DIR__ . '/../lib/SignatureSuppressions.php';
 require_once __DIR__ . '/../lib/Prevent.php';
+require_once __DIR__ . '/../lib/CoreFiles.php';
 
 // ── CORS & Headers ────────────────────────────────────────────────────────────
 header('Content-Type: application/json');
@@ -138,6 +142,12 @@ $publicRoutes = [
     'auth/auto-login' => true,  // cPanel SSO — trusts REMOTE_USER set by cPanel webserver
 ];
 
+// Signed in, but not an administrator: only what concerns nobody else. Signing
+// out needs no route, the browser drops its session.
+$anyUserRoutes = [
+    'auth/me' => true,
+];
+
 $routeKey = "$module/$action";
 $user     = null;
 
@@ -183,17 +193,35 @@ try {
 if (!isset($publicRoutes[$routeKey])) {
     $user = Auth::requireAuth();
 
-    // Remember where the operator reaches the panel from.
-    //
-    // The HTTP flood detector blocks addresses automatically, and an
-    // automatic blocker that locks the administrator out of the server it is
-    // defending has done more damage than the attack. On the day it was
-    // built, the operator's own address appeared in the web logs with 261
-    // requests in a 2,000-line sample — inside some of the thresholds.
-    //
-    // Cheap: this writes only when the address is new or the record is over
-    // an hour stale, not once per request.
-    HttpFlood::rememberAdminIp($clientIP);
+    // ── Administrators only ─────────────────────────────────────────────────
+    // This panel reads and changes every account on the server, as root. One
+    // question, here, for every route: one that is added later and is not on
+    // the list above is closed without anybody having to remember it. A
+    // reseller is not an administrator, whatever rights WHM gives him.
+    if (!isset($anyUserRoutes[$routeKey])) {
+        if (!Auth::isAdmin($user)) {
+            http_response_code(403);
+            echo json_encode([
+                'success'    => false,
+                'error'      => 'This panel is for the server administrator. Sign in as root to use it.',
+                'code'       => 403,
+                'admin_only' => true,
+            ]);
+            exit;
+        }
+
+        // Remember where the operator reaches the panel from.
+        //
+        // The HTTP flood detector blocks addresses automatically, and an
+        // automatic blocker that locks the administrator out of the server it is
+        // defending has done more damage than the attack. On the day it was
+        // built, the operator's own address appeared in the web logs with 261
+        // requests in a 2,000-line sample — inside some of the thresholds.
+        //
+        // Cheap: this writes only when the address is new or the record is over
+        // an hour stale, not once per request.
+        HttpFlood::rememberAdminIp($clientIP);
+    }
 }
 
 // ── License gate ──────────────────────────────────────────────────────────────
@@ -315,18 +343,11 @@ function routeAuth(string $action, string $method, array $body, ?array $user): a
 
                 if (INSTALL_MODE === 'standalone') {
                     // ── Standalone mode: local credential check ───────────────────
-                    // Demo shortcut still works for testing
-                    if ($u === 'demo' && $p === 'demo') {
-                        $ok = true; $role = 'admin';
-                    } else {
-                        $ok   = Auth::validateLocal($u, $p);
-                        $role = 'root';
-                    }
+                    $ok   = Auth::validateLocal($u, $p);
+                    $role = 'root';
                 } else {
                     // ── cPanel mode: cpcheck / WHM token ─────────────────────────
-                    if ($u === 'demo' && $p === 'demo') {
-                        $ok = true; $role = 'admin';
-                    } elseif (!empty($body['token'])) {
+                    if (!empty($body['token'])) {
                         // A valid token proves WHO is calling, not WHAT they may do.
                         //
                         // validateWhmToken() asks WHM whether the token works at
@@ -339,14 +360,12 @@ function routeAuth(string $action, string $method, array $body, ?array $user): a
                         // that disagreed about who you are.
                         //
                         // The identity rule is now the same on both.
-                        $ok   = Auth::validateWhmToken($u, $body['token']);
+                        $ok   = is_string($body['token']) && Auth::validateWhmToken($u, $body['token']);
                         $role = ($u === 'root' || $u === 'cpanel') ? 'root' : 'user';
                     } else {
                         $ok   = Auth::validateCpanel($u, $p);
                         $role = ($u === 'root' || $u === 'cpanel') ? 'admin' : 'user';
                     }
-                    // SG_DEMO env override for dev servers
-                    if (!$ok && getenv('SG_DEMO') === '1') { $ok = true; $role = 'admin'; }
                 }
 
                 if (!$ok) {
@@ -508,6 +527,9 @@ function routeDashboard(string $action, string $method, array $q, ?array $user):
 
 function routeScanner(string $action, string $method, array $body, array $q, ?string $id, ?array $user): array {
     $scanner = new Scanner();
+    // One finding: the number it is asked about, or a plain yes.
+    $yes = $body['confirm_core'] ?? (isset($q['confirm_core']) ? explode(',', (string) $q['confirm_core']) : null);
+    $one = $yes === true ? [(int) $id] : $yes;
     switch ($action) {
         /* Signatures switched off by name. Read by the Scanner page, because a
          * suppressed signature is a hole in the defence and one nobody can see
@@ -676,7 +698,7 @@ function routeScanner(string $action, string $method, array $body, array $q, ?st
 
                 $items = Database::fetchAll(
                     "SELECT id, scan_type, status, scan_path, started_at, finished_at,
-                            files_scanned, threats_found, requested_by, ignore_backup,
+                            files_scanned, threats_found, files_unscanned, requested_by, ignore_backup,
                             stop_reason
                        FROM scan_jobs
                       ORDER BY COALESCE(started_at, created_at) DESC
@@ -700,6 +722,8 @@ function routeScanner(string $action, string $method, array $body, array $q, ?st
         case 'status':
             return ['success' => true, 'data' => $scanner->getScanStatus((int)($id ?? $q['job_id'] ?? 0))];
         case 'stats': return ['success' => true, 'data' => $scanner->getStats()];
+        // GET scanner/unscanned?job_id= -- the files a scan could not finish, by name
+        case 'unscanned': return ['success' => true, 'data' => SlowFiles::of((int) ($q['job_id'] ?? 0))];
         case 'threats':
             return (function() use ($q) {
                 $status   = $q['status'] ?? null;
@@ -762,6 +786,10 @@ function routeScanner(string $action, string $method, array $body, array $q, ?st
                 $active = (int) (Database::fetchOne(
                     "SELECT COUNT(*) AS c FROM threats WHERE status = 'active'"
                 )['c'] ?? 0);
+                // A file WordPress cannot do without: what it is, whether it is
+                // there, and what does not work while it is not.
+                foreach ($threats as &$t) { $t['core'] = CoreFiles::note($t); }
+                unset($t);
                 return ['success' => true, 'data' => $threats,
                         'meta' => ['active' => $active,
                                    'total'  => $total,
@@ -771,9 +799,10 @@ function routeScanner(string $action, string $method, array $body, array $q, ?st
             })();
         case 'quarantine':
             return $method === 'POST' && $id
-                ? (function() use ($scanner, $id) {
+                ? (function() use ($scanner, $id, $one) {
                     $threat = Database::fetchOne('SELECT file_path FROM threats WHERE id=?', [(int)$id]);
                     if (!$threat) return ['success' => false, 'error' => 'Threat not found', 'code' => 404];
+                    if (($no = CoreFiles::refuse([(int) $id], 'quarantine', $one)) !== null) { return $no; }
                     // The result array carries the reason on failure. Wrapping it in
                     // ['success' => ...] as before discarded that, which is how
                     // "there seems to be some issue accessing files" became the
@@ -783,12 +812,17 @@ function routeScanner(string $action, string $method, array $body, array $q, ?st
                 : ['success' => false, 'error' => 'Invalid request', 'code' => 400];
         case 'restore':
             return $method === 'POST' && $id
-                ? ['success' => $scanner->restoreFromQuarantine((int)$id)]
+                ? (LinkWatch::restore((int) $id) ?? GenuineQuarantine::restore((int) $id, 'panel') ?? QuarantineRestore::byId((int) $id, 'panel', !empty($body['confirm_changed'])))
                 : ['success' => false, 'error' => 'Invalid request', 'code' => 400];
         case 'delete':
             return $method === 'DELETE' && $id
-                ? $scanner->deleteThreat((int)$id)
+                ? (CoreFiles::refuse([(int) $id], 'delete', $one) ?? $scanner->deleteThreat((int)$id))
                 : ['success' => false, 'error' => 'DELETE required', 'code' => 405];
+        // POST scanner/official/{id} -- put WordPress's own file back there.
+        case 'official':
+            return $method === 'POST' && $id
+                ? CoreFiles::putBack((int) $id)
+                : ['success' => false, 'error' => 'Invalid request', 'code' => 400];
         // Inspect an infected file without running it. Read as data and
         // rendered escaped by the client; nothing includes or evaluates it.
         case 'view':
@@ -803,13 +837,13 @@ function routeScanner(string $action, string $method, array $body, array $q, ?st
         // a single unremovable file does not abort the rest.
         case 'bulk':
             return $method === 'POST'
-                ? (function() use ($scanner, $body) {
+                ? (function() use ($scanner, $body, $yes) {
                     $ids    = $body['ids'] ?? [];
                     $action = (string)($body['action'] ?? '');
                     if (!is_array($ids) || !$ids) {
                         return ['success' => false, 'error' => 'No threats selected', 'code' => 400];
                     }
-                    return $scanner->bulkAction($ids, $action);
+                    return Scanner::tooMany($ids) ?? CoreFiles::refuse($ids, $action, $yes) ?? $scanner->bulkAction($ids, $action);
                 })()
                 : ['success' => false, 'error' => 'POST required', 'code' => 405];
         case 'update-sigs':
@@ -1297,7 +1331,7 @@ function routePrevent(string $action, string $method, array $body, array $q, ?ar
                                            FROM prevent_actions ORDER BY id DESC LIMIT 50 OFFSET ' . ($page * 50));
             $total = (int) (Database::fetchOne('SELECT COUNT(*) AS c FROM prevent_actions')['c'] ?? 0);
             $nv    = Database::fetchAll("SELECT install_path, state, detail, checked_at FROM core_verify
-                                          WHERE state IN ('not_verified','skipped','too_many') ORDER BY install_path LIMIT 200");
+                                          WHERE state IN ('not_verified','skipped','too_many','mixed') ORDER BY install_path LIMIT 200");
             return ['success' => true, 'data' => [
                 'auto_prevent'   => Database::setting('auto_prevent', '1'),
                 'prevent_report' => Database::setting('prevent_report', '1'),
@@ -1701,7 +1735,7 @@ function routeCMSGuard(string $action, string $method, array $body, array $q, ?a
 //
 // Exists because this product reported five HIGH threats against Imunify360's
 // own scanner. The signatures were right -- ai-bolit genuinely contains
-// eval(base64_decode(...)), because a malware scanner carries the patterns it
+// eval of a base64 text, because a malware scanner carries the patterns it
 // hunts for -- and the product was still wrong. There was no way to say so
 // from the panel.
 function routeExclusions(string $action, string $method, array $body, array $q, ?array $user): array {
@@ -1790,7 +1824,7 @@ function routeExclusions(string $action, string $method, array $body, array $q, 
 // and the moment its bytes change it is reported again at full severity.
 //
 // That distinction is the whole feature. ai-bolit is a malware scanner, so it
-// is full of eval(base64_decode(...)) and always will be; excluding
+// is full of eval of a base64 text and always will be; excluding
 // /opt/ai-bolit/ would also hide anything an attacker later dropped beside it.
 function routeVerdicts(string $action, string $method, array $body, array $q, ?array $user): array {
     switch ($action) {

@@ -30,12 +30,15 @@ were not gated when they were.
 Usage:  python scripts/preflight.py [--php <path>]
 Exit 0 = safe to package.
 """
+import builtins
+import functools
 import os
 import re
 import subprocess
 import shutil
 import tempfile
 import sys
+import traceback
 
 # The suites print UTF-8 (box drawing, check marks). Echoing their summary
 # line to a cp1252 console or a redirected file raised UnicodeEncodeError and
@@ -44,13 +47,28 @@ for _s in (sys.stdout, sys.stderr):
     if hasattr(_s, "reconfigure"):
         _s.reconfigure(encoding="utf-8", errors="replace")
 
+# Written out line by line. Held back until the end, a run that is ended from
+# outside leaves an empty log, and on Windows it returns 1 like a failed check.
+print = functools.partial(builtins.print, flush=True)
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REQUIRED_CONSTANTS = ["SG_ROOT", "SG_VERSION", "SG_DB", "QUARANTINE_DIR", "SG_LOGS"]
 
 RED, GREEN, YELLOW, NC = "\033[0;31m", "\033[0;32m", "\033[1;33m", "\033[0m"
 
 
+_failed = []
+_step = ["the checks of the source"]
+
+
+def step(name):
+    """A step that takes minutes has started. The last one named is where a run ended."""
+    _step[0] = name
+    print("    ... %s" % name)
+
+
 def fail(msg):
+    _failed.append(msg)
     print("  %s[x]%s %s" % (RED, NC, msg))
 
 
@@ -165,6 +183,7 @@ def run_suite(label, cmd, tail=14):
     # UTF-8, not the locale: on Windows text=True decodes as cp1252, and the
     # suites' box-drawing output (0x90 in "═") killed the reader thread,
     # left r.stdout None and dropped the pass counts and failure details.
+    step(label)
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", cwd=REPO, timeout=1800)
@@ -185,6 +204,54 @@ def run_suite(label, cmd, tail=14):
     for line in out.strip().splitlines()[-tail:]:
         print("        " + line.rstrip()[:200])
     return 1
+
+
+def docker_file_result(out, name):
+    """How one test file fared in tests/run.php output from the Docker step.
+
+    run.php prints the file name unindented, then one indented line per
+    assertion. "passed" needs at least one ok and no FAIL, CRASH, SKIP or
+    DEFER; a file that is absent, empty or deferred again did not pass.
+    """
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", out).splitlines()
+    try:
+        i = plain.index(name)
+    except ValueError:
+        return "did not run"
+    oks = 0
+    for line in plain[i + 1:]:
+        if line and not line.startswith(" "):
+            break
+        word = line.strip().split(" ", 1)[0]
+        if word in ("FAIL", "CRASH", "SKIP", "DEFER"):
+            return "did not pass (%s)" % word
+        if word == "ok":
+            oks += 1
+    return "passed" if oks else "ran no assertions"
+
+
+def verdict(problems):
+    print("")
+    if problems:
+        print("%sPREFLIGHT FAILED%s — %d problem(s). Not safe to package."
+              % (RED, NC, problems))
+        for msg in _failed:
+            print("  failed: %s" % msg)
+        return 1
+    print("%sPREFLIGHT PASSED%s" % (GREEN, NC))
+    return 0
+
+
+def run(main):
+    """main(), and whatever stops it is said with the step it was in."""
+    try:
+        return main()
+    except BaseException as e:
+        traceback.print_exc()
+        sys.stderr.flush()
+        print("%sPREFLIGHT FAILED%s — stopped during: %s (%s: %s)"
+              % (RED, NC, _step[0], type(e).__name__, e))
+        return 1
 
 
 def main():
@@ -352,6 +419,21 @@ def main():
     else:
         ok("only numbers are interpolated into HTML event attributes")
 
+    # 2c-esc. text from outside, put into the page as HTML
+    # The name of a file or of a mail attachment came back inside a message and
+    # was read as markup, in the panel of root. esc() was there all along and
+    # missing in a few places out of hundreds.
+    r = subprocess.run([sys.executable,
+                        os.path.join(REPO, "scripts", "check-js-escape.py")],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        for line in (r.stdout + r.stderr).strip().splitlines():
+            if line.strip():
+                fail(line.strip())
+        problems += 1
+    else:
+        ok("every value that goes into HTML is escaped")
+
     # 2c-dup. two top-level JS functions of the same name
     # JavaScript allows it and the later one silently replaces the earlier for
     # every caller in the file. A helper named fmtNum() was added to app.js
@@ -430,6 +512,7 @@ def main():
     # cannot be made, or a zip whose sha256 differs from the pin, fails here.
     # It is not skipped by SG_SKIP_DOCKER -- it needs no docker.
     if php:
+        step("plugin gate")
         r = subprocess.run([sys.executable, os.path.join(REPO, "scripts", "plugin_gate.py"),
                             "--php", php], capture_output=True, text=True,
                            encoding="utf-8", errors="replace")
@@ -483,6 +566,10 @@ def main():
     want_zip = os.path.join(REPO, "dist", "serverscrub-%s.zip" % want_ver)
     suite_env = dict(os.environ)
     pkg_stage = None
+    # Test files that could not run on this host (tests/run.php prints them on
+    # one "needs Linux, not counted as passed:" line). Skipped is not passed:
+    # the Docker step below must run each of them with a pass, or this fails.
+    needs_linux = []
     if os.path.isfile(want_zip):
         ok("package present for %s (%d bytes)" % (want_ver, os.path.getsize(want_zip)))
     else:
@@ -495,6 +582,7 @@ def main():
             pkg_stage = tempfile.mkdtemp(prefix="sg-preflight-pkg-")
             print("    no dist/serverscrub-%s.zip yet -- building one so the"
                   " packaging assertions have an artifact..." % want_ver)
+            step("building a package")
             try:
                 r = subprocess.run([bash, os.path.join(REPO, "scripts", "make-release.sh"),
                                     "--out", pkg_stage],
@@ -525,9 +613,15 @@ def main():
         fail("regression tests: no PHP interpreter -- suite did not run")
         problems += 1
     if php:
+        step("regression tests")
         r = subprocess.run([php, os.path.join(REPO, "tests", "run.php")],
                            capture_output=True, text=True, encoding="utf-8",
                            errors="replace", env=suite_env)
+        for line in (r.stdout or "").splitlines():
+            if line.startswith("needs Linux, not counted as passed:"):
+                needs_linux = [n.strip() for n in line.split(":", 1)[1].split(",") if n.strip()]
+        if needs_linux:
+            warn("regression tests: needs Linux, NOT counted as passed: " + ", ".join(needs_linux))
         if r.returncode != 0:
             fail("regression tests failed:")
             for line in (r.stdout or "").strip().splitlines():
@@ -609,10 +703,17 @@ def main():
     if os.environ.get("SG_SKIP_DOCKER") == "1":
         warn("docker environment SKIPPED via SG_SKIP_DOCKER=1 -- nothing in")
         warn("  this release has been executed on Linux")
+        if needs_linux:
+            fail("needs Linux and did not run anywhere: " + ", ".join(needs_linux))
+            problems += 1
     elif shutil.which("docker") is None:
         warn("docker not found -- the product has NOT been executed on Linux")
         warn("  in this run. Every check above reads source text.")
+        if needs_linux:
+            fail("needs Linux and did not run anywhere: " + ", ".join(needs_linux))
+            problems += 1
     else:
+        step("docker cPanel environment")
         r = subprocess.run(["docker", "compose", "-f",
                             os.path.join(REPO, "docker", "compose.yml"),
                             "run", "--rm", "test"],
@@ -625,15 +726,16 @@ def main():
             for line in out.strip().splitlines()[-25:]:
                 print("      " + line)
             problems += 1
+        for name in needs_linux:
+            res = docker_file_result(out, name)
+            if res == "passed":
+                ok("needs Linux: %s passed in the Docker step" % name)
+            else:
+                fail("needs Linux: %s %s in the Docker step" % (name, res))
+                problems += 1
 
-    print("")
-    if problems:
-        print("%sPREFLIGHT FAILED%s — %d problem(s). Not safe to package."
-              % (RED, NC, problems))
-        return 1
-    print("%sPREFLIGHT PASSED%s" % (GREEN, NC))
-    return 0
+    return verdict(problems)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run(main))

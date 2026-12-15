@@ -67,9 +67,8 @@ Author identity for commits (repo convention): `admin-lagoonspace <admin@lagoons
    ```bash
    git log -p | grep -niE 'AKIA|ghp_|github_pat_|BEGIN .*PRIVATE KEY|password\s*=\s*.[^ ]'
    ```
-4. **JWT secret weakness** (design, now public-relevant): `backend/config/config.php` derives the JWT signing key from `hash('sha256', gethostname() . 'serverscrub_secret_2024')`. Since source is public, anyone who knows a server's hostname can reproduce its token-signing key → possible session forgery. Fix: generate a random secret at install time, store per-server (mode.php or DB), fall back to the old scheme only if unset. `install.sh` DB-init block also hardcodes the same salt — update both.
-5. **Optional: signature verification** beyond SHA256 (minisign/GPG) — SHA256 covers corruption/MITM of the zip but not a compromised repo. Deferred; user aware.
-6. **Palette mismatch** (cosmetic, tracked separately): new logo is emerald/graphite, dashboard UI still cyan/indigo (older) — v3.4.0 did a UI redesign to violet/emerald; confirm logo vs UI are consistent.
+4. **Optional: signature verification** beyond SHA256 (minisign/GPG) — SHA256 covers corruption/MITM of the zip but not a compromised repo. Deferred; user aware.
+5. **Palette mismatch** (cosmetic, tracked separately): new logo is emerald/graphite, dashboard UI still cyan/indigo (older) — v3.4.0 did a UI redesign to violet/emerald; confirm logo vs UI are consistent.
 
 ---
 

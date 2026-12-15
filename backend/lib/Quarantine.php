@@ -41,7 +41,9 @@ if (!defined('SG_ROOT')) { die('Direct access denied'); }
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/Scanner.php';
+require_once __DIR__ . '/LearnedSignatures.php';
 require_once __DIR__ . '/Prevent.php';
+require_once __DIR__ . '/GenuineQuarantine.php';
 
 class Quarantine
 {
@@ -214,6 +216,8 @@ class Quarantine
     {
         $r = self::retention();
         if (!$r['valid'] || $r['days'] === 0) { return null; }
+        // Taken by 4.40.2 or older for a web address alone: perhaps a plugin's own file.
+        if (strpos($threatName, LearnedSignatures::ADDRESS) === 0) { return null; }
         $days = $r['days'];
         if ($autoSeverity !== null) {
             $p = Scanner::policyDaysFor($autoSeverity);
@@ -358,7 +362,7 @@ class Quarantine
     /** Do this file's bytes match the row's stored hash? null when that cannot be told. */
     private static function hashSays(array $row, string $file): ?bool
     {
-        $want = strtolower(trim((string) ($row['hash'] ?? '')));
+        $want = strtolower(trim((string) (($row['quarantine_hash'] ?? '') ?: ($row['hash'] ?? ''))));
         $algo = [32 => 'md5', 40 => 'sha1', 64 => 'sha256'][strlen($want)] ?? '';
         if ($algo === '' || (int) @filesize($file) > self::bound('hash_bytes')) { return null; }
         $got = strtolower((string) (@hash_file($algo, $file) ?: ''));
@@ -841,7 +845,7 @@ class Quarantine
     private static function emptyResult(): array
     {
         return ['expired' => 0, 'expired_bytes' => 0, 'failed' => 0, 'missing' => 0,
-                'kept_unknown' => 0, 'records_retired' => 0, 'dirs_removed' => 0,
+                'kept_unknown' => 0, 'refused' => 0, 'records_retired' => 0, 'dirs_removed' => 0,
                 'left' => 0, 'stopped' => '', 'error' => '', 'retention_invalid' => false,
                 'reconcile' => null,
                 // Kept for callers of the old shape. Nothing goes by age any more.
@@ -868,7 +872,12 @@ class Quarantine
         $due = "status='quarantined' AND quarantine_state='known'
                 AND quarantined_at IS NOT NULL AND quarantined_at > 0
                 AND quarantined_at <= CAST(? AS INTEGER)
-                AND quarantined_at >= CAST(COALESCE(detected_at, 0) AS INTEGER) AND ";
+                AND quarantined_at >= CAST(COALESCE(detected_at, 0) AS INTEGER)
+                AND restore_refused IS NULL AND ";
+        // Somebody wants these back and could not have them. They stay until
+        // they are restored, or deleted one by one.
+        $out['refused'] = (int) (Database::fetchOne(
+            "SELECT COUNT(*) AS c FROM threats WHERE status='quarantined' AND restore_refused IS NOT NULL")['c'] ?? 0);
         $args = [$now];
         if ($days === null) {
             $due .= 'quarantine_expires_at IS NOT NULL AND quarantine_expires_at > quarantined_at
@@ -896,7 +905,7 @@ class Quarantine
             if (microtime(true) - $start >= self::bound('secs')) { $out['stopped'] = 'time'; break; }
             $want = min(self::bound('page'), self::bound('rows') - $seen);
             $rows = Database::fetchAll(
-                "SELECT id, file_path, quarantine_path, quarantined_at, quarantine_note, hash, status
+                "SELECT id, file_path, quarantine_path, quarantined_at, quarantine_note, hash, quarantine_hash, status, detail
                    FROM threats WHERE $due AND id > ? ORDER BY id LIMIT " . $want,
                 array_merge($args, [$cursor]));
             if (!$rows) { $ended = true; break; }
@@ -908,6 +917,7 @@ class Quarantine
             $todo = [];
             $gone = [];
             $many = [];
+            $own  = [];
             foreach ($rows as $row) {
                 // Closing this finding for one copy would lose track of the other.
                 $mine = array_filter($names[(int) $row['id']] ?? [], function ($n) use ($row) {
@@ -915,7 +925,15 @@ class Quarantine
                 });
                 if (count($mine) > 1) { $many[(int) $row['id']] = 'more than one copy is held for this finding'; continue; }
                 $f = self::locateForDeletion($row);
-                if ($f !== null) { $todo[(int) $row['id']] = $f; continue; }
+                if ($f !== null) {
+                    // An official file, or the only copy of one a live WordPress
+                    // lacks, has no deadline: ms-functions.php of a running site
+                    // was deleted here after five days.
+                    $say = microtime(true) - $start < self::bound('secs') ? GenuineQuarantine::keep($row, $f) : '';
+                    if ($say === null) { $todo[(int) $row['id']] = $f; }
+                    elseif ($say !== '') { $own[(int) $row['id']] = [$say, $row]; }
+                    continue;
+                }
                 if (($row['quarantine_note'] ?? '') === 'deleting') {
                     $c = self::copiesOf($row);
                     if ($c['complete'] && !$c['files'] && !$c['unsure'] && self::unaccounted($row) === '') {
@@ -930,7 +948,10 @@ class Quarantine
                 }
                 $out['missing']++;
             }
-            self::tx(function () use (&$todo, $due, $args, $gone, $many, $now, &$out) {
+            self::tx(function () use (&$todo, $due, $args, $gone, $many, $own, $now, &$out) {
+                foreach ($own as $id => [$say]) {
+                    Database::query('UPDATE threats SET quarantine_expires_at=NULL, quarantine_note=NULL, detail=? WHERE id=?', [$say, $id]);
+                }
                 foreach ($many as $id => $note) {
                     $out['kept_unknown'] += Database::query(
                         "UPDATE threats SET quarantine_state='unknown', quarantine_note=? WHERE id=? AND $due",
@@ -949,6 +970,10 @@ class Quarantine
                           WHERE id=? AND status='quarantined'", [$now, $id])->rowCount();
                 }
             });
+
+            GenuineQuarantine::alert(array_map(function ($o) { return $o[1]['file_path']; }, array_filter($own, function ($o) {
+                return (string) ($o[1]['detail'] ?? '') !== $o[0];
+            })));
 
             $done = [];
             $bad  = [];

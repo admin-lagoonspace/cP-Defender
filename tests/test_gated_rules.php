@@ -55,8 +55,9 @@ $cases = [
      "<?php\nif (0) { \$k = get_user_meta(\$_GET['login_id'], 'login_key', true); delete_user_meta(1, 'login_key'); wp_set_auth_cookie(1); }\n", ''],
     ['auth_cookie_from_request', 'wp-content/plugins/zx/vendor/sso/class-sso.php',
      "<?php\nif (0) { \$m = get_user_meta(\$_GET['u'], 'k', true); wp_set_auth_cookie(1); }\n", ''],
-    ['self_deleting_script', '.hc83921.php', "<?php\n// INERT\nif (0) { @unlink(__FILE__); }\n", 'self_deleting_script'],
-    ['self_deleting_script', 'wp-content/plugins/zx/zx.php', "<?php\n// INERT\nif (0) { @unlink(__FILE__); }\n", 'self_deleting_script'],
+    // By itself it only reports since SERV-77: installers and sign-on files do it too.
+    ['self_deleting_script', '.hc83921.php', "<?php\n// INERT\nif (0) { @unlink(__FILE__); }\n", 'self_deleting_script_review'],
+    ['self_deleting_script', 'wp-content/plugins/zx/zx.php', "<?php\n// INERT\nif (0) { eval(\$_POST['c']); @unlink(__FILE__); }\n", 'self_deleting_script'],
     ['self_deleting_script', 'wp-content/plugins/backup/includes/htaccess/.autologin.php',
      "<?php\nif (0) { @unlink(__FILE__); }\n", ''],
     ['session_cookie_harvest', 'wp-content/plugins/zx/zx.php',

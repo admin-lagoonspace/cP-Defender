@@ -32,11 +32,11 @@ $html    = file_get_contents($repo . '/frontend/index.html');
 // A prefix that exists but is not on the clamscan line is the bug this
 // replaces: Scanner::nicePrefix() has been defined, and called from nowhere,
 // the whole time.
-preg_match('/private function scanBatch\(.*?^    }/ms', $scanner, $m);
+preg_match('/private function ask\(.*?^    }/ms', $scanner, $m);          // scanBatch() until SERV-65
 $batch = $m[0] ?? '';
-t_ok($batch !== '', 'scanBatch() is still where the clamscan command is built');
+t_ok($batch !== '', 'ask() is where the clamscan command is built');
 t_contains($batch, 'self::cpuCapPrefix()',
-     'THE CAP REACHES THE COMMAND: scanBatch() prefixes the clamscan it runs '
+     'THE CAP REACHES THE COMMAND: ask() prefixes the clamscan it runs '
    . '— a helper that is never called is exactly the defect being fixed here '
    . '(nicePrefix() has been dead code all along)');
 

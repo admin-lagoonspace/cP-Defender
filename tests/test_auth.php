@@ -36,7 +36,9 @@ $expiredPayload = base64_encode(json_encode([
     'sub' => 'root', 'role' => 'admin',
     'iat' => time() - 7200, 'exp' => time() - 60,
 ]));
-$expiredSig = base64_encode(hash_hmac('sha256', "{$h}.{$expiredPayload}", JWT_SECRET, true));
+$key = new ReflectionMethod('Auth', 'key');
+$key->setAccessible(true);
+$expiredSig = base64_encode(hash_hmac('sha256', "{$h}.{$expiredPayload}", $key->invoke(null, false), true));
 t_eq(null, Auth::verifyToken("{$h}.{$expiredPayload}.{$expiredSig}"), 'an expired token is rejected');
 
 // ── The CGI header problem ───────────────────────────────────────────────────

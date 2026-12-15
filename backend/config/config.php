@@ -17,7 +17,7 @@
 //
 // Defining it here first makes a stale mode.php a no-op for this constant while
 // still letting mode.php own everything that genuinely is per-installation.
-define('SG_VERSION', '4.40.2');
+define('SG_VERSION', '4.40.3');
 
 // ── Install Mode ──────────────────────────────────────────────────────────────
 // mode.php records what IS per-installation: the mode, the install directory
@@ -89,7 +89,7 @@ if (!defined('QUARANTINE_DIR')) {
 }
 
 // ── API Auth ──────────────────────────────────────────────────────────────────
-define('JWT_SECRET',     hash('sha256', gethostname() . 'serverscrub_secret_2024'));
+// Sessions are signed with a key of this installation's own: Auth::key().
 define('JWT_EXPIRY',     3600 * 8);  // 8 hours
 
 // ── Malware Signature patterns ───────────────────────────────────────────────

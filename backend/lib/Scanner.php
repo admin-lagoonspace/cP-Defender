@@ -5,6 +5,7 @@
  * because writeAll() catches Throwable per account. require_once is
  * idempotent and safe across the cycles these classes form. */
 require_once __DIR__ . '/Heuristics.php';
+require_once __DIR__ . '/PhpFlow.php';
 require_once __DIR__ . '/Signatures.php';
 require_once __DIR__ . '/SignatureFeeds.php';
 require_once __DIR__ . '/RealTimeMonitor.php';
@@ -25,14 +26,23 @@ require_once __DIR__ . '/Verdicts.php';
 require_once __DIR__ . '/ThreatStore.php';
 require_once __DIR__ . '/HtaccessGuard.php';
 require_once __DIR__ . '/LearnedSignatures.php';
+require_once __DIR__ . '/WeakPatterns.php';
 // The bound on destructive action at scale. Consulted before anything is
 // quarantined, disabled or deleted.
 require_once __DIR__ . '/MassDetection.php';
 // The only place a quarantined file is deleted or dated.
 require_once __DIR__ . '/Quarantine.php';
+require_once __DIR__ . '/QuarantineRestore.php';
 require_once __DIR__ . '/OfficialChecksums.php';
+require_once __DIR__ . '/ProductFiles.php';
+require_once __DIR__ . '/CoreIntegrity.php';
 require_once __DIR__ . '/Prevent.php';
+require_once __DIR__ . '/ToolkitFolder.php';
+require_once __DIR__ . '/LinkWatch.php';
+require_once __DIR__ . '/EngineRun.php';
+require_once __DIR__ . '/SlowFiles.php';
 require_once __DIR__ . '/AccountFiles.php';
+require_once __DIR__ . '/PathGuard.php';
 // The scanner's own clamd, for the length of a scan.
 require_once __DIR__ . '/OwnClamd.php';
 
@@ -240,6 +250,9 @@ class Scanner {
      * cover process startup.
      */
     private const WORKER_GRACE = 120;
+
+    /** Findings handled in one request. The panel says the same number. */
+    private const BULK_MAX = 500;
 
     /**
      * Candidate rows one reconciliation pass will look at.
@@ -1666,8 +1679,114 @@ class Scanner {
      */
     private $batchScanned = 0;
 
-    /** Files in this path that no engine returned a result for. Reset per path. */
+    /** Files of this job that have no result yet. Tried again when the job ends. */
     private $unscannedFiles = 0;
+
+    /* ── One slow file (SERV-65) ── */
+    /** A batch ends at scan_batch_size files or at this many bytes. */
+    private const BATCH_BYTES   = 268435456;
+    /** A group of a batch that was cut off gets 30 s plus 1 s per MB, at most this. */
+    private const GROUP_SECS    = 120;
+    /** Taking one batch apart may last this long; then the scan goes on. */
+    private const SPLIT_SECS    = 900;
+    /** clamscan reads all signatures before its first file. Not the file's fault. */
+    private const LOAD_SECS     = 90;
+    /** The second try at the end of the job, all files together. */
+    private const LATE_SECS     = 7200;
+    /** On clamscan because no daemon answered: ask again after this. */
+    private const ENGINE_RETRY  = 600;
+    /** Our own daemon was started again this often within ENGINE_REST: left alone as long. */
+    private const ENGINE_STARTS = 3;
+    private const ENGINE_REST   = 3600;
+
+    /** @var array<string,array{why:string,secs:float,alone:bool,acct:string}> for the end of the job */
+    private $late = [];
+    /** @var array<string,int> account => files not even kept in that list */
+    private $lateMore = [];
+    /** @var string the account being walked, for the line about files not scanned */
+    private $acctNow = '';
+    /** @var int[] when our own daemon was started again in this job */
+    private $restarts = [];
+    /** @var array<string,string>|null files that slowed earlier scans */
+    private $slowKnown = null;
+    /** @var array<string,bool> engine binaries that print a line per file */
+    private $talks = [];
+    /** @var array{0:int,1:int}|null files and threats before the running batch */
+    private $progress = null;
+    /** @var array how fast this process's job goes, see speed() */
+    private static $speed = [];
+
+    /** @var string|null the file the rules are reading now, for closeAfterFatal() */
+    private static $reading = null;
+    /** @var int the job told which checks do not run beside ClamAV */
+    private $saidNotRun = 0;
+    /** @var int files of the current path the rules could not judge (SERV-72) */
+    private $uncheckedFiles = 0;
+    /** @var string[] the first few of them, for the job's reason */
+    private $uncheckedNames = [];
+    /** Files of one path named in the log; the rest are only counted. */
+    private const UNCHECKED_LOG = 20;
+
+    /**
+     * A file the rules could not judge: unreadable, over the size limit, or a
+     * rule that failed on it. Counted, so the job's reason says the account
+     * was not fully checked. A file that is simply gone is not one of these.
+     */
+    private function noteUnchecked(string $file, string $why): void
+    {
+        clearstatcache(true, $file);
+        if (!@file_exists($file) && !@is_link($file)) { return; }
+        $this->uncheckedFiles++;
+        if (count($this->uncheckedNames) < 2) {
+            $f = str_replace(DIRECTORY_SEPARATOR, '/', $file);
+            $this->uncheckedNames[] = $this->walkRoot !== '' && strpos($f, $this->walkRoot . '/') === 0
+                ? substr($f, strlen($this->walkRoot) + 1) : $f;
+        }
+        if ($this->uncheckedFiles <= self::UNCHECKED_LOG) {
+            Logger::warn('Not fully checked by the rules: ' . $file . ' -- ' . $why);
+        }
+    }
+
+    /** Count the file when a rule failed on it and no other rule acted. */
+    private function noteRuleErrors(string $file, ?array $h): void
+    {
+        $e = Heuristics::unchecked();
+        if ($e && ($h === null || !empty($h['report_only']))) { $this->noteUnchecked($file, implode('; ', $e)); }
+    }
+
+    /** A file's content for the rules, or null (and counted) when it cannot be had. */
+    private function readForRules(string $file): ?string
+    {
+        $size = @filesize($file);
+        if ($size !== false && $size > SCAN_MAX_SIZE) {
+            $this->noteUnchecked($file, 'over the ' . SCAN_MAX_SIZE . '-byte limit');
+            return null;
+        }
+        $content = $size === false ? false : @file_get_contents($file);
+        if ($content === false) { $this->noteUnchecked($file, 'it could not be read'); return null; }
+        return $content;
+    }
+
+    /**
+     * Called as the scan process dies of an error PHP cannot catch, memory
+     * above all. Without it the job stayed "running" until the watchdog found
+     * it, and nobody was told which file did it or that the rest was not read.
+     */
+    public static function closeAfterFatal(int $jobId, ?array $err): bool
+    {
+        if (!$err || !in_array((int) ($err['type'] ?? 0), [E_ERROR, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR], true)) {
+            return false;
+        }
+        @ini_set('memory_limit', '-1');
+        $why = 'the scan stopped on an error and the remaining files were not scanned: '
+             . substr((string) ($err['message'] ?? ''), 0, 200)
+             . (self::$reading !== null ? ' (while reading ' . self::$reading . ')' : '');
+        Logger::error("Scan job {$jobId}: {$why}");
+        $n = Database::query("UPDATE scan_jobs SET status='error', finished_at=?, stop_reason=? WHERE id=? AND status='running'",
+                             [time(), $why, $jobId])->rowCount();
+        if ($n > 0) { self::publishUserStatus($jobId); }
+        return $n > 0;
+    }
 
     /**
      * Resolve clamdscan the way clamscanBin() resolves clamscan: the
@@ -1905,7 +2024,7 @@ class Scanner {
         $shared = self::selectScanEngine();
         if ($own['ok']) {
             $e = ['engine' => 'clamd', 'kind' => 'own', 'bin' => $cli, 'conf' => $own['conf'],
-                  'socket' => $own['socket'], 'multiscan' => false, 'pct' => $own['pct'], 'reason' => '',
+                  'socket' => $own['socket'], 'multiscan' => false, 'pct' => $own['pct'], 'max' => $own['max'] ?? null, 'reason' => '',
                   'shared' => $shared['engine'] === 'clamd' ? 'a CPU limit cannot cover it' : $shared['reason']];
         } elseif ($shared['engine'] === 'clamd') {
             $e = $shared + ['kind' => 'shared', 'own' => $own['reason']];
@@ -1939,7 +2058,8 @@ class Scanner {
         if ($e['engine'] !== 'clamd') { return 'scan engine: clamscan (' . $e['reason'] . ')'; }
         if (($e['kind'] ?? 'shared') === 'own') {
             return 'scan engine: own clamd ('
-                 . ($e['pct'] === null ? 'no cpu limit' : 'cpu limit ' . $e['pct'] . '% of one core')
+                 . ($e['pct'] === null ? 'no cpu limit' : 'cpu limit ' . $e['pct'] . '% of one core'
+                    . (($e['max'] ?? 0) > $e['pct'] ? ', up to ' . $e['max'] . '% when the server is quiet' : ''))
                  . '; shared clamd not used: ' . self::shortReason((string) ($e['shared'] ?? '')) . ')';
         }
         return 'scan engine: shared clamd (socket ' . $e['socket'] . ($e['multiscan'] ? ', multiscan' : '')
@@ -1953,6 +2073,7 @@ class Scanner {
      */
     private static function recordEngine(int $jobId, array $e): void
     {
+        self::$speed['why'] = (string) ($e['fell'] ?? '');
         $kind = $e['kind'] ?? 'clamscan';
         if ($kind === 'own') {
             $cap = $e['pct'] === null ? 'none' : 'quota';
@@ -1968,7 +2089,8 @@ class Scanner {
         }
         try {
             Database::query('UPDATE scan_jobs SET scan_engine = ? WHERE id = ?',
-                            [json_encode(['kind' => $kind, 'cap' => $cap, 'pct' => $pct]), $jobId]);
+                            [json_encode(['kind' => $kind, 'cap' => $cap, 'pct' => $pct, 'max' => $kind === 'own' ? ($e['max'] ?? null) : null, 'since' => time(),
+                                          'why' => (string) ($e['fell'] ?? '')]), $jobId]);
         } catch (Throwable $x) {
             // Before the migration: the panel says it does not know.
         }
@@ -2003,7 +2125,13 @@ class Scanner {
             $one = ['job'  => (int) $r['id'],
                     'kind' => is_array($e) ? (string) ($e['kind'] ?? 'unknown') : 'unknown',
                     'cap'  => is_array($e) ? (string) ($e['cap'] ?? 'unknown') : 'unknown',
-                    'pct'  => is_array($e) && isset($e['pct']) ? (int) $e['pct'] : null];
+                    'pct'  => is_array($e) && isset($e['pct']) ? (int) $e['pct'] : null,
+                    'max'  => is_array($e) && isset($e['max']) ? (int) $e['max'] : null,
+                    'since'     => is_array($e) ? (int) ($e['since'] ?? 0) : 0,
+                    'files'     => (int) ($r['files_scanned'] ?? 0),
+                    'unscanned' => (int) ($r['files_unscanned'] ?? 0),
+                    'paused'    => $out['running'] && Database::setting('scan_paused_for_backup', '0') === '1',
+                    'speed'     => json_decode((string) ($r['scan_speed'] ?? ''), true) ?: null];
             if ($out['running'] && $one['kind'] === 'own') {
                 $f = OwnClamd::inForce();
                 $one['cap'] = !$f['known'] ? 'unknown' : ($f['pct'] === null ? 'none' : 'quota');
@@ -2113,6 +2241,7 @@ class Scanner {
     public static function recordProgress(int $jobId, int $filesScanned, int $threatsFound): void
     {
         if ($jobId <= 0) { return; }
+        self::speed($jobId, $filesScanned);
         // The heartbeat rides along with the counters: the same statement, the
         // same cadence, no extra write. Without it a worker that is ALIVE and
         // no longer working cannot be told from one that is scanning, which is
@@ -2753,6 +2882,11 @@ class Scanner {
         // remembered for this job only.
         Heuristics::resetKitCache();
         $this->engineWaited = 0.0;
+        $this->waiting = $this->early = $this->packages = [];
+        $this->late = $this->lateMore = $this->restarts = [];
+        $this->unscannedFiles = 0;
+        $this->slowKnown = null;
+        self::$speed = [];
 
         try {
         foreach ($paths as $i => $one) {
@@ -2791,10 +2925,19 @@ class Scanner {
                 'sweep_end'       => $until,
                 'deadline'        => min(microtime(true) + $b['account_seconds'], $until),
             ] : null;
-            $this->unscannedFiles = 0;
+            $this->acctNow = $acct;
+            $this->uncheckedFiles = 0;
+            $this->uncheckedNames = [];
+            $this->toolkitJob = $jobId;
+            $this->toolkitNew = [];
+            $this->links = 0;
             try {
+                // A scan of the folder itself, or of something in it.
+                if (ToolkitFolder::of($one) !== null) { $this->toolkitSeen((string) ToolkitFolder::of($one)); }
                 $threats = array_merge($threats, $this->runClamScan($one, $jobId));
+                $threats = array_merge($threats, $this->toolkitNew);
             } finally {
+                $this->toolkitJob = null;
                 $this->walkBound = null;
                 $this->walkRoot  = '';
                 $this->walkDepth = 0;
@@ -2803,19 +2946,20 @@ class Scanner {
                 $this->anomSkip  = '';
                 $this->walkRootIsHome = false;
             }
+            if ($this->links > LinkWatch::MAX_LINKS) {
+                $short[] = $acct . ': ' . ($this->links - LinkWatch::MAX_LINKS) . ' link(s) not checked, more than ' . LinkWatch::MAX_LINKS . ' in this account';
+            }
             if ($this->boundHit !== '') {
                 $short[] = $acct . ': ' . $this->boundHit;
                 Logger::warn("Scan job {$jobId}: account {$acct} incomplete -- {$this->boundHit}");
                 $this->boundHit = '';
             }
-            // A batch no engine finished was not scanned, so the account is
-            // not clean (SERV-52: a hung clamd had 601 files counted scanned).
-            if ($this->unscannedFiles > 0) {
-                $short[] = $acct . ': ' . $this->unscannedFiles
-                         . ' file(s) not scanned -- batch timed out';
-                Logger::warn("Scan job {$jobId}: account {$acct} incomplete -- "
-                           . $this->unscannedFiles . ' file(s) not scanned');
-                $this->unscannedFiles = 0;
+            if ($this->uncheckedFiles > 0) {
+                $short[] = $acct . ': ' . $this->uncheckedFiles . ' file(s) not fully checked by the rules ('
+                         . implode(', ', $this->uncheckedNames)
+                         . ($this->uncheckedFiles > count($this->uncheckedNames) ? ', ...' : '') . ')';
+                Logger::warn("Scan job {$jobId}: account {$acct}: {$this->uncheckedFiles} file(s) not fully checked by the rules");
+                $this->uncheckedFiles = 0;
             }
             // A cut tree was not walked, so the account is not clean: one line
             // per cut in the job's reason, and one finding per cut per job.
@@ -2835,12 +2979,20 @@ class Scanner {
                 break;
             }
         }
+        // Files no engine finished get one more try, and are then named. An
+        // account that has one is not clean (SERV-52).
+        [$more, $lines] = $this->lateFiles($jobId, $bounded ? $sweepEnd + $this->engineWaited : null);
+        $threats = array_merge($threats, $more);
+        $short   = array_merge($short, $lines);
         } finally {
             // However it ended. A worker that is killed instead never gets here,
             // and the kernel drops its lease for it.
             OwnClamd::release();
         }
-        return ['threats' => $threats, 'incomplete' => $short];
+        if ($this->waiting) { Logger::info('Scan job ' . $jobId . ': ' . count($this->waiting) . ' finding(s) in packages being unpacked wait for them'); }
+        [$late, $left] = $this->judgeWaiting($jobId);
+        if ($left > 0) { $short[] = $left . ' file(s) of a plugin or theme being unpacked were not judged'; }
+        return ['threats' => array_merge($threats, $late), 'incomplete' => $short];
     }
 
     /**
@@ -2932,12 +3084,13 @@ class Scanner {
         $quarReal = @realpath(Database::storagePath('quarantine'));
 
         $filter = new RecursiveCallbackFilterIterator($dirIt, function ($current) use ($quarReal) {
-            if ($current->isLink()) { return false; }   // symlink loops
+            if ($current->isLink()) { $this->linkSeen($current->getPathname()); return false; }   // symlink loops
             if ($current->isDir()) {
                 if (in_array(strtolower($current->getFilename()), self::SCAN_SKIP_DIRS, true)) {
                     return false;
                 }
                 if ($this->boundPrunesDir($current->getPathname())) { return false; }
+                $this->toolkitSeen($current->getPathname());
                 // Compared by resolved path, not by name: the directory is
                 // configurable and may be called anything.
                 if ($quarReal !== false) {
@@ -2946,6 +3099,7 @@ class Scanner {
                 }
                 return $this->anomalyAdmits($current);
             }
+            if (strcasecmp($current->getFilename(), '.htaccess') === 0) { $this->cgiSeen($current->getPathname()); }
             // A .quarantine file outside the directory is still ours, and
             // re-detecting it helps nobody.
             if (substr($current->getFilename(), -11) === '.quarantine') { return false; }
@@ -2962,96 +3116,6 @@ class Scanner {
             $n++;
             yield $file->getPathname();
         }
-    }
-
-    /**
-     * Hand one batch of paths to clamscan.
-     *
-     * --file-list keeps the command line bounded: passing thousands of paths as
-     * arguments hits ARG_MAX and fails outright on a large account.
-     *
-     * @param string[] $files
-     * @return array<int,array<string,mixed>>
-     */
-    private function scanBatch(string $bin, array $files, int $jobId): array
-    {
-        $this->batchScanned = 0;
-        if (!$files) { return []; }
-
-        $listFile = tempnam(sys_get_temp_dir(), 'sg-scan-');
-        if ($listFile === false) { $this->unscannedFiles += count($files); return []; }
-        file_put_contents($listFile, implode("\n", $files) . "\n");
-
-        $nice = self::getCpuNice();
-
-        // Bounded. A single archive can keep clamscan busy for a very long
-        // time -- one was found holding 13 minutes of CPU and 1.3GB of RSS on
-        // one file -- and while it does, the worker is blocked and the scan
-        // makes no progress at all. The batch is abandoned rather than the
-        // scan, so one bad file costs this batch and nothing more.
-        // One definition, two readers: the stall watchdog derives its floor
-        // from this, because a healthy worker reports nothing for as long as a
-        // batch can take. Clamping the two independently had a legal pair of
-        // settings reaping a scan that was working.
-        $timeout = self::batchTimeout();
-
-        // The quota goes OUTSIDE timeout, so timeout and clamscan are both
-        // inside the capped scope and the 124 handling below still works.
-        // nice and ionice stay: the quota is the ceiling, nice is what makes
-        // this yield when the machine is genuinely contended, and the two
-        // answer different questions.
-        $cap = self::cpuCapPrefix();
-
-        $cmd  = sprintf(
-            '%stimeout %d nice -n%d ionice -c3 %s --infected --no-summary --max-filesize=50M --max-scansize=200M --file-list=%s 2>&1',
-            $cap === '' ? '' : $cap . ' ',
-            $timeout,
-            $nice,
-            escapeshellarg($bin),
-            escapeshellarg($listFile)
-        );
-
-        $output = [];
-        $rc     = 0;
-        exec($cmd, $output, $rc);
-        @unlink($listFile);
-
-        // 124 is timeout(1) giving up. Any threats clamscan printed before it
-        // was cut off are still in $output and are still real, so they are
-        // kept -- only the rest of the batch is lost, and the rest is NOT
-        // counted as scanned: with --infected a clean file prints nothing, so
-        // a cut-off batch gives no result for any file it did not flag.
-        //
-        // Nor does a clamscan that never ran, was killed, or could not load its
-        // signatures. systemd-run and cpulimit exit 1 when they cannot start the
-        // command, which is also clamscan's "found something".
-        $failed = self::clamscanFailure($output, $rc);
-        if ($rc === 124 || $failed !== '') {
-            $flagged = [];
-            foreach ($output as $line) {
-                if (preg_match('/^(.+):\s+(.+)\s+FOUND$/', $line, $m)) { $flagged[$m[1]] = true; }
-            }
-            $done = count(array_intersect($files, array_keys($flagged)));
-            $this->batchScanned    = $done;
-            $this->unscannedFiles += count($files) - $done;
-            Logger::warn("Scan job {$jobId}: a batch of " . count($files)
-                       . ' file(s) ' . ($rc === 124 ? "exceeded {$timeout}s and was abandoned"
-                                                    : 'was not scanned by clamscan (' . $failed . ')') . '; '
-                       . (count($files) - $done) . ' file(s) not scanned');
-        } else {
-            $this->batchScanned = count($files);
-        }
-
-        $threats = [];
-        foreach ($output as $line) {
-            if (preg_match('/^(.+):\s+(.+)\s+FOUND$/', $line, $m)) {
-                // Null means the operator already cleared these exact bytes.
-                // Skipped rather than reported, and never counted as a threat.
-                $rec = $this->recordThreat($m[1], $m[2], $jobId);
-                if ($rec !== null) { $threats[] = $rec; }
-            }
-        }
-        return $threats;
     }
 
     /**
@@ -3079,116 +3143,488 @@ class Scanner {
     /**
      * One batch on whichever engine this job is using.
      *
-     * On clamd, a batch the daemon could not finish is never counted as clean
-     * (spec requirement 5): the FOUND lines it did print are kept, every file
-     * it did not report is handed to clamscan -- the 4.40.0 path, CPU cap and
-     * all -- and the rest of the job stays on clamscan.
+     * No file is lost to another one (SERV-65), and none is called clean
+     * without an answer (SERV-52). What the engine answered before it was cut
+     * off is kept. The file it was busy with is tried alone, the others go on,
+     * and if it cannot be told which one that was the group is halved. Then the
+     * next batch goes to the same daemon as before.
+     *
+     * It used to be: any error, and the rest of the job on clamscan. One batch
+     * over 600 s cost a job of 575,000 files four fifths of its speed.
      *
      * @param string[] $files
      */
     private function scanBatchOnEngine(string $bin, array $files, int $jobId): array
     {
-        $e = $this->engine;
-        if ($e === null || $e['job'] !== $jobId || $e['engine'] !== 'clamd') {
-            return $this->scanBatch($bin, $files, $jobId);
+        $this->batchScanned = 0;
+        $this->engineAgain($jobId);
+        if ($this->slowKnown === null) { $this->slowKnown = SlowFiles::known(); }
+        $queue = [];
+        if ($this->slowKnown) {
+            foreach ($files as $n => $f) {
+                if (!isset($this->slowKnown[$f]) || !SlowFiles::unchanged($f, $this->slowKnown[$f])) { continue; }
+                $queue[] = [$f];
+                unset($files[$n]);
+            }
         }
-
-        $r = $this->scanBatchDaemon($e, $files, $jobId);
-        if ($r['error'] === '') { $this->batchScanned = count($files); return $r['threats']; }
-
-        $own = ($e['kind'] ?? '') === 'own';
-        // Hung or dead: its memory is wanted by the clamscan about to start.
-        if ($own) { OwnClamd::failed(); }
-        // Settled: neither daemon is tried again in this job.
-        $this->engine = ['job' => $jobId, 'engine' => 'clamscan', 'kind' => 'clamscan',
-                         'bin' => null, 'conf' => null, 'socket' => null, 'multiscan' => false,
-                         'settled' => true, 'reason' => 'clamd batch error: ' . $r['error']];
-        self::recordEngine($jobId, $this->engine);
-        Logger::warn("Scan job {$jobId}: scan engine: " . ($own ? 'own ' : '')
-                   . 'clamd -> clamscan after batch error ('
-                   . $r['error'] . '); re-scanning ' . count($files) . ' file(s) of this batch');
-
-        $rest = [];
-        foreach ($files as $f) {
-            if (!isset($r['found'][$f])) { $rest[] = $f; }
-        }
-        // scanBatch() counts only what clamscan returned a result for; the
-        // files clamd flagged had a result from clamd.
-        $threats = array_merge($r['threats'], $this->scanBatch($bin, $rest, $jobId));
-        $this->batchScanned += count($files) - count($rest);
-        return $threats;
+        if ($files) { array_unshift($queue, array_values($files)); }
+        return $this->answerAll($bin, $queue, $jobId, false);
     }
 
     /**
-     * Hand one batch to clamd through clamdscan.
+     * Ask the engine about every group in $queue until each file has an answer
+     * or has failed on its own.
      *
-     * --fdpass: clamd runs as an unprivileged user that cannot open customer
-     * files. With it, this (root) process opens each file and passes the
-     * descriptor, so clamd reads exactly what clamscan would have read.
-     * --stream is NOT used: it is capped by StreamMaxLength and would change
-     * what is scanned.
+     * @param array<int,string[]> $queue
+     * @param bool $last the try at the end of the job: what fails now is named
+     */
+    private function answerAll(string $bin, array $queue, int $jobId, bool $last): array
+    {
+        $threats = [];
+        $first   = !$last;                 // the whole batch, at the batch's own limit
+        $t0      = null;                   // when it was first cut off
+        $downs   = 0;
+        $halves  = function (array $g): array { return array_chunk($g, (int) max(1, ceil(count($g) / 2))); };
+        while ($queue) {
+            $g = array_shift($queue);
+            if ($t0 !== null) {
+                $now = microtime(true);
+                if (!self::waitOutBackup($jobId)) { $this->putOff(array_merge($g, ...$queue), 'the scan was paused and not resumed'); break; }
+                $t0   += microtime(true) - $now;
+                $bound = $this->walkBound !== null ? min($this->walkBound['deadline'], $this->walkBound['sweep_end']) : INF;
+                if (microtime(true) - $t0 > self::SPLIT_SECS || microtime(true) > $bound) {
+                    $left = array_merge($g, ...$queue);
+                    Logger::warn("Scan job {$jobId}: taking a batch apart took " . (int) (microtime(true) - $t0)
+                               . ' s; ' . count($left) . ' file(s) of it wait for the end of the scan');
+                    $this->putOff($left, 'the batch took too long');
+                    break;
+                }
+            }
+            $single = count($g) === 1;
+            $limit  = $single ? self::fileTimeout() : ($first ? self::batchTimeout() : self::groupTimeout($g));
+            // Only an untroubled batch goes over several connections. Once one was
+            // cut off, the first file without an answer must be the slow one.
+            $r = $this->ask($bin, $g, $jobId, $limit, $first && $t0 === null);
+            $first  = false;
+            foreach ($r['found'] as $f => $name) {
+                // Null means the operator already cleared these exact bytes.
+                $rec = $this->recordThreat((string) $f, $name, $jobId);
+                if ($rec !== null) { $threats[] = $rec; }
+            }
+            $this->batchScanned += $r['done'];
+            if ($this->progress !== null) {
+                self::recordProgress($jobId, $this->progress[0] + $this->batchScanned, $this->progress[1] + count($threats));
+            }
+            if ($r['stopped']) { break; }
+            $left = $r['left'];
+            if (!$left) { continue; }
+            if ($r['error'] === '') {                                // it ran to its end and could not read some
+                if ($single) {
+                    $this->giveUp($jobId, $left[0], $r['bad'][$left[0]] ?? 'no answer from the engine', $r['seconds'], $last);
+                } else {
+                    foreach ($left as $f) { $queue[] = [$f]; }
+                }
+                $t0 = $t0 ?? microtime(true);
+                continue;
+            }
+
+            // Cut off, or it broke. Is it the file, or the engine?
+            if ($t0 === null) {
+                $t0 = microtime(true);
+                if (!$single) {
+                    Logger::warn("Scan job {$jobId}: {$r['error']}, {$r['done']} of " . count($g)
+                               . ' file(s) done; the others are tried in smaller groups');
+                }
+            }
+            if ($this->engineWell($bin, $jobId)) {
+                if ($single) {
+                    $this->giveUp($jobId, $left[0], $r['cut'] ? 'time limit' : 'engine error: ' . $r['error'], $r['seconds'], $last);
+                } elseif ($r['done'] > 0 && count($left) > 1 && empty($this->engine['multiscan'])) {
+                    // It was busy with the first one left. The others go first,
+                    // so the count moves on and nobody takes the scan for dead.
+                    array_unshift($queue, array_slice($left, 1));
+                    $queue[] = [$left[0]];
+                } else {
+                    array_unshift($queue, ...$halves($left));
+                }
+                continue;
+            }
+            if (self::isCancelled($jobId)) { break; }
+            if (!$this->engineDown($jobId, $r['error'], count($left))) {
+                // clamscan cannot do an empty file either. Nothing here is the files' fault.
+                $this->putOff(array_merge($left, ...$queue), $r['error'], $last ? $jobId : 0);
+                break;
+            }
+            // Not this group's fault, so it goes again as it is. Twice, and it may be.
+            if (++$downs === 1) {
+                array_unshift($queue, $left);
+            } elseif ($single) {
+                $this->giveUp($jobId, $left[0], 'the engine stopped on it', $r['seconds'], $last);
+            } else {
+                array_unshift($queue, ...$halves($left));
+            }
+        }
+        return $threats;
+    }
+
+    /** Seconds for one file tried on its own. */
+    public static function fileTimeout(): int
+    {
+        return max(30, min(600, (int) (Database::setting('scan_file_timeout', '120') ?? 120)));
+    }
+
+    private static function groupTimeout(array $files): int
+    {
+        $mb = 0;
+        foreach ($files as $f) { $mb += min(self::CLAM_MAX_FILESIZE, (int) @filesize($f)) / 1048576; }
+        return (int) min(self::GROUP_SECS, 30 + $mb);
+    }
+
+    /** It failed alone: once more at the end of the job, and then it is named. */
+    private function giveUp(int $jobId, string $file, string $why, float $secs, bool $last): void
+    {
+        if ($why === 'time limit') { SlowFiles::slowed($file, $jobId); }
+        if ($last) { SlowFiles::missed($jobId, $file, $why, $secs); }
+        Logger::warn("Scan job {$jobId}: " . ($last ? 'not scanned: ' : 'tried alone and not finished: ') . $file . ' ('
+                   . $why . ', ' . (int) round($secs) . ' s, ' . (int) @filesize($file) . ' bytes)');
+        $this->later($file, $why, $secs, true);
+    }
+
+    /** Not tried alone. $named: the last try, so they are named now. */
+    private function putOff(array $files, string $why, int $named = 0): void
+    {
+        foreach ($files as $f) {
+            if ($named > 0) { SlowFiles::missed($named, $f, $why, 0.0); }
+            $this->later($f, $why, 0.0, false);
+        }
+    }
+
+    private function later(string $file, string $why, float $secs, bool $alone): void
+    {
+        $this->unscannedFiles++;
+        if (count($this->late) < SlowFiles::KEPT) {
+            $this->late[$file] = ['why' => $why, 'secs' => $secs, 'alone' => $alone, 'acct' => $this->acctNow];
+        } else {
+            $this->lateMore[$this->acctNow] = ($this->lateMore[$this->acctNow] ?? 0) + 1;
+        }
+    }
+
+    /**
+     * The end of the job: files that were put off go in batches as before, the
+     * ones that failed alone are tried alone once more.
      *
-     * NOT wrapped in cpuCapPrefix(). The quota would cap this thin client,
-     * not the daemon doing the work; it would only make the client wait. Our
-     * own daemon has the quota on itself; the shared one has none, and the log
-     * and the panel say so. timeout, nice and ionice stay, and 124 means what
-     * it means in scanBatch(). The shared daemon's configuration and priority
-     * are never touched.
+     * @return array{0:array,1:string[]} findings, and one line per account with files not scanned
+     */
+    private function lateFiles(int $jobId, ?float $until): array
+    {
+        $bin     = self::clamscanBin();
+        $threats = [];
+        if ($this->late && $bin !== null && !self::isCancelled($jobId)) {
+            $end = min(microtime(true) + self::LATE_SECS, $until ?? INF);
+            Logger::info("Scan job {$jobId}: " . $this->unscannedFiles . ' file(s) without a result are tried again');
+            $row  = Database::fetchOne('SELECT files_scanned, threats_found FROM scan_jobs WHERE id=?', [$jobId]);
+            $base = [(int) ($row['files_scanned'] ?? 0), (int) ($row['threats_found'] ?? 0)];
+            foreach ([false, true] as $alone) {
+                $todo = array_filter($this->late, function (array $l) use ($alone): bool { return $l['alone'] === $alone; });
+                foreach (array_chunk($todo, $alone ? 1 : 200, true) as $some) {
+                    if (microtime(true) >= $end || self::isCancelled($jobId)) { break 2; }
+                    foreach ($some as $f => $l) {
+                        unset($this->late[$f]);
+                        $this->unscannedFiles--;
+                        $this->acctNow = $l['acct'];
+                    }
+                    $this->batchScanned = 0;
+                    $this->progress     = [$base[0], $base[1] + count($threats)];
+                    $this->engineAgain($jobId);
+                    $some = array_values(array_filter(array_map('strval', array_keys($some)), 'is_file'));
+                    if ($some) { $threats = array_merge($threats, $this->answerAll($bin, [$some], $jobId, $alone)); }
+                    $base[0] += $this->batchScanned;
+                }
+            }
+            $this->progress = null;
+            self::recordProgress($jobId, $base[0], $base[1] + count($threats));
+        }
+
+        // Named here too when they were never reached a second time.
+        $per = $this->lateMore;
+        $had = array_column(SlowFiles::of($jobId), 'why', 'path');
+        foreach ($this->late as $f => $l) {
+            $per[$l['acct']] = ($per[$l['acct']] ?? 0) + 1;
+            if (!isset($had[$f])) { SlowFiles::missed($jobId, (string) $f, $l['why'], $l['secs']); }
+        }
+        $n = array_sum($per);
+        if ($n > 0) { Database::query('UPDATE scan_jobs SET files_unscanned=? WHERE id=?', [$n, $jobId]); }
+        $lines = [];
+        foreach ($per as $acct => $k) {
+            $lines[] = $acct . ': ' . $k . ' file(s) not scanned';
+            Logger::warn("Scan job {$jobId}: account {$acct} incomplete -- {$k} file(s) not scanned");
+        }
+        return [$threats, $lines];
+    }
+
+    /**
+     * Ask the engine in use about these files, once.
+     *
+     * clamd goes through clamdscan. --fdpass: clamd runs as an unprivileged
+     * user that cannot open customer files. With it, this (root) process opens
+     * each file and passes the descriptor, so clamd reads exactly what clamscan
+     * would have read. --stream is NOT used: it is capped by StreamMaxLength
+     * and would change what is scanned.
+     *
+     * The CPU quota wraps clamscan only. Around clamdscan it would cap a thin
+     * client and not the daemon doing the work. Our own daemon has the quota on
+     * itself; the shared one has none, and the log and the panel say so. Its
+     * configuration and priority are never touched.
+     *
+     * $wide: over several connections when the limit allows more than one core.
+     * clamd reads one file at a time per connection, and clamdscan --multiscan
+     * has no effect with a file list.
      *
      * @param string[] $files
-     * @return array{threats:array,found:array<string,bool>,error:string}
+     * @return array{found:array<string,string>,done:int,left:string[],bad:array<string,string>,
+     *               error:string,cut:bool,stopped:bool,seconds:float}
      */
-    private function scanBatchDaemon(array $e, array $files, int $jobId): array
+    private function ask(string $bin, array $files, int $jobId, int $limit, bool $wide = false): array
     {
-        $out = ['threats' => [], 'found' => [], 'error' => ''];
-        // Same size cap as clamscan's --max-filesize=50M. clamd's MaxFileSize
-        // may be larger (clamdScanProblem only refuses smaller), and a 51 MB
-        // file was flagged by clamd and skipped by clamscan in the parity
-        // probe. One stat per file, already in the page cache from the walk.
-        $files = array_values(array_filter($files, function ($f) {
-            $sz = @filesize($f);
-            return $sz === false || $sz <= self::CLAM_MAX_FILESIZE;
-        }));
-        if (!$files) { return $out; }
-
-        $listFile = tempnam(sys_get_temp_dir(), 'sg-scan-');
-        if ($listFile === false) { $out['error'] = 'could not write the file list'; return $out; }
-        file_put_contents($listFile, implode("\n", $files) . "\n");
-
-        $timeout = self::batchTimeout();
-        $cmd = sprintf(
-            'timeout %d nice -n%d ionice -c3 %s --config-file=%s --fdpass%s --infected --no-summary --file-list=%s 2>&1',
-            $timeout,
-            self::getCpuNice(),
-            escapeshellarg((string) $e['bin']),
-            escapeshellarg((string) $e['conf']),
-            $e['multiscan'] ? ' --multiscan' : '',
-            escapeshellarg($listFile)
-        );
-
-        $output = [];
-        $rc     = 0;
-        exec($cmd, $output, $rc);
-        @unlink($listFile);
-
-        $parsed = self::parseDaemonOutput($output, $rc);
-        foreach ($parsed['found'] as $hit) {
-            $out['found'][$hit[0]] = true;
-            $rec = $this->recordThreat($hit[0], $hit[1], $jobId);
-            if ($rec !== null) { $out['threats'][] = $rec; }
+        $out   = ['found' => [], 'done' => 0, 'left' => [], 'bad' => [], 'error' => '', 'cut' => false,
+                  'stopped' => false, 'seconds' => 0.0];
+        $e     = $this->engine;
+        $clamd = $e !== null && $e['job'] === $jobId && $e['engine'] === 'clamd';
+        if ($clamd) {
+            // Same size cap as clamscan's --max-filesize=50M. clamd's MaxFileSize
+            // may be larger, and a 51 MB file was flagged by clamd and skipped
+            // by clamscan in the parity probe.
+            $n     = count($files);
+            $files = array_values(array_filter($files, function ($f) {
+                $sz = @filesize($f);
+                return $sz === false || $sz <= self::CLAM_MAX_FILESIZE;
+            }));
+            $out['done'] = $n - count($files);
+            if (!$files) { return $out; }
         }
 
-        if ($rc === 124) {
-            // NOT abandoned. A clamd that stops answering (hung, SIGSTOPped,
-            // swapping) times out every batch: 6/6 were dropped in the docker
-            // probe, EICAR was missed and 601 files were counted scanned. The
-            // FOUND lines are kept; everything else goes to clamscan, which
-            // has its own timeout and its own accounting.
-            $out['error'] = 'clamd batch timed out after ' . $timeout . 's';
-            return $out;
+        $own = $clamd && ($e['kind'] ?? '') === 'own' && isset($e['pct']);
+        if ($own) { OwnClamd::pace((int) $e['pct']); }
+        $n     = $own && $wide ? max(1, min(OwnClamd::streams(), intdiv(count($files), 10))) : 1;
+        $parts = [];
+        foreach ($files as $i => $f) { $parts[$i % $n][] = $f; }
+
+        // A list keeps the command line short. A name with a line break in it
+        // cannot be in one; it gets no answer there and is then asked alone.
+        $lists = []; $what = [];
+        foreach ($parts as $part) {
+            if (count($files) === 1 && strpos($files[0], "\n") !== false) { $what[] = escapeshellarg($files[0]); break; }
+            $list = tempnam(sys_get_temp_dir(), 'sg-scan-');
+            if ($list !== false) { $lists[] = $list; }
+            if ($list === false || file_put_contents($list, implode("\n", $part) . "\n") === false) {
+                foreach ($lists as $l) { @unlink($l); }
+                $out['left']  = $files;
+                $out['error'] = 'could not write the file list';
+                return $out;
+            }
+            $what[] = '--file-list=' . escapeshellarg($list);
         }
-        $out['error'] = $parsed['error'];
+
+        // timeout(1) stays as the second line: it outlives this process.
+        if ($clamd) {
+            $exe = (string) $e['bin'];
+            $one = sprintf('%s --config-file=%s --fdpass%s --no-summary ', escapeshellarg($exe),
+                           escapeshellarg((string) $e['conf']), $e['multiscan'] ? ' --multiscan' : '');
+            if ($n > 1) {
+                // All at once, and the worst exit code of them. The lists are removed
+                // here as well: a stopped scan's worker is killed and cannot do it.
+                $sh = 'p=; r=0; ';
+                foreach ($what as $w) { $sh .= $one . $w . ' & p="$p $!"; '; }
+                $one  = 'sh -c ';
+                $what = [escapeshellarg($sh . 'for i in $p; do wait $i; c=$?; [ $c -le $r ] || r=$c; done; rm -f '
+                                       . implode(' ', array_map('escapeshellarg', $lists)) . '; exit $r')];
+            }
+            $cmd = sprintf('timeout %d nice -n%d ionice -c3 %s%s', $limit, self::getCpuNice(), $one, $what[0]);
+        } else {
+            // The quota goes OUTSIDE timeout, so timeout and clamscan are both
+            // inside the capped scope. nice and ionice stay: the quota is the
+            // ceiling, nice is what makes this yield on a contended machine.
+            $exe    = $bin;
+            $limit += self::LOAD_SECS;
+            $cap    = self::cpuCapPrefix();
+            $cmd    = sprintf('%stimeout %d nice -n%d ionice -c3 %s --no-summary --max-filesize=50M --max-scansize=200M %s',
+                              $cap === '' ? '' : $cap . ' ', $limit, self::getCpuNice(), escapeshellarg($bin), $what[0]);
+        }
+
+        $beat = time();
+        $turn = function (int $answered) use ($jobId, &$beat, $own, $e): bool {
+            if ($own) { OwnClamd::pace((int) $e['pct']); }
+            if (time() - $beat >= 20) {
+                $beat = time();
+                if ($this->progress !== null) {
+                    self::recordProgress($jobId, $this->progress[0] + $this->batchScanned + $answered, $this->progress[1]);
+                } else {
+                    self::heartbeat($jobId);
+                }
+            }
+            return !self::isCancelled($jobId);
+        };
+        $r = EngineRun::run($cmd, $files, $limit, self::fileTimeout(), $clamd && isset($this->talks[$exe]), $turn);
+        foreach ($lists as $l) { @unlink($l); }
+        if ($r['talks']) { $this->talks[$exe] = true; }
+
+        $out['found']   = $r['found'];
+        $out['seconds'] = $r['seconds'];
+        $out['stopped'] = $r['stopped'];
+        $out['cut']     = $r['cut'];
+        if ($r['cut']) {
+            $out['error'] = ($clamd ? 'clamd' : 'clamscan') . ' batch timed out after ' . (int) round($r['seconds']) . 's';
+        } elseif (!$r['stopped']) {
+            // Exit 2 is normal for a file that vanished or cannot be read, when
+            // the engine names it. Without a file named it read nothing at all.
+            $lines = $r['other'];
+            foreach ($r['found'] as $f => $name) { $lines[] = "{$f}: {$name} FOUND"; }
+            $rc = $r['rc'] === 2 && $r['bad'] ? 0 : $r['rc'];
+            $out['error'] = $clamd ? self::parseDaemonOutput($lines, $rc)['error'] : self::clamscanFailure($lines, $rc);
+        }
+        // It ran to its end. One that prints only what it finds has answered
+        // for the rest by that.
+        $whole = !$r['cut'] && !$r['stopped'] && $out['error'] === '' && (!$r['talks'] || count($files) === 1);
+        foreach ($files as $f) {
+            if (isset($r['ok'][$f]) || isset($r['found'][$f])) { $out['done']++; continue; }
+            if (isset($r['bad'][$f])) { $out['bad'][$f] = $r['bad'][$f]; }
+            elseif ($whole) { $out['done']++; continue; }
+            clearstatcache(true, $f);
+            if (file_exists($f) || is_link($f)) { $out['left'][] = $f; }     // gone: nothing to scan
+        }
         return $out;
+    }
+
+    /**
+     * Can the engine do one small file? That tells a slow file from a daemon
+     * that hangs, and from one that answers PING and finishes nothing.
+     */
+    private function engineWell(string $bin, int $jobId): bool
+    {
+        $e = $this->engine;
+        if ($e !== null && ($e['kind'] ?? '') === 'own' && OwnClamd::talk((string) $e['socket'], 'PING', 5) !== 'PONG') { return false; }
+        $f = tempnam(sys_get_temp_dir(), 'sg-well-');
+        if ($f === false) { return false; }
+        // Never the same twice: clamd remembers clean files.
+        file_put_contents($f, 'ServerScrub engine check ' . uniqid('', true) . "\n");
+        $r = $this->ask($bin, [$f], $jobId, 30);
+        @unlink($f);
+        return $r['error'] === '' && $r['done'] === 1;
+    }
+
+    /**
+     * The daemon did not do it. Ours is started again, up to three times an
+     * hour; a shared one is never touched by us. Without one clamscan takes
+     * over, and the daemon is asked for again later.
+     *
+     * @return bool false when clamscan itself is what failed
+     */
+    private function engineDown(int $jobId, string $why, int $again): bool
+    {
+        $e = $this->engine;
+        if ($e === null || $e['engine'] !== 'clamd') { return false; }
+        $own  = ($e['kind'] ?? '') === 'own';
+        $name = $own ? 'own clamd' : 'clamd';
+        $wait = self::ENGINE_RETRY;
+        $said = 'clamd batch error: ' . $why;
+        if ($own) {
+            OwnClamd::failed(true);
+            $this->restarts = array_filter($this->restarts, function (int $t): bool { return $t > time() - self::ENGINE_REST; });
+            if (count($this->restarts) < self::ENGINE_STARTS) {
+                $this->restarts[] = time();
+                Logger::warn("Scan job {$jobId}: scan engine: own clamd is started again after batch error ({$why})");
+                $this->engine = null;
+                $n = $this->scanEngine($jobId, true);
+                if ($n['engine'] === 'clamd') { self::$speed['restarted'] = time(); return true; }
+                $said .= '; ' . $n['reason'];
+            } else {
+                $wait  = self::ENGINE_REST;
+                $said .= '; it was started again ' . self::ENGINE_STARTS . ' times within an hour';
+            }
+        }
+        $this->engine = ['job' => $jobId, 'engine' => 'clamscan', 'kind' => 'clamscan', 'bin' => null, 'conf' => null,
+                         'socket' => null, 'multiscan' => false, 'settled' => true, 'reason' => $said, 'fell' => $said,
+                         'retry_at' => time() + $wait];
+        self::recordEngine($jobId, $this->engine);
+        Logger::warn("Scan job {$jobId}: scan engine: {$name} -> clamscan after batch error ({$why}); re-scanning {$again} file(s)."
+                   . ' A daemon is tried again in ' . (int) ($wait / 60) . ' minutes');
+        return true;
+    }
+
+    /** On clamscan since a daemon failed, and long enough: try for a daemon again. */
+    private function engineAgain(int $jobId): void
+    {
+        $e = $this->engine;
+        if ($e === null || $e['job'] !== $jobId || !isset($e['retry_at']) || time() < $e['retry_at']) { return; }
+        $this->engine = null;
+        $n = $this->scanEngine($jobId, true);
+        if ($n['engine'] === 'clamd') { return; }
+        $this->engine['retry_at'] = time() + self::ENGINE_RETRY;
+        $this->engine['fell']     = $n['reason'];
+        self::recordEngine($jobId, $this->engine);
+    }
+
+    /**
+     * How fast the job goes, noted once a minute, and whether that is much
+     * slower than it was. A scan at a fifth of its speed looked like any other
+     * for hours. Time spent waiting for a backup does not count.
+     */
+    private static function speed(int $jobId, int $files): void
+    {
+        $now = time();
+        $sp  = &self::$speed;
+        if (($sp['job'] ?? 0) !== $jobId) {
+            $sp = ['job' => $jobId, 't0' => $now, 'n0' => $files, 's' => [[$now, $files]], 'warned' => false]
+                + array_intersect_key($sp, ['why' => 1, 'mb' => 1]);
+            return;
+        }
+        $last = end($sp['s']);
+        if ($now - $last[0] < 60) { return; }
+        $sp['s'][] = [$now, $files];
+        $j = self::speedOf($sp['s'], $sp['t0'], $sp['n0'], $now, $files);
+        while (count($sp['s']) > 2 && $sp['s'][1][0] <= $now - 900) { array_shift($sp['s']); }
+
+        $why = (string) ($sp['why'] ?? '');
+        $j['warn'] = '';
+        if ($why !== '') {
+            $j['warn'] = 'a slower scan engine is in use (' . $why . ')';
+        } elseif ($j['slow']) {
+            $j['warn'] = $now - (int) ($sp['restarted'] ?? 0) < 1800 ? 'the scan engine was started again'
+                       : ((int) ($sp['mb'] ?? 0) >= 128 ? 'one batch contains very large files' : 'reason not known');
+        }
+        if ($j['warn'] !== '' && !$sp['warned']) {
+            $sp['warned'] = true;
+            Logger::event('scan_slow', 'medium', '', '', "Scan job {$jobId} is slower than it was: " . $j['warn']);
+        }
+        try {
+            Database::query('UPDATE scan_jobs SET scan_speed=? WHERE id=?', [json_encode($j + ['at' => $now]), $jobId]);
+        } catch (\Throwable $x) {
+            // Before the migration: the panel shows no speed.
+        }
+    }
+
+    /**
+     * Files an hour over the last 10 minutes and the whole job, and whether the
+     * last 15 minutes were under half of everything before them.
+     *
+     * @param array<int,array{0:int,1:int}> $s [time, files], oldest first
+     * @return array{rate10:int,rate:int,slow:bool}
+     */
+    public static function speedOf(array $s, int $t0, int $n0, int $now, int $files): array
+    {
+        $at = function (int $ago) use ($s, $now): array {
+            $x = $s[0];
+            foreach ($s as $y) { if ($y[0] <= $now - $ago) { $x = $y; } }
+            return $x;
+        };
+        $per = function (array $a) use ($now, $files): float {
+            return $now > $a[0] ? ($files - $a[1]) * 3600 / ($now - $a[0]) : 0.0;
+        };
+        $q   = $at(900);
+        // Before that the job must have run long enough to have a usual speed.
+        $was = $q[0] - $t0 >= 600 && $now - $q[0] >= 900 ? ($q[1] - $n0) * 3600 / ($q[0] - $t0) : 0.0;
+        return ['rate10' => (int) round($per($at(600))), 'rate' => (int) round($per([$t0, $n0])),
+                'slow' => $was > 0 && $per($q) < $was / 2];
     }
 
     /**
@@ -3253,6 +3689,11 @@ class Scanner {
      */
     private function recordThreat(string $filePath, string $threatName, int $jobId): ?array
     {
+        if ($this->hold($filePath, $threatName, function () use ($filePath, $threatName, $jobId) {
+            return $this->recordThreat($filePath, $threatName, $jobId);
+        })) { return null; }
+        // wordpress.org's own file in its own place: no finding at all.
+        if (OfficialChecksums::ownPlace($filePath)) { return null; }
         $threatId = ThreatStore::record([
             'scan_job_id'  => $jobId,
             'file_path'    => $filePath,
@@ -3313,6 +3754,11 @@ class Scanner {
         // walk to count them.
         if ($this->sizeJob !== $jobId) { $this->sizeJob = $jobId; $this->jobFiles = 0; }
         $largeAt = 2 * $batchSize;
+        if ($this->saidNotRun !== $jobId) {
+            $this->saidNotRun = $jobId;
+            Logger::info("Scan job {$jobId}: ClamAV and every built-in rule are used; learned variants,"
+                       . ' learned addresses, the flat patterns and custom patterns are not, with ClamAV present');
+        }
 
         $threats = [];
         $batch   = [];
@@ -3336,10 +3782,16 @@ class Scanner {
         $baseThreats = (int) ($base['threats_found'] ?? 0);
 
         foreach ($this->walkFiles($path) as $file) {
-            // The kit rules and the learned exact match run in this walk too.
+            // Our own rules and the learned exact match run in this walk too.
             // With ClamAV installed the pattern engine never runs at all, so
-            // on such a server nothing else would ever look at the kit.
-            $k = $this->kitCheck($file, $jobId);
+            // on such a server nothing else would ever ask them.
+            self::$reading = $file;
+            try {
+                $k = $this->kitCheck($file, $jobId);
+            } catch (\Throwable $e) {
+                $this->noteUnchecked($file, $e->getMessage());
+                $k = null;
+            }
             if ($k !== null) {
                 $threats[] = $k;
                 if (!is_file($file)) { continue; }   // removed: nothing left for clamscan
@@ -3390,7 +3842,19 @@ class Scanner {
             return false;
         }
 
+        // Or at 256 MB: 1.8 GB of mail in 200 files ran past every time limit.
+        // A file over the engine's own limit is not read, so it weighs nothing.
+        $bytes = 0;
+        foreach (array_slice($batch, 0, $size) as $n => $f) {
+            $b = (int) @filesize($f);
+            if ($b > self::CLAM_MAX_FILESIZE) { $b = 0; }
+            if ($n > 0 && $bytes + $b > self::BATCH_BYTES) { $size = $n; break; }
+            $bytes += $b;
+        }
+        self::$speed['mb'] = (int) ($bytes / 1048576);
+        $this->progress = [$baseFiles + $scanned, $baseThreats + count($threats)];
         $threats  = array_merge($threats, $this->scanBatchOnEngine($bin, array_splice($batch, 0, $size), $jobId));
+        $this->progress = null;
         $scanned += $this->batchScanned;
         self::recordProgress($jobId, $baseFiles + $scanned, $baseThreats + count($threats));
 
@@ -3430,6 +3894,7 @@ class Scanner {
             if (preg_match('/^(.+):\s+(.+)\s+FOUND$/', $line, $m)) {
                 $filePath   = $m[1];
                 $threatName = $m[2];
+                if (OfficialChecksums::ownPlace($filePath)) { continue; }
                 $threatId   = ThreatStore::record([
                     'scan_job_id'  => $jobId,
                     'file_path'    => $filePath,
@@ -3490,175 +3955,186 @@ class Scanner {
                 self::recordProgress($jobId, $baseFiles + $scanned, $baseThreats + count($threats));
             }
 
-            if (filesize($file) > SCAN_MAX_SIZE) continue;
-
-            $content = @file_get_contents($file);
-            if ($content === false) continue;
-
-            // An extensionless file is admitted for the learned exact match and
-            // nothing else (SERV-45 R1.1): the December list holds payloads
-            // with no extension, and no PHP rule was written for them.
-            if (Heuristics::exactOnlyName($file, strlen($content))) {
-                $l = LearnedSignatures::matchExact($content);
-                if ($l !== null) {
-                    $t = $this->recordLearned($file, $l, $jobId);
+            self::$reading = $file;
+            try {
+                if (Heuristics::disguiseName($file)) {
+                    $t = $this->disguiseCheck($file, $jobId);
                     if ($t !== null) { $threats[] = $t; }
+                    continue;
                 }
-                continue;
-            }
+                $content = $this->readForRules($file);
+                if ($content === null) { continue; }
 
-            // A php.ini or .htaccess is admitted for the kit's rules and the
-            // learned exact match, and for nothing else: the flat patterns and
-            // custom signatures were written for PHP and never see these.
-            if (Heuristics::kitConfigName($file) !== null) {
-                $k = $this->kitInspect($file, $content, $jobId, false);
-                if ($k !== null) { $threats[] = $k; }
-                continue;
-            }
+                // An extensionless file is admitted for the learned exact match and
+                // nothing else (SERV-45 R1.1): the December list holds payloads
+                // with no extension, and no PHP rule was written for them.
+                if (Heuristics::exactOnlyName($file, strlen($content))) {
+                    $l = LearnedSignatures::matchExact($content);
+                    if ($l !== null) {
+                        $t = $this->recordLearned($file, $l, $jobId);
+                        if ($t !== null) { $threats[] = $t; }
+                    }
+                    continue;
+                }
 
-            // A file wordpress.org publishes, byte for byte, for the installed
-            // version of its plugin or of core is not a heuristic finding: a
-            // production dry run found 1,392 high/critical hits on exactly
-            // such files (Elementor, WooCommerce, Jetpack...). Fingerprints
-            // still apply. No list (offline, budget, premium plugin): scanned
-            // as before.
-            if (OfficialChecksums::verify($file, $content) !== null) {
-                $l = self::officialFingerprint(LearnedSignatures::matchExact($content));
-                if ($l !== null) {
-                    $t = $this->recordLearned($file, $l, $jobId);
+                // A php.ini or .htaccess is admitted for the kit's rules and the
+                // learned exact match, and for nothing else: the flat patterns and
+                // custom signatures were written for PHP and never see these.
+                if (Heuristics::kitConfigName($file) !== null) {
+                    $k = $this->kitInspect($file, $content, $jobId, false);
+                    if ($k !== null) { $threats[] = $k; }
+                    continue;
+                }
+
+                // A file wordpress.org publishes, byte for byte, for the installed
+                // version of its plugin or of core is not a heuristic finding: a
+                // production dry run found 1,392 high/critical hits on exactly
+                // such files (Elementor, WooCommerce, Jetpack...). Fingerprints
+                // still apply. No list (offline, budget, premium plugin): scanned
+                // as before.
+                if (OfficialChecksums::verify($file, $content) !== null) {
+                    $l = self::officialFingerprint(LearnedSignatures::matchExact($content));
+                    if ($l !== null) {
+                        $t = $this->recordLearned($file, $l, $jobId);
+                        if ($t !== null) { $threats[] = $t; }
+                    }
+                    continue;
+                }
+
+                if (ProductFiles::changed($file)) {
+                    $t = $this->recordReportOnly($file, ProductFiles::finding(), $jobId);
                     if ($t !== null) { $threats[] = $t; }
+                    continue;
                 }
-                continue;
-            }
 
-            // Heuristics run FIRST, and a hit ends this file.
-            //
-            // The flat patterns below ask one question per rule: "does this
-            // regex appear?" Every file that mattered during the October 2026
-            // incident answered no to all of them -- an upload shell whose
-            // only tell was hash_equals() sitting next to move_uploaded_file,
-            // a 456-byte mu-plugin of entirely ordinary WordPress calls that
-            // logged anyone in from a query string, and a persistence loader
-            // living in wp-content/db.php. Those need a conjunction of
-            // conditions and a path, which is what Heuristics evaluates.
-            //
-            // First, not last, because when both fire the heuristic says
-            // something the operator can act on ("an authenticated
-            // arbitrary-file-upload shell") where the flat pattern says
-            // "long_base64".
-            $h = Heuristics::evaluate($file, $content);
-            if ($h !== null && empty($h['report_only'])) {
-                // The learned fingerprints are still asked, so the record can
-                // name both when both match; the heuristic stays first.
-                $t = $this->recordHeuristic($file, $h, $jobId, LearnedSignatures::match($content));
-                if ($t !== null) { $threats[] = $t; }
-                continue;
-            }
-            if ($h !== null) {
-                $threatId = ThreatStore::record([
-                    'scan_job_id' => $jobId,
-                    'file_path'   => $file,
-                    'threat_name' => 'SG.WP.' . $h['name'],
-                    'threat_type' => 'backdoor',
-                    'severity'    => $h['severity'],
-                    'hash'        => hash_file('sha256', $file),
-                    'size'        => filesize($file),
-                    'status'      => 'active',
-                    'cpanel_user' => self::getCpanelUser($file),
-                    // Why, in words, stored with the finding. A threat row
-                    // reading "SG.WP.auth_cookie_in_dropin" tells an operator
-                    // nothing they can act on; the sentence tells them what
-                    // the file does and why its location condemns it.
-                    'detail'      => $h['why'],
-                ]);
-                // Cleared by an operator verdict. `continue`, not `break`: the
-                // heuristic is done with this file either way, and the pattern
-                // loop below would otherwise re-report the same cleared bytes
-                // under a different signature name.
-                if ($threatId === null) { continue; }
-                $threats[] = [
-                    'id'   => $threatId,
-                    'file' => $file,
-                    'name' => $h['name'],
-                    'why'  => $h['why'],
-                    'also' => $h['also'],
-                ];
-                Logger::warn(sprintf('Heuristic %s (%s) on %s -- %s',
-                    $h['name'], $h['severity'], $file, $h['why']));
-                if (!empty($h['report_only'])) {
-                    // Content rules (injected SEO): an alert, never an automatic
-                    // removal. A page about a gambling crackdown reads the same
-                    // as a doorway page to a regex; a person decides.
-                    Database::query('UPDATE threats SET action_taken=? WHERE id=?',
-                                    ['flagged: report only', $threatId]);
-                    Logger::event('malware_detected', $h['severity'], '', $file,
-                                  'Suspected ' . $h['name'] . ' - left in place for review: ' . $h['why']);
-                    // NOT the end of this file: a backdoor appended to a gambling
-                    // page must still be caught by the learned fingerprints and
-                    // the patterns below, or a gambling title becomes a shield.
+                // Heuristics run FIRST, and a hit ends this file.
+                //
+                // The flat patterns below ask one question per rule: "does this
+                // regex appear?" Every file that mattered during the October 2026
+                // incident answered no to all of them -- an upload shell whose
+                // only tell was hash_equals() sitting next to move_uploaded_file,
+                // a 456-byte mu-plugin of entirely ordinary WordPress calls that
+                // logged anyone in from a query string, and a persistence loader
+                // living in wp-content/db.php. Those need a conjunction of
+                // conditions and a path, which is what Heuristics evaluates.
+                //
+                // First, not last, because when both fire the heuristic says
+                // something the operator can act on ("an authenticated
+                // arbitrary-file-upload shell") where the flat pattern says
+                // "long_base64".
+                $h = Heuristics::evaluate($file, $content);
+                $this->noteRuleErrors($file, $h);
+                if ($h !== null && empty($h['report_only'])) {
+                    // The learned fingerprints are still asked, so the record can
+                    // name both when both match; the heuristic stays first.
+                    $t = $this->recordHeuristic($file, $h, $jobId, LearnedSignatures::match($content));
+                    if ($t !== null) { $threats[] = $t; }
+                    continue;
                 }
-            }
-
-            // Fingerprints of malware this server confirmed before. After the
-            // heuristics, which name what a file does; before the flat
-            // patterns, which only name a regex.
-            $l = LearnedSignatures::match($content);
-            if ($l !== null) {
-                $t = $this->recordLearned($file, $l, $jobId);
-                if ($t !== null) { $threats[] = $t; }
-                continue;
-            }
-
-            $flat = false;
-            foreach ($this->phpPatterns as $sigName => $pattern) {
-                if (preg_match($pattern, $content)) {
-                    $flat = true;
+                if ($h !== null && !$this->hold($file, 'SG.WP.' . $h['name'], function () use ($file, $h, $jobId) {
+                    return $this->recordReportOnly($file, $h, $jobId);
+                })) {
                     $threatId = ThreatStore::record([
                         'scan_job_id' => $jobId,
                         'file_path'   => $file,
-                        'threat_name' => "SG.PHP.$sigName",
-                        'threat_type' => $this->classifySigName($sigName),
-                        'severity'    => $this->getSeverityFromSig($sigName),
+                        'threat_name' => 'SG.WP.' . $h['name'],
+                        'threat_type' => 'backdoor',
+                        'severity'    => $h['severity'],
                         'hash'        => hash_file('sha256', $file),
                         'size'        => filesize($file),
                         'status'      => 'active',
                         'cpanel_user' => self::getCpanelUser($file),
+                        // Why, in words, stored with the finding. A threat row
+                        // reading "SG.WP.auth_cookie_in_dropin" tells an operator
+                        // nothing they can act on; the sentence tells them what
+                        // the file does and why its location condemns it.
+                        'detail'      => $h['why'],
                     ]);
-                    // Cleared by an operator verdict. `break`, matching the
-                    // non-suppressed path: one signature match per file is
-                    // enough either way, and trying the rest would only
-                    // re-report bytes that have already been judged.
-                    if ($threatId === null) { break; }
-                    $threats[] = ['id' => $threatId, 'file' => $file, 'name' => $sigName];
-
-                    // Severity decides: delete outright, or quarantine with
-                    // a deadline.
-                    $this->applyThreatPolicy($file, $threatId,
-                                             $this->getSeverityFromSig($sigName));
-                    break; // One match per file is enough
+                    // Cleared by an operator verdict. `continue`, not `break`: the
+                    // heuristic is done with this file either way, and the pattern
+                    // loop below would otherwise re-report the same cleared bytes
+                    // under a different signature name.
+                    if ($threatId === null) { continue; }
+                    $threats[] = [
+                        'id'   => $threatId,
+                        'file' => $file,
+                        'name' => $h['name'],
+                        'why'  => $h['why'],
+                        'also' => $h['also'],
+                    ];
+                    Logger::warn(sprintf('Heuristic %s (%s) on %s -- %s',
+                        $h['name'], $h['severity'], $file, $h['why']));
+                    if (!empty($h['report_only'])) {
+                        // Content rules (injected SEO): an alert, never an automatic
+                        // removal. A page about a gambling crackdown reads the same
+                        // as a doorway page to a regex; a person decides.
+                        Database::query('UPDATE threats SET action_taken=? WHERE id=?',
+                                        [self::FLAGGED_ONLY, $threatId]);
+                        Logger::event('malware_detected', $h['severity'], '', $file,
+                                      'Suspected ' . $h['name'] . ' - left in place for review: ' . $h['why']);
+                        // NOT the end of this file: a backdoor appended to a gambling
+                        // page must still be caught by the learned fingerprints and
+                        // the patterns below, or a gambling title becomes a shield.
+                    }
                 }
-            }
 
-            // Also check custom signatures
-            foreach ($this->customSignatures as $sig) {
-                if ($sig['type'] === 'regex' && preg_match($sig['pattern'], $content)) {
-                    $flat = true;
-                    ThreatStore::record([
-                        'scan_job_id' => $jobId,
-                        'file_path'   => $file,
-                        'threat_name' => $sig['name'],
-                        'threat_type' => 'custom',
-                        'severity'    => 'high',
-                        'hash'        => hash_file('sha256', $file),
-                        'size'        => filesize($file),
-                        'status'      => 'active',
-                    ]);
+                // Fingerprints of malware this server confirmed before. After the
+                // heuristics, which name what a file does; before the flat
+                // patterns, which only name a regex.
+                // A web address alone only reports, so it must not end the file
+                // before the patterns that act have been asked.
+                $l = LearnedSignatures::match($content);
+                if ($l !== null && strpos($l['name'], LearnedSignatures::ADDRESS) !== 0) {
+                    $t = $this->recordLearned($file, $l, $jobId);
+                    if ($t !== null) { $threats[] = $t; }
+                    continue;
                 }
-            }
 
-            if (!$flat && $h === null) {
-                $t = $this->reportForeignOwner($file, $jobId);
-                if ($t !== null) { $threats[] = $t; }
+                $flat = false;
+                $content = WeakPatterns::code($content);
+                foreach ($this->flatOrder() as $sigName => $pattern) {
+                    if (preg_match(PhpFlow::fast($pattern, $content), $content)) {
+                        $flat = true;
+                        $only = in_array($sigName, Signatures::REPORT_ONLY, true);
+                        // A report-only rule has already put this file on the list,
+                        // and "it is encoded" is no reason to do more (SERV-85).
+                        if (($only || WeakPatterns::is("SG.PHP.$sigName")) && $h !== null) { break; }
+                        $t = $this->recordFlat($file, (string) $sigName, $only, $jobId);
+                        if ($t !== null) { $threats[] = $t; }
+                        break; // One match per file is enough
+                    }
+                }
+
+                // Also check custom signatures
+                foreach ($this->customSignatures as $sig) {
+                    if ($sig['type'] === 'regex' && preg_match($sig['pattern'], $content)) {
+                        $flat = true;
+                        $cid = ThreatStore::record([
+                            'scan_job_id' => $jobId,
+                            'file_path'   => $file,
+                            'threat_name' => $sig['name'],
+                            'threat_type' => 'custom',
+                            'severity'    => 'high',
+                            'hash'        => hash_file('sha256', $file),
+                            'size'        => filesize($file),
+                            'status'      => 'active',
+                        ]);
+                        if ($cid !== null && OfficialChecksums::updateCopy($file)) {
+                            Database::query('UPDATE threats SET action_taken=?, detail=? WHERE id=?',
+                                            [self::FLAGGED_ONLY, self::UPDATE_COPY_WHY, $cid]);
+                        }
+                    }
+                }
+
+                if (!$flat && $l !== null) {
+                    $t = $this->recordLearned($file, $l, $jobId);
+                    if ($t !== null) { $threats[] = $t; }
+                } elseif (!$flat && $h === null) {
+                    $t = $this->reportForeignOwner($file, $jobId);
+                    if ($t !== null) { $threats[] = $t; }
+                }
+            } catch (\Throwable $e) {
+                $this->noteUnchecked($file, $e->getMessage());
             }
         }
 
@@ -3667,53 +4143,96 @@ class Scanner {
         return $threats;
     }
 
-    /**
-     * The kit rules and the learned exact match, for one file of the ClamAV
-     * walk. Null when the file is not one they read or nothing matched.
-     *
-     * Only names the kit rules can judge are opened: php.ini and .htaccess up
-     * to 1 MiB, PHP by extension up to the scan size limit. Everything else
-     * costs a string comparison.
-     */
-    private function kitCheck(string $file, int $jobId): ?array
+    /** Record a match of one flat pattern and apply the policy to it. */
+    private function recordFlat(string $file, string $sigName, bool $only, int $jobId): ?array
     {
-        $isConfig = Heuristics::kitConfigName($file) !== null;
-        if (!$isConfig && !preg_match('/\.(?:php[3-7]?|phtml|phps)$/i', $file)) {
-            // Extensionless, up to 1 MiB: the learned exact match alone
-            // (SERV-45 R1.1), on the file list clamscan gets anyway.
-            if (strpos(basename($file), '.') !== false) { return null; }
-            $size = @filesize($file);
-            if ($size === false || !Heuristics::exactOnlyName($file, (int) $size)
-                || Heuristics::isExcluded($file)) { return null; }
-            $content = @file_get_contents($file);
-            if ($content === false) { return null; }
-            $l = LearnedSignatures::matchExact($content);
-            return $l !== null ? $this->recordLearned($file, $l, $jobId) : null;
+        $name = "SG.PHP.$sigName";
+        if ($this->hold($file, $name, function () use ($file, $sigName, $only, $jobId) {
+            return $this->recordFlat($file, $sigName, $only, $jobId);
+        })) { return null; }
+        $sev = $this->getSeverityFromSig($sigName);
+        $threatId = ThreatStore::record([
+            'scan_job_id' => $jobId,
+            'file_path'   => $file,
+            'threat_name' => $name,
+            'threat_type' => $this->classifySigName($sigName),
+            'severity'    => $sev,
+            'hash'        => hash_file('sha256', $file),
+            'size'        => filesize($file),
+            'status'      => 'active',
+            'cpanel_user' => self::getCpanelUser($file),
+        ]);
+        // Cleared by an operator verdict.
+        if ($threatId === null) { return null; }
+        if ($only) {
+            Database::query('UPDATE threats SET action_taken=?, detail=? WHERE id=?',
+                            [self::FLAGGED_ONLY, self::GENUINE_TOO_WHY, $threatId]);
+            Logger::event('malware_detected', $sev, '', $file, "Suspected $sigName - left in place for review: " . self::GENUINE_TOO_WHY);
+        } else {
+            // Severity decides: delete outright, or quarantine with a deadline.
+            $this->applyThreatPolicy($file, $threatId, $sev, $name, $jobId);
         }
-        $size = @filesize($file);
-        if ($size === false || $size <= 0
-            || $size > ($isConfig ? Heuristics::KIT_CONFIG_MAX : SCAN_MAX_SIZE)) { return null; }
-        if (Heuristics::isExcluded($file)) { return null; }
-        $content = @file_get_contents($file);
-        if ($content === false) { return null; }
-        return $this->kitInspect($file, $content, $jobId, true)
-            ?? ($isConfig ? null : $this->reportForeignOwner($file, $jobId));
+        return ['id' => $threatId, 'file' => $file, 'name' => $sigName];
     }
 
     /**
-     * Kit rules first, then the learned exact match; the first that matches is
-     * recorded and the other is named with it. $kitOnly: run only the kit's
-     * rules, not every heuristic (the ClamAV walk).
+     * Our own rules, for one file of the ClamAV walk. Null when the file is
+     * not one they read or nothing was found.
+     *
+     * The same files the scan reads without ClamAV, and the same rules: until
+     * SERV-73 this ran two of the 28 rows of Heuristics::rules(), so on every
+     * server with ClamAV the rest were never asked. Everything else on the
+     * disk costs a string comparison and one stat.
      */
-    private function kitInspect(string $file, string $content, int $jobId, bool $kitOnly): ?array
+    private function kitCheck(string $file, int $jobId): ?array
     {
+        $size = @filesize($file);
+        if ($size === false) { $this->noteUnchecked($file, 'it could not be read'); return null; }
+        if ($size <= 0) { return null; }
+        if (Heuristics::exactOnlyName($file, $size)) {
+            // Extensionless, up to 1 MiB: the learned exact match alone (SERV-45 R1.1).
+            if (Heuristics::isExcluded($file) || ($content = $this->readForRules($file)) === null) { return null; }
+            $l = LearnedSignatures::matchExact($content);
+            return $l !== null ? $this->recordLearned($file, $l, $jobId) : null;
+        }
+        if (Heuristics::disguiseName($file)) { return $this->disguiseCheck($file, $jobId); }
+        if (!Heuristics::shouldInspect($file, $size)) {
+            if ($size > SCAN_MAX_SIZE && Heuristics::isPhpName($file) && !Heuristics::isExcluded($file)) {
+                $this->noteUnchecked($file, 'over the ' . SCAN_MAX_SIZE . '-byte limit');
+            }
+            return null;
+        }
+        $content = $this->readForRules($file);
+        if ($content === null) { return null; }
+        return $this->kitInspect($file, $content, $jobId, true)
+            ?? (Heuristics::kitConfigName($file) !== null ? null : $this->reportForeignOwner($file, $jobId));
+    }
+
+    /** PHP in a file named as an image (SERV-75). 512 bytes of a real one, then nothing more. */
+    private function disguiseCheck(string $file, int $jobId): ?array
+    {
+        $c = Heuristics::disguisedPhp($file);
+        if ($c === false) { $this->noteUnchecked($file, 'it could not be read'); return null; }
+        if ($c === null || Heuristics::isExcluded($file)) { return null; }
+        return $this->kitInspect($file, $c, $jobId, true);
+    }
+
+    /**
+     * Every rule, then the learned exact match; the first that may act is
+     * recorded and the other is named with it. $clamWalk: a scan that uses
+     * ClamAV, where the rows outside Heuristics::CLAM_ACTING only report.
+     */
+    private function kitInspect(string $file, string $content, int $jobId, bool $clamWalk): ?array
+    {
+        if (ProductFiles::changed($file)) { return $this->recordReportOnly($file, ProductFiles::finding(), $jobId); }
         $l = LearnedSignatures::matchExact($content);
         // wordpress.org's own file for this version: fingerprints only.
         if (OfficialChecksums::verify($file, $content) !== null) {
             $l = self::officialFingerprint($l);
             return $l !== null ? $this->recordLearned($file, $l, $jobId) : null;
         }
-        $h = Heuristics::evaluate($file, $content, $kitOnly);
+        $h = Heuristics::evaluate($file, $content, $clamWalk);
+        $this->noteRuleErrors($file, $h);
         if ($h !== null && empty($h['report_only'])) {
             return $this->recordHeuristic($file, $h, $jobId, $l);
         }
@@ -3721,6 +4240,128 @@ class Scanner {
         // A report-only rule (SERV-45 1.4 name only, 1.5b, 1.10) is a finding
         // in this walk too, left in place, as runPatternScan() records it.
         return $h !== null ? $this->recordReportOnly($file, $h, $jobId) : null;
+    }
+
+    /** Job whose walk is running, the toolkit folders it has judged, and what was found in them. */
+    private ?int $toolkitJob = null;
+    private array $toolkitDone = [];
+    private array $toolkitNew  = [];
+
+    /** An .htaccess the walk meets: if it has scripts run, its folder may be a toolkit's under any name (SERV-88). */
+    private function cgiSeen(string $file): void
+    {
+        $d = ToolkitFolder::runsCgi($file);
+        if ($d !== null && !ToolkitFolder::isTop($d)) { $this->toolkitSeen($d, true); }
+    }
+
+    /** A directory the walk is about to enter: is it the hacker toolkit's? Once per job. */
+    private function toolkitSeen(string $dir, bool $cgi = false): void
+    {
+        if ($this->toolkitJob === null || (!$cgi && !ToolkitFolder::isTop($dir))) { return; }
+        $k = $this->toolkitJob . ' ' . $dir;
+        if (isset($this->toolkitDone[$k])) { return; }
+        $this->toolkitDone[$k] = true;
+        try {
+            $this->toolkitNew = array_merge($this->toolkitNew, $this->toolkitCheck($dir, $this->toolkitJob)['threats']);
+        } catch (\Throwable $e) {
+            $this->noteUnchecked($dir, $e->getMessage());
+        }
+    }
+
+    /** Links read in this account, for this job. */
+    private int $links = 0;
+    private array $linksDone = [];
+
+    /** A link the walk passes over: does it lead out of the account (SERV-88)? Read, never followed. */
+    private function linkSeen(string $path): void
+    {
+        if ($this->toolkitJob === null || isset($this->linksDone[$path])) { return; }
+        if ($this->links++ >= LinkWatch::MAX_LINKS) { return; }
+        try {
+            $t = $this->linkCheck($path, $this->toolkitJob);
+            if ($t !== null) { $this->linksDone[$path] = true; $this->toolkitNew[] = $t; }
+        } catch (\Throwable $e) {
+            $this->noteUnchecked($path, $e->getMessage());
+        }
+    }
+
+    /** Report one link that leads out of its account. The monitor calls it through `serverscrub link-check`. */
+    public function linkCheck(string $path, int $jobId = 0): ?array
+    {
+        $l = LinkWatch::judge($path);
+        if ($l === null) { return null; }
+        $hash = LinkWatch::hash($l['text']);
+        // Seen by the monitor, or by an earlier scan, and still there: one row.
+        $old = Database::fetchOne("SELECT id FROM threats WHERE file_path=? AND hash=? AND status='active' LIMIT 1", [$path, $hash]);
+        if ($old) { return ['id' => (int) $old['id'], 'file' => $path, 'name' => $l['rule'], 'why' => $l['why']]; }
+        $t = $this->recordReportOnly($path, ['name' => $l['rule'], 'severity' => $l['severity'], 'why' => $l['why'], 'hash' => $hash], $jobId);
+        if ($t !== null && $l['rule'] === LinkWatch::RULE && strpos($path, '/') !== false
+            && ToolkitFolder::byContent(dirname($path))) { $this->toolkitCheck(dirname($path), $jobId); }
+        return $t;
+    }
+
+    /**
+     * Judge one toolkit folder (SERV-76): one finding for the folder, which is
+     * never moved; its scripts and the copied settings files in it quarantined
+     * with a copy; one alert for the administrator. Called by both walks and,
+     * for a folder that appears between scans, by the live monitor through
+     * `serverscrub toolkit-check`.
+     *
+     * @return array{dir:string,threats:array<int,array>,configs:int,scripts:int}
+     */
+    public function toolkitCheck(string $dir, int $jobId = 0): array
+    {
+        $dir = rtrim(str_replace('\\', '/', $dir), '/');
+        $out = ['dir' => $dir, 'threats' => [], 'configs' => 0, 'scripts' => 0];
+        $named = ToolkitFolder::isTop($dir);
+        if (is_link($dir) || !is_dir($dir) || Heuristics::isExcluded($dir . '/')
+            // Any other name, RIMURU included, is nothing without what a toolkit keeps in it (SERV-88).
+            || (!ToolkitFolder::certain($dir) && !ToolkitFolder::byContent($dir))) { return $out; }
+        $user = self::getCpanelUser($dir);
+        $home = preg_match('#^(/home\d*/[^/]+)/#', $dir, $m) ? $m[1] : '';
+        $x = ToolkitFolder::examine($dir, $home);
+        $out['configs'] = count($x['configs']); $out['scripts'] = count($x['scripts']);
+        if ($x['unread'] > 0) { $this->noteUnchecked($dir, $x['unread'] . ' entries could not be read'); }
+
+        $why = ($named ? 'The working folder of a hacker toolkit (ALFA or one like it), known by its name. It holds '
+                       : 'A folder that looks like a hacker toolkit\'s: command scripts in a web folder, with the server told to run them or a link to outside this account. It holds ')
+             . ($x['more'] ? 'more than ' . $x['files'] . ' files or folders too deep to check' : $x['files'] . ' file(s)') . ': '
+             . $out['scripts'] . ' script(s) and ' . $out['configs'] . ' copied settings file(s) with a database password';
+        if ($x['links'] > 0) {
+            $why .= ', and ' . $x['links'] . ' link(s), ' . $x['out'] . ' of them to outside this account. The links were not followed';
+        }
+        $why .= '. The folder itself is left for review; somebody had control of this account when it was made';
+        // Seen by the monitor, or by an earlier scan, and still there: one row and one alert.
+        $old = $named ? null : Database::fetchOne("SELECT id FROM threats WHERE file_path=? AND threat_name='SG.WP.attack_toolkit_dir' AND status='active' LIMIT 1", [$dir]);
+        if ($old) {
+            Database::query('UPDATE threats SET detail=? WHERE id=?', [$why, (int) $old['id']]);
+            $out['threats'][] = ['id' => (int) $old['id'], 'file' => $dir, 'name' => 'attack_toolkit_dir', 'why' => $why];
+            return $out;
+        }
+        $t = $this->recordReportOnly($dir, ['name' => 'attack_toolkit_dir', 'severity' => 'high', 'why' => $why], $jobId);
+        if ($t !== null) { $out['threats'][] = $t; }
+
+        // Known by its content only: its files are judged by theirs.
+        foreach (!$named ? [] : [['configs', 'copied_site_config', 'A copy of a site\'s settings file with its database password, kept in the ALFA hacker '
+                                                  . 'toolkit\'s folder. That password is known to the attacker: change it'],
+                  ['scripts', 'attack_toolkit_file', 'A script kept in the ALFA hacker toolkit\'s own folder']] as [$k, $rule, $say]) {
+            foreach ($x[$k] as $f) {
+                if (Heuristics::isExcluded($f)) { continue; }
+                $t = $this->recordHeuristic($f, ['name' => $rule, 'severity' => 'critical', 'why' => $say], $jobId);
+                if ($t !== null) { $out['threats'][] = $t; }
+            }
+        }
+
+        // One alert, with numbers and no names: whose settings they are is in
+        // the file names, which the administrator can read in the findings.
+        $say = 'Hacker toolkit folder found'
+             . ($out['configs'] > 0 ? '. It holds ' . $out['configs'] . ' copied settings file(s) of sites on this server. '
+                                    . 'Change those database passwords: the attacker has them' : '')
+             . ($x['out'] > 0 ? '. ' . $x['out'] . ' link(s) in it point to outside this account' : '') . '.';
+        Logger::event('attack_toolkit', $out['configs'] > 0 ? 'critical' : 'high', '', $dir, $say);
+        Prevent::record(['kind' => 'quarantine', 'path' => $dir, 'cpanel_user' => $user, 'rule' => 'attack_toolkit_dir',
+                         'action' => 'left in place', 'status' => 'report', 'detail' => $say]);
+        return $out;
     }
 
     /** Foreign-owner rows written per scan for one pair of accounts. */
@@ -3763,7 +4404,7 @@ class Scanner {
     /** Report a file foreignOwner() names; only asked when nothing else was found in it. */
     private function reportForeignOwner(string $file, int $jobId): ?array
     {
-        if (!preg_match('/\.(?:php[3-7]?|phtml|phps)$/i', $file)) { return null; }
+        if (!Heuristics::isPhpName($file)) { return null; }
         $who = self::foreignOwner($file);
         if ($who === null) { return null; }
         $content = @file_get_contents($file);
@@ -3785,20 +4426,24 @@ class Scanner {
     /** Record a report-only heuristic finding: flagged, alerted, never acted on. */
     private function recordReportOnly(string $file, array $h, int $jobId): ?array
     {
+        if ($this->hold($file, 'SG.WP.' . $h['name'], function () use ($file, $h, $jobId) {
+            return $this->recordReportOnly($file, $h, $jobId);
+        })) { return null; }
         $threatId = ThreatStore::record([
-            'scan_job_id' => $jobId,
+            'scan_job_id' => $jobId ?: null,
             'file_path'   => $file,
             'threat_name' => 'SG.WP.' . $h['name'],
             'threat_type' => 'backdoor',
             'severity'    => $h['severity'],
-            'hash'        => @hash_file('sha256', $file) ?: null,
-            'size'        => (int) @filesize($file),
+            // A link brings its own: hashing it would read what it points to.
+            'hash'        => $h['hash'] ?? (@hash_file('sha256', $file) ?: null),
+            'size'        => isset($h['hash']) ? 0 : (int) @filesize($file),
             'status'      => 'active',
             'cpanel_user' => self::getCpanelUser($file),
             'detail'      => $h['why'],
         ]);
         if ($threatId === null) { return null; }
-        Database::query('UPDATE threats SET action_taken=? WHERE id=?', ['flagged: report only', $threatId]);
+        Database::query('UPDATE threats SET action_taken=? WHERE id=?', [self::FLAGGED_ONLY, $threatId]);
         Logger::event('malware_detected', $h['severity'], '', $file,
                       'Suspected ' . $h['name'] . ' - left in place for review: ' . $h['why']);
         return ['id' => $threatId, 'file' => $file, 'name' => $h['name'], 'why' => $h['why']];
@@ -3814,6 +4459,9 @@ class Scanner {
     private function recordHeuristic(string $file, array $h, int $jobId, ?array $learned = null): ?array
     {
         $name   = 'SG.WP.' . $h['name'];
+        if ($this->hold($file, $name, function () use ($file, $h, $jobId, $learned) {
+            return $this->recordHeuristic($file, $h, $jobId, $learned);
+        })) { return null; }
         $also   = (array) ($h['also'] ?? []);
         $detail = $h['why'];
         if ($learned !== null) {
@@ -3821,7 +4469,7 @@ class Scanner {
             $detail .= '. Also ' . $learned['name'] . ': ' . $learned['why'];
         }
         $threatId = ThreatStore::record([
-            'scan_job_id' => $jobId,
+            'scan_job_id' => $jobId ?: null,
             'file_path'   => $file,
             'threat_name' => $name,
             'threat_type' => 'backdoor',
@@ -3845,6 +4493,9 @@ class Scanner {
     /** Record a learned-fingerprint finding and apply the policy to it. */
     private function recordLearned(string $file, array $l, int $jobId): ?array
     {
+        if ($this->hold($file, $l['name'], function () use ($file, $l, $jobId) {
+            return $this->recordLearned($file, $l, $jobId);
+        })) { return null; }
         $threatId = ThreatStore::record([
             'scan_job_id' => $jobId,
             'file_path'   => $file,
@@ -3913,6 +4564,11 @@ class Scanner {
                         && $this->boundPrunesDir($current->getPathname())) {
                         return false;
                     }
+                    if ($current->isDir() && !$current->isLink()
+                        && !Heuristics::isExcluded($current->getPathname() . '/')) {
+                        $this->toolkitSeen($current->getPathname());
+                    }
+                    if (strcasecmp($current->getFilename(), '.htaccess') === 0) { $this->cgiSeen($current->getPathname()); }
                     return $this->anomalyAdmits($current);
                 }
             );
@@ -3926,7 +4582,7 @@ class Scanner {
             foreach ($it as $file) {
                 $p = str_replace(DIRECTORY_SEPARATOR, '/', $file->getPathname());
                 if (preg_match($prune, $p)) continue;
-                if ($file->isLink())  continue;
+                if ($file->isLink()) { $this->linkSeen($p); continue; }
                 if (!$file->isFile()) continue;
                 // Counted as walked, not as inspected: the walk is the cost.
                 if (!$this->boundAllowsAnother($n)) { return; }
@@ -3935,7 +4591,8 @@ class Scanner {
                 // Extensionless files ride along for the exact fingerprint
                 // only (SERV-45 R1.1); runPatternScan() routes them there.
                 $sz = (int)$file->getSize();
-                if (Heuristics::shouldInspect($p, $sz) || Heuristics::exactOnlyName($p, $sz)) {
+                if (Heuristics::shouldInspect($p, $sz) || Heuristics::exactOnlyName($p, $sz)
+                    || ($sz > 0 && Heuristics::disguiseName($p))) {
                     yield $p;
                 }
             }
@@ -4054,10 +4711,46 @@ class Scanner {
      */
     public static function reviewOnlyFinding(string $threatName): ?string
     {
+        if (strpos($threatName, LearnedSignatures::ADDRESS) === 0) { return 'report only: ' . LearnedSignatures::ADDRESS_WHY; }
         if (!preg_match('/^SG\.WP\.(\w+?)(?:\.recurring)?$/D', $threatName, $m)
             || !in_array($m[1], Heuristics::reportOnlyRules(), true)) { return null; }
         return 'report only: ' . $m[1] . ' describes code that genuine plugins also contain, '
              . 'so it is never acted on automatically. Read the file, then decide.';
+    }
+
+    /** The action_taken prefix of a finding that was only reported. The monitor writes it too. */
+    public const FLAGGED_ONLY = 'flagged: report only';
+
+    /** Why a pattern of Signatures::REPORT_ONLY does not act (SERV-83). */
+    private const GENUINE_TOO_WHY = 'Suspected: decodes hidden code and runs it. Web shells do this, and so do encoded modules of '
+                                  . 'commercial software, so it is left for review. Nothing else in the file is known to be malware';
+
+    /** The flat patterns: the strong, those that only report, then the weak. One match ends a file. */
+    private function flatOrder(): array
+    {
+        $p = $this->phpPatterns;
+        $late = array_flip(Signatures::REPORT_ONLY) + WeakPatterns::names();
+        return array_diff_key($p, $late) + array_intersect_key($p, array_flip(Signatures::REPORT_ONLY)) + $p;
+    }
+
+    /** Why one sign is not enough in a package wordpress.org has no list for (SERV-77). */
+    private const UPDATE_COPY_WHY = 'Suspected on one sign only, in a folder WordPress uses while it updates a plugin or theme, and '
+                                  . 'wordpress.org has no list to compare it with. Genuine plugins have such files too, and moving '
+                                  . 'one would break the update or its rollback';
+
+    /** Was this row recorded as report only, whatever its rule does elsewhere? Why, or null. */
+    public static function flaggedOnly(int $threatId): ?string
+    {
+        if ($threatId <= 0) { return null; }
+        $row = Database::fetchOne('SELECT action_taken FROM threats WHERE id=?', [$threatId]);
+        return strpos((string) ($row['action_taken'] ?? ''), self::FLAGGED_ONLY) === 0
+            ? 'report only: this rule does not act on its own where it was found. Read the file, then decide.' : null;
+    }
+
+    private static function aboutLink(int $threatId): bool
+    {
+        $row = $threatId > 0 ? Database::fetchOne('SELECT threat_name FROM threats WHERE id=?', [$threatId]) : null;
+        return $row && LinkWatch::isFinding((string) $row['threat_name']);
     }
 
     /** reportOnlyFinding() for a threat id, reading its name from the row. */
@@ -4073,14 +4766,17 @@ class Scanner {
 
     public static function disableFile(string $filePath): ?int
     {
-        if (!file_exists($filePath)) { return null; }
+        // chmod follows a link: it would change what the link points to, / included.
+        if (is_link($filePath) || !file_exists($filePath)) { return null; }
         // chmod 0000 on a directory locks the account out of everything in it.
         if (is_dir($filePath) && !is_link($filePath)) { return null; }
-        $mode = @fileperms($filePath);
-        $mode = $mode === false ? null : ($mode & 0777);
-        @chmod($filePath, 0000);
-        return $mode;
+        $r = PathGuard::chmod($filePath, 0000);
+        self::$guardError = empty($r['ok']) ? (string) $r['error'] : '';
+        return !empty($r['ok']) ? ((int) $r['old'] & 0777) : null;
     }
+
+    /** Why the last disableFile() did nothing, or ''. */
+    private static $guardError = '';
 
     /**
      * Make a file inert and leave it there.
@@ -4100,6 +4796,9 @@ class Scanner {
             return ['action' => 'none', 'reason' => 'file is already gone'];
         }
         $mode = self::disableFile($filePath);
+        if ($mode === null && self::$guardError !== '') {
+            return ['action' => 'failed', 'error' => 'not disabled: ' . self::$guardError];
+        }
 
         // Verify, rather than trust chmod's return. A file on a filesystem
         // mounted without permission support would report success and stay
@@ -4142,7 +4841,8 @@ class Scanner {
         // 0644 only when nothing was recorded: better a sane default than
         // leaving the file unreadable because the column predates this.
         $mode = $t['prev_mode'] !== null ? (int) $t['prev_mode'] : 0644;
-        @chmod($path, $mode);
+        $r = PathGuard::chmod($path, $mode);
+        if (empty($r['ok'])) { return ['success' => false, 'error' => 'Not re-enabled: ' . $r['error']]; }
         Database::query(
             "UPDATE threats SET status='active', action_taken=?, resolved_at=NULL WHERE id=?",
             ['re-enabled by an operator', $threatId]
@@ -4154,7 +4854,7 @@ class Scanner {
     /** Put back a mode captured by disableFile(). */
     public static function restoreMode(string $filePath, ?int $mode): void
     {
-        if ($mode !== null && file_exists($filePath)) { @chmod($filePath, $mode); }
+        if ($mode !== null && file_exists($filePath)) { PathGuard::chmod($filePath, $mode); }
     }
 
     /**
@@ -4194,17 +4894,12 @@ class Scanner {
         Logger::warn("Deleting infected file (threat {$threatId}, {$why}): {$filePath} "
                    . "[{$size} bytes, sha256 {$hash}]");
 
-        if (!@unlink($filePath)) {
-            // A file with no permission bits cannot be unlinked on Windows,
-            // and a read-only one resists deletion on some filesystems. Give
-            // it back write access and try once more before giving up -- the
-            // alternative is leaving the malware in place.
-            @chmod($filePath, 0600);
-            if (!@unlink($filePath)) {
-                return ['success' => false,
-                        'error' => 'Could not delete ' . $filePath . ' ('
-                                 . self::lastError() . '). ' . self::permissionHint($filePath)];
-            }
+        // Never through a link, and only in the account the file belongs to.
+        $u = PathGuard::unlink($filePath);
+        if (empty($u['ok'])) {
+            return ['success' => false, 'refused' => !empty($u['refused']),
+                    'error' => 'Could not delete ' . $filePath . ' (' . $u['error'] . ').'
+                             . (empty($u['refused']) ? ' ' . self::permissionHint($filePath) : '')];
         }
 
         // What was destroyed is in the log above, the finding and the event
@@ -4249,6 +4944,141 @@ class Scanner {
     }
 
     /**
+     * Is this one of wordpress.org's own files, as it is now? Then what the
+     * policy returns, or null to go on (SERV-77). In its own place the finding
+     * is withdrawn; anywhere else it stays on the list and the file is left. A
+     * shipped or taught fingerprint that matches one is itself the fault: the
+     * administrator is told, once for each file and fingerprint.
+     */
+    private static function officialStop(string $path, int $threatId, string $name): ?array
+    {
+        if (!is_file($path) || is_link($path) || (int) @filesize($path) > SCAN_MAX_SIZE) { return null; }
+        $c = @file_get_contents($path);
+        if ($c === false || $c === '') { return null; }
+        $off = OfficialChecksums::verify($path, $c, true);
+        if ($off === null && OfficialChecksums::anywhere($path, $c) === null) { return null; }
+        $taught = strpos($name, 'SG.Learned.') === 0 && strpos($name, 'SG.Learned.exact.SG.') !== 0;
+        if ($off !== null && !$taught) {
+            Database::query('DELETE FROM threats WHERE id=?', [$threatId]);
+            Logger::info('Not acted on: ' . $path . ' is byte-identical to wordpress.org (' . $off
+                       . '); the ' . $name . ' finding was withdrawn');
+            return ['action' => 'none', 'reason' => 'byte-identical to wordpress.org (' . $off . ')'];
+        }
+        $why = $off !== null ? 'This is wordpress.org\'s own file, byte for byte (' . $off . ')'
+             : 'This is byte for byte a file that wordpress.org publishes, in a place where it is not part of an installed plugin';
+        if ($taught) {
+            $why .= '. The fingerprint ' . $name . ' that matched it is wrong: please report it to us';
+            $msg = 'Wrong fingerprint: ' . $name . ' matches a genuine wordpress.org file. The file was left alone';
+            if (!Database::fetchOne('SELECT id FROM security_events WHERE type=? AND target=? AND description=? LIMIT 1',
+                                    ['faulty_fingerprint', $path, $msg])) {
+                Logger::event('faulty_fingerprint', 'critical', '', $path, $msg);
+            }
+        }
+        Database::query('UPDATE threats SET action_taken=?, detail=? WHERE id=?', [self::FLAGGED_ONLY, 'Left in place: ' . $why, $threatId]);
+        return ['action' => 'flagged', 'report_only' => true, 'reason' => $why];
+    }
+
+    /**
+     * Is this file, as it is now, an exact copy of malware a person confirmed:
+     * taught by an administrator, or shipped with the product? Not of something
+     * a rule named, which is as right as the rule.
+     */
+    private static function confirmedMalware(string $path, string $name): bool
+    {
+        $ok = function (string $n): bool { return strpos($n, 'SG.Learned.exact.') === 0 && strpos($n, 'SG.Learned.exact.SG.') !== 0; };
+        if (!$ok($name) || is_link($path) || !is_file($path)) { return false; }
+        $c = @file_get_contents($path, false, null, 0, SCAN_MAX_SIZE + 1);
+        return is_string($c) && strlen($c) <= SCAN_MAX_SIZE && $ok((string) (LearnedSignatures::match($c)['name'] ?? ''));
+    }
+
+    /** Kit configuration and toolkit files are known for what and where they are: no package excuses them. */
+    private static function judgedAnywhere(string $path, string $name): bool
+    {
+        return strpos($name, 'SG.Learned.exact.') === 0 || Heuristics::kitConfigName($path) !== null
+            || in_array(Prevent::indicatorRule($name), Heuristics::NEVER_LEARN, true);
+    }
+
+    /**
+     * Why a finding in a package of a WordPress update is only reported, or
+     * null to go on (SERV-77). With wordpress.org's list to compare with, a
+     * file that differs is judged like any other. Without one (a paid plugin,
+     * a theme, no connection) one sign is what genuine paid plugins have too.
+     */
+    private function packageStop(string $path, string $name): ?string
+    {
+        if (self::judgedAnywhere($path, $name) || ($k = OfficialChecksums::package($path)) === null) { return null; }
+        if (isset($this->early[$path])) {
+            return 'The plugin or theme this file is part of was still being written when it was looked at; the next scan judges it';
+        }
+        if (!$k['update'] || OfficialChecksums::packageListed($k) || WeakPatterns::runs($path, $name)) { return null; }
+        return count(Heuristics::signs($path, (string) @file_get_contents($path, false, null, 0, SCAN_MAX_SIZE))) >= 2 ? null : self::UPDATE_COPY_WHY;
+    }
+
+    /**
+     * Put a finding off until the package its file is part of is complete
+     * (SERV-77)? A plugin's version is in its main file, which may be written
+     * last: until then its own files cannot be told from planted ones, and
+     * WooCommerce lost one in the middle of an installation. $again records
+     * the finding; judgeWaiting() calls it. Only a scan that comes back does
+     * this; the monitor waits by itself, in hold().
+     */
+    private function hold(string $file, string $name, callable $again): bool
+    {
+        if ($this->waiting === null || self::judgedAnywhere($file, $name)) { return false; }
+        $k = OfficialChecksums::package($file);
+        if ($k === null) { return false; }
+        $c = $this->packages[$k['dir']] ?? null;
+        if ($c === null || microtime(true) - $c[0] > 5) {
+            $c = $this->packages[$k['dir']] = [microtime(true), OfficialChecksums::packageReady($k)];
+        }
+        if ($c[1]) { return false; }
+        if (count($this->waiting) >= self::WAITING_MAX) { $this->early[$file] = true; return false; }
+        $this->waiting[] = [$k, $file, (string) @hash_file('sha256', $file), $again];
+        return true;
+    }
+
+    /** At most this many findings wait in one scan; the rest are reported. */
+    private const WAITING_MAX = 2000;
+    /** @var array<int,array>|null findings put off, null when nobody comes back for them */
+    private ?array $waiting = null;
+    /** @var array<string,bool> files found when no more could wait */
+    private array $early = [];
+    /** @var array<string,array{0:float,1:bool}> package folder => when asked, was it ready */
+    private array $packages = [];
+
+    /**
+     * Judge what hold() put off, as each package becomes ready. The scan has
+     * nothing else left to do. A file that has gone, or is not the one that
+     * was found any more, is dropped: the monitor and the next scan read it.
+     *
+     * @return array{0:array<int,array>,1:int} the findings, and how many were not judged
+     */
+    private function judgeWaiting(int $jobId): array
+    {
+        $todo = $this->waiting ?? [];
+        $this->waiting = null;
+        $out = [];
+        $from = time();
+        while ($todo) {
+            $ready = [];
+            foreach ($todo as $i => [$k, $file, $sha, $again]) {
+                $d = $k['dir'];
+                $ready[$d] = $ready[$d] ?? (!is_dir($d) || time() - $from >= $k['max'] || OfficialChecksums::packageReady($k));
+                if (!$ready[$d]) { continue; }
+                unset($todo[$i]);
+                if (!is_file($file) || @hash_file('sha256', $file) !== $sha || OfficialChecksums::ownPlace($file)) { continue; }
+                $t = $again();
+                if ($t !== null) { $out[] = $t; }
+            }
+            if (!$todo) { break; }
+            if (self::isCancelled($jobId)) { break; }
+            if (self::hasHeartbeatColumn()) { Database::query('UPDATE scan_jobs SET progress_at=? WHERE id=?', [time(), $jobId]); }
+            sleep(2);
+        }
+        return [$out, count($todo)];
+    }
+
+    /**
      * Act on a detected threat according to its severity.
      *
      * This replaced three identical copies of "if auto_quarantine is on,
@@ -4263,30 +5093,37 @@ class Scanner {
               : (string) (Database::fetchOne('SELECT threat_name FROM threats WHERE id=?',
                                              [$threatId])['threat_name'] ?? '');
         if (($ro = self::reportOnlyFinding($name, $filePath) ?? self::reviewOnlyFinding($name)) !== null) {
+            if (strpos($name, LearnedSignatures::ADDRESS) === 0) {
+                Database::query('UPDATE threats SET action_taken=? WHERE id=?', [self::FLAGGED_ONLY, $threatId]);
+            }
             return ['action' => 'flagged', 'report_only' => true, 'reason' => $ro];
         }
         $threatName = $name;
+        // Recorded as report only where it was found, by a rule that acts
+        // elsewhere (SERV-73). contain-active must not act on it afterwards.
+        if (($ro = self::flaggedOnly($threatId)) !== null) {
+            return ['action' => 'flagged', 'report_only' => true, 'reason' => $ro];
+        }
+        // "It is encoded", and nothing more (SERV-85).
+        if (($ro = WeakPatterns::leave($filePath, $threatName)) !== null) {
+            Database::query('UPDATE threats SET action_taken=?, detail=? WHERE id=?', [self::FLAGGED_ONLY, 'Left in place: ' . $ro, $threatId]);
+            return ['action' => 'flagged', 'report_only' => true, 'reason' => 'report only: ' . $ro];
+        }
 
-        // A finding the live monitor made before it could check wordpress.org's
-        // list (SERV-46 retest R1): if the file is byte-identical to the
-        // official release, it is not acted on and not learned from, and the
-        // row goes, as the scan would never have written it. A shipped or
-        // operator-taught fingerprint still acts.
-        if (strpos($threatName, 'SG.Learned.exact.') !== 0 || strpos($threatName, 'SG.Learned.exact.SG.') === 0) {
-            $c = (is_file($filePath) && !is_link($filePath) && (int) @filesize($filePath) <= SCAN_MAX_SIZE)
-               ? @file_get_contents($filePath) : false;
-            if ($c !== false && ($off = OfficialChecksums::verify($filePath, $c)) !== null) {
-                Database::query('DELETE FROM threats WHERE id=?', [$threatId]);
-                Logger::info('Not acted on: ' . $filePath . ' is byte-identical to wordpress.org (' . $off
-                           . '); the ' . $threatName . ' finding was withdrawn');
-                return ['action' => 'none', 'reason' => 'byte-identical to wordpress.org (' . $off . ')'];
-            }
+        // Wordpress.org's own file is never acted on or learned from, whatever
+        // matched it and wherever it lies (SERV-77). Asked of the file as it
+        // is now: an update may have replaced it since it was judged.
+        if (($r = self::officialStop($filePath, $threatId, $threatName)) !== null) { return $r; }
+        $ro = ProductFiles::changed($filePath) ? 'Left in place: ' . ProductFiles::finding()['why'] : null;
+        if (($ro = $ro ?? WeakPatterns::inSoftware($filePath, $threatName) ?? WeakPatterns::oneSign($filePath, $threatName) ?? $this->packageStop($filePath, $threatName)) !== null) {
+            Database::query('UPDATE threats SET action_taken=?, detail=? WHERE id=?', [self::FLAGGED_ONLY, $ro, $threatId]);
+            return ['action' => 'flagged', 'report_only' => true, 'reason' => 'report only: ' . $ro];
         }
 
         // Learn first, while the file can still be read: a critical finding is
         // fingerprinted so the next copy, or a renamed variant of it, is found
         // without anyone writing a rule. See LearnedSignatures for the brakes.
-        if (strtolower($severity) === 'critical') {
+        if (strtolower($severity) === 'critical' && !in_array(Prevent::indicatorRule($threatName), Heuristics::NEVER_LEARN, true)) {
             if ($threatName === '') {
                 $threatName = (string) (Database::fetchOne('SELECT threat_name FROM threats WHERE id=?',
                                                            [$threatId])['threat_name'] ?? '');
@@ -4300,6 +5137,13 @@ class Scanner {
             } catch (\Throwable $e) {
                 Logger::error('Learning from ' . $filePath . ' failed: ' . $e->getMessage());
             }
+        }
+
+        // A file WordPress signs people in with: the site needs it.
+        $this->loginGone = null;
+        if (preg_match(Heuristics::LOGIN_CORE, $filePath) && !SignatureFeeds::isReportOnly($threatName)
+            && ($r = $this->loginFilePolicy($filePath, $threatId, $severity, $threatName, $jobId)) !== null) {
+            return $r;
         }
 
         /* THE DECEMBER INDICATORS (SERV-45) have their own policy: quarantined
@@ -4391,8 +5235,10 @@ class Scanner {
         }
 
         $days = self::policyDaysFor($severity);
-        // Quarantined with a copy whatever the severity, never deleted outright.
-        if ($htaccess && $days === 0) {
+        // "Delete" needs proof, and no rule is proof: a genuine login page with
+        // a captcha check was deleted for good. Everything else is taken away
+        // with a copy, whatever the severity says and however often it returns.
+        if ($days === 0 && ($htaccess || !self::confirmedMalware($filePath, $threatName))) {
             $days = max(1, self::policyClamp('policy_medium_days', 5));
         }
 
@@ -4415,15 +5261,19 @@ class Scanner {
          * quarantine() now records the same three columns itself, so that the
          * Quarantine button gets them too. This is deliberately kept: the
          * delete branch below never reaches quarantine(), and for a delete this
-         * record is the only trace of what the file was. Both writes COALESCE,
-         * and this one runs while the file still has its real mode. */
+         * record is the only trace of what the file was. This one runs while
+         * the file still has its real mode, unless it was disabled before:
+         * then it has 0000, and the mode recorded at that time is kept. */
         $st = @stat($filePath);
         if (is_array($st)) {
             Database::query(
-                'UPDATE threats SET orig_uid=?, orig_gid=?, prev_mode=COALESCE(prev_mode,?) WHERE id=?',
-                [(int) $st['uid'], (int) $st['gid'], (int) $st['mode'] & 07777, $threatId]
+                'UPDATE threats SET orig_uid=?, orig_gid=?, prev_mode=COALESCE(?,prev_mode) WHERE id=?',
+                [(int) $st['uid'], (int) $st['gid'], ((int) $st['mode'] & 07777) ?: null, $threatId]
             );
         }
+
+        // Asked again at the last moment: an update can have written it just now.
+        if (($r = self::officialStop($filePath, $threatId, $threatName)) !== null) { return $r; }
 
         // Inert first, whatever happens next.
         $mode = self::disableFile($filePath);
@@ -4444,8 +5294,76 @@ class Scanner {
             self::restoreMode($filePath, $mode);
             return ['action' => 'failed', 'error' => $r['error'] ?? 'quarantine failed'];
         }
+        if ($this->loginGone !== null) { Database::query('UPDATE threats SET detail=? WHERE id=?', [$this->loginGone, $threatId]); }
         // expires_at is null when retention is 0 or unusable: kept.
         return ['action' => 'quarantined', 'days' => $days, 'expires_at' => $r['expires_at'] ?? null];
+    }
+
+    /** What to say when the ordinary policy takes the login page away. */
+    private ?string $loginGone = null;
+
+    /**
+     * A finding on one of WordPress's own sign-in files, whichever rule it is.
+     *
+     * With "Stop reinfection automatically" on, the official file is put back
+     * (CoreIntegrity, which also does this in its own check). Where that
+     * cannot be done: wp-login.php goes to quarantine by the ordinary policy,
+     * so the site runs and nobody can sign in, and the finding says so.
+     * wp-includes/user.php and pluggable.php stay: without them no page of the
+     * site loads. The core check tries those again while it cannot reach
+     * wordpress.org. Null: the ordinary policy decides.
+     */
+    private function loginFilePolicy(string $path, int $threatId, string $severity, string $name, int $jobId): ?array
+    {
+        preg_match(Heuristics::LOGIN_CORE, $path, $m);
+        $rel  = ltrim($m[0], '/');
+        $root = rtrim(substr($path, 0, -strlen($rel)), '/');
+        $row  = Database::fetchOne('SELECT hash, detail FROM threats WHERE id=?', [$threatId]);
+        // The monitor records its findings without a text.
+        $what = rtrim((string) ($row['detail'] ?? ''), '. ');
+        $what = ($what !== '' ? $what : (strpos($name, 'SG.WP.login_password_stealer') === 0 ? Heuristics::STEALER_WHY
+                                         : 'Found in one of the files WordPress signs people in with')) . '. ';
+        $say  = function (string $more) use ($what, $threatId): void {
+            Database::query('UPDATE threats SET detail=? WHERE id=?', [rtrim($what . $more), $threatId]);
+        };
+        $ours = is_file($root . '/wp-load.php') && is_dir($root . '/wp-includes');
+        if (!$ours) { $say(''); return null; }
+        $on = Prevent::enabled() === true;
+        $r = ['release' => '', 'backup' => null, 'error' => 'Stop reinfection automatically is off'];
+        if ($on) {
+            $sha = strtolower(trim((string) ($row['hash'] ?? ''))) ?: (string) @hash_file('sha256', $path);
+            $r = CoreIntegrity::putBack($root, $rel, $sha);
+            if ($r['backup'] !== null) {
+                $say('');
+                Database::query("UPDATE threats SET status='resolved', resolved_at=?, action_taken=? WHERE id=?",
+                                [time(), 'restored: the official file of WordPress ' . $r['release'] . ' was put back; what was there is kept as finding #'
+                                 . $r['backup'], $threatId]);
+                Logger::event('prevent_restored', 'critical', '', $path, $name . ' in ' . $rel . ': replaced with the official file of WordPress '
+                              . $r['release'] . '. Change the passwords of everybody who signed in there');
+                return ['action' => 'restored'];
+            }
+        } else {
+            $r['release'] = (string) (CoreIntegrity::versionOf($root)['version'] ?? '');
+        }
+        $how = 'put ' . $rel . ' of WordPress ' . ($r['release'] !== '' ? $r['release'] : '(the version of this site)')
+             . ' in its place, from the official download on wordpress.org';
+        if ($rel !== 'wp-login.php') {
+            $say('Left in place, because no page of the site loads without it. It was not replaced automatically (' . $r['error'] . '): ' . $how . ' as soon as you can');
+            Database::query('UPDATE threats SET action_taken=? WHERE id=?', ['flagged: left in place, the site needs this file: ' . $r['error'], $threatId]);
+            Logger::event('malware_detected', 'critical', '', $path, $name . ' in ' . $rel . ' was left in place, the site does not load without it: ' . $how);
+            return ['action' => 'flagged', 'alerted' => true, 'reason' => 'the site does not load without this file: ' . $r['error']];
+        }
+        $gone = 'Nobody can sign in to this site until its login page is back; visitors see the site as before. It was not replaced automatically ('
+              . $r['error'] . '): ' . $how;
+        if (!$on || !Prevent::isIndicator($name)) {
+            $say('Without this file nobody can sign in to the site. If it is taken away, ' . $how);
+            $this->loginGone = $what . $gone;
+            return null;
+        }
+        $done = $this->applyPreventPolicy($path, $threatId, $severity, $name, $jobId);
+        clearstatcache(true, $path);
+        $say(file_exists($path) ? 'It was not replaced automatically (' . $r['error'] . '): ' . $how : $gone);
+        return $done;
     }
 
     /**
@@ -4615,23 +5533,35 @@ class Scanner {
      *        deadlines differ by severity; null for an operator's own decision
      */
     public function quarantine(string $filePath, int $threatId, ?string $autoSeverity = null): array {
+        if (self::aboutLink($threatId)) {
+            return $autoSeverity !== null ? ['success' => false, 'report_only' => true, 'error' => 'Not quarantined: a link is only reported'] : LinkWatch::remove($threatId);
+        }
         if (!file_exists($filePath)) {
             return ['success' => false,
                     'error' => 'The file is no longer on disk: ' . $filePath];
+        }
+        if (($ro = ProductFiles::keep($filePath)) !== null) {
+            return ['success' => false, 'report_only' => true, 'error' => 'Not quarantined: ' . $ro];
         }
         if (($ro = self::reportOnlyThreat($threatId, $filePath)) !== null) {
             return ['success' => false, 'report_only' => true, 'error' => 'Not quarantined: ' . $ro];
         }
         if ($autoSeverity !== null && $threatId > 0) {
             $row = Database::fetchOne('SELECT threat_name FROM threats WHERE id=?', [$threatId]);
-            if (($ro = self::reviewOnlyFinding((string) ($row['threat_name'] ?? ''))) !== null) {
+            if (($ro = self::reviewOnlyFinding((string) ($row['threat_name'] ?? '')) ?? self::flaggedOnly($threatId)) !== null) {
                 return ['success' => false, 'report_only' => true, 'error' => 'Not quarantined: ' . $ro];
             }
+            // Not asked for an operator's own Quarantine button.
+            if (($r = self::officialStop($filePath, $threatId, (string) ($row['threat_name'] ?? ''))) !== null) {
+                return ['success' => false, 'report_only' => true, 'error' => 'Not quarantined: ' . $r['reason']];
+            }
         }
-        // chmod and a cross-filesystem move would act on the link's target.
-        if (is_link($filePath) && HtaccessGuard::covers($filePath)) {
+        // chmod and a cross-filesystem move would act on the link's target, and
+        // so would the owner and mode recorded for the restore.
+        if (is_link($filePath)) {
             return ['success' => false,
-                    'error' => 'Not quarantined: this .htaccess is a symbolic link: ' . $filePath];
+                    'error' => 'Not quarantined: this ' . (HtaccessGuard::covers($filePath) ? '.htaccess' : 'file')
+                             . ' is a symbolic link: ' . $filePath];
         }
 
         $qDir = Database::storagePath('quarantine') . '/' . date('Y-m-d');
@@ -4700,9 +5630,27 @@ class Scanner {
         // while the file still had one. And a mode of 0000 is never written as
         // prev_mode: 0000 is this scanner's own doing, and restoring a file to
         // it would hand the customer back something unreadable.
-        $st = @stat($filePath);
+        // Opened without following a link, in the account it belongs to; the
+        // same helper does the move below on what it opened. A refusal leaves
+        // the file and the finding as they are.
+        $g = PathGuard::stat($filePath);
+        if (empty($g['ok']) || empty($g['exists'])) {
+            return ['success' => false, 'refused' => !empty($g['refused']),
+                    'error' => 'Not quarantined: ' . ($g['error'] ?? 'the file is no longer there')];
+        }
+        $st = $g;
         if (is_array($st)) {
             $recMode = ((int) $st['mode']) & 07777;
+            // It has its own mode, so it is as its owner left it. What this
+            // finding recorded an earlier time, before a restore, is old.
+            if ($recMode !== 0) {
+                Database::query('UPDATE threats SET orig_uid=NULL, orig_gid=NULL, prev_mode=NULL WHERE id=?', [$threatId]);
+            } else {
+                // Disabled, perhaps by another finding: that one has the mode.
+                Database::query("UPDATE threats SET prev_mode=(SELECT t.prev_mode FROM threats t WHERE t.file_path=?
+                        AND t.status='disabled' AND t.prev_mode > 0 ORDER BY t.id DESC LIMIT 1)
+                      WHERE id=? AND COALESCE(prev_mode, 0) = 0", [$filePath, $threatId]);
+            }
             Database::query(
                 'UPDATE threats SET orig_uid=COALESCE(orig_uid,?), orig_gid=COALESCE(orig_gid,?),
                         prev_mode=COALESCE(prev_mode,?) WHERE id=?',
@@ -4711,53 +5659,22 @@ class Scanner {
             );
         }
 
-        // Why inert second: between detection and the move the file is still
-        // executable by the web server, and a webshell's best moment is the one
-        // where it knows it is being removed. rename() closes that window in
-        // microseconds, but rename() is not what runs here when quarantine sits
-        // on another filesystem -- and the installer deliberately moves
-        // quarantine to /home for exactly that reason, so the copy path below
-        // is the NORMAL path on a hosting server. Without this the window is as
-        // long as it takes to copy the file.
-        //
-        // Root can still rename, copy and hash a 0000 file; see deleteInfected.
-        // If anything below fails, the mode goes back -- an unreadable file that
-        // is still infected is the worst of both outcomes.
-        $prevMode = self::disableFile($filePath);
+        // Where it really is: the path the helper reached, through no link but
+        // one an administrator made.
+        $real = (string) ($g['real'] ?? '') ?: null;
 
-        $moved = @rename($filePath, $dest);
-
-        if (!$moved) {
-            // EXDEV, or a directory we may write to but not unlink from. Copy
-            // first and remove the original only once the copy is verified:
-            // losing a customer file while trying to protect it is a far worse
-            // outcome than leaving the malware in place.
-            if (!@copy($filePath, $dest)) {
-                @unlink($dest);                // whatever part of it was written
-                self::restoreMode($filePath, $prevMode);
-                return ['success' => false,
-                        'error' => 'Could not copy the file into quarantine ('
-                                 . self::lastError() . '). '
-                                 . self::permissionHint($filePath)];
-            }
-            if ((int) filesize($dest) !== $bytes) {
-                @unlink($dest);
-                self::restoreMode($filePath, $prevMode);
-                return ['success' => false,
-                        'error' => 'The quarantine copy was incomplete; the original '
-                                 . 'was left untouched.'];
-            }
-            if (!@unlink($filePath)) {
-                @unlink($dest);
-                self::restoreMode($filePath, $prevMode);
-                return ['success' => false,
-                        'error' => 'Copied into quarantine but could not remove the '
-                                 . 'original (' . self::lastError() . '), so the copy '
-                                 . 'was discarded rather than leave the file in two '
-                                 . 'places. ' . self::permissionHint($filePath)];
-            }
-            $moved = true;
+        // Inert first, then moved, both by the helper on the file it opened:
+        // between detection and the move the file is still executable by the
+        // web server, and a webshell's best moment is the one where it knows
+        // it is being removed. If the move fails the mode goes back -- an
+        // unreadable file that is still infected is the worst of both outcomes.
+        $m = PathGuard::move($filePath, $dest, true);
+        if (empty($m['ok'])) {
+            return ['success' => false, 'refused' => !empty($m['refused']),
+                    'error' => !empty($m['refused']) ? 'Not quarantined: ' . $m['error']
+                             : 'Could not move the file into quarantine (' . $m['error'] . '). ' . self::permissionHint($filePath)];
         }
+        $moved = true;
 
         // 0600, and VERIFIED rather than trusted.
         //
@@ -4790,9 +5707,10 @@ class Scanner {
             $n = Database::query(
                 "UPDATE threats SET status='quarantined', action_taken='quarantine', resolved_at=?,
                         quarantined_at=?, quarantine_path=?, quarantine_expires_at=?,
-                        quarantine_state=?, quarantine_note=? WHERE id=?",
+                        quarantine_state=?, quarantine_note=?, quarantine_hash=?, orig_real=?,
+                        restore_refused=NULL WHERE id=?",
                 [$at, $bad === '' ? $at : null, $dest, $exp, $bad === '' ? 'known' : 'unknown',
-                 $bad === '' ? null : $bad, $threatId]
+                 $bad === '' ? null : $bad, @hash_file('sha256', $dest) ?: null, $real, $threatId]
             )->rowCount();
             if ($bad !== '') { Logger::warn('Quarantine: threat ' . $threatId . ' is kept with no deadline: ' . $bad); }
             if ($n !== 1) { $why = 'there is no finding ' . $threatId; }
@@ -4964,6 +5882,8 @@ class Scanner {
         }
 
         if ($logged) {
+            foreach (self::$speed['s'] ?? [] as $n => $x) { self::$speed['s'][$n][0] += $waited; }
+            if (isset(self::$speed['t0'])) { self::$speed['t0'] += $waited; }
             Logger::info("Scan job {$jobId}: backup finished after {$waited}s, resuming");
             Database::setSetting('scan_paused_for_backup', '0');
         }
@@ -5518,21 +6438,7 @@ class Scanner {
     }
 
     public function restoreFromQuarantine(int $threatId): bool {
-        $threat = Database::fetchOne("SELECT * FROM threats WHERE id = ?", [$threatId]);
-        if (!$threat) return false;
-
-        $qDir = Database::storagePath('quarantine') . '/' . date('Y-m-d', $threat['resolved_at'] ?? $threat['detected_at']);
-        $src  = $qDir . '/' . basename($threat['file_path']) . '_' . $threatId . '.quarantine';
-
-        if (file_exists($src) && rename($src, $threat['file_path'])) {
-            Database::query(
-                "UPDATE threats SET status='restored', resolved_at=? WHERE id=?",
-                [time(), $threatId]
-            );
-            AccountFiles::tidyNotes([(string) $threat['file_path']]);
-            return true;
-        }
-        return false;
+        return QuarantineRestore::byId($threatId)['success'];
     }
 
     /**
@@ -5546,6 +6452,8 @@ class Scanner {
      * @return array{success:bool,error?:string,note?:string}
      */
     public function deleteThreat(int $threatId): array {
+        // The link goes, not what it leads to, and it can be put back.
+        if (self::aboutLink($threatId)) { return LinkWatch::remove($threatId); }
         $threat = Database::fetchOne("SELECT * FROM threats WHERE id = ?", [$threatId]);
         if (!$threat) {
             return ['success' => false, 'error' => 'Threat ' . $threatId . ' not found.'];
@@ -5594,9 +6502,13 @@ class Scanner {
             );
             return ['success' => true, 'note' => 'The file was already gone.'];
         }
+        if (($ro = ProductFiles::keep($path)) !== null) {
+            return ['success' => false, 'report_only' => true, 'error' => 'Not deleted: ' . $ro];
+        }
 
-        if (!@unlink($path)) {
-            $err = self::lastError();
+        $u = PathGuard::unlink($path);
+        if (empty($u['ok'])) {
+            $err = (string) $u['error'];
             Logger::error("Delete failed for threat {$threatId} ({$path}): {$err}");
             return ['success' => false,
                     'error' => 'Could not delete ' . $path . ' (' . $err . '). '
@@ -5722,6 +6634,7 @@ class Scanner {
      * @return array{success:bool,ok:int,failed:int,results:array}
      */
     public function bulkAction(array $ids, string $action): array {
+        if (($no = self::tooMany($ids)) !== null) { return $no; }
         if (!in_array($action, ['quarantine', 'delete'], true)) {
             return ['success' => false, 'ok' => 0, 'failed' => 0, 'results' => [],
                     'error' => 'Unknown action: ' . $action];
@@ -5731,8 +6644,7 @@ class Scanner {
         $ok      = 0;
         $failed  = 0;
 
-        // Bounded: a runaway selection must not hold the request open for ever.
-        foreach (array_slice(array_unique(array_map('intval', $ids)), 0, 500) as $id) {
+        foreach (array_unique(array_map('intval', $ids)) as $id) {
             if ($id <= 0) { continue; }
 
             $at = Database::fetchOne('SELECT file_path, threat_name FROM threats WHERE id = ?', [$id]);
@@ -5758,11 +6670,24 @@ class Scanner {
         }
 
         return [
-            'success' => $failed === 0,
+            'success' => $failed === 0 && $ok > 0,
             'ok'      => $ok,
             'failed'  => $failed,
             'results' => $results,
-        ];
+        ] + ($ok + $failed === 0 ? ['error' => 'Nothing was done: none of these findings exists.'] : []);
+    }
+
+    /**
+     * The answer for more findings than one request handles, or null. A
+     * runaway selection must not hold the request open for ever, and doing the
+     * first 500 without a word left the operator believing all were done.
+     */
+    public static function tooMany(array $ids): ?array
+    {
+        $n = count(array_unique(array_map('intval', $ids)));
+        return $n <= self::BULK_MAX ? null
+            : ['success' => false, 'ok' => 0, 'failed' => 0, 'results' => [],
+               'error' => 'Nothing was done. ' . $n . ' findings are selected, and at most ' . self::BULK_MAX . ' can be handled at a time.'];
     }
 
     /**
@@ -5843,6 +6768,7 @@ class Scanner {
             // never existed: startScan() redirects each worker to
             // logs/scan_<job>.log.
             'log'     => 'logs/scan_' . (int) $jobId . '.log',
+            'paused'  => Database::setting('scan_paused_for_backup', '0') === '1',
         ];
     }
 

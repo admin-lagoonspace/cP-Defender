@@ -137,6 +137,23 @@ def seed_sums(d, row, pinned):
 _live = {}
 
 
+def seed_hashes():
+    """sha256 -> where the shipped fingerprint came from (learned-seed.json, exact rows)."""
+    with open(os.path.join(REPO, 'backend', 'data', 'learned-seed.json'), encoding='utf-8') as fh:
+        return {r['value']: r.get('from', '?') for r in json.load(fh) if r.get('kind') == 'exact'}
+
+
+def wrong_fingerprints(work, seed):
+    """Files of an official package that a shipped fingerprint calls malware (SERV-77)."""
+    out = []
+    for d, _, files in os.walk(work):
+        for n in files:
+            h = sha256_file(os.path.join(d, n))
+            if h in seed:
+                out.append((os.path.relpath(os.path.join(d, n), work).replace(os.sep, '/'), h, seed[h]))
+    return out
+
+
 def live_list(row):
     """--pin-sums only: wordpress.org's published list, rel -> [sha256]."""
     k = (row['slug'], row['version'])
@@ -228,8 +245,10 @@ def main():
         print('GATE FAILED: no PHP interpreter to run the scanner verdict')
         return 1
     fails = []
+    seed = seed_hashes()
     pinned = {}
     other = 0
+    others = {}
     suppressed = 0
     # --only a,b: those slugs alone (a quick check while adding rows; the
     # gate that counts is the run with no --only).
@@ -259,6 +278,8 @@ def main():
         os.environ['SG_PLUGIN_SUMS_CACHE'] = sums
         try:
             n = extract(zp, row, work)
+            for rel, h, src in wrong_fingerprints(work, seed):
+                fails.append('%s: the shipped fingerprint %s (%s) is the genuine file %s' % (label, h[:16], src, rel))
             res = {}
             for eng, cmd in (('scanner', [php, os.path.join(REPO, 'tests', 'gate', 'gate_php.php'), work]),
                              ('monitor', [sys.executable, os.path.join(REPO, 'tests', 'gate', 'gate_monitor.py'), work])):
@@ -268,6 +289,9 @@ def main():
                     continue
                 res[eng] = out
                 for f in out[0]:
+                    if str(f.get('rule', '')).startswith('SG.Learned.'):
+                        fails.append('%s, %s, %s: a shipped fingerprint matches a genuine file: %s' % (eng, label, f['path'], f['rule']))
+                        continue
                     if (not f.get('serv45') and str(f.get('rule', '')).split('.')[-1] in GATED
                             and f.get('official')):
                         # wordpress.org's own file: the product records it as a
@@ -282,10 +306,14 @@ def main():
                         if h in live_list(row).get(rel, []):
                             new_sums.add((row['slug'], row['version'], rel, h))
                             continue
-                    if f.get('serv45') or str(f.get('rule', '')).split('.')[-1] in GATED:
+                    # 'acts': the product would move the file. No rule may do that
+                    # to a release the gate knows, whatever its name (SERV-73).
+                    if (f.get('serv45') or (f.get('acts') and not f.get('official'))
+                            or str(f.get('rule', '')).split('.')[-1] in GATED):
                         fails.append('%s, %s, %s, %s, %s' % (eng, label, f['path'], f['rule'], f['severity']))
                     else:
                         other += 1
+                        others[(eng, str(f.get('rule', ''))[:70])] = others.get((eng, str(f.get('rule', ''))[:70]), 0) + 1
             print('  %-34s %5d files  scanner read %s, monitor read %s, gated findings %d' % (
                 label, n,
                 res['scanner'][1]['read'] if 'scanner' in res else '-',
@@ -317,7 +345,9 @@ def main():
         print('  %d gated-rule match(es) on files byte-identical to wordpress.org\'s release: '
               'suppressed by checksum, as the product does' % suppressed)
     if other:
-        print('  %d finding(s) from rules outside SERV-45 (SERV-44 scope, not gated here yet)' % other)
+        print('  %d finding(s) from rules that only report and are not gated:' % other)
+        for (eng, rule), n in sorted(others.items(), key=lambda kv: -kv[1])[:40]:
+            print('    %-8s %-60s %d' % (eng, rule, n))
     if fails:
         print('GATE FAILED (%d):' % len(fails))
         for f in fails[:200]:

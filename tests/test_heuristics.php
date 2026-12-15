@@ -194,6 +194,8 @@ t_eq('critical', $h['severity'] ?? '', 'as critical');
 
 $h = Heuristics::evaluate("$doc/.hc83921.php", $dropper);
 t_eq('self_deleting_script', $h['name'] ?? '', 'a self-deleting dropper is detected');
+$h = Heuristics::evaluate("$doc/.hc83921.php", '<?php @unlink(__FILE__);');
+t_eq('self_deleting_script_review', $h['name'] ?? '', 'one that only deletes itself is reported: installers do that too (SERV-77)');
 
 $h = Heuristics::evaluate("$doc/wp-content/plugins/z/zonal-orchestrator-io.php", $stealer);
 t_ok($h !== null, 'the credential stealer is detected');

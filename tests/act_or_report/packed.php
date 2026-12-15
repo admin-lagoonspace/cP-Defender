@@ -26,9 +26,8 @@ return [
     // Reported, not moved, since the request has to decide whether the packed code runs.
     ['one that mentions the request only in a comment', 'inc/zr.php',
      $head . "\$z = '$cut'; @eval('?>' . gzuncompress(base64_decode(\$z))); // \$_POST\n", 'left', 'packed_code_review'],
-    // A billing system is full of these. There is a statement between the unpacking
-    // and eval() here: without one the older base64_decode_exec pattern takes the
-    // file when auto-quarantine is on, as 4.40.1 does, and that is not this rule.
+    // A billing system is full of these. billing.php has the ones that decode and
+    // eval() in one statement.
     ['an encoded billing module that reads the request', 'modules/addons/zq/zq.php',
      "<?php\nif (!defined('ZQAPP')) die('x');\nfunction zq_output(\$v) { \$a = \$_REQUEST['action']; echo htmlspecialchars(\$a); }\n"
    . "\$enc = '$cut'; \$enc = gzinflate(base64_decode(\$enc));\n\$n = 1;\neval(\$enc);\n", 'left', 'packed_code_review'],

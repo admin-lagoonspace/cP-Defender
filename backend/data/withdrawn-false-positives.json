@@ -394,5 +394,872 @@
     "sha256": "59159f538a6d4b0bfdd31358a588c8bb5776a784040badfe848287b8903f51db"
    }
   ]
+ },
+ "official": {
+  "corrected_in": "the release after 4.40.2",
+  "files": [
+   {
+    "core": "6.0.13",
+    "path": "wp-includes/user.php",
+    "sha256": "023ee93989899d2610cf70efe8422130fe6e6a293cdca9c331c702536259c076"
+   },
+   {
+    "core": "5.0",
+    "path": "wp-includes/user.php",
+    "sha256": "d2f2ce51765483cd0247aaef07c6137b8fd3eba906929856afab28457ba426d3"
+   },
+   {
+    "core": "6.4.9",
+    "path": "wp-includes/user.php",
+    "sha256": "8620f8ab17c7f0809b1d646b3ad9827538356fcc5af6d9ee29b450b7bb95cd1c"
+   },
+   {
+    "core": "7.2",
+    "path": "wp-includes/user.php",
+    "sha256": "6bb238c1722984d83e3d460e8d8d66d5f76e7f86c4489f01ca85846f88d713b7"
+   },
+   {
+    "core": "5.6.18",
+    "path": "wp-includes/user.php",
+    "sha256": "1660807196df18afcafcfab68b1f875d671a86102f17bb372eee2de613b8cdf9"
+   },
+   {
+    "core": "6.0",
+    "path": "wp-includes/user.php",
+    "sha256": "30c1d7f6b103b39926bb64e8821a45350823d62b366073e3f71120607c0e23c3"
+   },
+   {
+    "core": "5.9.5",
+    "path": "wp-includes/user.php",
+    "sha256": "249e320b66ec6742c1cf2aae07918d98984463bc121a652f3c568dc736c77e76"
+   },
+   {
+    "core": "5.8.14",
+    "path": "wp-includes/user.php",
+    "sha256": "0458a22b50ddef150368f2fad1e2e1af2704cf37c56afbfae3cb9cbc3a1e9e97"
+   },
+   {
+    "core": "7.0.3",
+    "path": "wp-includes/user.php",
+    "sha256": "360ad52dd20f5695812b13ddf0d5e3b4fdc69441cf8a61132436f9309bade708"
+   },
+   {
+    "core": "5.5.19",
+    "path": "wp-includes/user.php",
+    "sha256": "52e73cdd0923a9f4bf019c99d39345cfe606eb96dfa185c497941dd550feb82c"
+   },
+   {
+    "core": "6.3",
+    "path": "wp-includes/user.php",
+    "sha256": "a59f83a01f74cd8b68db6ce38c384a8ff0b9d9a9c2f7d5eb8b18c2326b2c3e48"
+   },
+   {
+    "core": "5.2.6",
+    "path": "wp-includes/user.php",
+    "sha256": "774fdc4cc6d51e0fded9a1dc32de24111dcd541af3962b10df9d3a4fd361eb6e"
+   },
+   {
+    "core": "6.6",
+    "path": "wp-includes/user.php",
+    "sha256": "7916bfd6dbd56edf36ae593f81237d2d045e35b0f18c67339a4b4317a22a9fda"
+   },
+   {
+    "core": "5.6.1",
+    "path": "wp-includes/user.php",
+    "sha256": "d072cef47e3ffbe3832d57e84afb695f413e4450ef71e04c159424486eadec58"
+   },
+   {
+    "core": "6.5.9",
+    "path": "wp-includes/user.php",
+    "sha256": "ce7c294baccc8e61da0ee6effaa7b72572cff2c9b4682fb1ad8017d602d15102"
+   },
+   {
+    "core": "5.1",
+    "path": "wp-includes/user.php",
+    "sha256": "4f0490577bd00c32f4e5b4e375329fc91a1d9ef5ecf85514b70302b9af427f2b"
+   },
+   {
+    "core": "5.0.26",
+    "path": "wp-includes/user.php",
+    "sha256": "123a04958d5c5f3fc221ec260f010fff64bdd6905d7a9074a0205f235d725b01"
+   },
+   {
+    "core": "5.4.20",
+    "path": "wp-includes/user.php",
+    "sha256": "c459e2dcc3287dad597552e17d8aa8dafb156af606f2aeef0e9272ff08d7e48d"
+   },
+   {
+    "core": "5.0.9",
+    "path": "wp-includes/user.php",
+    "sha256": "76dd37707c8e7e1bb9b7f1d07d204558d1c1d5736aca3781da8b7fa6e75f9451"
+   },
+   {
+    "core": "5.4.1",
+    "path": "wp-includes/user.php",
+    "sha256": "45355138a77fb279616158842cdae8ec83c1c72c6997da2c2a5baf35dbfc88aa"
+   },
+   {
+    "core": "5.3",
+    "path": "wp-includes/user.php",
+    "sha256": "4e9a101ce75b3476803c9651ff27ef74b7e12f2b1720f9339005f656ff1d7e29"
+   },
+   {
+    "core": "5.7.16",
+    "path": "wp-includes/user.php",
+    "sha256": "0b122edd222d1515ab37122cc0c0eb155a7508cf3251edb9b1b7e19410f709d3"
+   },
+   {
+    "core": "6.3.9",
+    "path": "wp-includes/user.php",
+    "sha256": "4a89e38eacc2e481b3fa3939346d59696487a16821df6a4f422b03e543fcc0b8"
+   },
+   {
+    "core": "5.1.23",
+    "path": "wp-includes/user.php",
+    "sha256": "11ba0b117887e880c07baa6893717896cfd5a8610a03019ec3890e64d86c84ae"
+   },
+   {
+    "core": "5.5",
+    "path": "wp-includes/user.php",
+    "sha256": "0b6265ed4580243e67db8a9cd22dc610171a9be43d02cdee1b614d87a49abcfb"
+   },
+   {
+    "core": "5.4",
+    "path": "wp-includes/user.php",
+    "sha256": "88b05fd6c12d035224f2dfaa9401181a4f2cdcadc09fa2b7811c57b94f1a9d9e"
+   },
+   {
+    "core": "6.5",
+    "path": "wp-includes/user.php",
+    "sha256": "ee06ebb963f359e7cd16ed812e6993000b75768e582e30423c14a888ff3bb5b0"
+   },
+   {
+    "core": "6.0.3",
+    "path": "wp-includes/user.php",
+    "sha256": "3a1b6e0d7a27e0ef5dfcb173fd6f99e106288a385ddc21bf5974a8f233f54125"
+   },
+   {
+    "core": "6.1.11",
+    "path": "wp-includes/user.php",
+    "sha256": "3ee5164f6cb1cfeb9a0c754de822b5a57a93bcc8012912c418c827e2a1053a8c"
+   },
+   {
+    "core": "6.1",
+    "path": "wp-includes/user.php",
+    "sha256": "6ab8ca6e0d98e80ed9762ef1905a7efc12bfd96c425d4065a6ab867529eb3852"
+   },
+   {
+    "core": "5.6",
+    "path": "wp-includes/user.php",
+    "sha256": "454f092891c321348b7f17baf6deea9587f038ebf2507028c1ef6bc5f3aad415"
+   },
+   {
+    "core": "5.9",
+    "path": "wp-includes/user.php",
+    "sha256": "a7daadd8888e68ff45f0bb15fff2340aa1dff22f614ae331dec27dadb66cf491"
+   },
+   {
+    "core": "7.0",
+    "path": "wp-includes/user.php",
+    "sha256": "3394b3ce03a8f5ca9ba28af276bb1a22b87d77a2fb031b467991d3ec4e241387"
+   },
+   {
+    "core": "6.8",
+    "path": "wp-includes/user.php",
+    "sha256": "8cbe122d66c15ff1dd5da1f8c0a4ebeb5a6414e4ce41d556a4146498cc95638c"
+   },
+   {
+    "core": "6.9.6",
+    "path": "wp-includes/user.php",
+    "sha256": "21e8d93cb9822bd47514d8cb2e1e5df0c03807287033a8e5b513576f9c021d65"
+   },
+   {
+    "core": "5.3.3",
+    "path": "wp-includes/user.php",
+    "sha256": "e54c296ec9097f04d2998a51e550364ca1431b12dc7b44e02c9e706582e5006b"
+   },
+   {
+    "core": "6.8.7",
+    "path": "wp-includes/user.php",
+    "sha256": "6b596ce963097ba06d50f4ee05cb331e62cf85e651a6ec820eaca794d834a617"
+   },
+   {
+    "core": "6.9",
+    "path": "wp-includes/user.php",
+    "sha256": "69bce507c02232822e8d2de5abb05d5750831a1425b87a922ddd15a75fce08b2"
+   },
+   {
+    "core": "5.8.6",
+    "path": "wp-includes/user.php",
+    "sha256": "51fc4586b4c4e303d99ed00184f33ccb8bb7f319b39322ccefae1325dc19cb1e"
+   },
+   {
+    "core": "5.3.22",
+    "path": "wp-includes/user.php",
+    "sha256": "8041817754090888aae3447fd37ec9b287d1c28b15140f402700f35afa336516"
+   },
+   {
+    "core": "7.1",
+    "path": "wp-includes/user.php",
+    "sha256": "c837321fbf722f89a080324f3c742b0c44e5853c9bd6d305cb894b5f664fc6cc"
+   },
+   {
+    "core": "6.2",
+    "path": "wp-includes/user.php",
+    "sha256": "1c8f49180dc6ac5ad968c27d5cfcdd10d4bea6f2aeb1ce00f61c0d60f232e86a"
+   },
+   {
+    "core": "6.7.6",
+    "path": "wp-includes/user.php",
+    "sha256": "3fc31a45403c460b9879240fbcddfbb8ca99d1cf4008da9fb67b7063b672b196"
+   },
+   {
+    "core": "6.6.6",
+    "path": "wp-includes/user.php",
+    "sha256": "aced2c122bf819f41eb31724d707bf0d9bd4197872f0fba78f88dc99cd816381"
+   },
+   {
+    "core": "5.2",
+    "path": "wp-includes/user.php",
+    "sha256": "b3f94ebfc9123b2c15bb6042f5c9021c80cda57335b151ffd87ba6849cef6603"
+   },
+   {
+    "core": "6.7",
+    "path": "wp-includes/user.php",
+    "sha256": "bfc9ad657f9d84712d4131525150eb97179d21acae95a36041e1bd88b577b6dd"
+   },
+   {
+    "core": "5.9.14",
+    "path": "wp-includes/user.php",
+    "sha256": "5c0d5aaa6b6e9467051d7b58dd5fee38e85178e19910166348ffc14f29cdca22"
+   },
+   {
+    "core": "6.4",
+    "path": "wp-includes/user.php",
+    "sha256": "e6483aebe325300e7b10649821cbcd9cb1a7082bfa491d37c3ec9c90ac4187ae"
+   },
+   {
+    "core": "5.1.2",
+    "path": "wp-includes/user.php",
+    "sha256": "534a5dbaf4e078acb9ee02291f0bd2ce80ea283b4dc7e56f7d73802bd98d1b15"
+   },
+   {
+    "core": "6.2.10",
+    "path": "wp-includes/user.php",
+    "sha256": "844c7c56ee5cabc80a09c560b745d16391983aa546cb74c6fe3efab63d16ee58"
+   },
+   {
+    "core": "5.7",
+    "path": "wp-includes/user.php",
+    "sha256": "2db4940b44e798d6ba8a34d6f819a819beb73b53eed7b60637a75e2baa02931a"
+   },
+   {
+    "core": "5.8",
+    "path": "wp-includes/user.php",
+    "sha256": "e63eeb5452efe6c1dade26cd6670319bc7659f81021ef4034141defd4e488c1e"
+   },
+   {
+    "core": "5.1.5",
+    "path": "wp-includes/user.php",
+    "sha256": "d54c18de955503d4c5d44b1a992a7db74a33fdeafd62f0f8b6d8ba8d6dca6995"
+   },
+   {
+    "core": "5.2.25",
+    "path": "wp-includes/user.php",
+    "sha256": "30b1188ac194e9c86b5c7f0ef77fa17ecfcb5f3d0454191054c037fc2b74cdc7"
+   },
+   {
+    "core": "6.5",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "08769b9d6a3641a38c26c2716b0a7b4dd9f4a73f12a237d2f7ddae354ac2beea"
+   },
+   {
+    "core": "6.0",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "6034e4626b98fa198878a8df546d46b59f2962bc6d96c50fb2207a226255a65d"
+   },
+   {
+    "core": "5.0",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "944eddf80458c076321a00e7bee34362a9d03dfc4cf169fec7498c1090b6c9c9"
+   },
+   {
+    "core": "6.2",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "f020e2fbeef70c56718fef40013d176fa33402022c05db1d8c447d457484bdec"
+   },
+   {
+    "core": "5.5",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "c14b3ed703d0b07742fca0790352ebf693d34e45677ebbed5ee84460b6671dd3"
+   },
+   {
+    "core": "6.7",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "2e26c688bcb87aafaf3ffe181a0bbd11bbc7cb2490249eb152d56a4c8bc726b6"
+   },
+   {
+    "core": "5.4",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "b909e4b512c2089af9d5dfc628a2b82e521c2748f54e53463a3ac602a23ddf21"
+   },
+   {
+    "core": "5.6",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "a57c4e1caddb1a3e45ebeeb7092bab0177c05781de0f5d27c01122a29e6bceb7"
+   },
+   {
+    "core": "7.1",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "3e1b6c8e971d560c0d3f637ca4ff2ac7cfe6486d320a37798d95803b028c149c"
+   },
+   {
+    "core": "6.8",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "a61caf352a8e94fa928d07b99f0409538e586d83795dfe208c5c095c668b168e"
+   },
+   {
+    "core": "5.1",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "336cd246be0765df9e3adf0385593520561f1030b11329c65da94843b06afa22"
+   },
+   {
+    "core": "6.3",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "9ed33cd4622b7e611330f0acb18d97deae3414f3b35b3019343b2bb5025ebc6d"
+   },
+   {
+    "core": "5.7",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "81353b7e307708a544548785c55f7653d2999d873dfa1834e67a50bdeb39f4ea"
+   },
+   {
+    "core": "5.1.2",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "ef291dd531d8924ea64a79b534f27af01b964b8987011389e7523586d2f9b0f3"
+   },
+   {
+    "core": "6.9",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "fb0edc671849a3561032981c5896811b9774d5a433f5fc3e0962e25d53780b51"
+   },
+   {
+    "core": "5.9",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "8b4fb5557cbb42751a9399310733f685c7c793d83fbddac399fe9b783de5c224"
+   },
+   {
+    "core": "6.1",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "c8a33491c63131c696378a65ebf7360fe998726aa2e90869cbf81e48c57ece74"
+   },
+   {
+    "core": "5.2",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "bf6233adb1294ed6e48c17db42978aefe3e26ecfed708ba094a0371dd74712a4"
+   },
+   {
+    "core": "7.2",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "028ea577004561074bb22eb8967b82900027b08ef9c9f8cfba484375136f4a7a"
+   },
+   {
+    "core": "5.3",
+    "path": "wp-includes/ms-functions.php",
+    "sha256": "9bc00125efecbcfad2bb4d149d86f5ad0449851c21eefef717ac3a627b17f785"
+   },
+   {
+    "plugin": "contact-form-7",
+    "version": "5.5",
+    "path": "modules/stripe/api.php",
+    "sha256": "aee3faf4f0c70e3d5b38df99f97bd35a5de090ac5129ea9ade975e47e6a7011c"
+   },
+   {
+    "plugin": "contact-form-7",
+    "version": "5.7",
+    "path": "modules/stripe/api.php",
+    "sha256": "5612be73286ff52c7c0f98786806dd26ef40dceede4aeee8a0e88388171d26e6"
+   },
+   {
+    "plugin": "contact-form-7",
+    "version": "5.8",
+    "path": "modules/stripe/api.php",
+    "sha256": "ed151f5191f80c309466ae08f88e281e5c04efffaf5ea50ff299c55523e9c7d4"
+   },
+   {
+    "plugin": "contact-form-7",
+    "version": "5.8.5",
+    "path": "modules/stripe/api.php",
+    "sha256": "cc90f69e80246d326f8c90bae882a67e257aee4c729fcf6fa1a33fc9a45b5478"
+   },
+   {
+    "plugin": "contact-form-7",
+    "version": "6.0.4",
+    "path": "modules/stripe/api.php",
+    "sha256": "8137e0ef3360a040af68a30691f3fa56bc29d168373bcff8bc2292dd9d2ababb"
+   },
+   {
+    "plugin": "contact-form-7",
+    "version": "6.0.6",
+    "path": "modules/stripe/api.php",
+    "sha256": "738a86e7de287c911bfa8e1b922b181b7b8afd4b470a0f0fdab51610080c97bf"
+   },
+   {
+    "plugin": "contact-form-7",
+    "version": "6.2",
+    "path": "modules/stripe/api.php",
+    "sha256": "4e708a04188b49557c128f7aec8d5e0e918bf812589b5f09d90598a7cccd8971"
+   },
+   {
+    "plugin": "backup-backup",
+    "version": "2.1.9",
+    "path": "includes/ajax.php",
+    "sha256": "40d3c7f35acc75f20e6e6a89e3f8056578ec3688f4f6a9d0dec12599d5ade0a0"
+   },
+   {
+    "plugin": "backup-backup",
+    "version": "2.1.9",
+    "path": "includes/extracter/extract.php",
+    "sha256": "d191fe18cd13c982729a9548fae0d56e3b49ee76f78e10e5f8f6fa33933bfde1"
+   },
+   {
+    "plugin": "backup-backup",
+    "version": "2.1.9",
+    "path": "includes/htaccess/.autologin.php",
+    "sha256": "ebb7583eb1b0db60f4343eb61a5deaeaf7a163351991c4f438d6b35cb91ece44"
+   },
+   {
+    "plugin": "backup-backup",
+    "version": "2.1.9",
+    "path": "includes/scanner/backups.php",
+    "sha256": "9496ebdcfdf354885899d9a519f61266d5b9e7b29ce4c2c1114df3aeacd4108a"
+   },
+   {
+    "plugin": "backuply",
+    "version": "1.6.1",
+    "path": "backup_ins.php",
+    "sha256": "769cf883be2a20307859a47d17cecece4485d3c8244cacadc3309f5dec9a233f"
+   },
+   {
+    "plugin": "backuply",
+    "version": "1.6.1",
+    "path": "functions.php",
+    "sha256": "f9e9e711343edf22bbc4fd788fe1b8b8b6a8127b3f1ee3a630274257d0120571"
+   },
+   {
+    "plugin": "dokan-lite",
+    "version": "5.3.9",
+    "path": "includes/Vendor/Manager.php",
+    "sha256": "64771355f6720956d78d347e541cec72d187739f1229a98321cdbf4c1aed5d20"
+   },
+   {
+    "plugin": "duplicator",
+    "version": "5.3.0",
+    "path": "src/Package/Create/PackInstaller.php",
+    "sha256": "64a7576ee44c16073be1bc796111719a87c5e09b65b46ff41242ee26eaea5217"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.1.0",
+    "path": "core/files/uploads-manager.php",
+    "sha256": "59170becf343851325452910ea34a8217f68ba843ab94b9afc2633d915e957e5"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.4.3",
+    "path": "core/files/uploads-manager.php",
+    "sha256": "836df896318256dce1276620e37b3f0fb9366a8a59f2f8329ef79cc50f8fb447"
+   },
+   {
+    "plugin": "elementor",
+    "version": "3.34.0",
+    "path": "core/files/uploads-manager.php",
+    "sha256": "a0eccb559c0c8f0d64497791b2e567ee8e43a19bef35c5d2d250215c4a7749b5"
+   },
+   {
+    "plugin": "elementor",
+    "version": "3.25.11",
+    "path": "core/files/uploads-manager.php",
+    "sha256": "a4a5429351bf4803e13a243825de6de62c8469c376269b03c5482c2c6097b954"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.4.2",
+    "path": "core/files/uploads-manager.php",
+    "sha256": "b7ac7ef1882b5b1a69501b69e9dd5043c0742b0280ab2a729f7155b1f20dd5f7"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.4.2",
+    "path": "includes/template-library/sources/local.php",
+    "sha256": "0c9e7ba5b6775a2a339986e2377f0045aecb086828820972465c0df94be1b690"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.1.0",
+    "path": "includes/template-library/sources/local.php",
+    "sha256": "222ac98ff774d079eadfd4b5cb97ac1ddaf8e0376b963f26634339dfcaf835ac"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.4.3",
+    "path": "includes/template-library/sources/local.php",
+    "sha256": "9237233d607fde29d652214bad6ea6548941eb4bb3670b453e52d8b46c055ad0"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.3.2",
+    "path": "includes/template-library/sources/local.php",
+    "sha256": "98120dee542c7acedf99780c3b7e3f6ccced6a6bf64c426189c9f9f2fca1554f"
+   },
+   {
+    "plugin": "elementor",
+    "version": "3.34.0",
+    "path": "includes/template-library/sources/local.php",
+    "sha256": "f5b55e8bf010f8f0794d07210aae345f66f4da32ee7dd339aec665e6b301fffe"
+   },
+   {
+    "plugin": "elementor",
+    "version": "3.25.11",
+    "path": "includes/template-library/sources/local.php",
+    "sha256": "fd7a62bff86bbe08e4a789faef4bfb53a8a40c408e7d9cad00424f6356f66ecf"
+   },
+   {
+    "plugin": "elementor",
+    "version": "4.1.1",
+    "path": "includes/template-library/sources/local.php",
+    "sha256": "fefb943c417adf2b17407206b69004dd61003744166d1166b8972ea97f0ad7de"
+   },
+   {
+    "plugin": "essential-addons-for-elementor-lite",
+    "version": "6.8.12",
+    "path": "includes/Classes/Registration_Uploads.php",
+    "sha256": "bb983de882285af94b37c06bfadeb3c87799d73d4f165a49af1b401f8aa2fe95"
+   },
+   {
+    "plugin": "gtranslate",
+    "version": "5.0.2",
+    "path": "gtranslate.php",
+    "sha256": "809f0690a3ffacb146dc88dd9d93b9afd59d04699f55b27137d1cb63bbc42c65"
+   },
+   {
+    "plugin": "jetpack",
+    "version": "16.4",
+    "path": "jetpack_vendor/automattic/jetpack-connection/src/sso/class-sso.php",
+    "sha256": "921d1073b982c9b450892bc8c7500bbdd89068c33ca14e167db3bc54028e8e9f"
+   },
+   {
+    "plugin": "jetpack",
+    "version": "16.5",
+    "path": "jetpack_vendor/automattic/jetpack-connection/src/sso/class-sso.php",
+    "sha256": "bb4f992e0d65001b32a702080e2230d952d6479451dd7c5af46c38cc3dc8d905"
+   },
+   {
+    "plugin": "kivicare-clinic-management-system",
+    "version": "4.5.6",
+    "path": "app/controllers/api/AuthController.php",
+    "sha256": "a682431a5a3cc8bb7f19b1dfc7470dcce91deeed1ae93882779b9b7b99184a8a"
+   },
+   {
+    "plugin": "kivicare-clinic-management-system",
+    "version": "4.5.6",
+    "path": "app/helpers/KCExportHelper.php",
+    "sha256": "fa08d651da3681b23c350b8875dac79ab3c43f5d7da48a115e1552e1b7790062"
+   },
+   {
+    "plugin": "learnpress",
+    "version": "4.5.1",
+    "path": "inc/Models/UserModel.php",
+    "sha256": "7371b6580381d03ff9fc7a7568caf3d4ff95e6d9c449849d8879b30605647376"
+   },
+   {
+    "plugin": "learnpress",
+    "version": "4.5.1",
+    "path": "inc/class-lp-forms-handler.php",
+    "sha256": "c6461be555c16fa49ea2ef439637a2c77eabf7db519cdac956d9677336c6f257"
+   },
+   {
+    "plugin": "really-simple-ssl",
+    "version": "9.8.5",
+    "path": "class-admin.php",
+    "sha256": "f2ae0b01637a7e9b6158b4052b73e8fd52613c00e6264fdb3f11974785a72175"
+   },
+   {
+    "plugin": "really-simple-ssl",
+    "version": "9.8.5",
+    "path": "functions.php",
+    "sha256": "961c78c85ba75de13a15b018ae5809888936dc5b28712f64d53693124aae37fb"
+   },
+   {
+    "plugin": "really-simple-ssl",
+    "version": "9.8.5",
+    "path": "security/firewall-manager.php",
+    "sha256": "e08f2fe38088d957da943fc7df4e0d46f66eabe9db8aaef5b9c0e4cd875bc3df"
+   },
+   {
+    "plugin": "really-simple-ssl",
+    "version": "9.8.5",
+    "path": "security/wordpress/rename-admin-user.php",
+    "sha256": "e597c3d171bc1b7484aeba5fa994a12698a80cbb5e5a54d47b101f3b1fa4db64"
+   },
+   {
+    "plugin": "really-simple-ssl",
+    "version": "9.8.5",
+    "path": "security/wordpress/vulnerabilities/FileStorage.php",
+    "sha256": "9e1071a8fd25af8b8b4700efadc43e3a60e488026b239422909e2be4b4db069d"
+   },
+   {
+    "plugin": "smart-slider-3",
+    "version": "3.5.1.43",
+    "path": "Nextend/Framework/FastImageSize/Type/TypeGif.php",
+    "sha256": "2905d5a078df2c2ce9561d0c96b25232c654886db18aa10500bcdb57fec91785"
+   },
+   {
+    "plugin": "the-events-calendar",
+    "version": "6.18.6",
+    "path": "common/vendor/vendor-prefixed/trustedlogin/client/src/SupportUser.php",
+    "sha256": "907c8d76b0e2a6fbc9db279a5e8ca37079d45122b12f009721f071416ecf3bdb"
+   },
+   {
+    "plugin": "the-events-calendar",
+    "version": "6.18.6",
+    "path": "common/vendor/vendor-prefixed/trustedlogin/client/tests/test-users.php",
+    "sha256": "0009884c4395095f87e99fa77e3fe9bab50ef9e4eb1aa22c3dddbb81802652b7"
+   },
+   {
+    "plugin": "updraftplus",
+    "version": "1.26.16",
+    "path": "admin.php",
+    "sha256": "8298c5961a5963c3d63e435eb61d939c9cfccba6bed3710e7a2beab2042bebfc"
+   },
+   {
+    "plugin": "updraftplus",
+    "version": "1.26.17",
+    "path": "admin.php",
+    "sha256": "d80134533591d7ef902c2f2108cb744ad58357a134d52b7d3479b8aa55a579ff"
+   },
+   {
+    "plugin": "updraftplus",
+    "version": "1.26.16",
+    "path": "central/listener.php",
+    "sha256": "1ecdb882d1aecd7d07777c90259fe9749c43a0d0201be6a6dd44b5ca5d667e5c"
+   },
+   {
+    "plugin": "updraftplus",
+    "version": "1.26.16",
+    "path": "central/modules/core.php",
+    "sha256": "cf3e477df31b8410c961c6e8813bea3d02f4dccf2c5f3143a69495003c316eca"
+   },
+   {
+    "plugin": "updraftplus",
+    "version": "1.26.16",
+    "path": "central/modules/posts.php",
+    "sha256": "95d10449e73eeeb19e01d7a4273fe687687cbe89c5db254c5d39bf4c5d78eec8"
+   },
+   {
+    "plugin": "updraftplus",
+    "version": "1.26.16",
+    "path": "central/modules/reporting.php",
+    "sha256": "fe71e42d2a03eff8ece3b116cbd09abdf5e7351abb34bda291f4f909bdb0684f"
+   },
+   {
+    "plugin": "woocommerce",
+    "version": "11.3.1",
+    "path": "includes/admin/class-wc-admin-settings.php",
+    "sha256": "334373e65481755e261f7e2996de0c4371d596a2a91036b438358dd6ccc9859c"
+   },
+   {
+    "plugin": "woocommerce",
+    "version": "11.3.1",
+    "path": "includes/emails/class-wc-email.php",
+    "sha256": "a1cc553678a8f90c0db64da13fbf1b945f5ff2683413812a5cced30db369a806"
+   },
+   {
+    "plugin": "woocommerce",
+    "version": "11.3.1",
+    "path": "includes/wc-user-functions.php",
+    "sha256": "123d157d214fd618700f4dc95866fe61da71b907eb198fbcf9989f93c1dcf72b"
+   },
+   {
+    "plugin": "woocommerce",
+    "version": "11.3.1",
+    "path": "vendor/automattic/jetpack-connection/src/sso/class-sso.php",
+    "sha256": "bc807d3b50f207df9135c30141c4ac2d68622c25211b61dc13e7cb0abf0a1295"
+   },
+   {
+    "plugin": "wordfence",
+    "version": "9.2.0",
+    "path": "lib/wfConfig.php",
+    "sha256": "5e58d7f89daff177feef1a89dca40619e2bc6e0ee8de9e2dc83fe91a99e647f7"
+   },
+   {
+    "plugin": "wordfence",
+    "version": "9.2.0",
+    "path": "lib/wfUtils.php",
+    "sha256": "a41f9cb3da032f46713ad9570153629a4ae5782d67a5b21df990681605b3a234"
+   },
+   {
+    "plugin": "wordfence",
+    "version": "9.2.0",
+    "path": "lib/wordfenceClass.php",
+    "sha256": "f4c313fd5596da4caff00c670c184c64e8e701dcbcc543e0cc5a6d5da6332225"
+   },
+   {
+    "plugin": "wordfence",
+    "version": "9.2.0",
+    "path": "waf/bootstrap.php",
+    "sha256": "db305c4546a5d6c6a4409b380ece776650570a194e446f0c398c824b63d0d54c"
+   },
+   {
+    "plugin": "worker",
+    "version": "4.9.39",
+    "path": "functions.php",
+    "sha256": "bb8ecff175da096742d6d25fcdb42ff6f837c18196a31b62e6921a078650a640"
+   },
+   {
+    "plugin": "worker",
+    "version": "4.9.39",
+    "path": "src/MMB/Core.php",
+    "sha256": "d1087301eef824bb3309005fa18ad636836e245e33434c88f331a951c7a95943"
+   },
+   {
+    "plugin": "worker",
+    "version": "4.9.39",
+    "path": "src/MMB/User.php",
+    "sha256": "df1db298101131b3091c3dfbb8a6ba3fba3a9e3ec6997700daced60596b1b87f"
+   },
+   {
+    "plugin": "worker",
+    "version": "4.9.39",
+    "path": "src/MWP/EventListener/PublicRequest/CommandListener.php",
+    "sha256": "faf2f039ae1b34410208ae0b0a9d523a5f2b73a5c301bd7cd9425998b5010156"
+   },
+   {
+    "plugin": "wp-file-manager",
+    "version": "",
+    "path": "lib/php/elFinder.class.php",
+    "sha256": "c8b232b58b39a1cb005988cc9b0d39a3931c48bff340343a3b62711919870f0b"
+   },
+   {
+    "plugin": "wp-travel-engine",
+    "version": "6.9.3",
+    "path": "includes/classes/Builders/FormFields/FileField.php",
+    "sha256": "5b2911ad21681620a9cde930f2ee482226662fc360f335408cb3726161e05f56"
+   },
+   {
+    "plugin": "wp-travel-engine",
+    "version": "6.9.3",
+    "path": "includes/classes/Core/Models/Post/Customer.php",
+    "sha256": "24d2c63c0416a830044429d5d115663f7f0c51347444b3cc777b8096d23867d7"
+   },
+   {
+    "plugin": "wp-travel-engine",
+    "version": "6.9.3",
+    "path": "includes/dashboard/wp-travel-engine-user-functions.php",
+    "sha256": "4d6922686220585ee18eb3993e9759ae21755aa078f44a8a53cabae98fc0bf87"
+   },
+   {
+    "plugin": "wpforms-lite",
+    "version": "2.0.5.3",
+    "path": "src/Integrations/Stripe/Admin/Connect.php",
+    "sha256": "fac8a64208022a6856710bdf5fd1662ef27365850fc566e62663ab76ccd5d477"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.139",
+    "path": "includes/class-wpvivid-backup-uploader.php",
+    "sha256": "d70b5ead1697beaf77aca55b9780febdee2bb029cffc30724b25d831f6b00ff8"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.139",
+    "path": "includes/class-wpvivid-export-import.php",
+    "sha256": "6cb655e2d6a9c383674d328e413b9518eeb0db05669e0b7b961495ef5932972c"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.139",
+    "path": "includes/class-wpvivid-exporter.php",
+    "sha256": "bb99286dd03859d2e9a53fcfb173e0520da2e0f2ab72dab24ed9b9a6e10804ed"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.139",
+    "path": "includes/class-wpvivid.php",
+    "sha256": "09339138f003799feb8013337bf3454bc2fe746990fcaaf433c53fa1bc68a3a0"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.140",
+    "path": "includes/class-wpvivid.php",
+    "sha256": "1e658507f6132f907d7f8e689010b6155e65470a35fbaca90cfb9da0e8ae165f"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.139",
+    "path": "includes/customclass/class-wpvivid-dropbox.php",
+    "sha256": "fb9c6664ef1f187a94dd216c08f03ffefc30d0de1f13e18d59f1c8b48d38de4d"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.139",
+    "path": "includes/customclass/class-wpvivid-google-drive.php",
+    "sha256": "ca157386886348065919f77bcaa69e8716d9f374d1e9c366080f3c0449030e36"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.139",
+    "path": "includes/customclass/class-wpvivid-one-drive.php",
+    "sha256": "1837bc2e86b642a6bef007d0860f9c889cf7e8319553fcd4a1b8114598da75d1"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.139",
+    "path": "includes/customclass/class-wpvivid-send-to-site.php",
+    "sha256": "632faa70ef8241c70e81b9369f4ef9a3cda4c2115be734a9f66caa8300adac23"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.139",
+    "path": "includes/new_backup/class-wpvivid-restore2.php",
+    "sha256": "59159f538a6d4b0bfdd31358a588c8bb5776a784040badfe848287b8903f51db"
+   },
+   {
+    "plugin": "wpvivid-backuprestore",
+    "version": "0.9.139",
+    "path": "includes/staging/class-wpvivid-staging.php",
+    "sha256": "0fa8ff1c5d03b767ba8b071cfb5579193ff12818fe3c9f350075543e94e07d46"
+   },
+   {
+    "plugin": "copy-delete-posts",
+    "version": "1.6.0",
+    "path": "post/handler.php",
+    "sha256": "53da99bf4b0276be1e7e20881220247f5e1d5cf364f89c5bba900d8cea833ef6"
+   },
+   {
+    "product": "serverscrub",
+    "version": "4.40.2",
+    "path": "backend/lib/Heuristics.php",
+    "sha256": "8ea76e1bbc3772fe3933d88606ce8127534e48a087ca4795f8c7aa28485242da"
+   },
+   {
+    "product": "serverscrub",
+    "version": "4.40.2",
+    "path": "backend/daemon/monitor.py",
+    "sha256": "588cde0fa9d9bfce52fbdd911a10cf3dd6033dd14ad50551efb3fe05e6631d30"
+   },
+   {
+    "product": "serverscrub",
+    "version": "4.40.2",
+    "path": "backend/lib/Signatures.php",
+    "sha256": "6726beb2c81118a58737929895d37f38b38bbaf99b40e71904a1bfbe0d07050c"
+   },
+   {
+    "product": "serverscrub",
+    "version": "4.40.2",
+    "path": "backend/api/index.php",
+    "sha256": "dc982d5a1435a564bb5d6caeb4d124ece366b7ee1c258368c6dacb7653389ab0"
+   }
+  ]
  }
 }

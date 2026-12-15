@@ -32,6 +32,10 @@ if ($filter !== '') {
 $GREEN = "\033[0;32m"; $RED = "\033[0;31m"; $DIM = "\033[2m"; $NC = "\033[0m";
 
 $total = 0; $failed = 0; $failures = [];
+// Files that could not run on this host and said so (NEEDS-LINUX). They are
+// neither passed nor failed here; scripts/preflight.py requires the Docker
+// step to have run them with a pass.
+$deferred = [];
 
 foreach ($files as $file) {
     $name = basename($file, '.php');
@@ -93,6 +97,9 @@ foreach ($files as $file) {
         if (strpos($line, 'PASS ') === 0) {
             $total++;
             echo "  {$GREEN}ok{$NC}   " . substr($line, 5) . "\n";
+        } elseif (strpos($line, 'NEEDS-LINUX ') === 0) {
+            $deferred[] = substr($name, 5);
+            echo "  {$RED}DEFER{$NC} " . substr($line, 12) . "\n";
         } elseif (strpos($line, 'FAIL ') === 0) {
             $total++; $failed++;
             $failures[] = substr($name, 5) . ': ' . substr($line, 5);
@@ -104,6 +111,10 @@ foreach ($files as $file) {
 }
 
 echo "\n";
+if ($deferred) {
+    // One fixed line, parsed by scripts/preflight.py. Not a pass.
+    echo "needs Linux, not counted as passed: " . implode(', ', $deferred) . "\n";
+}
 if ($failed) {
     echo "{$RED}{$failed} of {$total} assertions failed{$NC}\n";
     foreach ($failures as $f) { echo "  - {$f}\n"; }

@@ -59,7 +59,7 @@ OPS_SCRIPTS = {"cdn-sync.sh", "cdn-setup.sh", "cdn-trigger-watch.sh"}
 # tell cdn-sync.sh from publish.sh.
 SKIP_DIRS = {".git", "__pycache__", "node_modules", "tests", "php", ".github"}
 NEVER_PACKAGE = ("/tests/", "/php/", "/.github/", "/.git/")
-SKIP_FILES = {".DS_Store", "Thumbs.db"}
+SKIP_FILES = {".DS_Store", "Thumbs.db", "signatures.json"}
 CDN = "https://serverscrub.com/serverscrub/code"
 MIRROR = "https://raw.githubusercontent.com/admin-lagoonspace/cP-Defender/main"
 GH_REPO = "https://github.com/admin-lagoonspace/cP-Defender"
@@ -121,13 +121,23 @@ def main():
         os.remove(zip_path)
 
     count = 0
+    # What is in it, as make-release.sh writes it: install.sh, update.sh and the
+    # scanner know the product's own files by this list.
+    sums = {}
+    list_name = "backend/data/package-files.sha256"
+
+    def add(z, full, rel):
+        with open(full, "rb") as fh:
+            sums[rel] = hashlib.sha256(fh.read()).hexdigest()
+        z.write(full, "serverscrub/" + rel)
+
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
         for item in ITEMS:
             src = os.path.join(REPO, item)
             if not os.path.exists(src):
                 continue
             if os.path.isfile(src):
-                z.write(src, "serverscrub/" + item)
+                add(z, src, item)
                 count += 1
                 continue
             for root, dirs, files in os.walk(src):
@@ -139,8 +149,12 @@ def main():
                         continue
                     full = os.path.join(root, f)
                     rel = os.path.relpath(full, REPO).replace("\\", "/")
-                    z.write(full, "serverscrub/" + rel)
+                    if rel == list_name:
+                        continue
+                    add(z, full, rel)
                     count += 1
+        z.writestr("serverscrub/" + list_name,
+                   "".join("%s  %s\n" % (sums[r], r) for r in sorted(sums)))
 
     # ── Verify the PACKAGED payload, not just the source tree ─────────────────
     with zipfile.ZipFile(zip_path) as z:

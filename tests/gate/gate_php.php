@@ -25,12 +25,14 @@ foreach ($it as $f) {
     $files++;
     $p = str_replace('\\', '/', $f->getPathname());
     $size = (int) $f->getSize();
-    if (!Heuristics::shouldInspect($p, $size) && !Heuristics::exactOnlyName($p, $size)) { continue; }
-    $c = @file_get_contents($p);
+    $disguise = Heuristics::disguiseName($p) && $size > 0;
+    if (!$disguise && !Heuristics::shouldInspect($p, $size) && !Heuristics::exactOnlyName($p, $size)) { continue; }
+    $c = $disguise ? Heuristics::disguisedPhp($p) : @file_get_contents($p);
+    if ($c === null) { continue; }      // named as an image, script or font, and not PHP
     if ($c === false) { continue; }
     $read++;
     Heuristics::resetKitCache();
-    $names = [];
+    $names = []; $acts = [];
     if (Heuristics::exactOnlyName($p, $size)) {
         $l = LearnedSignatures::matchExact($c);
         if ($l) { $names[$l['name']] = $l['severity']; }
@@ -38,13 +40,21 @@ foreach ($it as $f) {
         $h = Heuristics::evaluate($p, $c);
         if ($h) {
             $names['SG.WP.' . $h['name']] = $h['severity'];
+            if (!$h['report_only']) { $acts['SG.WP.' . $h['name']] = true; }
             foreach ($h['also'] as $a) { $names['SG.WP.' . $a] = '?'; }
         }
         $l = Heuristics::kitConfigName($p) !== null ? LearnedSignatures::matchExact($c) : LearnedSignatures::match($c);
         if ($l) { $names[$l['name']] = $l['severity']; }
         // The ClamAV walk's rule set too (kitOnly), in case it differs.
         $k = Heuristics::evaluate($p, $c, true);
-        if ($k) { $names['SG.WP.' . $k['name']] = $k['severity']; }
+        if ($k) {
+            $names['SG.WP.' . $k['name']] = $k['severity'];
+            if (!$k['report_only']) { $acts['SG.WP.' . $k['name']] = true; }
+        }
+    }
+    foreach (Heuristics::unchecked() as $u) {
+        echo json_encode(['engine' => 'scanner', 'path' => substr($p, strlen($root) + 1), 'rule' => 'NOT CHECKED ' . $u, 'severity' => '-',
+                          'serv45' => false, 'official' => null], JSON_UNESCAPED_SLASHES) . "\n";
     }
     // Is this wordpress.org's own file for the release? Scanner::runPatternScan()
     // then records fingerprints only, so a heuristic name here is suppressed
@@ -55,7 +65,7 @@ foreach ($it as $f) {
         $short = preg_replace('/^SG\.WP\./', '', $n);
         echo json_encode(['engine' => 'scanner', 'path' => substr($p, strlen($root) + 1), 'rule' => $n, 'severity' => $sev,
                           'serv45' => Prevent::isIndicator($n) || in_array($short, Heuristics::PREVENT_REPORT, true),
-                          'official' => $official],
+                          'acts' => isset($acts[$n]), 'official' => $official],
                          JSON_UNESCAPED_SLASHES) . "\n";
     }
 }

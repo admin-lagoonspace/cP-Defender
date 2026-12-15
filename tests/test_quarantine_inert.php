@@ -37,23 +37,31 @@ $body = t_fn_body($sc, 'quarantine', 'php');
 t_ok($body !== '', 'Scanner::quarantine() is still a findable function');
 
 // ── The order inside quarantine() ────────────────────────────────────────────
+// Since the path guard (14 Dec) the file is disabled and moved by
+// daemon/pathguard.py on the file it opened without following a link:
+// quarantine() asks for both in one call, and do_move() does them in order.
+$py = t_shell($repo . '/backend/daemon/pathguard.py');
+$mv = preg_match('/^def do_move\(.*?(?=^def )/ms', $py, $mm) ? $mm[0] : '';
 $atStat    = strpos($body, 'orig_uid');
-$atDisable = strpos($body, 'self::disableFile(');
-$atRename  = strpos($body, 'rename($filePath, $dest)');
-$atCopy    = strpos($body, 'copy($filePath, $dest)');
+$atDisable = strpos($body, 'PathGuard::move($filePath, $dest, true)');
+$atRename  = $atDisable;
+$atCopy    = $atDisable;
+$pyOff     = strpos($mv, 'os.fchmod(pl.fd, 0)');
+$pyRename  = strpos($mv, 'os.rename(pl.name');
+$pyCopy    = strpos($mv, 'copy_out(pl.fd');
 
 t_ok($atStat    !== false, 'quarantine() records orig_uid itself, not only its callers');
 t_ok($atDisable !== false, 'quarantine() makes the file inert itself, not only its callers');
-t_ok($atRename  !== false, 'quarantine() still moves the file with rename()');
+t_ok($atRename  !== false && $pyRename !== false, 'quarantine() still moves the file with rename()');
 
 t_ok($atStat !== false && $atDisable !== false && $atStat < $atDisable,
     'the owner and mode are recorded BEFORE the file is disabled — after the '
   . 'chmod its mode is 0000 and the real one is gone');
 
-t_ok($atDisable !== false && $atRename !== false && $atDisable < $atRename,
+t_ok($pyOff !== false && $pyRename !== false && $pyOff < $pyRename,
     'the file is made inert BEFORE rename() — that is the execution window');
 
-t_ok($atDisable !== false && $atCopy !== false && $atDisable < $atCopy,
+t_ok($pyOff !== false && $pyCopy !== false && $pyOff < $pyCopy,
     'the file is made inert BEFORE the cross-device copy — the long window, '
   . 'and the one a hosting server actually takes');
 
@@ -72,8 +80,15 @@ t_contains($body, '$recMode !== 0 ? $recMode : null',
 // and unlinking the original. Each must undo the chmod. An unreadable file that
 // is still infected is the worst of both outcomes, and it is what the customer
 // is left with otherwise.
-t_eq(3, substr_count($body, 'self::restoreMode($filePath, $prevMode);'),
-    'every failure after the chmod restores the mode (copy, short copy, unlink)');
+// All three lie inside the try whose except puts the old mode back.
+$pyTry  = $pyOff === false ? false : strpos($mv, 'try:', $pyOff);
+$pyBack = strpos($mv, 'os.fchmod(pl.fd, old)');
+$inside = 0;
+foreach (['copy_out(pl.fd', 'n != pl.st.st_size', 'os.unlink(pl.name'] as $step) {
+    $at = strpos($mv, $step);
+    if ($pyTry !== false && $pyBack !== false && $at !== false && $pyTry < $at && $at < strpos($mv, 'except BaseException:', $pyTry) && strpos($mv, 'except BaseException:', $pyTry) < $pyBack) { $inside++; }
+}
+t_eq(3, $inside, 'every failure after the chmod restores the mode (copy, short copy, unlink)');
 
 // ── The quarantined copy's own bits, verified not trusted ────────────────────
 t_contains($body, 'chmod($dest, 0600)',

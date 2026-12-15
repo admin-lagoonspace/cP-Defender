@@ -214,9 +214,10 @@ t_eq([4199001, 4199004], $reaped,
 Scanner::setProcDir('/proc');
 
 // ══ 6. Structure the speed depends on ═══════════════════════════════════════
-$daemon = t_fn_body($src, 'scanBatchDaemon', 'php');
-t_ok($daemon !== '', 'scanBatchDaemon() exists');
-t_ok(strpos($daemon, 'cpuCapPrefix') === false,
+// One function builds both commands since SERV-65; the first half is clamd's.
+$daemon = (string) strstr(t_fn_body($src, 'ask', 'php'), '} else {', true);
+t_ok($daemon !== '', 'ask() exists');
+t_ok(strpos($daemon, 'cpuCapPrefix(') === false,
      'the clamd client is NOT wrapped in the CPU quota: the quota would cap the thin client, '
    . 'not the daemon, and only make the client wait');
 t_contains($daemon, 'timeout %d nice -n%d ionice -c3', 'timeout, nice and ionice stay on the client');

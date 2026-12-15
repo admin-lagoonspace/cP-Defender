@@ -8,8 +8,8 @@
  * open it. Checking that question properly turned up the case nobody had
  * asked about.
  *
- * The WHM plugin is registered acls=any, so every reseller on the server can
- * open it. Signing in with a password gave them 'user' and settings were
+ * The WHM plugin was registered acls=any then, so every reseller on the server
+ * could open it. Signing in with a password gave them 'user' and settings were
  * refused. Signing in with a WHM API TOKEN gave them 'root' -- the top of the
  * hierarchy -- because validateWhmToken() only asks WHM whether the token
  * works, and /json-api/version answers for every account, resellers included.

@@ -46,6 +46,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/LearnedSignatures.php';
+require_once __DIR__ . '/LinkWatch.php';
 
 class Verdicts
 {
@@ -155,6 +156,19 @@ class Verdicts
         $path = trim((string) ($t['file_path'] ?? ''));
         if ($path === '') {
             return ['success' => false, 'error' => "Finding #$threatId has no file path"];
+        }
+
+        // A link: the verdict holds while it leads to the same place (SERV-88).
+        // Reading it as a file would read what it points to.
+        if (is_link($path) && LinkWatch::isFinding((string) ($t['threat_name'] ?? ''))) {
+            $hash = LinkWatch::hash((string) @readlink($path));
+            if (!self::covering($path, $hash)) {
+                Database::insert('file_verdicts', ['file_path' => $path, 'sha256' => $hash, 'verdict' => self::NOT_MALWARE,
+                    'threat_name' => (string) $t['threat_name'], 'size' => 0, 'note' => mb_substr(trim($note), 0, 500),
+                    'created_by' => mb_substr(trim($by) !== '' ? trim($by) : 'unknown', 0, 64)]);
+            }
+            Database::query("UPDATE threats SET status='not_malware', resolved_at=?, action_taken='marked not malware' WHERE id=?", [time(), $threatId]);
+            return ['success' => true, 'verdict_id' => (int) (self::covering($path, $hash)['id'] ?? 0), 'sha256' => $hash, 'path' => $path];
         }
 
         // A quarantined file is not at its original path any more. Hash where it

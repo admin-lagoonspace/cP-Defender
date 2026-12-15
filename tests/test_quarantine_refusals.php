@@ -89,8 +89,8 @@ t_ok($there($p) && empty($d['success']), 'a never-quarantined finding deletes no
 $p = $other(date('Y-m-d', time() - 40 * $DAY), $id);
 Database::setSetting('policy_high_action', 'delete');
 $scanner->applyThreatPolicy($f, $id, 'high');
-t_eq([false, 'deleted', true], [$there($f), $stat($id), $there($p)],
-     'the delete policy closes its finding, although an unrelated copy has its name');
+t_eq([false, 'quarantined', true], [$there($f), $stat($id), $there($p)],
+     'the delete policy takes the file away with a copy, although an unrelated copy has its name');
 
 [$f, $id] = $mk('index.php');
 $p = $other(date('Y-m-d', time() - 40 * $DAY), $id);
@@ -429,16 +429,21 @@ if (DIRECTORY_SEPARATOR !== '/') {
 }
 Scanner::moveQuarantine($sb . '/mv9a/quarantine');
 t_eq([true, false, 'expired'], $clean($id, $row($id)['quarantine_path']), 'after `quarantine move`, even with no hash, the file goes on time');
-foreach (['hash' => [true, false, 'expired'], 'no hash' => [true, true, 'quarantine']] as $w => $expect) {
+// Certain, when it has the bytes recorded as they were taken (from 4.40.3 on) or
+// those of the detection. With neither, or with other bytes, it is kept.
+foreach (['hash' => [true, false, 'expired'], 'only the hash of what was taken' => [true, false, 'expired'],
+          'no hash' => [true, true, 'quarantine'], 'other bytes' => [true, true, 'quarantine']] as $w => $expect) {
     $fresh();
     [$f, $id] = $mk('index.php', $w === 'hash' ? [] : ['hash' => null]);
     $r = $scanner->quarantine($f, $id);
-    $to = $sb . '/mv9-' . ($w === 'hash' ? 1 : 2) . '/quarantine';
+    if ($w === 'no hash') { Database::query('UPDATE threats SET quarantine_hash=NULL WHERE id=?', [$id]); }
+    if ($w === 'other bytes') { file_put_contents($r['dest'], 'not what was taken'); }
+    $to = $sb . '/mv9-' . md5($w) . '/quarantine';
     @mkdir($to, 0700, true);
     rename(dirname($r['dest']), $to . '/' . $today);
     Database::setSetting('quarantine_dir', $to);
     t_eq($expect, $clean($id, $to . '/' . $today . '/' . basename($r['dest'])),
-         "moved without the rows being told ($w): " . ($w === 'hash' ? 'goes on time' : 'kept'));
+         "moved without the rows being told ($w): " . ($expect[1] ? 'kept' : 'goes on time'));
 }
 foreach ([$yday, date('Y-m-d', time() + $DAY)] as $day) {
     $fresh();

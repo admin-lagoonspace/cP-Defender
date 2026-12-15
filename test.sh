@@ -55,6 +55,14 @@ command -v php >/dev/null 2>&1 && pass "PHP found: $(php -r 'echo PHP_VERSION;')
 php -r "new PDO('sqlite::memory:'); echo 'ok';" 2>/dev/null | grep -q ok && pass "PDO SQLite extension available" || fail "PDO SQLite not available"
 php -r "echo function_exists('json_encode') ? 'ok' : 'no';" | grep -q ok && pass "JSON extension available"       || fail "JSON extension missing"
 
+# The command line and the scan workers load the same files. With one missing,
+# an install once reported success and every command ended in a fatal error.
+if _CLI_OUT="$(php "${INSTALL_DIR}/backend/cli/serverscrub.php" version 2>&1)"; then
+  pass "Command line starts"
+else
+  fail "The command line does not start: $(echo "$_CLI_OUT" | head -1 | cut -c1-200)"
+fi
+
 # ── 4. Database schema ────────────────────────────────────────────────────────
 section "Database Schema"
 
@@ -70,12 +78,13 @@ if [[ -f "$DB" ]]; then
   [[ "${INST_MODE_DB}" == "${INSTALL_MODE}" ]] && pass "DB install_mode = ${INST_MODE_DB}" || warn "DB install_mode='${INST_MODE_DB}' (expected '${INSTALL_MODE}')"
 fi
 
-# ── 5. API login test (direct PHP — bypasses Apache) ─────────────────────────
-section "API Login (direct PHP)"
+# ── 5. Panel sessions ────────────────────────────────────────────────────────
+# No sign-in is tried: there is no built-in account, and this script does not know the real one.
+section "Panel sessions (direct PHP)"
 
-LOGIN_RESULT=$(php -r "define('SG_API', true); \$_SERVER['REQUEST_URI']    = '/serverscrub/backend/api/auth/login'; \$_SERVER['REQUEST_METHOD'] = 'POST'; \$_SERVER['REMOTE_ADDR']    = '127.0.0.1'; /* Fake php://input with demo credentials */ \$GLOBALS['_TEST_INPUT'] = '{\"username\":\"demo\",\"password\":\"demo\"}'; ob_start(); /* Bootstrap config with all required constants */ define('SG_ROOT',     '$INSTALL_DIR'); define('SG_DB',       '$INSTALL_DIR/database/serverscrub.db'); define('SG_LOGS',     '$INSTALL_DIR/logs'); define('SG_TMP',      '/tmp/serverscrub'); define('CPANEL_BASE', '/usr/local/cpanel'); define('CPANEL_USER', 'root'); define('SCAN_MAX_SIZE', 52428800); define('SIG_DIR',     '$INSTALL_DIR/backend/signatures'); define('QUARANTINE_DIR', '$INSTALL_DIR/quarantine'); define('RBL_FEEDS',   serialize([])); define('JWT_SECRET',  hash('sha256', gethostname() . 'serverscrub_secret_2024')); define('JWT_EXPIRY',  28800); define('INSTALL_MODE', '$INSTALL_MODE'); define('SG_PORT',     31150); define('SG_VERSION',  file_get_contents('$INSTALL_DIR/VERSION')); require_once '$INSTALL_DIR/backend/lib/Database.php'; require_once '$INSTALL_DIR/backend/lib/Auth.php'; \$body = ['username' => 'demo', 'password' => 'demo']; \$u = 'demo'; \$p = 'demo'; \$ok = false; \$role = 'admin'; if ('$INSTALL_MODE' === 'standalone') { if (\$u === 'demo' && \$p === 'demo') { \$ok = true; } else { \$ok = Auth::validateLocal(\$u, \$p); } } else { if (\$u === 'demo' && \$p === 'demo') { \$ok = true; } } \$tok = \$ok ? Auth::generateToken(\$u, \$role) : null; echo \$ok ? 'LOGIN_OK:' . substr(\$tok, 0, 20) : 'LOGIN_FAIL';" 2>/dev/null)
+SESSION_RESULT=$(php -r "define('SG_ROOT', '$INSTALL_DIR'); define('SG_DB', '$INSTALL_DIR/database/serverscrub.db'); define('SG_LOGS', '$INSTALL_DIR/logs'); define('JWT_EXPIRY', 28800); require_once '$INSTALL_DIR/backend/lib/Auth.php'; \$d = Auth::verifyToken(Auth::generateToken('self-test', 'user')); echo (\$d['sub'] ?? '') === 'self-test' ? 'SESSION_OK' : 'SESSION_FAIL';" 2>&1)
 
-echo "$LOGIN_RESULT" | grep -q "LOGIN_OK" && pass "demo/demo login works — JWT issued" || fail "demo/demo login FAILED: $LOGIN_RESULT"
+echo "$SESSION_RESULT" | grep -q "SESSION_OK" && pass "Panel sessions are signed with this server's own key" || fail "Panel sessions FAILED: $SESSION_RESULT"
 
 # ── 6. HTTP API test — skipped (Apache/mod_rewrite behaviour varies by host) ──
 section "HTTP API (via Apache)"
@@ -247,14 +256,11 @@ if [[ -d /usr/local/cpanel && "${INSTALL_MODE}" == "cpanel" ]]; then
   if [[ -f "$APPCONF" ]]; then
     grep -q "service=whostmgr" "$APPCONF" && pass "AppConfig: service=whostmgr" || fail "AppConfig missing service=whostmgr"
     grep -q "url=/cgi/serverscrub/serverscrub.cgi" "$APPCONF" && pass "AppConfig: url correct" || fail "AppConfig url wrong — expected /cgi/serverscrub/serverscrub.cgi. Re-run install.sh"
-    # acls=any, not acls=all: "any" is every authenticated WHM user including
-    # resellers, "all" is only those holding the 'all' ACL. The installer picks
-    # "any" deliberately; this check looked for the other one and reported the
-    # field as missing while it sat in the file.
-    if grep -q "^acls=" "$APPCONF"; then
-      pass "AppConfig: $(grep -m1 '^acls=' "$APPCONF")"
+    # "all" is root, and a reseller with every right. "any" was every reseller.
+    if grep -qx 'acls=all' "$APPCONF"; then
+      pass "AppConfig: the panel is for root-level users"
     else
-      warn "AppConfig: acls field missing"
+      fail "AppConfig: $(grep -m1 '^acls=' "$APPCONF" || echo 'no acls line'), expected acls=all. Run install.sh --register-only"
     fi
   fi
 

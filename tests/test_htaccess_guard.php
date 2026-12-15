@@ -209,8 +209,8 @@ ht_detect($f, 'Test.Shell');
 t_ok(!file_exists($f), 'a file inside a directory named .htaccess is handled as before');
 $f  = ht_file($work . '/a', 'beside.php', t_inert_payload('beside'));
 $id = ht_detect($f, 'Test.Shell');
-t_ok(!file_exists($f), 'the shell beside a .htaccess is deleted as before');
-t_eq('deleted', ht_row($id)['status'], 'and recorded so');
+t_ok(!file_exists($f), 'the shell beside a .htaccess is taken away as before');
+t_eq('quarantined', ht_row($id)['status'], 'and recorded so: with a copy, since no rule deletes for good any more');
 
 // ── Symbolic link ───────────────────────────────────────────────────────────
 $target = ht_file($work . '/target', 'real.conf');

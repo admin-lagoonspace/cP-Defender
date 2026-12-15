@@ -34,6 +34,10 @@ $o = "<?php\n// INERT TEST FIXTURE\n";
 $A = 'sql_admin_creator'; $V = 'sql_admin_creator_review';
 $fixed = "  \$login = 'recovery_admin'; \$pass = bin2hex(random_bytes(8));\n";
 
+$once  = "\$db = new mysqli('db.invalid', 'u7', 'inert', 'd7');\n\$db->query(\"DELETE FROM wpx_users WHERE user_login = 'zq_sys'\");\n"
+       . "\$db->query(\"INSERT INTO wpx_users (user_login, user_pass, user_email) VALUES ('zq_sys', '\" . md5('x') . \"', 'a@x.invalid')\");\n\$id = \$db->insert_id;\n"
+       . "\$db->query(\"INSERT INTO wpx_usermeta (user_id, meta_key, meta_value) VALUES (\$id, 'wpx_capabilities', 'a:1:{s:13:\\\"administrator\\\";b:1;}')\");\n";
+
 return [
     ['the planted admin creator', 'qhzkwe47.php', "$o$names$hunt$read$made$ins  }\n}\n", 'moved', $A],
     ['one that deletes itself afterwards', 'pmvtra90.php', "$o$names$hunt$read$made$ins  }\n}\n@unlink(__FILE__);\n", 'moved', 'self_deleting_script'],
@@ -51,6 +55,12 @@ return [
     ['one whose INSERT names no columns', 'wqzbna77.php',
      $o . $names . $hunt . $read . "  \$l = \$first[rand(0, 2)] . rand(1000, 9999);\n  \$db->query('INSERT INTO ' . \$db->real_escape_string(\$p) . \"users VALUES (NULL, '\$l', '\" . md5('x') . \"', '', '', '', NOW(), '', 0, '')\");\n"
         . "  \$db->query(\"INSERT INTO \" . \$p . \"usermeta VALUES (NULL, 1, '\" . \$p . 'capabilities' . \"', 'administrator')\");\n}\n", 'moved', $A],
+
+    // SERV-82: 32 of these on 11 sites, each different. Nothing is read from wp-config.php.
+    ['the one-time creator with the password written in', '.wp-tmp-4821.php', "$o$once@unlink(__FILE__);\n", 'moved', 'one_time_admin_creator'],
+    ['the same with PDO and an ordinary name', 'old/x7.php',
+     str_replace(["new mysqli('db.invalid', 'u7', 'inert', 'd7')", 'real_escape_string'], ["new PDO('mysql:host=db.invalid;dbname=d7', 'u7', 'inert')", 'quote'], $o . $once) . "unlink(__FILE__);\n", 'moved', 'one_time_admin_creator'],
+    ['a recovery script that reads wp-config.php and removes itself', 'recover-once.php', "$o\$f = __DIR__ . '/wp-config.php';\n$read$fixed{$ins}unlink(__FILE__);\n", 'moved', 'self_deleting_script'],
 
     // ── Genuine tools ───────────────────────────────────────────────────────
     ['an admin-recovery script with the login written in', 'recover.php',

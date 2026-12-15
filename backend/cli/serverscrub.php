@@ -46,10 +46,14 @@ require_once $BASE . '/lib/SignatureSuppressions.php';
 require_once $BASE . '/lib/MassDetection.php';
 require_once $BASE . '/lib/LearnedSignatures.php';
 require_once $BASE . '/lib/RuleWithdrawal.php';
+require_once $BASE . '/lib/WeakPatterns.php';
+require_once $BASE . '/lib/GenuineQuarantine.php';
 require_once $BASE . '/lib/Prevent.php';
 require_once $BASE . '/lib/CoreIntegrity.php';
 require_once $BASE . '/lib/WpConfigRepair.php';
 require_once $BASE . '/lib/PreventReport.php';
+require_once $BASE . '/lib/ToolkitFolder.php';
+require_once $BASE . '/lib/LinkWatch.php';
 
 // ── Arg parsing ───────────────────────────────────────────────────────────────
 $argv0 = 'serverscrub';
@@ -957,7 +961,7 @@ try {
     /* Stop reinfection automatically (SERV-45).
      *
      *   core-check                 the daily run (resumes; 45-minute budget)
-     *   core-check --due           installs the monitor queued, 15 min quiet
+     *   core-check --due           installs the monitor queued, and files waiting for a second look
      *   core-check --install <dir> [rel ...]   one install now
      *   wpconfig-check <path>      code after wp-settings.php
      *   prevent-report [--send]    print (or send) the morning report
@@ -991,6 +995,34 @@ try {
             exit(2);
         }
         echo json_encode(WpConfigRepair::check($p), JSON_UNESCAPED_SLASHES) . PHP_EOL;
+        exit(0);
+    }
+
+    // The live monitor saw a hacker toolkit folder (SERV-76). Same code as the scan.
+    case 'toolkit-check': {
+        $d = (string) ($rest[0] ?? '');
+        if (!ToolkitFolder::isTop($d) && !ToolkitFolder::byContent($d)) {
+            fwrite(STDERR, "usage: serverscrub toolkit-check <path to a toolkit's folder>\n");
+            exit(2);
+        }
+        $r = (new Scanner())->toolkitCheck($d);
+        echo json_encode(['findings' => count($r['threats']), 'scripts' => $r['scripts'], 'configs' => $r['configs']]) . PHP_EOL;
+        exit(0);
+    }
+
+    // Links the live monitor saw appear (SERV-88). Same code as the scan.
+    // `link-check --restore <id>` puts a removed link back.
+    case 'link-check': {
+        need_root();
+        if (($rest[0] ?? '') === '--restore') {
+            $r = LinkWatch::restore((int) ($rest[1] ?? 0)) ?? ['success' => false, 'error' => 'that finding is not a removed link'];
+            echo json_encode($r) . PHP_EOL;
+            exit($r['success'] ? 0 : 1);
+        }
+        $sc = new Scanner();
+        $n = 0;
+        foreach (array_slice($rest, 0, 200) as $p) { $n += $sc->linkCheck((string) $p) !== null ? 1 : 0; }
+        echo json_encode(['links' => min(200, count($rest)), 'findings' => $n]) . PHP_EOL;
         exit(0);
     }
 
@@ -1050,7 +1082,8 @@ try {
             /* A report about a directory tree (SG.Anomaly.*), or any row whose
              * path is a directory, is never acted on -- dry run or not. */
             $ro = Scanner::reportOnlyFinding((string) $t['threat_name'], $path)
-               ?? Scanner::reviewOnlyFinding((string) $t['threat_name']);
+               ?? Scanner::reviewOnlyFinding((string) $t['threat_name'])
+               ?? Scanner::flaggedOnly($id);
             if ($ro !== null) {
                 $counts['report-only'] = ($counts['report-only'] ?? 0) + 1;
                 printf("  id=%-6d %-8s %-28s REPORT ONLY  %s%s", $id,
@@ -1144,6 +1177,40 @@ try {
             echo json_encode($r) . PHP_EOL;
             break;
         }
+        if ($sub === 'withdraw-official') {
+            // What was learned from files wordpress.org publishes. install.sh
+            // calls it at every install and upgrade.
+            need_root();
+            $r = RuleWithdrawal::official(in_array('--dry-run', $rest, true));
+            echo ($r['dry_run'] ? 'Would forget ' : 'Forgot ') . $r['rows'] . ' fingerprint(s) learned from ' . $r['sources']
+               . ' official WordPress or plugin file(s); kept ' . $r['operator_kept'] . ' taught by an operator.' . PHP_EOL;
+            if ($r['unchecked'] > 0) { echo $r['unchecked'] . ' learned file(s) were not checked, time was up: run it again.' . PHP_EOL; }
+            break;
+        }
+        if ($sub === 'withdraw-weak') {
+            // Once: what was learned from "something here is encoded" (SERV-85).
+            // install.sh calls it at every install and upgrade.
+            need_root();
+            $r = WeakPatterns::withdraw();
+            if ($r['error'] !== '') { fail('Nothing was changed: ' . $r['error']); }
+            echo $r['done'] ? 'Already done; nothing changed.' . PHP_EOL
+                : 'Forgot ' . $r['forgotten'] . ' fingerprint(s) learned from weak patterns. Files in quarantine to check: '
+                  . count($r['listed']) . PHP_EOL;
+            foreach (array_slice(array_unique($r['listed']), 0, 20) as $p) { echo '  ' . $p . PHP_EOL; }
+            break;
+        }
+        if ($sub === 'withdraw-hosts') {
+            // Web addresses anybody may use, learned from links in malware.
+            // install.sh calls it at every install and upgrade.
+            need_root();
+            $r = LearnedSignatures::withdrawHosts();
+            if ($r['error'] !== '') { fail('Not finished: ' . $r['error']); }
+            echo 'Forgot ' . count($r['hosts']) . ' web address(es) that anybody may use'
+               . ($r['hosts'] ? ': ' . implode(', ', array_slice($r['hosts'], 0, 20)) : '')
+               . '. Files in quarantine to check: ' . count($r['marked']) . PHP_EOL;
+            foreach (array_slice(array_unique($r['marked']), 0, 20) as $p) { echo '  ' . $p . PHP_EOL; }
+            break;
+        }
         if ($sub === 'forget') {
             need_root();
             $sha = (string) ($rest[1] ?? '');
@@ -1169,6 +1236,42 @@ try {
         case 'status':
             out(Scanner::quarantineUsage());
             break;
+
+        // Genuine wordpress.org files an earlier version took by mistake
+        // (SERV-77). install.sh calls it at every update; it moves nothing
+        // unless an id is given to restore.
+        case 'missing': {
+            // Official files that are gone from the sites. Reads only.
+            need_root();
+            $m = GenuineQuarantine::missing();
+            $say = in_array('--all', $rest, true) ? count($m['files']) : 200;
+            echo count($m['files']) . ' official file(s) are missing from the sites. Nothing was restored.' . PHP_EOL;
+            foreach (array_slice($m['files'], 0, $say) as $x) {
+                echo '  ' . $x['path'] . ' | ' . $x['official'] . ' | '
+                   . ($x['removed'] ? 'removed by ServerScrub' : 'no record of who removed it') . ' | '
+                   . ($x['id'] > 0 ? 'copy in quarantine, finding #' . $x['id'] . ': serverscrub quarantine genuine restore ' . $x['id'] : 'no copy here; take it from ' . $x['get']) . PHP_EOL;
+            }
+            if (count($m['files']) > $say) { echo '  and ' . (count($m['files']) - $say) . ' more: serverscrub quarantine missing --all' . PHP_EOL; }
+            echo $m['sites'] > 0 ? '  Looked at our own records and at WordPress in ' . $m['sites'] . ' site(s).' . PHP_EOL
+                : '  Looked at our own records only: no WordPress site has been discovered yet, so a file we have no record of is not listed.' . PHP_EOL;
+            foreach ($m['incomplete'] as $root => $n) { echo '  ' . $root . ' lacks ' . $n . ' files of WordPress: reinstall it' . PHP_EOL; }
+            if ($m['unchecked'] > 0) { echo '  ' . $m['unchecked'] . ' file(s) could not be checked: wordpress.org did not answer' . PHP_EOL; }
+            break;
+        }
+        case 'genuine': {
+            need_root();
+            if (($rest[1] ?? '') === 'restore') {
+                $id = (int) ($rest[2] ?? 0);
+                if ($id <= 0) { fail('usage: serverscrub quarantine genuine [restore <id>]'); }
+                $r = GenuineQuarantine::restore($id, 'cli') ?? ['success' => false, 'error' => 'this is not a genuine wordpress.org file in quarantine'];
+                echo $r['success'] ? 'Restored.' . PHP_EOL : ($r['error'] ?? 'Not restored') . PHP_EOL;
+                exit($r['success'] ? 0 : 1);
+            }
+            $g = GenuineQuarantine::mark();
+            echo count($g) . ' genuine file(s) in quarantine.' . PHP_EOL;
+            foreach (array_slice($g, 0, 40) as $x) { echo '  #' . $x['id'] . ' ' . $x['path'] . ' (' . $x['what'] . '): ' . $x['why'] . PHP_EOL; }
+            break;
+        }
 
         // Date files quarantined by older versions. Deletes nothing.
         case 'reconcile': {
@@ -1196,6 +1299,9 @@ try {
             }
             echo 'Deleted at their deadline: ' . (int)$r['expired'] . PHP_EOL;
             echo 'Could not be deleted:      ' . (int)$r['failed'] . PHP_EOL;
+            if ((int) $r['refused'] > 0) {
+                echo 'Kept, restore was refused: ' . (int) $r['refused'] . PHP_EOL;
+            }
             echo 'Resolved records retired:  ' . (int)$r['records_retired'] . PHP_EOL;
             echo 'Still quarantined:         ' . (int)$r['kept'] . PHP_EOL;
             if ($r['stopped'] !== '') {
@@ -1273,6 +1379,7 @@ try {
                                              ? (string) (@posix_getpwuid(posix_geteuid())['name'] ?? 'root')
                                              : 'root'),
                 'clear_verdict' => $has('clear-verdict'),
+                'accept_changed' => $has('accept-changed'),
             ];
             $modeFlag = $flag('mode');
             if ($modeFlag !== null && $modeFlag !== '') {
@@ -1335,6 +1442,10 @@ try {
                     }
                 }
             }
+            if ((int) $r['confirm'] > 0) {
+                echo PHP_EOL . 'CHANGED: ' . (int) $r['confirm'] . ' of these. ' . QuarantineRestore::CHANGED . PHP_EOL
+                   . '         To restore them all the same, add --accept-changed to this command.' . PHP_EOL . PHP_EOL;
+            }
             if (!empty($r['skipped']['the quarantined copy is not on disk any more'])) {
                 echo '  Looked in: ' . implode(', ', QuarantineRestore::searchedDirs()) . PHP_EOL;
             }
@@ -1343,6 +1454,10 @@ try {
                 echo 'Ownership:       ' . (int) $own['from_record'] . ' from the record, '
                    . (int) $own['inferred'] . ' inferred from the directory, '
                    . (int) $own['not_changed'] . ' not set' . PHP_EOL;
+                if ((int) $r['default_mode'] > 0) {
+                    echo 'Permissions:     ' . (int) $r['default_mode'] . ' had none recorded and got 644, or 600 for '
+                       . 'a file with passwords or outside a web folder' . PHP_EOL;
+                }
                 echo 'Still in quarantine for this scope: '
                    . number_format((int) $r['remaining']) . PHP_EOL;
                 if ((int) $r['verdicts'] > 0) {
@@ -1622,8 +1737,11 @@ Usage: serverscrub <command> [args] [--json]
   learn <file...>              Learn fingerprints from confirmed malware samples
   learned [list|forget <sha>]  What ServerScrub has learned, or forget one source
   learned withdraw <rule>      Forget what a corrected rule learned from its false positives
+  learned withdraw-weak        Forget what was learned from files that are only encoded (once)
+  learned withdraw-hosts       Forget common web addresses that were learned from links in malware
+  learned withdraw-official    Forget what was learned from WordPress's and plugins' own files [--dry-run]
   quarantine status            Show where quarantine is and how big
-  quarantine sweep             Apply retention now: expire, reconcile and retire records\n  quarantine prune [days]      Delete quarantined files older than N days\n  quarantine move <dir>        Relocate quarantine to another volume\n  quarantine restore <scope>   Put quarantined files back. DRY RUN unless --apply.\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n                               Scope: --job=N --signature=NAME --account=USER\n                               --ext=tar,gz,zip --path=/abs/file --id=N[,N...]\n                               Also: --limit=N --batch=N --mode=0644 --clear-verdict\n  license status               Show license state
+  quarantine sweep             Apply retention now: expire, reconcile and retire records\n  quarantine prune [days]      Delete quarantined files older than N days\n  quarantine genuine           Official files held in quarantine; restore <id> puts one back\n  quarantine missing [--all]   Official files gone from the sites, and where to get them. Reads only\n  quarantine move <dir>        Relocate quarantine to another volume\n  quarantine restore <scope>   Put quarantined files back. DRY RUN unless --apply.\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n                               Scope: --job=N --signature=NAME --account=USER\n                               --ext=tar,gz,zip --path=/abs/file --id=N[,N...]\n                               Also: --limit=N --batch=N --mode=0644 --clear-verdict --accept-changed\n  license status               Show license state
   license activate <key>       Store and verify a license key
   license refresh              Force a re-check against the server
   license identity             Show the domain/IP this server reports

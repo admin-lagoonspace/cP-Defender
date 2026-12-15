@@ -101,7 +101,7 @@ with open(planted, 'w') as fh:
 
 # And something the monitor has no business opening, to confirm the sweep still
 # goes through interesting() rather than handing over every file it finds.
-with open(os.path.join(newdir, 'holiday.jpg'), 'w') as fh:
+with open(os.path.join(newdir, 'holiday.pdf'), 'w') as fh:
     fh.write('not php')
 
 ok(hasattr(mon, 'add_watch_tree'),
@@ -138,7 +138,7 @@ ok(planted in handled,
    'CREATE event was delivered to nobody -- there was no watch yet -- so '
    'watching without sweeping would miss the payload that arrived in that '
    'window just as completely as before')
-ok(not any(f.endswith('.jpg') for f in handled),
+ok(not any(f.endswith('.pdf') for f in handled),
    'and the sweep still goes through interesting(), so it does not open '
    'every file in the tree')
 

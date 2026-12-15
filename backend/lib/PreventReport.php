@@ -80,7 +80,7 @@ class PreventReport
 
         $cov = Prevent::coverage();
         $notVerified = Database::fetchAll("SELECT install_path, state, detail FROM core_verify
-                                            WHERE state IN ('not_verified','skipped','too_many') ORDER BY install_path");
+                                            WHERE state IN ('not_verified','skipped','too_many','mixed') ORDER BY install_path");
 
         $top = [];
         $hb = (int) Database::setting('rt_heartbeat', '0');

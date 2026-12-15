@@ -24,7 +24,13 @@ if (DIRECTORY_SEPARATOR === '\\') {
     return;
 }
 
-/** [what it is, where, content, 'moved' | 'left' | 'clean', rule] */
+/**
+ * [what it is, where, content, 'moved' | 'left' | 'one' | 'clean', rule]
+ *
+ * 'one': a rule that acts elsewhere, left in a plugin because nothing else
+ * speaks against the file (round 8, 14 Dec: genuine login and cache plugins do
+ * the same). Outside plugins and themes the same file is moved.
+ */
 $CASES = [];
 $login = function (string $extra): string {
     return "<?php\n// INERT\nadd_action('init', function () {\n  if (empty(\$_GET['zq'])) return;\n"
@@ -35,14 +41,17 @@ $write = function (string $to, string $then): string {
          . "  file_put_contents(WP_CONTENT_DIR . '/cache/$to', base64_decode(\$raw));\n  $then\n}, 1);\n";
 };
 $PL = 'wp-content/plugins/zq/';
-$CASES[] = ['a login by a stored token', $PL . 'a.php', $login(''), 'moved', 'auth_cookie_from_request'];
+$OUT = 'zq/';      // a folder of the site that is no plugin
+$CASES[] = ['a login by a stored token', $OUT . 'a.php', $login(''), 'moved', 'auth_cookie_from_request'];
+$CASES[] = ['a login by a stored token in a plugin', $PL . 'a.php', $login(''), 'one', 'auth_cookie_from_request'];
 $CASES[] = ['the same beside an unrelated delete', $PL . 'b.php', $login("delete_user_meta(1, '_zq_x');"), 'left', 'auth_cookie_from_request_review'];
 $CASES[] = ['an LMS registration with an unrelated delete', $PL . 'c.php',
     "<?php\nclass Zq {\n  function reg() { \$id = wp_insert_user(array('user_login' => \$_POST['l'], 'user_pass' => \$_POST['p']));\n"
   . "    update_user_meta(\$id, 'bio', \$_POST['b']); wp_set_auth_cookie(\$id); }\n"
   . "  function dismiss() { delete_user_meta(get_current_user_id(), 'notice'); }\n}\n", 'left', 'auth_cookie_from_request_review'];
 $CASES[] = ['a magic link that uses its key up', $PL . 'd.php', $login("delete_user_meta(1, '_zq_token');"), 'clean', ''];
-$CASES[] = ['a stored payload written as PHP', $PL . 'e.php', $write('zq.php', ''), 'moved', 'self_healing_dropper'];
+$CASES[] = ['a stored payload written as PHP', 'wp-content/mu-plugins/e.php', $write('zq.php', ''), 'moved', 'self_healing_dropper'];
+$CASES[] = ['a stored payload written as PHP by a plugin', $PL . 'e.php', $write('zq.php', ''), 'one', 'self_healing_dropper'];
 $CASES[] = ['a stored payload written as .css and included', $PL . 'f.php',
             $write('zq.css', "include WP_CONTENT_DIR . '/cache/zq.css';"), 'left', 'self_healing_dropper_review'];
 $CASES[] = ['a stored stylesheet written out', $PL . 'g.php', $write('zq.css', ''), 'clean', ''];
@@ -68,7 +77,7 @@ $judge = function (string $engine, array $paths, callable $row) use ($CASES): vo
         t_eq($want === 'clean' ? null : "SG.WP.$rule", $r['threat_name'] ?? null, "$engine finding on $what");
         t_eq($want !== 'moved', $there, $want === 'moved'
             ? "$engine takes it out of the site: $what" : "$engine leaves the file exactly where it was: $what");
-        if ($want === 'left') { t_eq('active', $r['status'] ?? null, "$engine keeps it open for a person: $what"); }
+        if ($want === 'left' || $want === 'one') { t_eq('active', $r['status'] ?? null, "$engine keeps it open for a person: $what"); }
         if ($want === 'moved') { t_eq('quarantined', $r['status'] === 'deleted' && strpos($rule, 'sql_') !== 0 && strpos($rule, 'packed_') !== 0
             ? 'quarantined' : $r['status'], "$engine records it: $what"); }
     }
@@ -94,7 +103,7 @@ $cw = $plant($ctx['sandbox'] . '/cw');
 $kit = new ReflectionMethod('Scanner', 'kitCheck');
 $kit->setAccessible(true);
 foreach ($CASES as $i => [$what, , , $want, $rule]) {
-    if (!preg_match('/^(?:sql_|packed_)/', $rule)) { continue; }
+    if (!preg_match('/^(?:sql_|packed_|standalone_)/', $rule)) { continue; }
     $kit->invoke($sc, $cw[$i], $job);
     $r = $row($cw[$i]);
     t_eq("SG.WP.$rule", $r['threat_name'] ?? null, "the ClamAV walk: finding on $what");
@@ -103,7 +112,7 @@ foreach ($CASES as $i => [$what, , , $want, $rule]) {
 
 // contain-active and apply-policy go through the same call, after the fact.
 foreach ($CASES as $i => [$what, , , $want]) {
-    if ($want !== 'left') { continue; }
+    if ($want !== 'left' && $want !== 'one') { continue; }
     $r = $row($paths[$i]);
     $a = $sc->applyThreatPolicy($paths[$i], (int) $r['id'], 'critical', $r['threat_name'], $job);
     t_ok($a['action'] === 'flagged' && is_file($paths[$i]), "asking the policy again later still leaves it: $what");
@@ -121,7 +130,7 @@ copy("$repo/VERSION", "$root/VERSION");
 $paths = $plant($root . '/home');
 file_put_contents("$root/in.json", json_encode(['paths' => $paths, 'set' => $SET, 'q' => "$root/quarantine"]));
 file_put_contents("$root/drive.py", <<<'PY'
-import importlib.util, json, os, sys
+import importlib.util, json, os, sys, time
 root = sys.argv[1]
 s = importlib.util.spec_from_file_location('m', root + '/backend/daemon/monitor.py')
 m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
@@ -133,6 +142,8 @@ m.db_set(c, 'quarantine_dir', j['q'])
 paths = j['paths'] if isinstance(j['paths'], list) else list(j['paths'].values())
 for p in paths:
     m.handle(c, p)
+# Findings in a plugin folder with no plugin in it yet wait two minutes (SERV-77).
+m.packages_due(c, None, time.time() + 1000)
 m.prevent_flush(c)
 out = {}
 for p in paths:
@@ -146,6 +157,7 @@ back = [p for p in paths if out[p] and m.heuristic(p, open(p, 'rb').read() if os
         and m.heuristic(p, open(p, 'rb').read())[0] in m.REPORT_RULES]
 for p in back:
     m.handle(c, p)
+m.packages_due(c, None, time.time() + 1000)
 out['back'] = [len(back), len(calls), len(m._prevent_pending)]
 print(json.dumps(out))
 PY

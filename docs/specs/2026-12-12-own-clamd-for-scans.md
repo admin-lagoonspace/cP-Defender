@@ -239,3 +239,43 @@ so on a loaded machine the check came first (12 of 142 starts; 0 of 120 idle).
 - Seams for the tests: `$binDirs`, `$runDirGrace`, and `/run/systemd/system` is now
   looked for under `$runBase`. The production values are the same as before.
 - Not changed: the three minors.
+
+## Addition 2026-12-14: the limit follows the load
+
+Asked for: scans at 13 to 23 files/s on an 8-core server that was a third to a
+half idle.
+
+- `OwnClamd::ceiling()`: `cpu_limit_percent` of the machine, at most
+  `scan_cpu_share_max` (25) percent of it, never below `cpu_limit_percent` of one
+  core. 8 cores: 200 % of one core. 1 or 2 cores: unchanged.
+- `OwnClamd::want()`: half of (idle + the daemon's own use), in steps of 50 up, at
+  once down; the old limit when the load average without our own work is above the
+  number of cores, and when `/proc` cannot be read. Waiting for the disk is not idle.
+- `OwnClamd::pace()` writes the quota of our own unit in the cgroup file (v1 and v2)
+  and reads it back. Not `systemctl set-property`: it leaves a drop-in for the next
+  start. A `daemon-reload` puts the old limit back until the next look.
+- `Scanner::ask()` sends an untroubled batch over 1 to 4 `clamdscan`. After a cut-off
+  it is one again, so the first file without an answer is still the slow one.
+- `--multiscan` does nothing with `--file-list`, so it was no way to do this.
+
+**Measured** (systemd image, ClamAV 1.4.7 with the full database, cgroup v2, 16
+cores, 12,068 files of genuine packages and samples, same tree and an empty
+database each time):
+
+| | files/s | clamd, % of one core | memory of the daemon |
+|---|---|---|---|
+| before | 54.6 | 49 | 993 MB |
+| share 12 (192 %, as on 8 cores) | 153.3 | 149 | 991 MB |
+| share 25 (400 %) | 196.9 | 200 | 997 MB |
+
+The 107 findings were the same each time. With 16 busy processes the quota was back
+at 50 % within about 12 s and rose again within 16 s of their end. A stop took 0.2 s,
+the daemon was gone within 20 s, and the next scan found the same 107.
+
+**Not proven here:** cgroup v1 on a real kernel (only its files in a test), and the
+gain on a production disk.
+
+**Not done: skipping files unchanged since a clean scan.** There is no such memory
+today; only clamd's own cache, which ends with the daemon. Our rules judge a file by
+its place, its neighbours and what is recorded in the database, so "this file has not
+changed" does not mean "the answer has not changed". It needs its own spec.

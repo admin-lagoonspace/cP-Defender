@@ -51,6 +51,7 @@ NUMERIC_OK = re.compile(
           \d+                                   # literal
         | Number\([^)]*\)                       # Number(x)
         | parseInt\([^)]*\)
+        | jsArg\(.*\)                          # writes its own, escaped, quotes
         | [A-Za-z_$][\w$]*\.(?:id|ID|length|count|index|idx)\b
         | (?:id|tid|rid|jobId|n|i|idx|index|count|num|row)\b
         )
