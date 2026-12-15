@@ -97,10 +97,13 @@
         <p>It also quarantines certain web shells and other suspicious files on its own. Both
            are controlled by the setting "Stop reinfection automatically", which you can switch
            off. Automatic quarantine for all other detections is off by default, so those wait
-           until you decide. Switched on, it deletes high and critical findings by default and keeps no
-           copy of them.</p>
+           until you decide. Switched on, it moves high and critical findings to quarantine as
+           well. It deletes a file without keeping a copy only when the file is an exact copy of
+           malware an administrator confirmed or whose fingerprint ships with ServerScrub.</p>
         <ul>
-          <li><strong>Load.</strong> Scan CPU is set to 50% by default. Where the server allows
+          <li><strong>Load.</strong> A scan starts at half of one CPU core by default and, while
+             the server is quiet, may use half of what is spare, up to a quarter of the cores,
+             always at the lowest priority. Where the server allows
              it, that is a kernel quota; otherwise it uses <code>cpulimit</code>, and failing
              that only <code>nice</code>, which is a priority and not a cap. The panel shows
              which one you got.</li>
@@ -172,8 +175,8 @@
          default, ServerScrub quarantines only certain web shells and other suspicious files on
          its own. For other detections, someone has to look and press the button.</p></div>
       <div class="row"><p><strong>Quarantine is not long-term storage.</strong> A daily clean-up
-         removes quarantined files, and an older file can go at the first one. Don't count on
-         restoring a file after that.</p></div>
+         removes quarantined files once their time is up. Don't count on restoring a file after
+         that.</p></div>
       <div class="row"><p><strong>No automatic mail cut-off.</strong> If you want an account stopped
          the moment it passes a limit, this will not do it. It shows an alert, and you act. Mail
          it cannot attribute to an account does not count towards that account's alert.</p></div>

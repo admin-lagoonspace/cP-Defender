@@ -58,8 +58,8 @@
         <ul>
           <li>ClamAV where it is installed, plus our own signature and heuristic rules</li>
           <li>The Quarantine button moves a file aside rather than deleting it. Restore a false
-              positive before the next daily clean-up: a file last changed more than a week
-              ago is normally removed then, and afterwards ServerScrub may be unable to
+              positive before the daily clean-up removes it. When that happens depends on your
+              settings, not on the file's age, and afterwards ServerScrub may be unable to
               restore a file even if it is still on disk</li>
           <li>Mark a finding as <em>not malware</em>: the verdict is tied to the file's exact
               contents, so the same file is cleared but a changed one is reported again</li>

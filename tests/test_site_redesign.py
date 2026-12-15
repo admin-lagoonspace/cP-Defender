@@ -206,9 +206,9 @@ for p in PAGES:
 #               exists only without CSF.
 #   uninstall   /home/malscan_quarantine is not where quarantine is kept, and the
 #               database that can restore the quarantine is deleted.
-#   quarantine  no number of days is a rule, "up to 7 days" included: the sweep
-#               deletes by file mtime, which rename() keeps, so a file last
-#               changed over a week ago normally goes at the first one. And a
+#   quarantine  no number of days is a rule, "up to 7 days" included. Since
+#               4.40.3 the sweep deletes by a deadline recorded at quarantine
+#               time that depends on settings, not by file age. And a
 #               file still on disk may not be restorable: the sweep retires a
 #               button-quarantined row without deleting its file.
 #   lfd/CSF     only exact addresses in csf.deny / csf.allow are matched: not
@@ -252,10 +252,11 @@ def feature_copy(html):
 
 
 AMOUNT = r'(?:\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten|twelve|several|few)'
-# The one permitted mention of a period: how old the FILE is, not how long it is kept.
-FILE_AGE = 'last changed more than a week ago'
-CLEANUP = ('before the next daily clean-up',
-           FILE_AGE + ' is normally removed then',
+# Since 4.40.3 the clean-up goes by a deadline recorded at quarantine time
+# (Quarantine::deadline()); the file's age is not used. The earlier permitted
+# period, "last changed more than a week ago", is now false and no longer exempt.
+CLEANUP = ('before the daily clean-up removes it',
+           "not on the file's age",
            'may be unable to restore',
            'still on disk')
 
@@ -266,8 +267,8 @@ CLEANUP = ('before the next daily clean-up',
 REVIEWED = (
     'Backups. The real-time monitor pauses while JetBackup or rsync is running. The scheduled '
     'scan does not pause for backups by default.',
-    "Quarantine is not long-term storage. A daily clean-up removes quarantined files, and an "
-    "older file can go at the first one. Don't count on restoring a file after that.",
+    "Quarantine is not long-term storage. A daily clean-up removes quarantined files once their "
+    "time is up. Don't count on restoring a file after that.",
 )
 
 
@@ -294,12 +295,23 @@ def false_claims(pages):
                 hit('being in quarantine does not mean restorable (finding 2)', b)
             if quarantine and re.search(
                     r'\b%s[ -](?:hours?|days?|weeks?)\b|\bsame day\b|less for some|some files'
-                    % AMOUNT, lb.replace(FILE_AGE, '')):
+                    % AMOUNT, lb):
                 hit('no keeping time is a rule (finding 3)', b)
-            if quarantine and re.search(r'\bowner|\bpermissions\b|\bas it was\b', lb):
-                hit('a panel restore puts back neither owner nor mode', b)
+            if quarantine and re.search(r'\bolder files?\b|\blast changed\b|\bfirst one\b', lb):
+                hit('the clean-up goes by a recorded deadline, not by file age (4.40.3)', b)
+            # 4.40.3 puts back the recorded mode, owner and group; where none was
+            # recorded it uses 644 or 600. Saying "as it was" or "always" overclaims.
+            if quarantine and re.search(
+                    r'\bas it was\b|\bexactly as\b|\balways\b[^.]*\b(?:owner|permissions|mode)\b', lb):
+                hit('a restore puts back the recorded owner and mode, not always the original', b)
             if re.search(r'auto\w*[- ]quarantine', lb) and 'aside' in lb:
                 hit('auto-quarantine deletes high and critical findings', b)
+            # Scanner: a delete decision becomes quarantine unless confirmedMalware().
+            if re.search(r'keeps? no copy|deletes? (?:all )?high and critical', lb):
+                hit('auto-quarantine deletes only exact copies of confirmed malware (4.40.3)', b)
+            # cpu_limit_percent 50 is half of ONE core, a floor; not a cap of the machine.
+            if re.search(r'\bcpu\b[^.]*\b50 ?%', lb):
+                hit('50 is half of one core, not a machine-wide CPU cap (4.40.3)', b)
             if 'quarantin' in lb and 'evidence' in lb and 'never' in lb:
                 hit('the daily clean-up removes quarantined files (finding 5, W5)', b)
 
@@ -347,9 +359,13 @@ ok(not found, 'no page makes a claim the code disproves'
 # the newer ones. A guard that cannot see the defect it was written for proves
 # nothing.
 RESTORE_OK = ('<li>The Quarantine button moves a file aside rather than deleting it. Restore a '
-              'false positive before the next daily clean-up: a file last changed more than a '
-              'week ago is normally removed then, and afterwards ServerScrub may be unable to '
+              'false positive before the daily clean-up removes it. When that happens depends on '
+              "your settings, not on the file's age, and afterwards ServerScrub may be unable to "
               'restore a file even if it is still on disk</li>')
+OLD_RESTORE = ('<li>The Quarantine button moves a file aside rather than deleting it. Restore a '
+               'false positive before the next daily clean-up: a file last changed more than a '
+               'week ago is normally removed then, and afterwards ServerScrub may be unable to '
+               'restore a file even if it is still on disk</li>')
 MUTANTS = (
     ('cPHulk reconciliation (pricing)',
      '<p>It reconciles with cPHulk\n  rather than duplicating it.</p>', 'cPHulk'),
@@ -400,7 +416,16 @@ MUTANTS = (
     ('"same day" instead of "before the next clean-up"',
      '<p>Restore a quarantined file the same day.</p>', 'finding 3'),
     ('restore offered with no limit', '<p>Restore a false positive from quarantine.</p>', 'W2c'),
-    ('owner and mode put back', '<p>Quarantine records the owner of each file.</p>', 'owner'),
+    ('restore promised as it was',
+     '<p>Restore from quarantine puts the file back as it was.</p>', 'recorded owner'),
+    ('owner always put back',
+     '<p>A file restored from quarantine always gets its owner and permissions back.</p>',
+     'recorded owner'),
+    ('the file-age clean-up (4.40.2 features)', OLD_RESTORE, 'not by file age'),
+    ('the file-age clean-up (4.40.2 replacing-cxs-and-osm)',
+     "<p>Quarantine is not long-term storage. A daily clean-up removes quarantined files, and an "
+     "older file can go at the first one. Don't count on restoring a file after that.</p>",
+     'not by file age'),
     ('auto-quarantine moving a file aside',
      '<p>Auto-quarantine moves a file aside.</p>', 'auto-quarantine'),
     ('lfd outcome (dd352ed pricing)',
@@ -423,6 +448,11 @@ MUTANTS = (
      '<li>Falls back to nftables, firewalld or iptables on servers without CSF</li>', 'cpanel-csf'),
     ('the nftables fallback (pricing)',
      '<p>If CSF is installed, it is used; if not, it manages\n  nftables itself.</p>', 'cpanel-csf'),
+    ('delete with no copy (4.40.2 replacing-cxs-and-osm)',
+     '<p>Switched on, it deletes high and critical findings by default and keeps no\n copy of '
+     'them.</p>', 'confirmed malware'),
+    ('CPU cap of 50% (4.40.2 replacing-cxs-and-osm)',
+     '<li><strong>Load.</strong> Scan CPU is set to 50% by default.</li>', 'half of one core'),
     ('a false claim in a meta description',
      '<meta name="description" content="Reconciles with cPHulk.">', 'cPHulk'),
 ) + tuple(('the clean-up limit with "%s" missing' % c, RESTORE_OK.replace(c, '...'), 'W2c')
@@ -443,6 +473,8 @@ for label, good in (
      '<p>The real-time monitor pauses while a JetBackup job is running.</p>'),
     ('the pause, as published', '<p>It pauses while a JetBackup or rsync job is running.</p>'),
     ('restore with its whole limit', RESTORE_OK),
+    ('the owner is recorded (true since 4.40.3)',
+     '<p>Quarantine records the owner of each file.</p>'),
     ('the button, with restore left out', '<p>A Quarantine button that moves a file aside.</p>'),
     ('what is compared with CSF',
      '<p>It checks offending addresses against the individual addresses listed in '
