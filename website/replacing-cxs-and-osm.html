@@ -103,7 +103,7 @@
         <ul>
           <li><strong>Load.</strong> A scan starts at half of one CPU core by default and, while
              the server is quiet, may use half of what is spare, up to a quarter of the cores,
-             always at the lowest priority. Where the server allows
+             and its scan engine runs at the lowest priority. Where the server allows
              it, that is a kernel quota; otherwise it uses <code>cpulimit</code>, and failing
              that only <code>nice</code>, which is a priority and not a cap. The panel shows
              which one you got.</li>

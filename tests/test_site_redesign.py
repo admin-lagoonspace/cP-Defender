@@ -312,6 +312,12 @@ def false_claims(pages):
             # cpu_limit_percent 50 is half of ONE core, a floor; not a cap of the machine.
             if re.search(r'\bcpu\b[^.]*\b50 ?%', lb):
                 hit('50 is half of one core, not a machine-wide CPU cap (4.40.3)', b)
+            # Only the scan engine (own clamd, Nice=19) is at the lowest priority;
+            # the scan worker runs at getCpuNice(), nice 10 at the default 50.
+            if re.search(r'\b(?:always|everything|whole scan|all of it)\b[^.]*\blowest priority', lb) \
+                    or (re.search(r'\bscan(?:s|ning)?\b[^.]*\b(?:at|run at) the lowest priority', lb)
+                        and 'scan engine runs at the lowest priority' not in lb):
+                hit('only the scan engine runs at the lowest priority, the worker at nice 10', b)
             if 'quarantin' in lb and 'evidence' in lb and 'never' in lb:
                 hit('the daily clean-up removes quarantined files (finding 5, W5)', b)
 
@@ -453,6 +459,12 @@ MUTANTS = (
      'them.</p>', 'confirmed malware'),
     ('CPU cap of 50% (4.40.2 replacing-cxs-and-osm)',
      '<li><strong>Load.</strong> Scan CPU is set to 50% by default.</li>', 'half of one core'),
+    ('the whole scan at lowest priority (be6c2b1 replacing-cxs-and-osm)',
+     '<li><strong>Load.</strong> A scan starts at half of one CPU core by default and, while the '
+     'server is quiet, may use half of what is spare, up to a quarter of the cores, always at the '
+     'lowest priority.</li>', 'only the scan engine'),
+    ('lowest priority, paraphrased',
+     '<p>Scans run at the lowest priority.</p>', 'only the scan engine'),
     ('a false claim in a meta description',
      '<meta name="description" content="Reconciles with cPHulk.">', 'cPHulk'),
 ) + tuple(('the clean-up limit with "%s" missing' % c, RESTORE_OK.replace(c, '...'), 'W2c')
@@ -473,6 +485,9 @@ for label, good in (
      '<p>The real-time monitor pauses while a JetBackup job is running.</p>'),
     ('the pause, as published', '<p>It pauses while a JetBackup or rsync job is running.</p>'),
     ('restore with its whole limit', RESTORE_OK),
+    ('only the scan engine at lowest priority (own clamd Nice=19)',
+     '<p>A scan starts at half of one CPU core by default, and its scan engine runs at the '
+     'lowest priority.</p>'),
     ('the owner is recorded (true since 4.40.3)',
      '<p>Quarantine records the owner of each file.</p>'),
     ('the button, with restore left out', '<p>A Quarantine button that moves a file aside.</p>'),
@@ -574,6 +589,9 @@ for b in REVIEWED:
 for draft in ('<!--', '[CLAIM', 'needs Dang', 'Notes for Dang', 'Alternatives:', 'TRIAL'):
     ok(draft not in cxs, 'no draft material is published on it: ' + draft)
 ok(any('3 days' in b and 'licence key' in b for b in blocks(cxs)), 'it shows the trial')
+ok('its scan engine runs at the lowest priority' in plain(cxs)
+   and 'always at the lowest priority' not in plain(cxs),
+   'the Load item says only the scan engine is at the lowest priority (worker is nice 10)')
 ok('replacing-cxs-and-osm.html' in read(os.path.join(SITE, 'sitemap.xml')),
    'and is in the sitemap')
 for p in PAGES:
