@@ -2751,7 +2751,7 @@ async function wafIngestNow() {
 function wafModeLabel(mode) {
   const m = String(mode || 'unknown').toLowerCase();
   if (m === 'on')            { return 'Blocking'; }
-  if (m === 'detectiononly') { return 'Detection only'; }
+  if (m === 'detectiononly') { return 'Watching only, not blocking'; }
   if (m === 'off')           { return 'Off'; }
   return 'Unknown';
 }
@@ -7333,7 +7333,7 @@ async function loadWafEngine() {
                     : !d.rules_loaded               ? 'No rules loaded'
                     : (d.managed_by_us && !d.include_present) ? 'Not in force'
                     : d.mode === 'on'               ? 'Blocking'
-                    : d.mode === 'detectiononly'    ? 'Detection only'
+                    : d.mode === 'detectiononly'    ? 'Watching only, not blocking'
                     : d.mode === 'off'              ? 'Engine off'
                     : 'Mode unknown';
 

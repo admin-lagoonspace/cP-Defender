@@ -228,8 +228,10 @@ class WAFInstaller
                  . $ruleFiles . ' rule file(s)).';
         }
         if ($mode === 'detectiononly') {
-            return 'ModSecurity is logging matches against ' . $ruleFiles
-                 . ' rule file(s) and is not blocking them yet.';
+            return 'THE WAF IS ONLY WATCHING, NOT BLOCKING: ModSecurity logs matches against '
+                 . $ruleFiles . ' rule file(s) and is not blocking them. Only ServerScrub\'s own '
+                 . 'critical rules (the PEAR installer, ../ in template parameters) still block. '
+                 . 'Switch the mode to Blocking to enforce the rule set.';
         }
         if ($mode === 'off') {
             return 'ModSecurity is installed with ' . $ruleFiles . ' rule '
@@ -454,12 +456,16 @@ class WAFInstaller
             $crs = self::crsPath();
         }
 
-        // 3. Our config — DetectionOnly to begin with
-        $r = self::writeConfig('DetectionOnly', $crs);
+        // 3. Our config, in the mode the operator chose. DetectionOnly only on
+        //    a server that never had one: this wrote DetectionOnly over every
+        //    chosen mode, and prod sat in it after each install (4.40.4).
+        $keep = self::modeToKeep();
+        $cap  = ['on' => 'On', 'detectiononly' => 'DetectionOnly', 'off' => 'Off'][$keep];
+        $r = self::writeConfig($cap, $crs);
         if (!$r['success']) {
             return ['success' => false, 'steps' => $steps, 'error' => $r['error']];
         }
-        $ok('Wrote ServerScrub WAF config (DetectionOnly)');
+        $ok('Wrote ServerScrub WAF config (' . $cap . ')');
 
         // 4. Validate BEFORE reloading. A bad include would otherwise take
         //    Apache down on restart, and with it every site on the server.
@@ -480,13 +486,15 @@ class WAFInstaller
         $ok('Apache configuration validated');
 
         self::reloadApache();
-        $ok('Apache reloaded — WAF active in DetectionOnly');
+        $ok('Apache reloaded — WAF active in ' . $cap);
 
         Database::setSetting('waf_managed', '1');
-        Database::setSetting('waf_mode', 'detectiononly');
+        Database::setSetting('waf_mode', $keep);
         return ['success' => true, 'steps' => $steps,
-                'note' => 'Running in DetectionOnly: attacks are logged, not blocked. '
-                        . 'Review the audit log, then switch to blocking.'];
+                'note' => $keep === 'detectiononly'
+                    ? 'Running in DetectionOnly: the rule set logs and does not block; ServerScrub\'s own '
+                      . 'critical rules still block. Review the audit log, then switch to blocking.'
+                    : 'Running in the mode chosen before: ' . $cap . '.'];
     }
 
     /**
@@ -953,6 +961,10 @@ class WAFInstaller
         SecRule REQUEST_HEADERS:Content-Type "!@rx ^multipart/" "chain"
         SecRule REQUEST_COOKIES_NAMES "@rx ^wordpress_logged_in_" "ctl:requestBodyAccess=Off"
 
+    # These four switch the engine on for the request they match
+    # (a ctl action setting ruleEngine to On) and deny, in DetectionOnly too: 4.40.4 on prod sat in
+    # DetectionOnly and they only warned, a 200 for "?+config-create+...". The
+    # CRS stays in the mode the operator chose.
     # PEAR's installer reached through a file include (3 Dec 2026): a theme
     # included pearcmd.php via "pagename=templates%252f%252e%252e%252f...",
     # and "/?+config-create+/<?=...?>+/path/x.php" wrote a web shell. No site
@@ -961,15 +973,15 @@ class WAFInstaller
     # command is never a real page. Each one is in our own config, so it holds
     # whatever the CRS tree has.
     SecRule REQUEST_URI|ARGS|ARGS_NAMES "@rx (?i)(?:pear|pecl)cmd(?:\.php)?" \
-        "id:30110,phase:2,deny,status:403,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: PEAR pearcmd/peclcmd named in a request'"
+        "id:30110,phase:2,ctl:ruleEngine=On,deny,status:403,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: PEAR pearcmd/peclcmd named in a request'"
     SecRule QUERY_STRING|REQUEST_BODY "@rx (?i)^[+\s]*(?:config-create|install|download|upgrade|channel-discover|run-scripts|remote-install)[+\s]" \
-        "id:30111,phase:2,deny,status:403,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: PEAR command line in a query string'"
+        "id:30111,phase:2,ctl:ruleEngine=On,deny,status:403,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: PEAR command line in a query string'"
     SecRule ARGS|ARGS_NAMES "@rx (?i)(?:^|[+\s])config-create(?:[+\s]|$)" \
-        "id:30112,phase:2,deny,status:403,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: PEAR config-create in a request'"
+        "id:30112,phase:2,ctl:ruleEngine=On,deny,status:403,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: PEAR config-create in a request'"
     # ../ in the parameters themes use to pick a template file, however many
     # times it was percent-encoded: ModSecurity decodes once, then four more.
     SecRule ARGS:pagename|ARGS:template|ARGS:page_template|ARGS:tpl|ARGS:layout|ARGS:view "@rx \.\.[\\\\/]" \
-        "id:30113,phase:2,deny,status:403,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: ../ in a template parameter'"
+        "id:30113,phase:2,ctl:ruleEngine=On,deny,status:403,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: ../ in a template parameter'"
 
 {$rules}{$excl}
 </IfModule>
@@ -1266,9 +1278,22 @@ CONF;
      *
      * @return array{applied:bool,configured:bool,mode:string,message:?string}
      */
+    /**
+     * The mode an install or a re-apply writes: the operator's recorded choice
+     * (waf_mode_operator, written only by setMode() from the panel or CLI);
+     * else the mode in the config file; DetectionOnly only when there is none.
+     */
+    public static function modeToKeep(): string
+    {
+        $op = strtolower((string) Database::setting('waf_mode_operator', ''));
+        if (in_array($op, ['on', 'detectiononly', 'off'], true)) { return $op; }
+        $file = self::currentMode();
+        return in_array($file, ['on', 'detectiononly', 'off'], true) ? $file : 'detectiononly';
+    }
+
     public static function reapplyConfig(): array
     {
-        $mode = self::currentMode();
+        $mode = self::currentMode() === 'unknown' ? 'unknown' : self::modeToKeep();
 
         if ($mode === 'unknown') {
             return ['applied' => false, 'configured' => false, 'mode' => $mode,
@@ -1279,7 +1304,7 @@ CONF;
                                . 'already installed.'];
         }
 
-        $r = self::setMode($mode);
+        $r = self::setMode($mode, false);
         return ['applied'    => !empty($r['success']),
                 'configured' => true,
                 'mode'       => $mode,
@@ -1328,7 +1353,7 @@ CONF;
      * BEFORE the write, so the config file is never touched at all in that
      * case and there is no window to roll back.
      */
-    public static function setMode(string $mode): array
+    public static function setMode(string $mode, bool $byOperator = true): array
     {
         $map = ['on' => 'On', 'detectiononly' => 'DetectionOnly', 'off' => 'Off'];
         $m = $map[strtolower($mode)] ?? null;
@@ -1375,7 +1400,13 @@ CONF;
 
         self::reloadApache();
         Database::setSetting('waf_mode', strtolower($mode));
-        Logger::info('WAF mode set to ' . $m);
+        if ($byOperator) {
+            // The choice install() and re-apply keep (modeToKeep()).
+            Database::setSetting('waf_mode_operator', strtolower($mode));
+            Logger::info('WAF mode set to ' . $m);
+        } else {
+            Logger::info('WAF config re-applied; mode kept: ' . $m);
+        }
         return ['success' => true, 'mode' => strtolower($mode)];
     }
 

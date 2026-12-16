@@ -2,11 +2,16 @@
 # ServerScrub — rules 30110-30113 against REAL httpd + mod_security2.
 #
 # tests/test_waf_pear_lfi.php emulates ModSecurity's decoding; this runs the
-# module. $1 = the config the test wrote (sandbox/waf-pear.conf). Needs httpd,
-# mod_security and curl (AlmaLinux: dnf install httpd mod_security curl).
-# Prints "WAFPEAR pass N fail M"; exit 1 on any failure.
+# module. $1 = a generated serverscrub-waf.conf, in DetectionOnly or On: the
+# attacks must be refused in BOTH (4.40.4 only warned in DetectionOnly), the
+# benign requests and Elementor saves must pass in both. With
+# mod_security_crs installed its CRS loads first, as on cPanel. Needs httpd,
+# mod_security, curl (AlmaLinux 9: dnf install httpd mod_security
+# mod_security_crs curl). Prints "WAFPEAR <mode> pass N fail M"; exit 1 on any
+# failure.
 set -euo pipefail
 CONF=${1:?config}
+MODE=$(sed -n 's/^[[:space:]]*SecRuleEngine[[:space:]]\+\(On\|DetectionOnly\|Off\)[[:space:]]*$/\1/p' "$CONF" | head -1)
 install -d /var/www/pear/wp-admin /etc/httpd/conf.d
 echo ok > /var/www/pear/index.html
 echo ok > /var/www/pear/wp-admin/admin-ajax.php
@@ -27,6 +32,7 @@ Listen 8099
 </VirtualHost>
 V
 httpd -t 2>&1 | tail -1
+httpd -k stop >/dev/null 2>&1 || true; sleep 1
 httpd -k start
 for _ in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null http://127.0.0.1:8099/ && break; sleep 0.5; done
 pass=0; fail=0
@@ -55,6 +61,40 @@ want 200 GET  "/?elementor-preview=42&ver=1700000000"
 want 200 POST "/wp-admin/admin-ajax.php" "action=elementor_ajax&actions=%7B%22save%22%3A%7B%7D%7D"
 want 200 GET  "/?template=elementor_canvas"
 want 200 POST "/" "content=%3Ca+href%3D%22..%2Fabout%22%3E"
+# Elementor saves from a signed-in editor: a section of widgets (~20 KB, body
+# inspected) and a long page (> 64 KB, rule 30100 skips the body).
+EL=$(python3 - <<'PY' 2>/dev/null || true
+import json, urllib.parse
+w = {"id": "a1b2c3", "elType": "widget", "widgetType": "text-editor",
+     "settings": {"editor": "<p>Fresh bread every morning. <a href=\"/about/\">About us</a></p><h2>Our story</h2>"}}
+def body(n):
+    data = {"save_builder": {"action": "save_builder", "data": {"status": "publish", "elements": [
+        {"id": "s%d" % i, "elType": "section", "elements": [{"id": "c%d" % i, "elType": "column", "elements": [w] * 3}]} for i in range(n)]}}}
+    return "action=elementor_ajax&_nonce=0123456789&editor_post_id=42&actions=" + urllib.parse.quote(json.dumps(data))
+print(body(20)); print(body(120))
+PY
+)
+if [[ -n $EL ]]; then
+  SMALL=$(sed -n 1p <<<"$EL"); BIG=$(sed -n 2p <<<"$EL")
+  el() {  # want CODE BODY (from a file: a 130 KB argument is past ARG_MAX)
+    local got; printf '%s' "$2" > /tmp/el.body
+    got=$(curl -s -o /dev/null -w '%{http_code}' -X POST -b 'wordpress_logged_in_abc=editor%7C1' \
+      -H 'Content-Type: application/x-www-form-urlencoded' --data-binary @/tmp/el.body "http://127.0.0.1:8099/wp-admin/admin-ajax.php" || true)
+    if [[ $got == "$1" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL Elementor save (${#2} bytes) want $1 got $got"; fi
+  }
+  el 200 "$BIG"
+  if [[ $MODE == DetectionOnly ]]; then el 200 "$SMALL"
+  else printf '%s' "$SMALL" > /tmp/el.body
+       got=$(curl -s -o /dev/null -w '%{http_code}' -X POST -b 'wordpress_logged_in_abc=editor%7C1' --data-binary @/tmp/el.body http://127.0.0.1:8099/wp-admin/admin-ajax.php || true)
+       echo "NOTE On + CRS, Elementor save of ${#SMALL} bytes: $got (CRS decides in On; not our rules)"; fi
+else
+  echo "NOTE python3 missing: Elementor saves not tried"; fail=$((fail+1))
+fi
+# The CRS keeps the operator's mode: a plain XSS probe, which none of our rules
+# matches, is refused in On and only logged in DetectionOnly.
+if [[ -d /etc/httpd/modsecurity.d/activated_rules ]]; then
+  if [[ $MODE == On ]]; then want 403 GET "/?q=%3Cscript%3Ealert(1)%3C/script%3E"; else want 200 GET "/?q=%3Cscript%3Ealert(1)%3C/script%3E"; fi
+else echo "NOTE no CRS installed: the CRS-mode check was not run"; fi
 httpd -k stop || true
-echo "WAFPEAR pass $pass fail $fail"
+echo "WAFPEAR ${MODE} pass $pass fail $fail"
 [[ $fail -eq 0 ]]
