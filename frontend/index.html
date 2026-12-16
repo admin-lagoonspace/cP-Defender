@@ -4,17 +4,17 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ServerScrub — Security Dashboard</title>
-<link rel="icon" type="image/png" sizes="32x32" href="images/icon-32.png?v=4.40.6">
-<link rel="icon" type="image/png" sizes="64x64" href="images/icon-64.png?v=4.40.6">
-<link rel="apple-touch-icon" sizes="180x180" href="images/icon-180.png?v=4.40.6">
-<link rel="stylesheet" href="css/app.css?v=4.40.6">
+<link rel="icon" type="image/png" sizes="32x32" href="images/icon-32.png?v=4.41.0">
+<link rel="icon" type="image/png" sizes="64x64" href="images/icon-64.png?v=4.41.0">
+<link rel="apple-touch-icon" sizes="180x180" href="images/icon-180.png?v=4.41.0">
+<link rel="stylesheet" href="css/app.css?v=4.41.0">
 </head>
 <body>
 <!-- First-load splash. The full lockup, because this is the one moment the
      product introduces itself; everywhere else uses the icon alone. -->
 <div id="ss-splash">
-  <img class="on-light" src="images/logo.png?v=4.40.6" alt="ServerScrub">
-  <img class="on-dark" src="images/logo-dark.png?v=4.40.6" alt="ServerScrub">
+  <img class="on-light" src="images/logo.png?v=4.41.0" alt="ServerScrub">
+  <img class="on-dark" src="images/logo-dark.png?v=4.41.0" alt="ServerScrub">
   <div class="ss-cap">Loading…</div>
 </div>
 
@@ -41,8 +41,8 @@
       '<div style="min-height:100vh;display:flex;align-items:center;'
     + 'justify-content:center;background:var(--alu);color:var(--ink);text-align:center">'
     + '<div style="max-width:420px;padding:32px">'
-    + '<img class="on-light" src="images/icon-64.png?v=4.40.6" alt="" width="48" height="48" style="margin:0 auto 14px">'
-    + '<img class="on-dark" src="images/icon-64-dark.png?v=4.40.6" alt="" width="48" height="48" style="margin:0 auto 14px">'
+    + '<img class="on-light" src="images/icon-64.png?v=4.41.0" alt="" width="48" height="48" style="margin:0 auto 14px">'
+    + '<img class="on-dark" src="images/icon-64-dark.png?v=4.41.0" alt="" width="48" height="48" style="margin:0 auto 14px">'
     + '<h2 style="margin:0 0 10px;font-size:1.5rem">ServerScrub</h2>'
     + '<p style="color:var(--ink-2);font-size:.9rem;margin:0 0 22px">'
     + (opened ? 'Opened in a new tab.' : 'Opens in its own tab for the full dashboard.')
@@ -61,8 +61,8 @@
 
     <!-- Logo -->
     <div class="login-logo" style="margin-bottom:20px">
-      <img class="on-light" src="images/logo.png?v=4.40.6" alt="ServerScrub">
-      <img class="on-dark" src="images/logo-dark.png?v=4.40.6" alt="ServerScrub">
+      <img class="on-light" src="images/logo.png?v=4.41.0" alt="ServerScrub">
+      <img class="on-dark" src="images/logo-dark.png?v=4.41.0" alt="ServerScrub">
       <div id="login-mode-sub" style="font-size:.75rem;color:var(--signal);margin-top:5px;font-weight:600;letter-spacing:.03em">cPanel Security Suite</div>
     </div>
 
@@ -91,6 +91,17 @@
       </div>
     </form>
 
+    <!-- After the panel moved: the old password travelled unencrypted. -->
+    <form id="must-change" class="hidden" onsubmit="event.preventDefault(); submitNewPassword()" style="font-size:.85rem;line-height:1.6">
+      <div style="font-weight:700;font-size:1rem;margin-bottom:8px;text-align:center">Choose a new password</div>
+      <p style="margin:0 0 12px;color:var(--txt3)">The panel now answers only through SSH. Your old password was sent
+        without encryption before, so please choose a new one.</p>
+      <input class="form-input" id="mc-pass" type="password" autocomplete="new-password" placeholder="New password (min 8)" style="margin-bottom:10px">
+      <input class="form-input" id="mc-pass2" type="password" autocomplete="new-password" placeholder="Again" style="margin-bottom:10px">
+      <div id="mc-error" role="alert" style="color:var(--red);font-size:.78rem;min-height:1.2em;margin-bottom:8px"></div>
+      <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center">Save and continue</button>
+    </form>
+
     <!-- Instead of the form, for somebody who is not the administrator. -->
     <div id="no-access" class="hidden" role="alert" style="text-align:center;font-size:.85rem;line-height:1.6">
       <div style="font-weight:700;font-size:1rem;margin-bottom:8px">This panel is for the server administrator</div>
@@ -112,8 +123,8 @@
 <div id="activate-screen" class="hidden">
   <div class="activate-card">
     <div class="activate-mark">
-      <img class="on-light" src="images/icon.png?v=4.40.6" alt="ServerScrub">
-      <img class="on-dark" src="images/icon-dark.png?v=4.40.6" alt="ServerScrub">
+      <img class="on-light" src="images/icon.png?v=4.41.0" alt="ServerScrub">
+      <img class="on-dark" src="images/icon-dark.png?v=4.41.0" alt="ServerScrub">
     </div>
 
     <div class="activate-title">Activate ServerScrub</div>
@@ -159,8 +170,8 @@
   <div class="topbar-brand">
     <!-- The "Switch S" mark, light or dark by the OS scheme. -->
     <div class="brand-icon">
-      <img class="on-light" src="images/icon-64.png?v=4.40.6" alt="" aria-hidden="true" style="width:34px;height:34px;object-fit:contain;display:block">
-      <img class="on-dark" src="images/icon-64-dark.png?v=4.40.6" alt="" aria-hidden="true" style="width:34px;height:34px;object-fit:contain">
+      <img class="on-light" src="images/icon-64.png?v=4.41.0" alt="" aria-hidden="true" style="width:34px;height:34px;object-fit:contain;display:block">
+      <img class="on-dark" src="images/icon-64-dark.png?v=4.41.0" alt="" aria-hidden="true" style="width:34px;height:34px;object-fit:contain">
     </div>
     <div>
       <div class="brand-name">ServerScrub</div>
@@ -301,7 +312,7 @@
     </div>
 
     <div class="sidebar-footer">
-      <div id="sidebar-mode-label" style="font-size:.72rem;color:var(--txt3);letter-spacing:.03em">v4.40.6 · cPanel Plugin</div>
+      <div id="sidebar-mode-label" style="font-size:.72rem;color:var(--txt3);letter-spacing:.03em">v4.41.0 · cPanel Plugin</div>
       <div id="sidebar-update-dot" style="display:none;margin-top:6px">
         <button onclick="openPage('dashboard')" style="background:none;border:none;cursor:pointer;padding:0;display:flex;align-items:center;gap:6px;font-size:.7rem;color:var(--warn);font-weight:600">
           <span style="width:7px;height:7px;border-radius:50%;background:var(--warn);display:inline-block;animation:pulse 1.8s infinite"></span>
@@ -1049,7 +1060,7 @@
       <div class="page-header">
         <div>
           <div class="page-title">Web Application Firewall</div>
-          <div class="page-sub">ModSecurity 3.0 + OWASP Core Rule Set</div>
+          <div class="page-sub">ModSecurity + OWASP Core Rule Set</div>
         </div>
         <div style="display:flex;gap:8px;align-items:center">
           <!-- Worded exactly as the WAF Engine card's selector, because they
@@ -1058,7 +1069,7 @@
                which is part of how a mode change could be made without
                noticing it had not taken. -->
           <select class="form-input btn-sm" id="waf-mode-sel" style="width:200px">
-            <option value="DetectionOnly">Detection only (log, do not block)</option>
+            <option value="DetectionOnly">Watching only (rule set logs; our critical rules still block)</option>
             <option value="On">Blocking (enforce rules)</option>
             <option value="Off">Off</option>
           </select>
@@ -1103,7 +1114,7 @@
                     onclick="installWafEngine()">Install ModSecurity + OWASP CRS</button>
             <select class="form-input hidden" id="waf-mode-select" style="width:auto"
                     onchange="setWafEngineMode(this.value)">
-              <option value="detectiononly">Detection only (log, do not block)</option>
+              <option value="detectiononly">Watching only (rule set logs; our critical rules still block)</option>
               <option value="on">Blocking (enforce rules)</option>
               <option value="off">Off</option>
             </select>
@@ -1115,9 +1126,11 @@
                       background:var(--bg2);border-radius:8px;padding:10px 12px;max-height:200px;overflow:auto"></div>
 
           <div style="margin-top:14px;font-size:.72rem;color:var(--txt3);line-height:1.6">
-            A new install starts in <strong>Detection only</strong> — attacks are logged but
-            not blocked. Review the audit log before switching to blocking, since a false
-            positive in blocking mode turns away real visitors. The ServerScrub dashboard
+            A new install starts in <strong>Watching only</strong>: the OWASP rule set logs
+            attacks and does not block them, while ServerScrub's own critical rules (the PEAR
+            installer, ../ in template parameters) block in every mode but Off. Review the
+            audit log before switching to blocking, since a false positive in blocking mode
+            turns away real visitors. The ServerScrub dashboard
             is always exempt, so a bad rule cannot lock you out of this page.
           </div>
         </div>
@@ -3542,11 +3555,11 @@
      as hard as one whose name never changes. icon-64.png held the
      old crop in 4.0.0 and the new mark in 4.1.0, so an updated
      server kept showing the old logo. -->
-<script>window.SG_ASSET_V = "4.40.6";</script>
+<script>window.SG_ASSET_V = "4.41.0";</script>
 <script src="config.js"></script>
-<script src="js/api.js?v=4.40.6"></script>
-<script src="js/charts.js?v=4.40.6"></script>
-<script src="js/app.js?v=4.40.6"></script>
+<script src="js/api.js?v=4.41.0"></script>
+<script src="js/charts.js?v=4.41.0"></script>
+<script src="js/app.js?v=4.41.0"></script>
 <script>
 // ── Bootstrap ─────────────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', async () => {
@@ -3600,6 +3613,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     const res = await API.login(u, p);
     if (res?.success) {
       if (!Auth.mayEnter(res.user)) { noAccess(res.user?.username); return; }
+      if (res.must_change_password) {
+        localStorage.setItem('sg_token', res.token);
+        localStorage.setItem('sg_user', JSON.stringify(res.user));
+        mustChangePassword();
+        return;
+      }
       localStorage.setItem('sg_token', res.token);
       localStorage.setItem('sg_user', JSON.stringify(res.user));
       State.installMode = res.user?.mode || 'cpanel';
@@ -3695,8 +3714,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 <div id="sg-busy" role="status" aria-live="polite" aria-hidden="true">
   <div class="sg-busy-box">
     <div class="ss-load sm">
-      <img class="on-light" src="images/icon.png?v=4.40.6" alt="">
-      <img class="on-dark" src="images/icon-dark.png?v=4.40.6" alt="">
+      <img class="on-light" src="images/icon.png?v=4.41.0" alt="">
+      <img class="on-dark" src="images/icon-dark.png?v=4.41.0" alt="">
       <span class="ss-cap" id="sg-busy-text">Working…</span>
     </div>
   </div>

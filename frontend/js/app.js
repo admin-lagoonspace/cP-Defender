@@ -96,6 +96,7 @@ const Auth = {
       // Letting the pages load first means every panel fires a request that is
       // refused with 402 and renders empty behind the activation screen.
       enforceLicenseGate();
+      showPanelNotice();
 
       return true;
     }
@@ -115,6 +116,36 @@ function noAccess(username) {
   document.getElementById('login-form').classList.add('hidden');
   document.getElementById('no-access').classList.remove('hidden');
   document.getElementById('login-screen').style.display = '';
+}
+
+// The standalone panel after it moved: a new password before anything else.
+function mustChangePassword() {
+  if (typeof dismissSplash === 'function') dismissSplash();
+  document.getElementById('login-form').classList.add('hidden');
+  document.getElementById('must-change').classList.remove('hidden');
+  document.getElementById('login-screen').style.display = '';
+}
+
+async function submitNewPassword() {
+  const a = document.getElementById('mc-pass').value;
+  const b = document.getElementById('mc-pass2').value;
+  const err = document.getElementById('mc-error');
+  err.textContent = '';
+  if (a.length < 8) { err.textContent = 'At least 8 characters.'; return; }
+  if (a !== b) { err.textContent = 'The two do not match.'; return; }
+  const u = JSON.parse(localStorage.getItem('sg_user') || '{}').username || '';
+  const res = await API.changePassword(u, a);
+  if (!res?.success) { err.textContent = res?.error || 'Not changed.'; return; }
+  if (res.token) localStorage.setItem('sg_token', res.token);
+  document.getElementById('must-change').classList.add('hidden');
+  document.getElementById('login-screen').style.display = 'none';
+  openPage('dashboard');
+}
+
+// Something only the administrator should know about this server's panel.
+async function showPanelNotice() {
+  const r = await API.get('auth/me');
+  if (r?.panel_notice) toast(esc(r.panel_notice), 'warn', 20000);
 }
 
 // ── Toast Notifications ───────────────────────────────────────────────────────
@@ -1774,7 +1805,8 @@ function scanStateText(job, paused, now) {
   if (who && e.since) { out[0] += ' since ' + reltime(Number(e.since)); }
   if (v.rate) {
     out.push(Number(v.rate10 || 0).toLocaleString() + ' files an hour in the last 10 minutes, '
-           + Number(v.rate).toLocaleString() + ' on average');
+           + Number(v.rate).toLocaleString() + ' on average'
+           + (v.mb_done ? ', ' + Number(v.mb_done).toLocaleString() + ' MB read so far' : ''));
   }
   const left = Number(job.files_unscanned || 0);
   if (left) { out.push(left.toLocaleString() + ' file(s) not scanned'); }
@@ -2756,6 +2788,30 @@ function wafModeLabel(mode) {
   return 'Unknown';
 }
 
+/* What the hourly WAF health check found (WAFHealth::check()). 1-10 Dec 2026
+ * the WAF refused nothing and the page said nothing; now each problem is
+ * listed above the tiles, critical in red. Shown only when there is one. */
+function renderWafHealth(h) {
+  const tiles = document.getElementById('waf-stat-mode');
+  if (!tiles) { return; }
+  let el = document.getElementById('waf-health-banner');
+  const probs = (h && Array.isArray(h.problems)) ? h.problems : [];
+  if (!probs.length) { if (el) { el.remove(); } return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'waf-health-banner';
+    el.style.cssText = 'margin:0 0 12px;padding:10px 12px;border-radius:6px;font-size:.78rem;line-height:1.45';
+    const page = tiles.closest('.page') || tiles.parentElement;
+    page.insertBefore(el, page.firstChild ? page.firstChild.nextSibling : null);
+  }
+  const crit = probs.some(p => p.severity === 'critical');
+  el.style.background = crit ? 'var(--bad-bg)' : 'var(--warn-bg)';
+  el.style.border = '1px solid ' + (crit ? 'var(--bad)' : 'var(--warn)');
+  el.innerHTML = '<strong>' + (crit ? 'The WAF is not protecting this server' : 'WAF warning') + '</strong>'
+    + '<ul style="margin:6px 0 0 18px;padding:0">' + probs.map(p => '<li>' + esc(p.text) + '</li>').join('') + '</ul>'
+    + (h.checked_at ? '<div style="opacity:.7;margin-top:4px">Checked ' + esc(new Date(h.checked_at * 1000).toLocaleString()) + '</div>' : '');
+}
+
 async function loadWAF() {
   loadWafIngestState();
   const [stats, cats] = await Promise.all([
@@ -2774,6 +2830,7 @@ async function loadWAF() {
      * product the tile that says whether the firewall is enforcing is the
      * last place to print a constant. */
     setText('waf-stat-mode', wafModeLabel(d.mode));
+    renderWafHealth(d.health);
   }
 
   loadWAFEvents();
@@ -6284,7 +6341,9 @@ async function changeAdminPassword() {
   if (p.length < 8) return toast('Password too short (min 8 chars)', 'error');
   const res = Demo.active ? { success: true } : await API.changePassword(u, p);
   if (res?.success) {
-    toast('Credentials updated — please log in again', 'success');
+    // Every other session has ended; this one goes on with the new token.
+    if (res.token) localStorage.setItem('sg_token', res.token);
+    toast('Credentials updated. Every other session has been signed out.', 'success');
     document.getElementById('chpw-user').value = '';
     document.getElementById('chpw-pass').value = '';
     document.getElementById('chpw-pass2').value = '';
@@ -7379,7 +7438,9 @@ async function loadWafEngine() {
     if (CAP[d.mode]) { head.value = CAP[d.mode]; }
   }
 
-  if (!ready && !d.can_install) {
+  // No Apache, or the distribution's own rule set: the claim already says why,
+  // and nothing is offered (ServerScrub never installs a web server).
+  if (!ready && !d.can_install && !d.not_available) {
     summary.textContent += ' (No supported package manager was found, so this '
                         +  'server cannot be provisioned automatically.)';
   }
@@ -7456,8 +7517,8 @@ function _demoWafInstall() {
     { ok: true, message: 'Wrote ServerScrub WAF config (DetectionOnly)' },
     { ok: true, message: 'Apache configuration validated' },
     { ok: true, message: 'Apache reloaded — WAF active in DetectionOnly' },
-  ], note: 'Running in DetectionOnly: attacks are logged, not blocked. '
-         + 'Review the audit log, then switch to blocking.' } };
+  ], note: 'Running in DetectionOnly: the rule set logs and does not block; ServerScrub\'s own '
+         + 'critical rules still block. Review the audit log, then switch to blocking.' } };
 }
 
 /* ══════════════════════════════════════════════════════════════════════════════

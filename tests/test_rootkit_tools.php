@@ -17,12 +17,16 @@ $ctx  = require __DIR__ . '/bootstrap.php';
 $repo = $ctx['repo'];
 
 $install = file_get_contents($repo . '/install.sh');
+// Package names and the EPEL handling moved to backend/install/deps.sh (one
+// home per distribution, 2026-12-15); install.sh calls it. The assertions
+// below that are about WHAT is installed and HOW EPEL is left read both.
+$deps    = file_get_contents($repo . '/backend/install/deps.sh');
 $sched   = t_code($repo . '/backend/cron/scheduler.php');
 $db      = t_code($repo . '/backend/lib/Database.php');
 
 // -- The installer provides the tools it offers ------------------------------
 t_contains($install, 'Rootkit scanning tools', 'the installer has a step for them');
-t_contains($install, 'rkhunter chkrootkit', 'and installs both');
+t_contains($install . $deps, 'rkhunter chkrootkit', 'and installs both');
 
 // It must not be nested inside the cPanel-only Apache restart block, which is
 // where it first landed -- standalone installs would have been skipped.
@@ -36,9 +40,10 @@ t_ok($line[0] === '#', 'and is not indented inside another conditional');
 // -- EPEL is handled carefully, because cPanel cautions against it -----------
 // Enabling EPEL globally on a cPanel server can shadow packages cPanel
 // manages. It is added disabled and enabled for one transaction only.
-t_contains($install, '--enablerepo=epel',
+t_contains($install . $deps, '--enablerepo=epel',
     'EPEL is enabled for this transaction only');
-t_contains($install, "sed -i 's/^enabled=1/enabled=0/' /etc/yum.repos.d/epel.repo",
+// epel*.repo: EL 8's epel-release also ships epel-modular.repo, enabled.
+t_contains($install . $deps, "sed -i 's/^enabled=1/enabled=0/' /etc/yum.repos.d/epel",
     'and the repository is left disabled afterwards');
 $epelPos  = strpos($install, 'epel-release');
 $checkPos = strpos($install, 'if [[ ! -f /etc/yum.repos.d/epel.repo ]]');
@@ -48,10 +53,12 @@ t_ok($checkPos !== false && $checkPos < $epelPos,
 // Trying the configured repositories first means a host that already has these
 // packages is left alone entirely.
 $rkBlock  = substr($install, $rkPos, 6000);
-$plainPos = strpos($rkBlock, 'install -y -q rkhunter chkrootkit');
+// One package at a time now (chkrootkit is in neither EPEL 8 nor 9), through
+// deps.sh: the plain install is still tried first, EPEL only after it.
+$plainPos = strpos($rkBlock, 'ss_pkg_install "$SS_OS_FAMILY" "$_RK_P"');
 // The command, not the word: '--enablerepo=epel' also appears in the
 // comment at the top of the block, which is before everything.
-$epelTry  = strpos($rkBlock, 'install -y -q --enablerepo=epel');
+$epelTry  = strpos($rkBlock, 'ss_pkg_install_epel "$SS_OS_FAMILY" "$_RK_P"');
 t_ok($plainPos !== false && $epelTry !== false && $plainPos < $epelTry,
     'the configured repositories are tried before reaching for EPEL');
 

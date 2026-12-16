@@ -88,6 +88,8 @@ class PreventReport
             $hours = $hb > 0 ? min(24, (int) ceil(($until - $hb) / 3600)) : 24;
             $top[] = 'Live monitor was not running for ' . $hours . ' hour(s). Files written in that time are only found by the daily scan.';
         }
+        $panel = (string) Database::setting('panel_move_blocked', '');
+        if ($panel !== '') { $top[] = 'The panel still answers on every address of this server: ' . $panel . '. Run `serverscrub panel`.'; }
         $failed = (string) Database::setting('prevent_report_failed', '');
         if ($failed !== '') { $top[] = 'Yesterday\'s report was NOT sent: ' . $failed; }
         if (($on = Prevent::enabled()) !== true) {

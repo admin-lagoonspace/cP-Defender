@@ -4,6 +4,7 @@
  * Class "UserScanRequest" not found on all 132 accounts -- silently,
  * because writeAll() catches Throwable per account. require_once is
  * idempotent and safe across the cycles these classes form. */
+require_once __DIR__ . '/AccountRead.php';
 require_once __DIR__ . '/Scanner.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
@@ -125,7 +126,7 @@ class WPDatabaseScanner
 
         // 256 KB is far more than a wp-config needs. A larger one is either
         // injected or not a wp-config; either way, read a bounded amount.
-        $src = (string)@file_get_contents($file, false, null, 0, 262144);
+        $src = (string)AccountRead::contents($file, 262144);
         if ($src === '') return null;
 
         $grab = static function (string $const) use ($src): ?string {
@@ -186,7 +187,7 @@ class WPDatabaseScanner
         if (!is_file($file)) {
             return ['clean' => true, 'markers' => [], 'why' => 'no wp-config.php'];
         }
-        $src = (string)@file_get_contents($file, false, null, 0, 262144);
+        $src = (string)AccountRead::contents($file, 262144);
 
         $markers = [];
         if (preg_match('/(?:include|require)(?:_once)?\s*[\(\s][^;]{0,200}wp-content/i', $src)) {

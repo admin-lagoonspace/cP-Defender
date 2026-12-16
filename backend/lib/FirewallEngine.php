@@ -158,6 +158,19 @@ class FirewallEngine
             self::sh('firewall-cmd --permanent --add-rich-rule=' .
                      escapeshellarg('rule source ipset="' . self::SET_DENY . '" drop'));
             self::sh('firewall-cmd --reload');
+            // A reload firewalld refuses leaves it "failed": on an AlmaLinux 8
+            // server that meant first no firewall and then no network at all,
+            // outgoing included, until a reboot from the console. So what we
+            // added is taken out again at once and the step is a failure.
+            if (trim(self::sh('firewall-cmd --state 2>&1')['out']) !== 'running') {
+                self::sh('firewall-cmd --permanent --remove-rich-rule=' .
+                         escapeshellarg('rule source ipset="' . self::SET_DENY . '" drop') . ' 2>/dev/null');
+                self::sh('firewall-cmd --permanent --delete-ipset=' . self::SET_DENY . ' 2>/dev/null');
+                self::sh('firewall-cmd --reload');
+                $now = trim(self::sh('firewall-cmd --state 2>&1')['out']);
+                return ['success' => false, 'backend' => $b,
+                        'error' => 'firewalld refused the ServerScrub rule; it was removed again (firewalld: ' . $now . ').'];
+            }
 
         } else { // iptables
             self::sh('iptables -N ' . self::CHAIN . ' 2>/dev/null');
@@ -337,6 +350,13 @@ class FirewallEngine
     /** Re-apply saved rules. Invoked by the boot unit. */
     public static function restore(): array
     {
+        // At boot this runs before the network, so before firewalld: detect()
+        // would see no active firewalld and build an nftables table beside it.
+        // firewalld keeps our ipset in its permanent config and restores it.
+        if (!self::serviceActive('firewalld') && self::csfPath() === null
+            && trim(self::sh('systemctl is-enabled firewalld 2>/dev/null')['out']) === 'enabled') {
+            return ['success' => true, 'backend' => 'firewalld', 'message' => 'firewalld restores its own ipset'];
+        }
         $b = self::detect();
         if ($b === 'nftables') {
             $f = self::STATE_DIR . '/nftables.rules';
@@ -375,6 +395,14 @@ class FirewallEngine
                 self::sh('iptables -F ' . self::CHAIN . ' 2>/dev/null');
                 self::sh('iptables -X ' . self::CHAIN . ' 2>/dev/null'); break;
             case 'firewalld':
+                // The rule first. Deleting only the ipset left
+                // `rule source ipset="sg_deny" drop` behind, and firewalld
+                // refuses a configuration naming a missing ipset: --reload
+                // failed with INVALID_IPSET and firewalld ran with an empty
+                // table, i.e. no firewall, at every boot after. Removing the
+                // rule is also what repairs a server uninstalled that way.
+                self::sh('firewall-cmd --permanent --remove-rich-rule=' .
+                         escapeshellarg('rule source ipset="' . self::SET_DENY . '" drop') . ' 2>/dev/null');
                 self::sh('firewall-cmd --permanent --delete-ipset=' . self::SET_DENY . ' 2>/dev/null');
                 self::sh('firewall-cmd --reload'); break;
         }

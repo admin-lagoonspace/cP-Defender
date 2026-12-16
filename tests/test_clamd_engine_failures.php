@@ -64,26 +64,28 @@ $job = function () use ($dir) {
     return (int) Database::insert('scan_jobs', ['scan_type' => 'custom', 'status' => 'running',
                                                 'started_at' => time(), 'scan_path' => $dir]);
 };
-$onClamd = function (string $bin, int $id) use ($s, $rp) {
-    $rp->setValue($s, ['job' => $id, 'engine' => 'clamd', 'bin' => $bin, 'conf' => '/dev/null',
-                       'socket' => '/x', 'multiscan' => false, 'reason' => '']);
+// Shakaal 4 on 6d290d5: the stand-ins were #! scripts matching by name, so the
+// real client never ran. Now a clamd that reads the descriptors it is sent
+// (fake_clamd.py) and a clamscan that reads them too (fake_clamd.php).
+require_once __DIR__ . '/fake_clamd.php';
+$sock = fake_clamd_start($dir, []);
+$onClamd = function (array $rules, int $id) use ($s, $rp, $sock, $dir) {
+    @unlink("{$dir}/stuck");
+    fake_clamd_rules($dir, $rules + ['stuck' => "{$dir}/stuck"]);
+    $rp->setValue($s, ['job' => $id, 'engine' => 'clamd', 'bin' => '/usr/bin/clamdscan', 'conf' => '/dev/null',
+                       'socket' => $sock, 'multiscan' => false, 'reason' => '']);
 };
 // clamscan that flags every file it is handed, and keeps the list it got.
-$fakeC = $dir . '/clamscan';
-file_put_contents($fakeC, "#!/bin/sh\nfor a; do case \$a in --file-list=*) l=\${a#--file-list=};; esac; done\n"
-    . "cp \"\$l\" {$dir}/clamscan-list\nwhile read -r f; do echo \"\$f: Test.Clamscan-1 FOUND\"; done < \"\$l\"\nexit 1\n");
-chmod($fakeC, 0755);
+$fakeC = fake_clamscan($dir . '/clamscan', 'readlink "$t" >> ' . $dir . '/clamscan-list; echo "$t: Test.Clamscan-1 FOUND"; v=1');
 
-// The stand-ins exit 124 themselves: that is the status timeout(1) hands
-// back when it cuts a client off, and the floor on scan_batch_timeout is
-// 60 s, which this suite will not spend four times over.
+// A hang is timeout(1) cutting the client off: fake_clamd.py sends it the
+// alarm it would get when the limit passed (exit 124), as the floor on
+// scan_batch_timeout is 60 s, which this suite will not spend four times over.
 
 // 2a. clamd hangs: flags a.php, then is cut off by the batch timeout.
-$fakeD = $dir . '/clamdscan-hang';
-file_put_contents($fakeD, "#!/bin/sh\necho '{$dir}/a.php: Test.Daemon-1 FOUND'\nexit 124\n");
-chmod($fakeD, 0755);
+$hangD = ['found' => ['// a' => 'Test.Daemon-1'], 'after' => 1, 'then' => 'hang'];
 $id = $job();
-$onClamd($fakeD, $id);
+$onClamd($hangD, $id);
 $us->setValue($s, 0);
 @unlink($dir . '/clamscan-list');
 $got = $m->invoke($s, $fakeC, $files, $id);
@@ -107,7 +109,7 @@ $hangC = $dir . '/clamscan-hang';
 file_put_contents($hangC, "#!/bin/sh\nexit 124\n");
 chmod($hangC, 0755);
 $id = $job();
-$onClamd($fakeD, $id);
+$onClamd($hangD, $id);
 $us->setValue($s, 0);
 $m->invoke($s, $hangC, $files, $id);
 t_eq(1, $bs->getValue($s),
@@ -147,12 +149,8 @@ if (Scanner::clamSignaturesPresent()) {
 $big = $dir . '/big51.bin';
 $fh = fopen($big, 'wb'); ftruncate($fh, 51 * 1048576); fclose($fh);
 $listD = $dir . '/clamdscan-list';
-$fakeL = $dir . '/clamdscan-list-only';
-file_put_contents($fakeL, "#!/bin/sh\nfor a; do case \$a in --file-list=*) l=\${a#--file-list=};; esac; done\n"
-    . "cp \"\$l\" {$listD}\nexit 0\n");
-chmod($fakeL, 0755);
 $id = $job();
-$onClamd($fakeL, $id);
+$onClamd(['list' => $listD], $id);
 $m->invoke($s, $fakeC, [$files[0], $big], $id);
 t_eq("{$files[0]}\n", (string) @file_get_contents($listD),
      'a 51 MB file is not sent to clamd: clamscan skips it at --max-filesize=50M, and the '

@@ -95,6 +95,7 @@ $benign = [
     'Elementor saving through admin-ajax' => ['path' => '/wp-admin/admin-ajax.php', 'body' => 'action=elementor_ajax&actions=%7B%22save%22%3A%7B%7D%7D'],
     'a page builder template choice' => ['q' => 'template=elementor_canvas'],
     'relative links in post content' => ['body' => 'content=%3Ca+href%3D%22..%2Fabout%22%3E'],
+    'a post that mentions config-create (Shakaal 4.40.5: was 403)' => ['body' => 'content=Use+pear+config-create+then+install+the+package'],
 ];
 foreach ($benign as $what => $req) {
     t_eq([], $hit($req), "$what: passes");

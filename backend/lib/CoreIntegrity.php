@@ -30,6 +30,7 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/AccountRead.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/Prevent.php';
@@ -263,7 +264,7 @@ class CoreIntegrity
      */
     public static function versionOf(string $root): array
     {
-        $c = @file_get_contents($root . '/wp-includes/version.php', false, null, 0, 65536);
+        $c = AccountRead::contents($root . '/wp-includes/version.php', 65536);
         if ($c === false) { return ['error' => 'wp-includes/version.php could not be read']; }
         if (!preg_match('/\$wp_version\s*=\s*[\'"]([^\'"]+)[\'"]/', $c, $m)) {
             return ['error' => 'no $wp_version in wp-includes/version.php'];
@@ -416,7 +417,7 @@ class CoreIntegrity
             if (($st['mode'] & 0777) === 0444) { $lockedFiles[] = $rel; }
             $key = $st['size'] . ':' . $st['mtime'] . ':' . $st['ctime'] . ':' . $st['ino'];
             if (($cache['f'][$rel] ?? null) === $key) { continue; }
-            $h = @md5_file($p);
+            $h = AccountRead::md5($p);
             if ($h === false) { $out['modified'][] = $rel; continue; }
             if ($h !== $md5) { $out['modified'][] = $rel; $hash[$rel] = $h; continue; }
             $cache['f'][$rel] = $key;
@@ -461,7 +462,7 @@ class CoreIntegrity
         // Whose files are these? (SERV-84) First what our own list knows, then
         // what has to be asked, so that the answers of the first help there.
         foreach ($out['extra_php'] as $rel) {
-            $h = is_link($root . '/' . $rel) ? false : @md5_file($root . '/' . $rel);
+            $h = is_link($root . '/' . $rel) ? false : AccountRead::md5($root . '/' . $rel);
             if ($h !== false) { $hash[$rel] = $h; }
         }
         $by = []; $unsure = [];
@@ -486,7 +487,7 @@ class CoreIntegrity
         }
         $n = 0;
         $out['extra_other'] = array_values(array_filter($out['extra_other'], function ($rel) use ($root, &$n) {
-            return ++$n > 500 || !CoreReleaseData::of($rel, (string) @md5_file($root . '/' . $rel));
+            return ++$n > 500 || !CoreReleaseData::of($rel, (string) AccountRead::md5($root . '/' . $rel));
         }));
         $wait = self::waiting($root, $own, $signs, $now);
         // Time to say it: look at every file first, not only the ones written to.
@@ -570,10 +571,10 @@ class CoreIntegrity
             // As it is now, not as it was when it was judged: the update may
             // have replaced it in between. It is judged again in a minute.
             clearstatcache(true, $p);
-            $is = (string) @md5_file($p);
+            $is = (string) AccountRead::md5($p);
             if ($is !== ($hash[$rel] ?? '')) { $out['waiting'][] = $rel; self::again($root, $rel, $is, $now); continue; }
             $bad = self::write($root, $rel, $bytes, (string) $b['hash']);
-            if ($bad !== '' || @md5_file($p) !== $md5) {
+            if ($bad !== '' || AccountRead::md5($p) !== $md5) {
                 $fail($rel, $bad !== '' ? $bad : 'the write did not verify', 'failed', (int) $b['threat_id']);
                 continue;
             }
@@ -590,11 +591,11 @@ class CoreIntegrity
             $p = $root . '/' . $rel;
             if (is_link($p) || !is_file($p) || $via($rel)) { continue; }
             if (!self::settled($root, $rel, $hash[$rel] ?? '', $now)) { $out['waiting'][] = $rel; continue; }
-            $is = (string) @md5_file($p);
+            $is = (string) AccountRead::md5($p);
             if ($is !== ($hash[$rel] ?? '')) { $out['waiting'][] = $rel; self::again($root, $rel, $is, $now); continue; }
             $tid = ThreatStore::record([
                 'scan_job_id' => null, 'file_path' => $p, 'threat_name' => 'SG.Prevent.core_extra_php',
-                'threat_type' => 'backdoor', 'severity' => 'high', 'hash' => @hash_file('sha256', $p) ?: null,
+                'threat_type' => 'backdoor', 'severity' => 'high', 'hash' => AccountRead::sha256($p) ?: null,
                 'size' => (int) @filesize($p), 'status' => 'active', 'cpanel_user' => Prevent::account($p),
                 'detail' => 'A PHP file inside ' . explode('/', $rel)[0] . '/ that WordPress ' . $v['version'] . ' does not ship',
             ]);
@@ -666,7 +667,7 @@ class CoreIntegrity
         if (!$gone && (is_link($p) || !is_file($p))) { return $no('not a regular file'); }
         $late = function (string $why) use ($no, $root, $rel, $p, $gone): array {
             if ($gone) { return $no($why); }
-            self::again($root, $rel, (string) @md5_file($p), time());
+            self::again($root, $rel, (string) AccountRead::md5($p), time());
             return $no($why);
         };
         $cs = self::checksums($v['version'], $v['locale']);
@@ -681,7 +682,7 @@ class CoreIntegrity
             clearstatcache(true, $p);
             if (is_link($p) || file_exists($p)) { return $no('a file has appeared there in the meantime'); }
             $bad = self::write($root, $rel, $bytes, '');
-            if ($bad !== '' || @md5_file($p) !== $md5) { return $no($bad !== '' ? $bad : 'the write did not verify'); }
+            if ($bad !== '' || AccountRead::md5($p) !== $md5) { return $no($bad !== '' ? $bad : 'the write did not verify'); }
             self::forget($root, [$rel], []);
             Prevent::record(['kind' => 'core_restore', 'path' => $p, 'rule' => 'core_missing',
                              'action' => 'put back from WordPress ' . $from . ' (' . $v['locale'] . ')', 'status' => 'done',
@@ -692,9 +693,9 @@ class CoreIntegrity
         $b = Prevent::backup($p, 'core', 'WordPress core file restored from the official ' . $from . ' (' . $v['locale'] . ') copy');
         if (!$b['ok']) { return $no($b['error'] ?? 'no backup'); }
         clearstatcache(true, $p);
-        if ((string) @hash_file('sha256', $p) !== $sha256) { return $late('it changed while it was being judged'); }
+        if ((string) AccountRead::sha256($p) !== $sha256) { return $late('it changed while it was being judged'); }
         $bad = self::write($root, $rel, $bytes, $sha256);
-        if ($bad !== '' || @md5_file($p) !== $md5) { return $no($bad !== '' ? $bad : 'the write did not verify'); }
+        if ($bad !== '' || AccountRead::md5($p) !== $md5) { return $no($bad !== '' ? $bad : 'the write did not verify'); }
         self::forget($root, [$rel], []);
         Prevent::record(['kind' => 'core_restore', 'path' => $p, 'rule' => 'login_password_stealer',
                          'action' => 'restored from WordPress ' . $from . ' (' . $v['locale'] . ')', 'status' => 'done',
@@ -822,7 +823,7 @@ class CoreIntegrity
         for ($n = 0; $h && $n < 2000 && ($e = readdir($h)) !== false; $n++) {
             $f = $root . '/' . $dir . $e;
             if (!isset($mine[$dir . $e]) || is_link($f) || !is_file($f)) { continue; }
-            $md5 = (string) @md5_file($f);
+            $md5 = (string) AccountRead::md5($f);
             $r = CoreReleaseData::of($dir . $e, $md5);
             if ($mine[$dir . $e] === $md5) { $r[] = $installed; }
             if ($r) { $by[] = array_unique($r); }

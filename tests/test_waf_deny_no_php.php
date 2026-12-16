@@ -16,6 +16,15 @@
  * denies as well; (2) marks each of our four denies (setenv) and refuses the
  * error-page request that follows one, so a site's own "ErrorDocument 403
  * /index.php" cannot run PHP for it either.
+ *
+ * Shakaal on 4.40.6: in Blocking mode the CRS refuses first (949110), our
+ * rules never run, nothing is marked, and a site's own "ErrorDocument 403
+ * /index.php" still ran PHP: 4 of 8 attack probes and every CRS-only refusal.
+ * ModSecurity leaves no trace in the error-page request (only REDIRECT_STATUS,
+ * _URL, _QUERY_STRING, _UNIQUE_ID). So (3): an error page for a 403 may only
+ * be a static page. Any other error-page request for a 403, directly or after
+ * a rewrite, is refused: a refused request has no business running the
+ * site's code, whoever refused it. Static 403 pages and cPanel's .shtml show.
  */
 
 require_once __DIR__ . '/assert.php';
@@ -42,9 +51,16 @@ foreach (['on', 'detectiononly'] as $mode) {
     $sec = strpos($c, '<IfModule security2_module>'); $end = strpos($c, "\n</IfModule>", (int) $sec);   // the block's own end, at column 0
     $loc = strpos($c, '<Location "/cpanel-error-pages/">');
     t_ok($loc !== false && ($loc < $sec || $loc > $end), "$mode: the error-page guard is not inside the ModSecurity block");
+    $ifx = "<If \"(reqenv('REDIRECT_STATUS') == '403' || reqenv('REDIRECT_REDIRECT_STATUS') == '403') && %{REQUEST_URI} !~ m#\\.(?:s?html?|txt)\$#\">";
+    t_ok((bool) preg_match('#' . preg_quote($ifx, '#') . '\s*Require all denied\s*</If>#', $c),
+         "$mode: an error page for any 403, including one the CRS refused first, may only be a static page");
+    t_ok(strpos($c, 'SecRuleUpdateActionById') === false,
+         "$mode: no CRS rule is edited by id; where the CRS is not loaded Apache would not start");
 }
 
 $sh = (string) file_get_contents($ctx['repo'] . '/docker/waf-errordoc.sh');
+t_contains($sh, 'ErrorDocument 403 /missing-403.html', 'the real-module check covers a static error page rewritten into WordPress');
+t_contains($sh, 'CRS refuses first', 'and the CRS refusing before our rules on a site with its own error page');
 t_contains($sh, 'set -euo pipefail', 'the real-module check cannot abort silently');
 t_contains($sh, 'ErrorDocument 403 /cpanel-error-pages/403.shtml', "it reproduces cPanel's error document");
 t_contains($sh, 'RewriteRule . /index.php [L]', "and WordPress's own .htaccess");

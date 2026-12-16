@@ -206,6 +206,50 @@ def run_suite(label, cmd, tail=14):
     return 1
 
 
+def docker_gate():
+    """scripts/plugin_gate.py in the test image, with the zip cache mounted. (rc, output)."""
+    for d in ("python", "php", "logs"):   # compose.yml masks these: the mount points must exist
+        os.makedirs(os.path.join(REPO, d), exist_ok=True)
+    base = os.environ.get("SG_GATE_CACHE") or os.path.join(
+        os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".cache"), "serverscrub-gate")
+    os.makedirs(base, exist_ok=True)
+    r = subprocess.run(["docker", "compose", "-f", os.path.join(REPO, "docker", "compose.yml"),
+                        "run", "--rm", "--no-deps", "-T", "-v", base.replace("\\", "/") + ":/gate-cache",
+                        "-e", "SG_GATE_CACHE=/gate-cache", "--entrypoint", "python3", "test",
+                        "-u", "/opt/serverscrub-src/scripts/plugin_gate.py", "--php", "php"],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return r.returncode, (r.stdout or b"").decode("utf-8", "replace")
+
+
+def waf_plain_probe():
+    """docker/waf-plain-httpd.sh in the systemd test image: on plain Apache
+    with no cPanel, the WAF the installer reports is the WAF Apache loads.
+    (rc, output). testlinux, 16 Dec: "WAF active", and a PEAR request got 200."""
+    name = "sg-preflight-wafplain-%d" % os.getpid()
+    b = subprocess.run(["docker", "build", "-q", "-f", os.path.join(REPO, "docker", "Dockerfile.systemd"),
+                        "-t", "serverscrub-test:systemd", os.path.join(REPO, "docker")],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if b.returncode != 0:
+        return b.returncode, (b.stdout or b"").decode("utf-8", "replace")
+    src = REPO.replace("\\", "/")
+    try:
+        r = subprocess.run(["docker", "run", "-d", "--name", name, "--privileged", "--cgroupns=private",
+                            "--tmpfs", "/run", "--tmpfs", "/tmp:exec",
+                            "-v", src + ":/opt/serverscrub-src:ro", "serverscrub-test:systemd"],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if r.returncode != 0:
+            return r.returncode, (r.stdout or b"").decode("utf-8", "replace")
+        subprocess.run(["docker", "exec", name, "bash", "-c",
+                        "for i in $(seq 1 60); do systemctl is-system-running >/dev/null 2>&1 "
+                        "|| [ \"$(systemctl is-system-running 2>/dev/null)\" = degraded ] && break; sleep 1; done"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        r = subprocess.run(["docker", "exec", name, "bash", "/opt/serverscrub-src/docker/waf-plain-httpd.sh"],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1800)
+        return r.returncode, (r.stdout or b"").decode("utf-8", "replace")
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def docker_file_result(out, name):
     """How one test file fared in tests/run.php output from the Docker step.
 
@@ -510,23 +554,58 @@ def main():
     # 2c-gate. the plugin gate (SERV-45 R6): no December rule may fire on the
     # plugins 130 of 174 production sites run. Fails closed: a download that
     # cannot be made, or a zip whose sha256 differs from the pin, fails here.
-    # It is not skipped by SG_SKIP_DOCKER -- it needs no docker.
-    if php:
-        step("plugin gate")
+    #
+    # In Docker when Docker is here: on Windows the gate took about an hour,
+    # because the first read of every unpacked file waits for the real-time
+    # virus scan (tens of thousands of files), and it looked stalled. Nothing
+    # is ever excluded from that scan. In Linux the same gate takes minutes.
+    # The host gate still runs where there is no Docker, when the Docker gate
+    # could not start, or with SG_HOST_GATE=1.
+    def host_gate():
+        step("plugin gate (this machine)")
         r = subprocess.run([sys.executable, os.path.join(REPO, "scripts", "plugin_gate.py"),
                             "--php", php], capture_output=True, text=True,
                            encoding="utf-8", errors="replace")
-        if r.returncode != 0:
-            fail("plugin gate failed (a SERV-45 rule fires on a gated plugin, or the corpus could not be read):")
-            for line in (r.stdout + r.stderr).strip().splitlines()[-12:]:
+        return r.returncode, (r.stdout + r.stderr)
+
+    gate_rc, gate_out, where = None, "", ""
+    if php is None and (shutil.which("docker") is None or os.environ.get("SG_SKIP_DOCKER") == "1"):
+        fail("plugin gate: no PHP interpreter -- the gate did not run")
+        problems += 1
+    else:
+        if shutil.which("docker") is not None and os.environ.get("SG_SKIP_DOCKER") != "1":
+            step("plugin gate (Docker)")
+            gate_rc, gate_out = docker_gate()
+            where = "in Docker"
+            if "GATE PASSED" not in gate_out and "GATE FAILED" not in gate_out:
+                warn("plugin gate: the Docker run did not start (%s); running it on this machine"
+                     % (gate_out.strip().splitlines() or ["no output"])[-1][:160])
+                gate_rc = None
+        if gate_rc is None and php:
+            gate_rc, gate_out = host_gate()
+            where = "on this machine"
+        elif gate_rc is not None and os.environ.get("SG_HOST_GATE") == "1" and php:
+            hrc, hout = host_gate()
+            if hrc != 0:
+                fail("plugin gate on this machine failed (SG_HOST_GATE=1), though it passed in Docker:")
+                for line in hout.strip().splitlines()[-12:]:
+                    if line.strip():
+                        print("        " + line.strip())
+                problems += 1
+        if gate_rc is None:
+            fail("plugin gate: neither Docker nor a PHP interpreter could run it")
+            problems += 1
+        elif gate_rc != 0:
+            fail("plugin gate failed %s (a SERV-45 rule fires on a gated plugin, or the corpus could not be read):" % where)
+            for line in gate_out.strip().splitlines()[-12:]:
                 if line.strip():
                     print("        " + line.strip())
             problems += 1
         else:
-            ok("plugin gate: no SERV-45 finding on the gated plugin and core releases")
-    else:
-        fail("plugin gate: no PHP interpreter -- the gate did not run")
-        problems += 1
+            ok("plugin gate %s: no SERV-45 finding on the gated plugin and core releases" % where)
+            if where == "in Docker" and os.environ.get("SG_HOST_GATE") != "1":
+                warn("plugin gate on this machine not run: the Docker gate counts "
+                     "(SG_HOST_GATE=1 runs both; python scripts/plugin_gate.py runs it here by hand)")
 
     # 2d. every read-only route actually executes
     if php:
@@ -714,6 +793,8 @@ def main():
             problems += 1
     else:
         step("docker cPanel environment")
+        for d in ("python", "php", "logs"):   # compose.yml masks these: the mount points must exist
+            os.makedirs(os.path.join(REPO, d), exist_ok=True)
         r = subprocess.run(["docker", "compose", "-f",
                             os.path.join(REPO, "docker", "compose.yml"),
                             "run", "--rm", "test"],
@@ -733,6 +814,18 @@ def main():
             else:
                 fail("needs Linux: %s %s in the Docker step" % (name, res))
                 problems += 1
+
+        # The WAF on plain Apache, with real httpd and mod_security and the
+        # distro rule set removed, so only ServerScrub's own rule can refuse.
+        step("WAF on plain Apache (Docker)")
+        w_rc, w_out = waf_plain_probe()
+        if w_rc == 0 and "WAFPLAIN pass" in w_out and " fail 0" in w_out:
+            ok("WAF on plain Apache: " + [l for l in w_out.splitlines() if l.startswith("WAFPLAIN")][-1])
+        else:
+            fail("WAF on plain Apache FAILED (exit %d)" % w_rc)
+            for line in w_out.strip().splitlines()[-15:]:
+                print("      " + line)
+            problems += 1
 
     return verdict(problems)
 

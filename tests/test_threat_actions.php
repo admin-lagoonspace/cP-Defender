@@ -126,7 +126,9 @@ foreach (['include', 'require', 'eval(', 'system(', 'passthru('] as $danger) {
     t_ok(strpos($viewBody, $danger) === false,
         "viewThreat() never calls {$danger} on the file");
 }
-t_contains($viewBody, 'file_get_contents', 'it reads the bytes as data');
+// 2026-12-15: read through AccountRead, which is file_get_contents after a
+// check that no swapped link led elsewhere; still bytes, never code.
+t_ok(strpos($viewBody, 'AccountRead::contents(') !== false || strpos($viewBody, 'file_get_contents') !== false, 'it reads the bytes as data');
 
 // Large files are capped so the dashboard cannot be handed 500MB.
 $big = $work . '/big.php';

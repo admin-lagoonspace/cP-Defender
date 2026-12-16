@@ -5,6 +5,7 @@
  * Class "UserScanRequest" not found on all 132 accounts -- silently,
  * because writeAll() catches Throwable per account. require_once is
  * idempotent and safe across the cycles these classes form. */
+require_once __DIR__ . '/AccountRead.php';
 require_once __DIR__ . '/Database.php';
 
 /**
@@ -440,7 +441,7 @@ class CMSGuard {
 
     private function getWPVersion(string $dir): string {
         $file    = "$dir/wp-includes/version.php";
-        $content = @file_get_contents($file);
+        $content = AccountRead::contents($file);
         if ($content && preg_match('/\$wp_version\s*=\s*[\'"]([^\'"]+)[\'"]/', $content, $m)) {
             return $m[1];
         }
@@ -449,7 +450,7 @@ class CMSGuard {
 
     private function getJoomlaVersion(string $dir): string {
         $file    = "$dir/libraries/cms/version/version.php";
-        $content = @file_get_contents($file);
+        $content = AccountRead::contents($file);
         if ($content && preg_match('/RELEASE\s*=\s*[\'"]([^\'"]+)[\'"]/', $content, $m)) {
             return $m[1];
         }
@@ -459,12 +460,12 @@ class CMSGuard {
     private function getDrupalVersion(string $dir): string {
         // Try core/lib/Drupal.php constant
         $file    = "$dir/core/lib/Drupal.php";
-        $content = @file_get_contents($file);
+        $content = AccountRead::contents($file);
         if ($content && preg_match('/VERSION\s*=\s*[\'"]([^\'"]+)[\'"]/', $content, $m)) {
             return $m[1];
         }
         // Fallback: system.info in modules
-        $info = @file_get_contents("$dir/modules/system/system.info");
+        $info = AccountRead::contents("$dir/modules/system/system.info");
         if ($info && preg_match('/^version\s*=\s*(.+)$/m', $info, $m)) {
             return trim($m[1]);
         }

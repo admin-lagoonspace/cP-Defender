@@ -54,6 +54,8 @@ require_once $BASE . '/lib/WpConfigRepair.php';
 require_once $BASE . '/lib/PreventReport.php';
 require_once $BASE . '/lib/ToolkitFolder.php';
 require_once $BASE . '/lib/LinkWatch.php';
+require_once $BASE . '/lib/SignInLimit.php';
+require_once $BASE . '/lib/PanelAccess.php';
 
 // ── Arg parsing ───────────────────────────────────────────────────────────────
 $argv0 = 'serverscrub';
@@ -136,6 +138,8 @@ try {
         out(['name' => 'ServerScrub', 'version' => SG_VERSION, 'mode' => INSTALL_MODE]);
         break;
 
+    // The standalone panel: who can reach it, and opening it to one address
+    // over HTTPS. daemon/panel_setup.py does the work, started without a shell.
     case 'status': {
         $sc = new Scanner();
         $fw = new Firewall();
@@ -538,6 +542,45 @@ try {
                . 'putting it in place, and keep the original.' . PHP_EOL;
             exit(1);
         }
+        break;
+    }
+
+    // Who can reach the standalone panel, and changing it.
+    case 'panel': {
+        if (INSTALL_MODE !== 'standalone') { fail('the panel is in WHM on this server'); }
+        $sub = $args[1] ?? '';
+        if ($sub === '') { echo PanelAccess::describe() . PHP_EOL; break; }
+        need_root();
+        switch ($sub) {
+            // For the installer.
+            case 'init':      PanelAccess::fresh(); echo 'local' . PHP_EOL; break;
+            case 'at-update': echo PanelAccess::atUpdate() . PHP_EOL; break;
+            // Run by the installer as a job of its own, after an update.
+            case 'move':  echo PanelAccess::move() . PHP_EOL; break;
+            // The two panel processes, and HTTPS to one address: daemon/panel_setup.py,
+            // started without a shell and with this terminal.
+            case 'status': case 'open': case 'close': case 'switch':
+                if ($sub === 'open') { PanelAccess::beforeOpen(); }
+                $py = is_executable('/usr/bin/python3') ? '/usr/bin/python3' : 'python3';
+                $p = proc_open(array_merge([$py, '-I', '-S', '-B', SG_ROOT . '/backend/daemon/panel_setup.py', $sub],
+                                           array_map('strval', array_slice($args, 2))),
+                               [], $pipes);
+                exit(is_resource($p) ? proc_close($p) : 1);
+            default: fail("unknown panel subcommand: $sub");
+        }
+        break;
+    }
+
+    // For the owner of a standalone panel who is being made to wait.
+    case 'signin-limit': {
+        need_root();
+        if (($args[1] ?? '') === 'clear') {
+            SignInLimit::clear();
+            echo 'The waits after failed sign-ins are cleared.' . PHP_EOL;
+            break;
+        }
+        echo 'Waiting now: ' . SignInLimit::waiting() . PHP_EOL
+           . 'To clear: serverscrub signin-limit clear' . PHP_EOL;
         break;
     }
 
@@ -1717,6 +1760,11 @@ Usage: serverscrub <command> [args] [--json]
 
   version                      Show version and install mode
   status                       Scanner, firewall, CSF and service status
+  panel                        Standalone: who can reach the panel, and the SSH tunnel command
+  panel status                 Standalone: the same, with both panel processes and the certificate
+  panel open --from ADDRESS    Standalone: HTTPS for that address only, for 24 h (--hours N, at most 168;
+                               --cert/--key, or self-signed)
+  panel close                  Standalone: back to this server only (SSH tunnel)
   scan [path] [--full|--quick] Start a scan (default: /home quick). Quick is
                                all account home directories, including mail,
                                with per-account time and file limits; full is
@@ -1746,7 +1794,9 @@ Usage: serverscrub <command> [args] [--json]
   learned withdraw-hosts       Forget common web addresses that were learned from links in malware
   learned withdraw-official    Forget what was learned from WordPress's and plugins' own files [--dry-run]
   quarantine status            Show where quarantine is and how big
-  quarantine sweep             Apply retention now: expire, reconcile and retire records\n  quarantine prune [days]      Delete quarantined files older than N days\n  quarantine genuine           Official files held in quarantine; restore <id> puts one back\n  quarantine missing [--all]   Official files gone from the sites, and where to get them. Reads only\n  quarantine move <dir>        Relocate quarantine to another volume\n  quarantine restore <scope>   Put quarantined files back. DRY RUN unless --apply.\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n                               Scope: --job=N --signature=NAME --account=USER\n                               --ext=tar,gz,zip --path=/abs/file --id=N[,N...]\n                               Also: --limit=N --batch=N --mode=0644 --keep-flagged --accept-changed\n  license status               Show license state
+  quarantine sweep             Apply retention now: expire, reconcile and retire records\n  quarantine prune [days]      Delete quarantined files older than N days\n  quarantine genuine           Official files held in quarantine; restore <id> puts one back\n  quarantine missing [--all]   Official files gone from the sites, and where to get them. Reads only\n  quarantine move <dir>        Relocate quarantine to another volume\n  quarantine restore <scope>   Put quarantined files back. DRY RUN unless --apply.\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n                               Scope: --job=N --signature=NAME --account=USER\n                               --ext=tar,gz,zip --path=/abs/file --id=N[,N...]\n                               Also: --limit=N --batch=N --mode=0644 --keep-flagged --accept-changed
+  signin-limit clear           Standalone: end the wait after failed sign-ins
+  license status               Show license state
   license activate <key>       Store and verify a license key
   license refresh              Force a re-check against the server
   license identity             Show the domain/IP this server reports

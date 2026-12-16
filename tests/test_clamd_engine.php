@@ -131,29 +131,29 @@ t_eq('', Scanner::parseDaemonOutput(['/sg-no-such-dir-' . getmypid() . '/deleted
 
 // ══ 4. The fallback, end to end, with stand-in binaries ═════════════════════
 if (DIRECTORY_SEPARATOR === '/' && is_executable('/bin/sh') && trim((string) shell_exec('command -v timeout ionice')) !== '') {
+    // Shakaal 4 on 6d290d5: the stand-ins were #! scripts that matched by name
+    // and never read a byte, so they could not see that the real client was
+    // never used. Now: a clamd that reads the descriptors it is sent
+    // (fake_clamd.py), and a clamscan that reads them too.
+    require_once __DIR__ . '/fake_clamd.php';
     $dir = $sandbox . '/fb';
     @mkdir($dir, 0700, true);
     $files = [];
     foreach (['a', 'b', 'c'] as $n) { file_put_contents("{$dir}/{$n}.php", "<?php // {$n}"); $files[] = "{$dir}/{$n}.php"; }
 
-    // clamdscan that finds a.php and then loses the daemon.
-    $fakeD = $dir . '/clamdscan';
-    file_put_contents($fakeD, "#!/bin/sh\ntouch {$dir}/daemon-ran\n"
-        . "echo '{$dir}/a.php: Test.Daemon-1 FOUND'\n"
-        . "echo 'ERROR: Could not connect to clamd on LocalSocket /x: Connection refused'\nexit 2\n");
+    // clamd that finds a.php and then loses the connection.
+    $sock = fake_clamd_start($dir, ['found' => ['// a' => 'Test.Daemon-1'], 'after' => 1, 'then' => 'die', 'dead' => "{$dir}/dead",
+                                    'log' => "{$dir}/daemon-log"]);
     // clamscan that reports every file it is handed, so the list it got is visible.
-    $fakeC = $dir . '/clamscan';
-    file_put_contents($fakeC, "#!/bin/sh\nfor a; do case \$a in --file-list=*) l=\${a#--file-list=};; esac; done\n"
-        . "cp \"\$l\" {$dir}/clamscan-list\nwhile read -r f; do echo \"\$f: Test.Clamscan-1 FOUND\"; done < \"\$l\"\nexit 1\n");
-    chmod($fakeD, 0755); chmod($fakeC, 0755);
+    $fakeC = fake_clamscan($dir . '/clamscan', 'readlink "$t" >> ' . $dir . '/clamscan-list; echo "$t: Test.Clamscan-1 FOUND"; v=1');
 
     $jobId = Database::insert('scan_jobs', ['scan_type' => 'custom', 'status' => 'running',
                                             'started_at' => time(), 'scan_path' => $dir]);
     $s  = new Scanner();
     $rp = new ReflectionProperty(Scanner::class, 'engine');
     $rp->setAccessible(true);
-    $rp->setValue($s, ['job' => (int) $jobId, 'engine' => 'clamd', 'bin' => $fakeD,
-                       'conf' => '/dev/null', 'socket' => '/x', 'multiscan' => false, 'reason' => '']);
+    $rp->setValue($s, ['job' => (int) $jobId, 'engine' => 'clamd', 'bin' => '/usr/bin/clamdscan',
+                       'conf' => '/dev/null', 'socket' => $sock, 'multiscan' => false, 'reason' => '']);
     $m = new ReflectionMethod(Scanner::class, 'scanBatchOnEngine');
     $m->setAccessible(true);
     $got = $m->invoke($s, $fakeC, $files, (int) $jobId);
@@ -172,9 +172,9 @@ if (DIRECTORY_SEPARATOR === '/' && is_executable('/bin/sh') && trim((string) she
     t_contains($log, "Scan job {$jobId}: scan engine: clamd -> clamscan after batch error",
                'and the switch is in the scan log, with the job, so an operator can see it happened');
 
-    @unlink($dir . '/daemon-ran');
+    $before = count(file("{$dir}/daemon-log") ?: []);
     $m->invoke($s, $fakeC, [$files[1]], (int) $jobId);
-    t_ok(!file_exists($dir . '/daemon-ran'), 'the next batch does not go back to the dead daemon');
+    t_eq($before, count(file("{$dir}/daemon-log") ?: []), 'the next batch does not go back to the dead daemon');
 } else {
     echo "  NOTE  section 4 (fallback with stand-in binaries) needs /bin/sh, timeout and ionice;"
        . " it runs in docker/compose.yml\n";

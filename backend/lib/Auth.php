@@ -83,6 +83,11 @@ class Auth {
         return $read();
     }
 
+    /** Every session ends: a new key is made at the next sign-in. */
+    public static function endSessions(): void {
+        @unlink(SG_ROOT . '/database/session.key');
+    }
+
     public static function generateToken(string $username, string $role = 'user'): string {
         $key = self::key(true);
         if ($key === null) { throw new RuntimeException('The session key could not be written to ' . SG_ROOT . '/database'); }
@@ -225,8 +230,11 @@ class Auth {
         $storedUser = Database::setting('local_admin_user', 'admin');
         $storedHash = Database::setting('local_admin_hash', '');
 
-        if ($storedHash === '' || $username !== $storedUser) return false;
-        return password_verify($password, $storedHash);
+        // Always one full check, also when the answer is known already: the
+        // time it takes would say whether the name was right.
+        $none = $storedHash === '';
+        $ok   = password_verify($password, $none ? '$2y$12$dprSdIWGQc4qo/2oWcVrQeyWBvuP5mBx4UkFnm7.ktHxvVxHGSIKu' : $storedHash);
+        return $ok && !$none && $username === $storedUser;
     }
 
     /**

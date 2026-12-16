@@ -5,6 +5,7 @@
  * Class "UserScanRequest" not found on all 132 accounts -- silently,
  * because writeAll() catches Throwable per account. require_once is
  * idempotent and safe across the cycles these classes form. */
+require_once __DIR__ . '/AccountRead.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/LearnedSignatures.php';
@@ -214,6 +215,19 @@ class Heuristics
                 'all'      => ['/<titl[e]>[^<]{0,300}(?:gaco[r]|slot\s*online|situs\s*slot|togel|judi\s*online|maxwi[n]|rtp\s*slot|scatter\s*hitam|sbobe[t]|bandar\s*(?:togel|judi|slot)|slot8[8]|casino\s*online)/i', '/daftar/i', '/login|masuk/i'],
                 'any'      => ['/(?:gaco[r]|maxwi[n]|rtp|slot8[8]|scatter|bonus\s*new\s*member)/i'],
             ],
+            // 5 Dec 2026: 24 static pages titled "NAGAWIN Game Online x ..."
+            // whose gambling links sat in a display:none block. A hidden block
+            // with two or more gambling links is spam; one alone, visible
+            // lottery links, or hidden tabs saying "slot" are not.
+            [
+                'name'     => 'seo_gambling_hidden_links',
+                'pre'      => ['display', 'visibility', 'font-size', 'left', 'top', 'text-indent'],
+                'severity' => 'medium',
+                'report_only' => true,
+                'why'      => 'A hidden block (display:none or off-screen) holding links to online-gambling sites - '
+                            . 'injected SEO spam that search engines read and visitors do not see',
+                'all'      => [self::HIDDEN_GAMBLING],
+            ],
             [
                 'name'     => 'seo_gambling_stuffed',
                 'severity' => 'medium',
@@ -377,10 +391,6 @@ class Heuristics
             // GIF89a emitted from PHP as an escape sequence. A real image is
             // never produced this way; this is camouflage so a request for the
             // backdoor returns something that looks like a picture.
-
-            // GIF89a emitted from PHP as an escape sequence. A real image is
-            // never produced this way; this is camouflage so a request for the
-            // backdoor returns something that looks like a picture.
             [
                 'name'     => 'upload_backdoor_gifmask',
                 'pre'      => ['\\x47\\x49\\x46'],
@@ -440,6 +450,41 @@ class Heuristics
                 'all'      => [
                     '/wp_set_auth_cookie\s*\(|wp_set_current_user\s*\(/i',
                 ],
+            ],
+
+            // A drop-in that decrypts code and runs it. Production, 15 Dec
+            // 2026: wp-content/db.php, loaded on every request, a class
+            // "Secure" (AES-256-CBC, PBKDF2, HMAC) decrypting a 4 KB literal
+            // into a closure that called eVaL. 4.40.3 only reported it as
+            // eval_decoded_payload. No database or cache drop-in (W3TC, Query
+            // Monitor, HyperDB, LudicrousDB...) decrypts anything or evals.
+            [
+                'name'     => 'dropin_decrypt_eval',
+                'pre'      => ['openssl_decrypt'],
+                'severity' => 'critical',
+                'why'      => 'A WordPress drop-in (db.php, object-cache.php or advanced-cache.php) that decrypts code '
+                            . 'and runs it with eval. Drop-ins load on every request; none that is genuine does this',
+                'path'     => '#/wp-content/(?:db|object-cache|advanced-cache)\.php$#',
+                'all'      => [
+                    '/(?<![\w$>:])openssl_decrypt\s*\(/i',
+                    '/(?<![\w$>:])eval\s*\(/i',
+                ],
+            ],
+
+            // Code kept on a blockchain ("EtherHiding") or handed out by a
+            // cloaking service, fetched and run. The fake plugin HSEO (Dec
+            // 2026) asked a BSC test-net node and ran the answer with eval();
+            // 4.40.3 only reported it. Genuine web3 plugins ask the same nodes
+            // but never run the answer: none of 7,767 PHP files in 30 of them.
+            [
+                'name'     => 'blockchain_payload_eval',
+                'pre'      => self::CHAIN_PRE,
+                'severity' => 'critical',
+                'why'      => 'Fetches code from a blockchain node or a cloaking service and runs it. The code is kept '
+                            . 'where no file holds it, so it can be changed at any time; no genuine plugin runs what such a service returns',
+                'all'      => [self::CHAIN_HOST],
+                'any'      => [self::CHAIN_EVAL, self::CHAIN_INCLUDE],
+                'flow'     => 'chain_run',
             ],
 
             // ── Rogue administrators ────────────────────────────────────────
@@ -693,6 +738,9 @@ class Heuristics
                     '/strtr\s*\(|str_replace\s*\(\s*(?:array|\[)/i',
                     '/\$[a-zA-Z_][a-zA-Z0-9_]*\s*\(\s*\$/',
                 ],
+                // And the three must be one chain: a theme setup wizard had
+                // all three, unrelated, 1,000 lines apart (charmapBound()).
+                'flow'     => 'charmap_bound',
             ],
 
             // ── Location-only rules ─────────────────────────────────────────
@@ -1052,6 +1100,11 @@ class Heuristics
                 $s = $try('self_deleting_script', function () use ($path, $content) { return self::signs($path, $content); }) ?? [];
                 if ($s) {
                     $hits[$i]['why'] .= '. It also ' . implode(', and ', $s);
+                } elseif (self::softaculousSignon($path, $content)) {
+                    $hits[$i] = ['name' => 'softaculous_signon_review', 'severity' => 'low', 'report_only' => true,
+                                 'why'  => 'Looks like the one-time sign-on file Softaculous writes when someone signs in to '
+                                         . 'WordPress from cPanel: opened once with a ?pass= token, then it deletes itself. Left in place; '
+                                         . 'if nobody signed in from cPanel just now, read it'];
                 } else {
                     $hits[$i] = ['name' => 'self_deleting_script_review', 'severity' => 'medium', 'report_only' => true,
                                  'why'  => 'Suspected: deletes itself after it has run. Droppers do, and so do installers and the '
@@ -1093,6 +1146,8 @@ class Heuristics
             $up = !self::isPhpName($path) ? null : $try('open_upload_page', function () use ($path, $content, $lower) {
                 return self::openUploadPage($path, $content, $lower);
             });
+            // ProjectSend's own helpers: only a report is withdrawn, never an act.
+            if ($up === 'report' && self::projectSendFile($path)) { $up = null; }
             if ($up === 'act') {
                 $hits[] = ['name' => 'open_upload_page', 'severity' => 'high',
                            'why'  => 'An upload page with no login or password check: anybody who opens it can save a '
@@ -1117,6 +1172,7 @@ class Heuristics
             $fm = !self::isPhpName($path) ? null : $try('standalone_file_manager', function () use ($path, $content, $lower) {
                 return self::fileManager($path, $content, $lower);
             });
+            if ($fm === 'report' && self::projectSendFile($path)) { $fm = null; }
             $en = !self::isPhpName($path) ? null : $try('eval_by_variable_name', function () use ($content, $lower, $path) {
                 return self::evalByName($content, $lower, $path);
             });
@@ -1230,7 +1286,7 @@ class Heuristics
      * files were moved in November, so the rest only report there, for now.
      * Findings that do not come from rules() act as they always have.
      */
-    public const CLAM_ACTING = ['kit_upload_stub', 'goto_flattened_dropper', 'key_gated_uploader'];
+    public const CLAM_ACTING = ['kit_upload_stub', 'goto_flattened_dropper', 'dropin_decrypt_eval', 'blockchain_payload_eval', 'key_gated_uploader'];
 
     /** Rules whose files are quarantined with a copy, never deleted, whatever policy_high_action says. */
     public const QUARANTINE_ONLY = ['goto_flattened_dropper', 'standalone_file_manager', 'key_gated_uploader', 'eval_by_variable_name', 'php_in_core_assets',
@@ -1435,6 +1491,12 @@ class Heuristics
         return null;
     }
 
+    private const GAMBLING_WORD = '(?:\\btoto\\b|\\btogel|gaco[r]|\\bjudi\\b|slot\\s*(?:online|gaco[r]|8[8])|maxwi[n]|sbobe[t]|casino\\s*online)';
+    private const HIDDEN_GAMBLING = '/<(?:div|span|p|section|ul|ol|li|font|small)\\b[^>]{0,200}style\\s*=\\s*["\'][^"\']{0,200}'
+        . '(?:display\\s*:\\s*none|visibility\\s*:\\s*hidden|font-size\\s*:\\s*0(?:px)?\\s*[;"\']|(?:left|top|text-indent)\\s*:\\s*-\\d{3,})'
+        . '[^>]{0,200}>(?:[^<]++|<(?!\\/(?:div|section|ul|ol)>))*?<a\\s[^>]{0,300}>[^<]{0,80}' . self::GAMBLING_WORD
+        . '(?:[^<]++|<(?!\\/(?:div|section|ul|ol)>))*?<a\\s[^>]{0,300}>[^<]{0,80}' . self::GAMBLING_WORD . '/i';
+
     /** RewriteRule patterns that match every request. */
     private const CATCH_ALL = ['^', '.', '.*', '^.*', '^.*$', '(.*)', '^(.*)', '(.*)$', '^(.*)$', '^/?(.*)$', '^/(.*)$', '/', '^/?'];
 
@@ -1486,7 +1548,7 @@ class Heuristics
         if (!is_file($path)) return 'it is not a regular file';
         $size = @filesize($path);
         if ($size === false || $size > self::KIT_CONFIG_MAX) return 'it is too large to check';
-        $c = @file_get_contents($path);
+        $c = AccountRead::contents($path);
         if ($c === false) return 'it could not be read to check what else it holds';
         $ini = self::kitPhpIni($c);
         if ($ini === null) return 'it no longer holds the kit\'s settings';
@@ -1636,7 +1698,7 @@ class Heuristics
                                   'login_password_stealer'];
 
     /** Rules that only report. Kept in step with monitor.py REPORT_ONLY. */
-    public const PREVENT_REPORT = ['product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'site_redirect_away',
+    public const PREVENT_REPORT = ['product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'softaculous_signon_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'site_redirect_away', 'seo_gambling_hidden_links',
                                    'sql_admin_creator_review', 'one_time_admin_creator_review', 'packed_code_review', 'foreign_owner_php',
                                    'open_upload_page_review', 'php_disguised_review', 'attack_toolkit_dir', 'login_password_stealer_review',
                                    'standalone_file_manager_review', 'hidden_code_in_data',
@@ -1832,13 +1894,39 @@ class Heuristics
         if ($php && strncasecmp($base, 'wp', 2) === 0 && preg_match('/^wp[\w.-]*\.php$/i', $base)
             && !in_array(strtolower($base), self::WP_ROOT_CORE, true)) {
             $dir = dirname($p);
-            if (@is_file($dir . '/wp-load.php') && @is_dir($dir . '/wp-includes')) {
+            if (@is_file($dir . '/wp-load.php') && @is_dir($dir . '/wp-includes') && !self::softaculousConfigCopy($base, $content)) {
                 $hits[] = ['name' => 'wp_root_typosquat', 'severity' => 'medium', 'report_only' => true,
                            'why'  => 'A file named like a WordPress core file (' . $base . ') in the site root '
                                    . 'that WordPress does not ship; it is left for review unless its content also matches'];
             }
         }
         return $hits;
+    }
+
+    /** Calls a plain wp-config.php makes; anything else is not one. */
+    private const PLAIN_CONFIG_CALLS = ['define', 'defined', 'dirname', 'require_once', 'require', 'if', 'isset'];
+
+    /**
+     * wp-config.<10 digits>.php that is a plain wp-config: the short-lived copy
+     * Softaculous's WordPress manager writes while the owner uses it (cPanel
+     * sign_on, gone a minute later). Plain: only define()/defined()/dirname(),
+     * $table_prefix, and require of wp-settings.php; no other variable, call,
+     * include or backtick. softaculous_config_copy() in monitor.py.
+     */
+    public static function softaculousConfigCopy(string $base, string $content): bool
+    {
+        if (preg_match('/^wp-config\.\d{10}\.php$/D', $base) !== 1 || strlen($content) > 65536 || stripos($content, 'DB_NAME') === false) { return false; }
+        $m = PhpFlow::masks($content);
+        if ($m === null) { return false; }
+        [$txt, $code] = $m;
+        if (strpos($code, '`') !== false || preg_match('/(?<![\w$>:])(?:include|include_once|eval|goto)\b/i', $code)) { return false; }
+        if (preg_match_all('/\$(\w+)/', $code, $v) && array_diff(array_unique($v[1]), ['table_prefix'])) { return false; }
+        preg_match_all('/(?<![\w$>:])([A-Za-z_]\w*)\s*\(/', $code, $f);
+        if (array_diff(array_map('strtolower', array_unique($f[1])), self::PLAIN_CONFIG_CALLS)) { return false; }
+        if (preg_match_all('/(?<![\w$>:])require(?:_once)?\b([^;]*)/i', $txt, $r)) {
+            foreach ($r[1] as $arg) { if (!preg_match('/^\s*\(?\s*ABSPATH\s*\.\s*[\'"]wp-settings\.php[\'"]\s*\)?\s*$/', $arg)) { return false; } }
+        }
+        return true;
     }
 
     // ── open_upload_page (SERV-74) ──────────────────────────────────────────
@@ -2165,6 +2253,31 @@ class Heuristics
             && !PhpFlow::has(self::UPL_LOADS, $code) ? 'act' : 'report';
     }
 
+    /** ProjectSend files that do, by design, what a file manager or an upload page does. */
+    private const PS_FILES = ['includes/functions.php', 'branding.php'];
+
+    /**
+     * One of ProjectSend's own files, in a ProjectSend install: the folder two
+     * or one levels up has includes/sys.config.sample.php naming ProjectSend
+     * (every release ships it; the real sys.config.php is never in the zip),
+     * process.php and manage-files.php. r1720's includes/functions.php was
+     * reported as a file manager and r582's branding.php as an upload page.
+     * Used only to withdraw a report: what would be acted on still is.
+     * Mirrors projectsend_file() in monitor.py.
+     */
+    public static function projectSendFile(string $path): bool
+    {
+        $p = str_replace('\\', '/', $path);
+        foreach (self::PS_FILES as $rel) {
+            if (substr($p, -strlen($rel) - 1) !== '/' . $rel) { continue; }
+            $root = substr($p, 0, -strlen($rel));
+            if (!@is_file($root . 'process.php') || !@is_file($root . 'manage-files.php')) { return false; }
+            $h = @file_get_contents($root . 'includes/sys.config.sample.php', false, null, 0, 4096);
+            return is_string($h) && stripos($h, 'ProjectSend') !== false;
+        }
+        return false;
+    }
+
     /** defined('ABSPATH') || exit; for a constant the file does not set itself. */
     private static function fmGuarded(string $code): bool
     {
@@ -2255,7 +2368,7 @@ class Heuristics
         [, $code] = PhpFlow::masks($content) ?? [$content, $content];
         // "Silence is golden", and the lists WordPress builds for its scripts.
         if (PhpFlow::has('/\A\s*(?:<\?(?:php|=)?\s*(?:return\s*(?:array\s*\(|\[)(?:\barray\s*\(|(?!\w\s*\()[^;$`])*;\s*)?(?:\?>\s*)?)?\z/i', $code)) { return null; }
-        $v = (string) @file_get_contents($m[1] . 'wp-includes/version.php', false, null, 0, 65536);
+        $v = (string) AccountRead::contents($m[1] . 'wp-includes/version.php', 65536);
         return self::rx(self::DISGUISE_DOES, $code) && preg_match('/\$wp_version\s*=\s*\'([^\']+)\'/', $v, $w) && CoreReleaseData::bundled($w[1])
             ? 'act' : 'report';
     }
@@ -2299,7 +2412,7 @@ class Heuristics
      */
     public static function disguisedPhp(string $path)
     {
-        $fh = @fopen($path, 'rb');
+        $fh = AccountRead::open($path) ?? false;
         if ($fh === false) { return false; }
         $c = (string) @fread($fh, self::DISGUISE_HEAD);
         // Nothing but blank space yet: the tag may be further down.
@@ -2352,6 +2465,76 @@ class Heuristics
      * eval_hidden() in monitor.py.
      */
     private static function evalHidden(string $c): bool
+    {
+        if (!self::evalSeen($c)) { return false; }
+        // Asked again of the code alone: clue/stream-filter 1.6.0 (a Composer
+        // library in many plugins) has "assert('helloworld' === gzinflate($ret))"
+        // in a docblock, and was reported. A comment runs nothing.
+        $mk = PhpFlow::masks($c);
+        return $mk === null || self::evalSeen($mk[0]);
+    }
+
+    // ── key_gated_uploader ──────────────────────────────────────────────────
+    public const KEY_UP_MAX = 4096;   // bytes: the uploader found was 1,281; plugins' upload code is larger
+    private const KEY_REQ = '\$_(?:GET|POST|REQUEST|COOKIE)\s*\[[^\]]{1,64}\](?:\s*\?\?\s*[\'"][^\'"]{0,16}[\'"])?';
+    private const KEY_UP_FM = '/(?<![\w$>:])(unlink|rmdir|rename|chmod|scandir|opendir|readdir|file_put_contents|fwrite|copy)\s*\(/i';
+    private const KEY_LIT = '[\'"]([^\'"\r\n]{4,64})[\'"]';
+
+    /** A key, not a word: a digit, both cases, or a hex digest. */
+    private static function keyLike(string $s): bool
+    {
+        return preg_match('/\d/', $s) === 1 || (preg_match('/[a-z]/', $s) === 1 && preg_match('/[A-Z]/', $s) === 1);
+    }
+
+    /**
+     * Under KEY_UP_MAX bytes, outside comments: a request value (directly, in a
+     * variable, through md5/sha1/trim, or by strcmp/hash_equals) compared with
+     * a key-like literal. key_gated_upload() in monitor.py.
+     */
+    public static function keyGatedUpload(string $c): bool
+    {
+        if (strlen($c) > self::KEY_UP_MAX) { return false; }
+        $t = PhpFlow::masks($c)[0] ?? $c;
+        // A file manager (two or more other file operations) is SERV-82's:
+        // behind its own password it may be the owner's, and is reported.
+        if (preg_match_all(self::KEY_UP_FM, $t, $fm) && count(array_unique(array_map('strtolower', $fm[1]))) >= 2) { return false; }
+        $vars = [];
+        if (preg_match_all('/\$(\w+)\s*=\s*(?:\(?\s*(?:isset\s*\([^)]{0,80}\)\s*\?\s*)?)' . self::KEY_REQ . '/', $t, $m)) { $vars = array_slice(array_unique($m[1]), 0, 16); }
+        $subj = '(?:' . self::KEY_REQ . ($vars ? '|\$(?:' . implode('|', array_map(function ($v) { return preg_quote($v, '/'); }, $vars)) . ')(?!\w)' : '') . ')';
+        $wrap = '(?:(?:md5|sha1|trim|hash\s*\(\s*[\'"]\w+[\'"]\s*,)\s*\(?\s*' . $subj . '[^;)]{0,20}\)|' . $subj . ')';
+        $pats = [
+            '/' . $wrap . '\s*\)?\s*[!=]==?\s*' . self::KEY_LIT . '/',
+            '/' . self::KEY_LIT . '\s*[!=]==?\s*' . $wrap . '/',
+            '/(?<![\w$>:])(?:strcmp|hash_equals)\s*\(\s*' . $wrap . '\s*,\s*' . self::KEY_LIT . '/i',
+            '/(?<![\w$>:])(?:strcmp|hash_equals)\s*\(\s*' . self::KEY_LIT . '\s*,\s*' . $wrap . '/i',
+        ];
+        foreach ($pats as $p) {
+            if (preg_match_all($p, $t, $mm)) {
+                foreach ($mm[1] as $lit) { if (self::keyLike($lit)) { return true; } }
+            }
+        }
+        return false;
+    }
+
+    // ── blockchain_payload_eval ─────────────────────────────────────────────
+    // In pieces, so this file does not name a node next to its own eval() checks.
+    public const CHAIN_PRE = ['public' . 'node', 'binance' . '.org', 'infura' . '.io', 'alche' . 'my', 'ankr' . '.com', 'cloudflare' . '-eth',
+                              'llama' . 'rpc', 'polygon' . '-rpc', 'ad' . 'spect', 'eth_' . 'call'];
+    /** A blockchain RPC node, a cloaking service, or a contract read. Kept in step with _CHAIN_* in monitor.py. */
+    public const CHAIN_HOST = '/publicnode\.com|binance\.org|infura\.io|alchemy(?:api)?\.(?:com|io)|rpc\.ankr\.com|cloudflare-eth\.com|llamarpc\.com|polygon-rpc\.com|adspect\.(?:net|ai)|[\'"]eth_call[\'"]/i';
+    public const CHAIN_EVAL = '/(?<![\w$>:])(?:eval|assert)\s*\(/i';
+    public const CHAIN_INCLUDE = '/(?<![\w$>:])(?:include|require)(?:_once)?\s*\(?\s*\$/i';
+    private const CHAIN_TEMP = '/(?<![\w$>:])(?:tempnam|sys_get_temp_dir|tmpfile)\s*\(|[\'"](?:data:|php:\/\/(?:memory|temp))/i';
+
+    /** eval/assert, or an include of a temporary file, outside comments (a raw answer stands when the file cannot be masked). */
+    private static function chainRun(string $c): bool
+    {
+        $mk = strlen($c) <= self::UPL_MAX ? PhpFlow::masks($c) : null;
+        $t = $mk[0] ?? $c;
+        return self::rx(self::CHAIN_EVAL, $t) || (self::rx(self::CHAIN_INCLUDE, $t) && self::rx(self::CHAIN_TEMP, $t));
+    }
+
+    private static function evalSeen(string $c): bool
     {
         return PhpFlow::near(self::EVAL_RUN, 400, self::EVAL_OF, $c) || PhpFlow::near(self::EVAL_SH, 200, self::EVAL_ASKED, $c) || (self::rx(self::EVAL_VAR, $c) && self::rx(self::EVAL_DECODES, $c));
     }
@@ -2413,12 +2596,34 @@ class Heuristics
     private const PW_HOOK  = '/add_(?:action|filter)\s*\(\s*[\'"](?:wp_login|wp_authenticate|wp_authenticate_user|authenticate|check_password|login_init|login_form\w*)[\'"]/i';
     /** Functions whose result still has the password in it, put in a variable. Any other's does not. */
     private const PW_CARRY = '/(?<![\w$>:])(?!(?:trim|urlencode|rawurlencode|base64_encode|json_encode|wp_json_encode|serialize|http_build_query|implode|join|sprintf'
-                           . '|stripslashes|addslashes|wp_unslash|strrev|bin2hex|str_rot13|strval|print_r|var_export|array|array_merge|array_map|openssl_encrypt|gzdeflate|gzcompress)\s*\()'
+                           . '|stripslashes|addslashes|wp_unslash|strrev|bin2hex|str_rot13|strval|print_r|var_export|array|array_merge|array_map|openssl_encrypt|gzdeflate|gzcompress'
+                           . '|chr|ord|dechex)\s*\()'
                            . '[A-Za-z_]\w*\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/i';
     /** Where WordPress hands the password to others, and as which argument. */
     private const PW_GIVEN = ['authenticate' => 2, 'wp_authenticate' => 1, 'wp_authenticate_user' => 1, 'check_password' => 1];
     private const PW_GIVES = '/add_(?:action|filter)\s*\(\s*[\'"](authenticate|wp_authenticate|wp_authenticate_user|check_password)[\'"]\s*,\s*'
                            . '(?:(?:static\s+)?function\s*&?\s*\(([^)]{0,300})\)|(?:array\s*\(|\[)[^\])]{0,120}?,\s*[\'"](\w+)[\'"]|[\'"](?:[\w\\\\]+::)?(\w+)[\'"])/i';
+    /**
+     * Other ways out, looked for only in WordPress's own sign-in files, where
+     * none of them ever carries the submitted password: options, user meta,
+     * the database, a cookie, a redirect, a shell command, a DNS name, an
+     * image or XML fetch, a gzip or SplFileObject handle. Round 9: each of
+     * these took the password out of wp-login.php unseen.
+     */
+    private const PW_MORE  = '/(?<![\w$>:])(?:gzwrite|gzputs|bzwrite|setcookie|setrawcookie|header|wp_redirect|wp_safe_redirect|getimagesize|exif_read_data'
+                           . '|imagecreatefrom\w+|simplexml_load_file|file|dns_get_record|gethostbyname|gethostbynamel|checkdnsrr|getmxrr|stream_socket_client'
+                           . '|socket_connect|socket_sendto|exec|shell_exec|system|passthru|popen|proc_open|update_option|add_option|update_site_option'
+                           . '|add_site_option|set_transient|set_site_transient|update_user_meta|add_user_meta)\s*\(|->\s*(?:fwrite|fputcsv|insert|replace|query|update)\s*\(/i';
+    /** The form read in a way the field patterns do not spell: through $GLOBALS, ${'_POST'}, or $$v / ${$v} with $v = '_POST'. */
+    private const PW_ALIAS = '/\$(\w{1,40})\s*=\s*([\'"])(_(?:POST|REQUEST|GET)|file_put_contents|fwrite|fputs|error_log|mail|wp_mail|mb_send_mail|curl_init'
+                           . '|curl_setopt|wp_remote_post|wp_remote_get|file_get_contents|fopen|fsockopen|exec|shell_exec|system|passthru|popen|update_option'
+                           . '|setcookie|header|gethostbyname|getimagesize|gzwrite)\2\s*;/i';
+    /** JavaScript on the login page that reads what is typed into the password box... */
+    private const PW_JS_READ = '/(?:getElementById\(\s*[\'"](?:user_pass|pwd|password)[\'"]\s*\)|querySelector(?:All)?\(\s*[\'"][^\'"]{0,60}(?:user_pass|pwd|password)[^\'"]{0,60}[\'"]\s*\)(?:\[\d+\])?'
+                             . '|\b(?:user_pass|pwd)|elements\s*\[\s*[\'"](?:pwd|user_pass)[\'"]\s*\])\s*\.value\b(?!\s*(?:\.length|[=!<>]))/i';
+    /** ...and, close by, something that sends it away. */
+    private const PW_JS_SEND = '/\bfetch\s*\(|sendBeacon\s*\(|XMLHttpRequest|new\s+Image\b|\.src\s*=|\$\.(?:post|ajax|get)\s*\(|\bjQuery\.(?:post|ajax|get)\s*\(|WebSocket\s*\(/i';
+    private const PW_JS_NEAR = 400;
     private const PW_STMT  = 1500;
     private const PW_SETS  = 600;
 
@@ -2439,10 +2644,17 @@ class Heuristics
         $p = str_replace('\\', '/', $path);
         // A plugin's template may have that name.
         $core = self::rx(self::LOGIN_CORE, $p) && !self::rx('#/wp-content/(?:plugins|mu-plugins|themes)/#', $p);
+        // A theme or must-use plugin has no business keeping the password of
+        // the login form at all, with or without the user name.
+        $lone = !$core && self::rx('#/wp-content/(?:themes|mu-plugins)/#', $p);
+        if (strlen($content) > self::UPL_MAX) { return null; }
+        if ($core && self::pwScript($content)) { return 'act'; }
+        $plain = self::pwPlain($content, $lower);
+        if ($plain !== $content) { $content = $plain; $lower = strtolower($content); }
         $given = !$core && self::rx('/authenticate|check_password/', $lower) && self::rx(self::PW_GIVES, $content);
         if (strlen($content) > self::UPL_MAX || (strpos($lower, 'pwd') === false && strpos($lower, 'pass') === false && !$core && !$given)) { return null; }
         if (!$core && !$given && strpos($lower, 'filter_input') === false && strpos($lower, '$_post') === false && strpos($lower, '$_request') === false && strpos($lower, '$_get') === false) { return null; }
-        if (!self::rx(self::PW_KEEP, $content) && !self::rx(self::PW_SEND, $content)) { return null; }
+        if (!self::rx(self::PW_KEEP, $content) && !self::rx(self::PW_SEND, $content) && !($core && self::rx(self::PW_MORE, $content))) { return null; }
         $mk = PhpFlow::masks($content);
         if ($mk === null) { return null; }
         [$txt, $code] = $mk;
@@ -2478,6 +2690,7 @@ class Heuristics
         };
         $note(self::PW_KEEP, 0);
         $note(self::PW_SEND, 1);
+        if ($core) { $note(self::PW_MORE, 2); }
         if (!$uses) { return null; }
         // function ($a = "", $b = "") sets nothing from anything.
         PhpFlow::all('/\bfunction\b[^(;{}]{0,80}\([^)]{0,600}/i', $code, $m, PREG_OFFSET_CAPTURE);
@@ -2540,7 +2753,7 @@ class Heuristics
             foreach ($defs as [$p, $vars]) {
                 if (!$vars || !isset($uses[$p]) || count($own) >= 32) { continue; }
                 $has = $flow($p, [5 => array_fill_keys(array_slice($vars, 0, 12), true)]);
-                foreach ($uses[$p] as [$kind, $s]) { if ($has(5, $s)) { $own[$name] = min($own[$name] ?? 1, $kind); } }
+                foreach ($uses[$p] as [$kind, $s]) { if ($kind < 2 && $has(5, $s)) { $own[$name] = min($own[$name] ?? 1, $kind); } }
             }
         }
         foreach ($own as $name => $kind) {
@@ -2551,12 +2764,47 @@ class Heuristics
         foreach ($uses as $p => $calls) {
             $has = $flow($p, $start[$p] ?? []);
             foreach ($calls as [$kind, $s]) {
+                // Kind 2, the other ways out: only the login form's own field
+                // counts, not the variables WordPress keeps a password in.
+                if ($kind === 2) { if ($has(0, $s)) { return 'act'; } continue; }
                 $form = ($has(0, $s) && $has(1, $s)) || $has(4, $s);
-                if ($core ? $has(2, $s) : ($kind === 0 && $form)) { return 'act'; }
+                if ($core ? $has(2, $s) : ($kind === 0 && ($form || ($lone && $has(0, $s))))) { return 'act'; }
                 $report = $report || (!$core && ($form || ($hook && $has(2, $s) && $has(3, $s))));
             }
         }
         return $report ? 'report' : null;
+    }
+
+    /** The form and the sinks under other names, spelled out. pw_plain() in monitor.py. */
+    private static function pwPlain(string $c, string $lower): string
+    {
+        $su = function (array $m): string { return '$' . $m[2]; };
+        if (strpos($lower, '$globals') !== false) {
+            $c = preg_replace_callback('/\$GLOBALS\s*\[\s*([\'"])(_(?:POST|REQUEST|GET))\1\s*\]/', $su, $c) ?? $c;
+        }
+        if (strpos($c, '${') !== false) {
+            $c = preg_replace_callback('/\$\{\s*([\'"])(_(?:POST|REQUEST|GET))\1\s*\}/', $su, $c) ?? $c;
+        }
+        if (preg_match_all(self::PW_ALIAS, $c, $m, PREG_SET_ORDER)) {
+            foreach (array_slice($m, 0, 8) as $x) {
+                $v = $x[1]; $to = $x[3];
+                $c = $to[0] === '_'
+                    ? (preg_replace_callback('/\$\$' . $v . '\b|\$\{\s*\$' . $v . '\s*\}/', function () use ($to): string { return '$' . strtoupper($to); }, $c) ?? $c)
+                    : (preg_replace_callback('/\$' . $v . '(?=\s*\()/', function () use ($to): string { return strtolower($to); }, $c) ?? $c);
+            }
+        }
+        return $c;
+    }
+
+    /** A script on the login page that reads the password box and sends it. pw_script() in monitor.py. */
+    private static function pwScript(string $c): bool
+    {
+        if (stripos($c, '.value') === false || !preg_match_all(self::PW_JS_READ, $c, $m, PREG_OFFSET_CAPTURE)) { return false; }
+        foreach (array_slice($m[0], 0, 16) as [$x, $at]) {
+            $lo = max(0, $at - self::PW_JS_NEAR);
+            if (preg_match(self::PW_JS_SEND, substr($c, $lo, $at - $lo + strlen($x) + self::PW_JS_NEAR)) === 1) { return true; }
+        }
+        return false;
     }
 
     /** A password checked against a hash in the file itself, and code run for whoever knows it. */
@@ -2641,6 +2889,22 @@ class Heuristics
      *
      * @return array<string,string>
      */
+    /** A one-time ?pass= token of 32 characters compared with a literal, the request's own. */
+    private const SOFTACULOUS_PASS = '/\$_(?:GET|REQUEST)\s*\[\s*[\'"]pass[\'"]\s*\]\s*(?:!==?|===?)\s*[\'"][A-Za-z0-9]{32}[\'"]|[\'"][A-Za-z0-9]{32}[\'"]\s*(?:!==?|===?)\s*\$_(?:GET|REQUEST)\s*\[\s*[\'"]pass[\'"]\s*\]/';
+
+    /**
+     * Softaculous's sign-on file (sapp-wp-signon.php): that name, a one-time
+     * ?pass= token of 32 characters, and it deletes itself. Only asked when
+     * signs() found nothing else; it is still reported. softaculous_signon() in monitor.py.
+     */
+    public static function softaculousSignon(string $path, string $content): bool
+    {
+        if (strcasecmp(basename(str_replace('\\', '/', $path)), 'sapp-wp-signon.php') !== 0 || strlen($content) > 65536) { return false; }
+        $m = PhpFlow::masks($content);
+        $t = $m[0] ?? $content;
+        return self::rx(self::SOFTACULOUS_PASS, $t) && self::rx('/@?unlink\s*\(\s*__FILE__\s*\)/i', $t);
+    }
+
     public static function signs(string $path, string $content): array
     {
         $c = WeakPatterns::code($content);
@@ -3173,7 +3437,7 @@ class Heuristics
             if (!@is_file($f)) continue;
             $size = @filesize($f);
             if ($size === false || $size <= 0 || $size > self::KIT_CONFIG_MAX) continue;
-            $c = @file_get_contents($f);
+            $c = AccountRead::contents($f);
             if ($c === false) continue;
             if ($name === 'php.ini' ? self::kitPhpIni($c) !== null : self::kitHtaccess($c) !== null) {
                 $found = true;
@@ -3227,6 +3491,50 @@ class Heuristics
             $odd += (preg_match('/[a-z]/', (string) $x) + preg_match('/.[A-Z]/', (string) $x) + preg_match('/\d/', (string) $x)) >= 2 ? 1 : 0;
         }
         return count($to) >= 4 && $odd * 4 >= count($to) * 3;
+    }
+
+    // ── charmap_obfuscation: one chain, not three parts ─────────────────────
+    //
+    // A genuine theme setup wizard (Emphires 3.9) had a long serialized
+    // literal, a str_replace(array(...)) and a variable function call, 1,000
+    // lines apart and unrelated. The obfuscation applies the substitution to
+    // the literal, directly or through the variable holding it, puts the
+    // result in a variable, and calls that variable or hands it to a variable
+    // function close by. charmap_bound() in monitor.py, step for step.
+    private const CM_LIT  = '/\'[^\'\\\\\n]{2000,}\'|"[^"\\\\\n]{2000,}"/';
+    private const CM_SUB  = '/(?<![\w$>:])(?:strtr\s*\(|str_replace\s*\(\s*(?:array|\[))/i';
+    private const CM_SET  = '/\$(\w{1,40})\s*=\s*@?\s*$/D';
+    private const CM_ARGS = 600;    // how far a substitution's arguments may reach
+    private const CM_NEAR = 600;    // how far after it its result must be used
+
+    private static function charmapBound(string $c): bool
+    {
+        if (!preg_match_all(self::CM_LIT, $c, $l, PREG_OFFSET_CAPTURE) || !preg_match_all(self::CM_SUB, $c, $s, PREG_OFFSET_CAPTURE)) { return false; }
+        $lits = []; $hold = [];
+        foreach (array_slice($l[0], 0, 16) as [$x, $at]) {
+            $lits[] = [$at, $at + strlen($x)];
+            if (preg_match(self::CM_SET, substr($c, max(0, $at - 60), min(60, $at)), $v)) { $hold[$v[1]] = true; }
+        }
+        foreach (array_slice($s[0], 0, 64) as [$x, $at]) {
+            $b = $at + strlen($x);
+            if (!preg_match(self::CM_SET, substr($c, max(0, $at - 60), min(60, $at)), $r)) { continue; }
+            $end = null;
+            foreach ($lits as [$lo, $hi]) {
+                if ($lo >= $b && $lo < $b + self::CM_ARGS) { $e = strpos($c, ';', $hi); $end = $e === false ? strlen($c) : $e; break; }
+            }
+            if ($end === null) {
+                $e = strpos(substr($c, $b, self::CM_ARGS), ';');
+                if ($e === false) { continue; }
+                $end = $b + $e;
+                $args = substr($c, $b, $e);
+                $on = false;
+                foreach (array_slice(array_keys($hold), 0, 16) as $v) { if (preg_match('/\$' . $v . '\b/', $args)) { $on = true; break; } }
+                if (!$on) { continue; }
+            }
+            $after = substr($c, $end, self::CM_NEAR);
+            if (preg_match('/\$' . $r[1] . '\s*\(|\$\w+\s*\([^;]{0,200}\$' . $r[1] . '\b/', $after)) { return true; }
+        }
+        return false;
     }
 
     /** Does one rule fire on this file? */
@@ -3290,8 +3598,12 @@ class Heuristics
                 if (!self::evalHidden($content)) return false;
             } elseif ($rule['flow'] === 'unconsumed_login_token') {
                 if (!self::unconsumedLoginToken($content)) return false;
+            } elseif ($rule['flow'] === 'charmap_bound') {
+                if (!self::charmapBound($content)) return false;
             } elseif ($rule['flow'] === 'key_gated_upload') {
                 if (!self::keyGatedUpload($content)) return false;
+            } elseif ($rule['flow'] === 'chain_run') {
+                if (!self::chainRun($content)) return false;
             } else {
                 return false;
             }
@@ -4028,47 +4340,6 @@ class Heuristics
         return preg_match($rx, $t) === 1;
     }
 
-    // ── key_gated_uploader ──────────────────────────────────────────────────
-    public const KEY_UP_MAX = 4096;   // bytes: the uploader found was 1,281; plugins' upload code is larger
-    private const KEY_REQ = '\$_(?:GET|POST|REQUEST|COOKIE)\s*\[[^\]]{1,64}\](?:\s*\?\?\s*[\'"][^\'"]{0,16}[\'"])?';
-    private const KEY_UP_FM = '/(?<![\w$>:])(unlink|rmdir|rename|chmod|scandir|opendir|readdir|file_put_contents|fwrite|copy)\s*\(/i';
-    private const KEY_LIT = '[\'"]([^\'"\r\n]{4,64})[\'"]';
-
-    /** A key, not a word: a digit, both cases, or a hex digest. */
-    private static function keyLike(string $s): bool
-    {
-        return preg_match('/\d/', $s) === 1 || (preg_match('/[a-z]/', $s) === 1 && preg_match('/[A-Z]/', $s) === 1);
-    }
-
-    /**
-     * Under KEY_UP_MAX bytes, outside comments: a request value (directly, in a
-     * variable, through md5/sha1/trim, or by strcmp/hash_equals) compared with
-     * a key-like literal. key_gated_upload() in monitor.py.
-     */
-    public static function keyGatedUpload(string $c): bool
-    {
-        if (strlen($c) > self::KEY_UP_MAX) { return false; }
-        $t = PhpFlow::masks($c)[0] ?? $c;
-        // A file manager (two or more other file operations) is SERV-82's:
-        // behind its own password it may be the owner's, and is reported.
-        if (preg_match_all(self::KEY_UP_FM, $t, $fm) && count(array_unique(array_map('strtolower', $fm[1]))) >= 2) { return false; }
-        $vars = [];
-        if (preg_match_all('/\$(\w+)\s*=\s*(?:\(?\s*(?:isset\s*\([^)]{0,80}\)\s*\?\s*)?)' . self::KEY_REQ . '/', $t, $m)) { $vars = array_slice(array_unique($m[1]), 0, 16); }
-        $subj = '(?:' . self::KEY_REQ . ($vars ? '|\$(?:' . implode('|', array_map(function ($v) { return preg_quote($v, '/'); }, $vars)) . ')(?!\w)' : '') . ')';
-        $wrap = '(?:(?:md5|sha1|trim|hash\s*\(\s*[\'"]\w+[\'"]\s*,)\s*\(?\s*' . $subj . '[^;)]{0,20}\)|' . $subj . ')';
-        $pats = [
-            '/' . $wrap . '\s*\)?\s*[!=]==?\s*' . self::KEY_LIT . '/',
-            '/' . self::KEY_LIT . '\s*[!=]==?\s*' . $wrap . '/',
-            '/(?<![\w$>:])(?:strcmp|hash_equals)\s*\(\s*' . $wrap . '\s*,\s*' . self::KEY_LIT . '/i',
-            '/(?<![\w$>:])(?:strcmp|hash_equals)\s*\(\s*' . self::KEY_LIT . '\s*,\s*' . $wrap . '/i',
-        ];
-        foreach ($pats as $p) {
-            if (preg_match_all($p, $t, $mm)) {
-                foreach ($mm[1] as $lit) { if (self::keyLike($lit)) { return true; } }
-            }
-        }
-        return false;
-    }
 
     /**
      * False when the login token is used once: the key that is looked up is
@@ -4247,7 +4518,7 @@ class Heuristics
             if (!is_file($p)) continue;
 
             $size    = (int)@filesize($p);
-            $content = $size > 0 && $size <= SCAN_MAX_SIZE ? (string)@file_get_contents($p) : '';
+            $content = $size > 0 && $size <= SCAN_MAX_SIZE ? (string)AccountRead::contents($p) : '';
             $verdict = $content !== '' ? self::evaluate($p, $content) : null;
 
             $out[] = [

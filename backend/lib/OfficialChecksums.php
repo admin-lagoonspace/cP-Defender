@@ -18,6 +18,7 @@
  * file is scanned as before. Nothing is suppressed on a guess.
  */
 
+require_once __DIR__ . '/AccountRead.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/CoreIntegrity.php';
 require_once __DIR__ . '/CoreReleaseData.php';
@@ -149,7 +150,7 @@ class OfficialChecksums
     public static function ownPlace(string $path): bool
     {
         if (!is_file($path) || is_link($path) || (int) @filesize($path) > SCAN_MAX_SIZE) { return false; }
-        $c = @file_get_contents($path);
+        $c = AccountRead::contents($path);
         return $c !== false && self::verify($path, $c, true) !== null;
     }
 
@@ -168,7 +169,7 @@ class OfficialChecksums
         $v = null;
         foreach ($files as $f) {
             if (is_link($f)) { continue; }
-            $h = @file_get_contents($f, false, null, 0, 8192);
+            $h = AccountRead::contents($f, 8192);
             if ($h === false || !preg_match('/^[ \t\/*#@]*Plugin Name:/mi', $h)) { continue; }
             if (preg_match('/^[ \t\/*#@]*Version:\s*([0-9A-Za-z._-]{1,32})\s*$/mi', $h, $m)) { $v = $m[1]; }
             break;
@@ -344,7 +345,7 @@ class OfficialChecksums
     public static function packageNamed(array $k): bool
     {
         return self::pluginVersion($k['dir'], $k['slug']) !== null
-            || preg_match('/^[ \t\/*#@]*Version:\s*\S/mi', (string) @file_get_contents($k['dir'] . '/style.css', false, null, 0, 8192)) === 1
+            || preg_match('/^[ \t\/*#@]*Version:\s*\S/mi', (string) AccountRead::contents($k['dir'] . '/style.css', 8192)) === 1
             || is_file($k['dir'] . '/wp-includes/version.php');
     }
 

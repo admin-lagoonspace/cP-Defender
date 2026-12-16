@@ -19,6 +19,7 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/AccountRead.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/SignatureFeeds.php';
@@ -95,7 +96,7 @@ class HtaccessGuard
 
         $size = @filesize($path);
         if ($size === false || $size > SCAN_MAX_SIZE) { return 'it is too large to verify'; }
-        $now = @hash_file('sha256', $path);
+        $now = AccountRead::sha256($path);
         if ($now === false)                { return 'it could not be read to verify it'; }
         if (!hash_equals($recorded, $now)) { return 'it has changed since detection'; }
         return null;

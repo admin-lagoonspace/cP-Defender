@@ -10201,6 +10201,22 @@
  },
  {
   "kind": "exact",
+  "value": "ebd823582977714310750c99f6821fdcca9c5fbbc205152df9fd51f56c556d8f",
+  "from": "incident-2026-12-15",
+  "source_sha256": "ebd823582977714310750c99f6821fdcca9c5fbbc205152df9fd51f56c556d8f",
+  "example": "malware removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-15"
+ },
+ {
+  "kind": "exact",
+  "value": "d8a9b97c401f761e6dcd1745a71b0d806b7ba1b59c6b607dceb1de2a568c105d",
+  "from": "incident-2026-12-15-hseo",
+  "source_sha256": "d8a9b97c401f761e6dcd1745a71b0d806b7ba1b59c6b607dceb1de2a568c105d",
+  "example": "fake plugin HSEO, hseo.php: runs code fetched from a blockchain node, removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-15"
+ },
+ {
+  "kind": "exact",
   "value": "f40f651d5eca5e0bfbfd8d616961890f0576773352f4a78eafb8b0ce4e3849e6",
   "from": "incident-2026-12-03-uploader",
   "source_sha256": "f40f651d5eca5e0bfbfd8d616961890f0576773352f4a78eafb8b0ce4e3849e6",

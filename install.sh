@@ -22,6 +22,8 @@ SG_PORT=31150
 #                   against an already-installed copy. Used by update.sh after it
 #                   overlays new code, so plugin-registration fixes reach upgrades.
 # --mode MODE     : force install mode (cpanel|standalone), skips the prompt.
+# --no-epel       : RHEL family: do not add EPEL (so no ClamAV, rkhunter, chkrootkit)
+# --any-os        : install on a system outside the tested eight without asking
 # --admin-user U  : standalone admin username (default: admin)
 # --admin-pass P  : standalone admin password. Supply this for unattended
 #                   standalone installs, otherwise one is generated and printed.
@@ -38,6 +40,10 @@ SKIP_ROOTKIT_TOOLS=false
 # a security decision and not a convenience one. Declining is supported.
 SKIP_WAF_PKG=false
 SKIP_CSF=false
+# EPEL: RHEL family only, for ClamAV and the rootkit tools. Refusable.
+SKIP_EPEL=false
+# Install on a system outside the tested eight without asking.
+ANY_OS=false
 ADMIN_USER=""
 ADMIN_PASS=""
 GENERATED_PASS=false
@@ -48,6 +54,8 @@ while [[ $# -gt 0 ]]; do
     --no-rootkit-tools) SKIP_ROOTKIT_TOOLS=true ;;
     --no-waf-pkg)       SKIP_WAF_PKG=true ;;
     --no-csf)           SKIP_CSF=true ;;
+    --no-epel)          SKIP_EPEL=true ;;
+    --any-os)           ANY_OS=true ;;
     --mode)          shift; INSTALL_MODE="${1:-}" ;;
     --mode=*)        INSTALL_MODE="${1#--mode=}" ;;
     --admin-user)    shift; ADMIN_USER="${1:-}" ;;
@@ -329,57 +337,6 @@ fi
 section "Pre-flight checks"
 [[ $EUID -ne 0 ]] && error "Must be run as root"
 
-# ── Dependency bootstrap (best-effort, non-fatal) ─────────────────────────────
-# Install missing runtime dependencies via the host package manager so a bare
-# server reaches full capability instead of silently degrading. Skipped on
-# --register-only and --no-deps. PHP is NOT auto-installed on cPanel hosts —
-# cPanel manages its own PHP and a distro php would conflict.
-if ! $REGISTER_ONLY && ! $SKIP_DEPS; then
-  section "Dependency bootstrap"
-  _PM=""; _INSTALL=""
-  if   command -v apt-get >/dev/null 2>&1; then _PM=apt; _INSTALL="apt-get install -y -q"
-  elif command -v dnf     >/dev/null 2>&1; then _PM=dnf; _INSTALL="dnf install -y -q"
-  elif command -v yum     >/dev/null 2>&1; then _PM=yum; _INSTALL="yum install -y -q"
-  fi
-  if [[ -z "$_PM" ]]; then
-    warn "No supported package manager (apt/dnf/yum) — skipping dependency bootstrap"
-  else
-    info "Package manager: ${_PM}"
-    declare -a _PKGS=()
-    command -v sqlite3   >/dev/null 2>&1 || _PKGS+=( sqlite3 )
-    command -v python3   >/dev/null 2>&1 || _PKGS+=( python3 )
-    command -v ipset     >/dev/null 2>&1 || _PKGS+=( ipset )
-    if [[ "$_PM" == "apt" ]]; then
-      command -v inotifywait >/dev/null 2>&1 || _PKGS+=( inotify-tools )
-      dpkg -s python3-pip   >/dev/null 2>&1 || _PKGS+=( python3-pip )
-    else
-      rpm -q python3-pip    >/dev/null 2>&1 || _PKGS+=( python3-pip )
-    fi
-    # ClamAV — only if no clamscan anywhere (incl. cPanel's 3rdparty path)
-    if ! command -v clamscan >/dev/null 2>&1 && [[ ! -x /usr/local/cpanel/3rdparty/bin/clamscan ]]; then
-      if [[ "$_PM" == "apt" ]]; then _PKGS+=( clamav clamav-freshclam ); else _PKGS+=( clamav clamav-update ); fi
-    fi
-    # PHP + sqlite PDO — ONLY on non-cPanel servers
-    if [[ ! -d /usr/local/cpanel ]]; then
-      command -v php >/dev/null 2>&1 || _PKGS+=( php-cli )
-      if [[ "$_PM" == "apt" ]]; then _PKGS+=( php-sqlite3 ); else _PKGS+=( php-pdo ); fi
-    fi
-    if [[ ${#_PKGS[@]} -eq 0 ]]; then
-      ok "All runtime dependencies already present"
-    else
-      info "Installing: ${_PKGS[*]}"
-      [[ "$_PM" == "apt" ]] && { apt-get update -q >/dev/null 2>&1 || true; }
-      if $_INSTALL "${_PKGS[@]}" >/dev/null 2>&1; then
-        ok "Dependencies installed: ${_PKGS[*]}"
-      else
-        warn "Some packages failed to install (${_PKGS[*]}) — continuing; features may degrade"
-      fi
-    fi
-  fi
-fi
-
-command -v php >/dev/null 2>&1 || error "PHP not found. Install php-cli first."
-
 # ── Resolve a real CLI PHP, once ──────────────────────────────────────────────
 # `php` and `/usr/bin/php` are not interchangeable on a cPanel box, and neither
 # is guaranteed to be the CLI binary:
@@ -394,17 +351,206 @@ command -v php >/dev/null 2>&1 || error "PHP not found. Install php-cli first."
 #
 # So candidates are not trusted by name: each is asked what SAPI it is, and the
 # first that answers "cli" is used for everything from here on.
-SG_PHP=""
-for _c in "$(command -v php 2>/dev/null)"           /usr/local/cpanel/3rdparty/bin/php           /opt/cpanel/ea-php83/root/usr/bin/php           /opt/cpanel/ea-php82/root/usr/bin/php           /opt/cpanel/ea-php81/root/usr/bin/php           /usr/local/bin/php /usr/bin/php; do
-  [[ -z "$_c" || ! -x "$_c" ]] && continue
-  if [[ "$("$_c" -r 'echo PHP_SAPI;' 2>/dev/null)" == "cli" ]]; then
-    SG_PHP="$_c"; break
-  fi
-done
-[[ -z "$SG_PHP" ]] && error "No CLI PHP found. Install php-cli (php-cgi alone cannot run this installer)."
+_sg_find_php() {
+  local _c
+  SG_PHP=""
+  for _c in "$(command -v php 2>/dev/null)" \
+            /usr/local/cpanel/3rdparty/bin/php \
+            /opt/cpanel/ea-php83/root/usr/bin/php \
+            /opt/cpanel/ea-php82/root/usr/bin/php \
+            /opt/cpanel/ea-php81/root/usr/bin/php \
+            /usr/local/bin/php /usr/bin/php; do
+    [[ -z "$_c" || ! -x "$_c" ]] && continue
+    if [[ "$("$_c" -r 'echo PHP_SAPI;' 2>/dev/null)" == "cli" ]]; then
+      SG_PHP="$_c"; return 0
+    fi
+  done
+  return 1
+}
 
-PHP_VER=$("$SG_PHP" -r 'echo PHP_MAJOR_VERSION;')
-[[ $PHP_VER -lt 7 ]] && error "PHP 7.4+ required (found PHP $PHP_VER)"
+# ── Dependencies ──────────────────────────────────────────────────────────────
+# Which packages, under which names, on which system: backend/install/deps.sh,
+# pinned per distribution by tests/test_linux_install_deps.py.
+#
+# REQUIRED pieces come first and are checked by asking PHP what it can load.
+# If one is still missing after the attempt to install it, the installer stops
+# HERE, naming it, before the cleanup below touches an existing installation.
+# OPTIONAL pieces (ipset, ClamAV, the rootkit tools) never stop anything: the
+# built-in engines cover the same ground and the panel says what is missing.
+#
+# PHP is never replaced. A server without PHP gets the distribution's own; one
+# with a PHP older than 7.4 is left alone and the install stops, because a
+# website may be running on that PHP. On cPanel no PHP is installed at all:
+# cPanel manages its own.
+# shellcheck source=backend/install/deps.sh
+source "${SCRIPT_DIR}/backend/install/deps.sh" \
+  || error "backend/install/deps.sh is missing from this package. Nothing was changed."
+ss_os_detect || true
+SS_EPEL_ADDED=0
+
+# _sg_selinux_logs: label the log directory for systemd; say what happened.
+_sg_selinux_logs() {
+  ss_selinux_label_logs "$LOG_DIR"
+  case $? in
+    0) ok "SELinux: ${LOG_DIR} labelled var_log_t, so systemd can write the service logs" ;;
+    1) warn "SELinux: could not label ${LOG_DIR}; the services cannot open their logs and will not start."
+       warn "  Run: semanage fcontext -a -t var_log_t '${LOG_DIR}(/.*)?' && restorecon -RF ${LOG_DIR}" ;;
+    3) warn "SELinux: ${LOG_DIR} labelled with chcon (semanage is not installed); a full relabel undoes it."
+       warn "  Make it last: dnf install policycoreutils-python-utils, then run this installer again" ;;
+  esac
+  return 0
+}
+_SG_CPANEL_HOST=false
+[[ -d /usr/local/cpanel || "$INSTALL_MODE" == "cpanel" ]] && _SG_CPANEL_HOST=true
+
+if ! $REGISTER_ONLY && ! $_SG_CPANEL_HOST && [[ "$SS_OS_TESTED" != "1" ]]; then
+  warn "${SS_OS_NAME:-This system} is not one of the systems ServerScrub is tested on:"
+  warn "  AlmaLinux 8, 9 | Rocky Linux 8, 9 | Debian 12, 13 | Ubuntu 22.04, 24.04"
+  if $ANY_OS; then
+    warn "--any-os given: installing anyway"
+  elif [[ -t 0 ]]; then
+    read -rp "  Install anyway? [y/N] " _SG_ANS
+    [[ "$_SG_ANS" =~ ^[Yy] ]] || error "Not installed. Nothing was changed."
+  else
+    error "Not tested here and there is no terminal to ask. Nothing was changed. Run it again with --any-os to install anyway."
+  fi
+fi
+
+_sg_find_php || true
+
+# An update (update.sh runs this with --register-only) on a server installed
+# before these checks existed: 4.40.3 never installed mbstring or zip. Missing
+# extensions of the system's own PHP are installed; nothing else is touched.
+if $REGISTER_ONLY && ! $SKIP_DEPS && [[ "$INSTALL_MODE" == "standalone" ]] && ! $_SG_CPANEL_HOST \
+   && [[ -n "$SG_PHP" && -n "$SS_OS_FAMILY" ]]; then
+  _SG_MISS="$(ss_php_missing_exts "$SG_PHP")"
+  if [[ -n "$_SG_MISS" ]] && ss_php_from_os "$SS_OS_FAMILY" "$SG_PHP"; then
+    read -r -a _SG_EXT <<< "$(ss_php_ext_pkgs "$SS_OS_FAMILY" "$(ss_php_short "$SG_PHP")" $_SG_MISS)"
+    info "PHP lacks ${_SG_MISS}: installing ${_SG_EXT[*]}"
+    ss_pkg_refresh "$SS_OS_FAMILY" || true
+    ss_pkg_install "$SS_OS_FAMILY" "${_SG_EXT[@]}" 2>&1 | tail -3 | sed 's/^/    /' || true
+    _SG_MISS="$(ss_php_missing_exts "$SG_PHP")"
+  fi
+  [[ -n "$_SG_MISS" ]] && warn "PHP ${SG_PHP} lacks ${_SG_MISS}: parts of ServerScrub fail until it is added"
+fi
+
+if ! $REGISTER_ONLY && ! $SKIP_DEPS; then
+  section "Required packages"
+  if [[ -z "$SS_OS_FAMILY" ]]; then
+    warn "No package names known for ${SS_OS_NAME:-this system}: nothing is installed, only checked"
+  else
+    info "System: ${SS_OS_NAME} (${SS_OS_FAMILY} family)"
+    ss_pkg_refresh "$SS_OS_FAMILY" || warn "apt-get update failed: installing from the package lists already here"
+    declare -a _SG_REQ=()
+    read -r -a _SG_REQ <<< "$(ss_missing_cmd_pkgs "$SS_OS_FAMILY") $(ss_ca_pkg "$SS_OS_FAMILY")"
+    if ! $_SG_CPANEL_HOST; then
+      if [[ -z "$SG_PHP" ]]; then
+        _SG_STREAM="$(ss_php_module_stream "$SS_OS_FAMILY" "$SS_OS_MAJOR")"
+        if [[ -n "$_SG_STREAM" ]]; then
+          # An enabled stream someone chose, 7.4 or newer, is kept.
+          _SG_ON="$(dnf -q module list --enabled php 2>/dev/null | awk '$1=="php"{print $2; exit}' || true)"
+          if [[ "$_SG_ON" =~ ^([0-9]+)\.([0-9]+) ]] && (( BASH_REMATCH[1] * 100 + BASH_REMATCH[2] >= 704 )); then
+            info "PHP module stream ${_SG_ON} is enabled: using it"
+          else
+            info "Enabling the PHP ${_SG_STREAM} module stream (this system's default, 7.2, is too old)"
+            { dnf -y -q module reset php && dnf -y -q module enable "php:${_SG_STREAM}"; } >/dev/null 2>&1 \
+              || error "Could not enable the php:${_SG_STREAM} module stream. Nothing else was changed."
+          fi
+        fi
+        read -r -a _SG_FRESH <<< "$(ss_php_fresh_pkgs "$SS_OS_FAMILY")"
+        _SG_REQ+=( "${_SG_FRESH[@]}" )
+      else
+        if ss_php_too_old "$SG_PHP"; then
+          error "PHP $(ss_php_short "$SG_PHP") (${SG_PHP}) is older than ${SS_PHP_MIN_TEXT}. ServerScrub needs ${SS_PHP_MIN_TEXT} or newer and does not replace a PHP that websites may be using. Install PHP ${SS_PHP_MIN_TEXT}+ as the php command, then run this again. Nothing was changed."
+        fi
+        _SG_MISS="$(ss_php_missing_exts "$SG_PHP")"
+        if [[ -n "$_SG_MISS" ]]; then
+          if ss_php_from_os "$SS_OS_FAMILY" "$SG_PHP"; then
+            read -r -a _SG_EXT <<< "$(ss_php_ext_pkgs "$SS_OS_FAMILY" "$(ss_php_short "$SG_PHP")" $_SG_MISS)"
+            _SG_REQ+=( "${_SG_EXT[@]}" )
+          else
+            error "PHP at ${SG_PHP} lacks: ${_SG_MISS}. It is not this system's PHP package, so its extension packages are not guessed. Add these extensions to it, then run this again. Nothing was changed."
+          fi
+        fi
+      fi
+    fi
+    if [[ ${#_SG_REQ[@]} -gt 0 ]]; then
+      info "Installing: ${_SG_REQ[*]}"
+      ss_pkg_install "$SS_OS_FAMILY" "${_SG_REQ[@]}" 2>&1 | tail -5 | sed 's/^/    /' || true
+    fi
+  fi
+
+  # The check that counts: what is there now, whatever the package manager said.
+  _sg_find_php || true
+  [[ -z "$SG_PHP" ]] && error "No CLI PHP after the install attempt above. Install php-cli (php-cgi alone cannot run ServerScrub), then run this again. Nothing else was changed."
+  ss_php_too_old "$SG_PHP" && error "PHP $(ss_php_short "$SG_PHP") is older than ${SS_PHP_MIN_TEXT}. Nothing else was changed."
+  _SG_MISS="$(ss_php_missing_exts "$SG_PHP")"
+  _SG_MISSC="$(ss_missing_cmds)"
+  if [[ -n "$_SG_MISS" || -n "$_SG_MISSC" ]]; then
+    [[ -n "$_SG_MISS" ]] && warn "PHP ${SG_PHP} lacks: ${_SG_MISS}"
+    [[ -n "$_SG_MISSC" ]] && warn "Commands not found: ${_SG_MISSC}"
+    error "Required pieces are missing (above). Install them, then run this again. Nothing else was changed."
+  fi
+  ok "Required: PHP $(ss_php_short "$SG_PHP") with ${SS_PHP_REQUIRED_EXTS// /, }; ${SS_REQUIRED_CMDS// /, }"
+
+  # A cron package installed now is not running yet.
+  if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+    for _SG_CRON in crond cron; do
+      if systemctl list-unit-files "${_SG_CRON}.service" 2>/dev/null | grep -q "^${_SG_CRON}.service"; then
+        systemctl enable --now "${_SG_CRON}" >/dev/null 2>&1 || warn "Could not start ${_SG_CRON}: scheduled scans will not run"
+        break
+      fi
+    done
+  fi
+
+  # ── Optional ──
+  section "Optional packages"
+  if [[ -n "$SS_OS_FAMILY" ]]; then
+    ss_have ipset || { ss_pkg_install "$SS_OS_FAMILY" ipset >/dev/null 2>&1 && ok "ipset installed" || warn "ipset unavailable: large block lists use plain rules"; }
+
+    _SG_WANT_CLAM=false
+    ss_have clamscan || [[ -x /usr/local/cpanel/3rdparty/bin/clamscan ]] || _SG_WANT_CLAM=true
+    _SG_WANT_RK=false
+    if ! $SKIP_ROOTKIT_TOOLS; then ss_have rkhunter && ss_have chkrootkit || _SG_WANT_RK=true; fi
+
+    # EPEL: announced, refusable, never on cPanel (cPanel cautions against it).
+    if ss_needs_epel "$SS_OS_FAMILY" && ! $SKIP_EPEL && { $_SG_WANT_CLAM || $_SG_WANT_RK; }; then
+      if $_SG_CPANEL_HOST; then
+        SKIP_EPEL=true
+      elif [[ ! -f /etc/yum.repos.d/epel.repo ]]; then
+        info "ClamAV, rkhunter and chkrootkit come from EPEL on ${SS_OS_NAME}."
+        info "EPEL is added but kept DISABLED: only these packages are taken from it."
+        info "Refuse with --no-epel; the built-in engines then do the work."
+        if [[ -t 0 ]]; then
+          read -rp "  Add EPEL for these packages? [Y/n] " _SG_ANS
+          [[ "$_SG_ANS" =~ ^[Nn] ]] && SKIP_EPEL=true
+        fi
+      fi
+    fi
+
+    if $_SG_WANT_CLAM; then
+      read -r -a _SG_CLAM <<< "$(ss_clamav_pkgs "$SS_OS_FAMILY")"
+      if ss_needs_epel "$SS_OS_FAMILY" && $SKIP_EPEL; then
+        if $_SG_CPANEL_HOST; then
+          ss_pkg_install "$SS_OS_FAMILY" "${_SG_CLAM[@]}" >/dev/null 2>&1 || true
+        else
+          info "ClamAV not installed (EPEL refused): the built-in pattern engine scans instead"
+        fi
+      else
+        info "Installing ClamAV: ${_SG_CLAM[*]}"
+        # Not in a pipeline: ss_pkg_install_epel sets SS_EPEL_ADDED in this shell.
+        _SG_OUT="$(mktemp)"
+        ss_pkg_install_epel "$SS_OS_FAMILY" "${_SG_CLAM[@]}" > "$_SG_OUT" 2>&1 || true
+        tail -3 "$_SG_OUT" | sed 's/^/    /'; rm -f "$_SG_OUT"
+      fi
+      ss_have clamscan && ok "ClamAV installed" || warn "ClamAV unavailable: the built-in pattern engine scans instead"
+    fi
+  fi
+fi
+
+[[ -z "$SG_PHP" ]] && error "No CLI PHP found. Install php-cli (php-cgi alone cannot run this installer)."
+ss_php_too_old "$SG_PHP" && error "PHP ${SS_PHP_MIN_TEXT}+ required (found PHP $(ss_php_short "$SG_PHP") at ${SG_PHP})"
+PHP_VER="$(ss_php_short "$SG_PHP")"
 ok "PHP $PHP_VER found: ${SG_PHP}"
 
 # ── Pre-install cleanup ─────────────────────────────────────────────────────────
@@ -845,6 +991,7 @@ section "Creating directories"
 mkdir -p "$INSTALL_DIR"/{database,logs,quarantine,tmp}
 chmod 750 "$INSTALL_DIR"/{database,quarantine,logs}
 ok "Directories created under $INSTALL_DIR"
+_sg_selinux_logs
 
 # ── Copy plugin files ──────────────────────────────────────────────────────────
 section "Installing files"
@@ -978,14 +1125,37 @@ mkdir -p /var/lib/serverscrub 2>/dev/null || true
 
 # ── Initialize database ────────────────────────────────────────────────────────
 section "Initialising database"
+_SG_FRESH_DB=false
+[[ -s "${INSTALL_DIR}/database/serverscrub.db" ]] || _SG_FRESH_DB=true
 "$SG_PHP" -r "define('SG_ROOT', '$INSTALL_DIR'); define('SG_DB', '$INSTALL_DIR/database/serverscrub.db'); define('SG_LOGS', '$INSTALL_DIR/logs'); define('SG_TMP', '/tmp/serverscrub'); define('CPANEL_BASE', '/usr/local/cpanel'); define('CPANEL_USER', 'root'); define('SCAN_MAX_SIZE', 52428800); define('SIG_DIR', '$INSTALL_DIR/backend/signatures'); define('QUARANTINE_DIR', '$INSTALL_DIR/quarantine'); define('RBL_FEEDS', serialize([])); define('JWT_EXPIRY', 28800); define('INSTALL_MODE', '${INSTALL_MODE}'); define('SG_PORT', ${SG_PORT}); require_once '$INSTALL_DIR/backend/lib/Database.php'; \$db = Database::get(); Database::setSetting('install_mode', '${INSTALL_MODE}'); echo 'Database initialised' . PHP_EOL;"
 ok "SQLite database ready"
 
 # ── Set standalone admin credentials ──────────────────────────────────────────
 if [[ "$INSTALL_MODE" == "standalone" ]]; then
-  PASS_HASH=$("$SG_PHP" -r "echo password_hash('${ADMIN_PASS}', PASSWORD_BCRYPT, ['cost'=>12]);")
-  "$SG_PHP" -r "define('SG_ROOT', '$INSTALL_DIR'); define('SG_DB', '$INSTALL_DIR/database/serverscrub.db'); define('SG_LOGS', '$INSTALL_DIR/logs'); define('SG_TMP', '/tmp/serverscrub'); define('CPANEL_BASE', '/usr/local/cpanel'); define('CPANEL_USER', 'root'); define('SCAN_MAX_SIZE', 52428800); define('SIG_DIR', '$INSTALL_DIR/backend/signatures'); define('QUARANTINE_DIR', '$INSTALL_DIR/quarantine'); define('RBL_FEEDS', serialize([])); define('JWT_EXPIRY', 28800); define('INSTALL_MODE', 'standalone'); define('SG_PORT', ${SG_PORT}); require_once '$INSTALL_DIR/backend/lib/Database.php'; require_once '$INSTALL_DIR/backend/lib/Auth.php'; Auth::setLocalCredentials('${ADMIN_USER}', '${ADMIN_PASS}'); echo 'Admin credentials stored' . PHP_EOL;"
+  # Name and password on standard input, not in the command line, where ps
+  # shows them and a quote in them would end the PHP string.
+  printf '%s\0%s' "$ADMIN_USER" "$ADMIN_PASS" | "$SG_PHP" -r "define('SG_ROOT', '$INSTALL_DIR'); define('SG_DB', '$INSTALL_DIR/database/serverscrub.db'); define('SG_LOGS', '$INSTALL_DIR/logs'); define('SG_TMP', '/tmp/serverscrub'); define('CPANEL_BASE', '/usr/local/cpanel'); define('CPANEL_USER', 'root'); define('SCAN_MAX_SIZE', 52428800); define('SIG_DIR', '$INSTALL_DIR/backend/signatures'); define('QUARANTINE_DIR', '$INSTALL_DIR/quarantine'); define('RBL_FEEDS', serialize([])); define('JWT_EXPIRY', 28800); define('INSTALL_MODE', 'standalone'); define('SG_PORT', ${SG_PORT}); require_once '$INSTALL_DIR/backend/lib/Database.php'; require_once '$INSTALL_DIR/backend/lib/Auth.php'; [\$u, \$p] = explode(chr(0), stream_get_contents(STDIN), 2) + ['', '']; Auth::setLocalCredentials(\$u, \$p); echo 'Admin credentials stored' . PHP_EOL;"
   ok "Admin credentials stored (bcrypt)"
+
+  # What to scan and watch. The default, /home, is where a cPanel server keeps
+  # every site; a plain server usually keeps them in /var/www, which the
+  # default left unscanned and unwatched. A new install takes whichever of the
+  # two exist. An existing one keeps what its owner set and is only told.
+  _SG_PATHS=""
+  for _d in /home /var/www; do [[ -d "$_d" ]] && _SG_PATHS="${_SG_PATHS:+${_SG_PATHS},}${_d}"; done
+  if $_SG_FRESH_DB && [[ -n "$_SG_PATHS" ]]; then
+    if SG_SET_PATHS="$_SG_PATHS" "$SG_PHP" -r "define('SG_API', true); require_once '${INSTALL_DIR}/backend/config/config.php'; require_once '${INSTALL_DIR}/backend/lib/Database.php'; Database::setSetting('scan_paths', (string) getenv('SG_SET_PATHS'));" >/dev/null 2>&1; then
+      ok "Scanning and watching: ${_SG_PATHS}"
+    else
+      warn "Could not set the scan paths to ${_SG_PATHS}: set them in Settings"
+    fi
+  elif ! $_SG_FRESH_DB && [[ -d /var/www ]]; then
+    _SG_NOW="$("$SG_PHP" -r "define('SG_API', true); require_once '${INSTALL_DIR}/backend/config/config.php'; require_once '${INSTALL_DIR}/backend/lib/Database.php'; echo Database::setting('scan_paths', '/home');" 2>/dev/null || true)"
+    if [[ -n "$_SG_NOW" && ",${_SG_NOW}," != *",/var/www,"* ]]; then
+      info "Websites in /var/www are not scanned or watched (scan paths: ${_SG_NOW})."
+      info "  To include them, add /var/www to the scan paths in Settings."
+    fi
+  fi
 fi
 
 # ── ClamAV detection and setup ────────────────────────────────────────────────
@@ -1099,8 +1269,8 @@ else
   info "  Checked: /usr/bin, /usr/local/bin, /usr/local/cpanel/3rdparty/bin, /opt/clamav/bin"
   info "  Scanning continues using the built-in pattern engine, which needs no"
   info "  signature database — ClamAV adds broader coverage rather than being required."
-  info "  Install on cPanel: yum install -y clamav clamav-update"
-  info "  Install on Debian/Ubuntu: apt install -y clamav"
+  info "  Install on AlmaLinux/Rocky: dnf install -y epel-release && dnf install -y --enablerepo=epel clamav clamav-freshclam"
+  info "  Install on Debian/Ubuntu: apt install -y --no-install-recommends clamav clamav-freshclam"
   info "  Pattern-based scanning will be used until ClamAV is installed."
 fi
 
@@ -1129,13 +1299,19 @@ section "Real-time file monitor"
 if ! command -v python3 >/dev/null 2>&1; then
   warn "Python 3 not found — real-time monitor unavailable"
 else
-  info "Installing inotify_simple…"
-  if pip3 install inotify_simple --break-system-packages -q 2>/dev/null ||
-     pip3 install inotify_simple -q 2>/dev/null; then
-    ok "inotify_simple installed (kernel inotify engine active)"
+  # inotify_simple ships in backend/daemon/vendor: no pip as root, and no
+  # fallback to polling on a server that has no pip (every fresh one).
+  if PYTHONPATH="${INSTALL_DIR}/backend/daemon/vendor" python3 -c 'import inotify_simple' 2>/dev/null; then
+    ok "inotify engine available (bundled inotify_simple)"
   else
-    warn "inotify_simple failed — monitor will use polling fallback"
+    warn "inotify_simple cannot be loaded: the monitor will poll instead"
   fi
+
+  # The monitor reads the licence decision PHP publishes (hourly, from cron).
+  # Started before the first one, it read "Unknown", stopped, and stayed
+  # stopped until the scheduler started it again some minutes later.
+  "$SG_PHP" -r "define('SG_API', true); require_once '${INSTALL_DIR}/backend/config/config.php'; require_once '${INSTALL_DIR}/backend/lib/Database.php'; require_once '${INSTALL_DIR}/backend/lib/License.php'; License::publishFlag();" >/dev/null 2>&1 \
+    || warn "Could not publish the licence state yet: the monitor starts at the next scheduler run"
 
   if command -v systemctl >/dev/null 2>&1 && [[ -d /etc/systemd/system ]]; then
     # Generate the service unit dynamically so paths match this installation
@@ -1244,6 +1420,8 @@ if ! $REGISTER_ONLY; then
 # point, and a line appended then would be thrown away by the truncation
 # above.
 [[ -n "${MIGRATED_FROM:-}" ]] && echo "MIGRATED_FROM=${MIGRATED_FROM}" >> "${MANIFEST}"
+# Same for EPEL, added (disabled) for ClamAV before the install directory existed.
+[[ "${SS_EPEL_ADDED:-0}" == "1" ]] && echo "EPEL_ADDED=1" >> "${MANIFEST}"
   info "Manifest started: ${MANIFEST}"
 else
   info "Register-only — re-registering plugin against existing install"
@@ -1264,7 +1442,7 @@ if [[ "$FW_INIT" == "none" ]]; then
   warn "No packet filter found — installing nftables…"
   if   command -v dnf >/dev/null 2>&1; then dnf install -y -q nftables >/dev/null 2>&1
   elif command -v yum >/dev/null 2>&1; then yum install -y -q nftables >/dev/null 2>&1
-  elif command -v apt-get >/dev/null 2>&1; then apt-get install -y -q nftables >/dev/null 2>&1
+  elif command -v apt-get >/dev/null 2>&1; then apt-get install -y -q --no-install-recommends nftables >/dev/null 2>&1
   fi
   command -v nft >/dev/null 2>&1     && ok "nftables installed"     || warn "Could not install nftables — the firewall UI will be read-only"
 fi
@@ -1280,7 +1458,7 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /etc/systemd/system ]]; then
 [Unit]
 Description=ServerScrub firewall rule restore
 DefaultDependencies=no
-After=network-pre.target
+After=local-fs.target
 Before=network-pre.target
 Wants=network-pre.target
 
@@ -1298,6 +1476,14 @@ FWEOF
   echo "FIREWALL_SERVICE=/etc/systemd/system/serverscrub-firewall.service" >> "${MANIFEST}"
 fi
 echo "FIREWALL_BACKEND=${FW_INIT}" >> "${MANIFEST}"
+# The firewall was just changed: check it still works and the server can
+# still be reached and still send (backend/install/deps.sh, ss_net_check).
+info "Checking the network after the firewall change…"
+if ss_net_check | sed 's/^/    /'; then
+  ok "Firewall and network checked"
+else
+  warn "A network check failed (above). If firewalld is not running: journalctl -u firewalld -n 20"
+fi
 # Recorded here, not in the section that creates it: the manifest is written
 # below that section, with `>`, so a key appended earlier is truncated away and
 # the uninstaller never learns about the service it is supposed to remove.
@@ -1376,6 +1562,23 @@ if command -v getenforce >/dev/null 2>&1 && [[ "$(getenforce 2>/dev/null)" == "E
 fi
 
 fi  # ═══ end INSTALL-ONLY SECTIONS ═══════════════════════════════════════════════
+
+# Old copies of it beside it are crontabs too: cron runs every file in
+# /etc/cron.d, and earlier updaters left serverscrub.pre-<version> and
+# serverscrub.pre-cronfix there, so every task ran two or three times. Outside the
+# install-only sections: every update runs this (--register-only); they are kept under the install.
+_sg_moved="$(ss_cron_sweep "$(dirname "${CRON_FILE}")" "${INSTALL_DIR}/backups/cron" 2>/dev/null || echo 0)"
+[[ "${_sg_moved:-0}" != "0" ]] && ok "Moved ${_sg_moved} old copies of the cron file out of $(dirname "${CRON_FILE}") to ${INSTALL_DIR}/backups/cron (cron ran them too)"
+
+# An update reaches servers installed before the label existed (see above).
+$REGISTER_ONLY && [[ -d "$LOG_DIR" ]] && _sg_selinux_logs
+# And the firewall restore unit written before 4.41: After= and Before= the
+# same target, a cycle systemd breaks at boot by deleting the job.
+_SG_FWU=/etc/systemd/system/serverscrub-firewall.service
+if $REGISTER_ONLY && [[ -f "$_SG_FWU" ]] && grep -q '^After=network-pre.target$' "$_SG_FWU"; then
+  sed -i 's/^After=network-pre.target$/After=local-fs.target/' "$_SG_FWU" \
+    && systemctl daemon-reload 2>/dev/null && ok "Firewall restore unit: boot ordering fixed"
+fi
 
 # Full install: the CLI exists only from here (see "Forget what a corrected
 # rule taught" above). No-op if it already ran before contain-active.
@@ -1548,6 +1751,10 @@ if [[ -f /usr/sbin/csf ]]; then
       echo "cmd:.*serverscrub/backend/daemon/monitor.py" >> /etc/csf/csf.pignore
     grep -q "serverscrub/backend/standalone-router.php" /etc/csf/csf.pignore 2>/dev/null || \
       echo "cmd:.*serverscrub/backend/standalone-router.php" >> /etc/csf/csf.pignore
+    for _PG in panel_web.py panel_helper.py; do
+      grep -q "serverscrub/backend/daemon/${_PG}" /etc/csf/csf.pignore 2>/dev/null || \
+        echo "cmd:.*serverscrub/backend/daemon/${_PG}" >> /etc/csf/csf.pignore
+    done
     ok "Exempted ServerScrub daemons in csf.pignore"
   fi
 
@@ -1635,54 +1842,68 @@ fi
 # ── Mode-specific setup ────────────────────────────────────────────────────────
 if [[ "$INSTALL_MODE" == "standalone" ]]; then
 
-  section "Standalone web server (port ${SG_PORT})"
+  section "Standalone web panel (port ${SG_PORT})"
 
-  # ── Open port in firewall ──
-  info "Opening port ${SG_PORT}/tcp in firewall…"
-  if command -v firewall-cmd >/dev/null 2>&1; then
-    info "  Firewall manager: firewall-cmd"
-    if firewall-cmd --permanent --add-port=${SG_PORT}/tcp 2>&1 && \
-       firewall-cmd --reload 2>&1; then
-      ok "Port ${SG_PORT} opened in firewalld"
-      echo "FIREWALL_TOOL=firewalld" >> "${MANIFEST}"
-    else
-      warn "firewall-cmd failed — open port ${SG_PORT}/tcp manually"
-    fi
-  elif command -v iptables >/dev/null 2>&1; then
-    info "  Firewall manager: iptables"
-    iptables -C INPUT -p tcp --dport ${SG_PORT} -j ACCEPT 2>/dev/null || \
-      iptables -I INPUT -p tcp --dport ${SG_PORT} -j ACCEPT
-    iptables-save > /etc/iptables/rules.v4 2>/dev/null || true
-    ok "Port ${SG_PORT} opened in iptables"
-    echo "FIREWALL_TOOL=iptables" >> "${MANIFEST}"
+  # ── Who can reach it ──
+  # On 127.0.0.1, reached through an SSH tunnel; no port is opened. An
+  # installation from before answered on every address: it moves after this
+  # update, from a job of its own, and only when SSH can take its place.
+  mkdir -p "${INSTALL_DIR}/config" /usr/local/lib/serverscrub
+  install -m 0644 "${INSTALL_DIR}/backend/daemon/moved_page.py" /usr/local/lib/serverscrub/moved_page.py
+  echo "SG_MOVED_PAGE=/usr/local/lib/serverscrub" >> "${MANIFEST}"
+  if $REGISTER_ONLY; then
+    _PANEL_NEXT=$(serverscrub panel at-update 2>&1 | tail -1)
   else
-    warn "No firewall manager found — open port ${SG_PORT}/tcp manually"
+    serverscrub panel init >/dev/null 2>&1 || warn "The panel address could not be recorded"
+    _PANEL_NEXT=fresh
   fi
+  case "$_PANEL_NEXT" in
+    blocked) warn "The panel still answers on every address: $(serverscrub panel 2>/dev/null | sed -n 2p)"
+             warn "Nothing was changed. It is checked again at the next update." ;;
+    move)    info "The panel moves to 127.0.0.1 when this update has finished." ;;
+  esac
 
-  # ── Systemd web service ──
-  WEB_SVC=""
-  if command -v systemctl >/dev/null 2>&1 && [[ -d /etc/systemd/system ]]; then
-    WEB_SVC="/etc/systemd/system/serverscrub-web.service"
-    info "Installing systemd service: ${WEB_SVC}"
-    cp "${SCRIPT_DIR}/whm/serverscrub-web.service" "${WEB_SVC}"
-    chmod 644 "${WEB_SVC}"
-    systemctl daemon-reload
-    systemctl enable serverscrub-web 2>&1 | sed 's/^/  /'
-    if systemctl start serverscrub-web 2>&1; then
-      ok "Service started: serverscrub-web"
-      systemctl status serverscrub-web --no-pager -l 2>&1 | head -6 | sed 's/^/  /'
+  # Since 4.41.0 the panel is two processes: daemon/panel_web.py on the network
+  # as the user serverscrub-web, and daemon/panel_helper.py as root behind a
+  # local socket. Before, it was PHP's built-in web server running as root on
+  # every address. panel_setup.py creates the user, closes the database,
+  # quarantine and logs to it, writes both services, starts them and checks
+  # the panel answers -- not as root -- within 10 s. An existing panel keeps
+  # the address it had, and if the new one does not answer the old service
+  # comes back. An update started from the old panel runs inside its service,
+  # so there the move waits, in its own unit, until the update has finished.
+  # New installs answer on 127.0.0.1 only, so no firewall port is opened.
+  if command -v python3 >/dev/null 2>&1; then
+    if python3 -I -S -B "${INSTALL_DIR}/backend/daemon/panel_setup.py" install --php "${SG_PHP}" 2>&1 | sed 's/^/  /'; then
+      ok "Web panel set up (serverscrub panel status shows who can reach it)"
     else
-      warn "Service start failed — check: journalctl -u serverscrub-web -n 20"
+      warn "The web panel was not set up: see above, and ${LOG_DIR}/panel-switch.json"
     fi
-    echo "WEB_SERVICE=${WEB_SVC}" >> "${MANIFEST}"
+    if command -v systemctl >/dev/null 2>&1 && [[ -d /etc/systemd/system ]]; then
+      grep -q "^WEB_SERVICE=" "${MANIFEST}" 2>/dev/null || echo "WEB_SERVICE=/etc/systemd/system/serverscrub-web.service" >> "${MANIFEST}"
+      grep -q "^HELPER_SERVICE=" "${MANIFEST}" 2>/dev/null || echo "HELPER_SERVICE=/etc/systemd/system/serverscrub-helper.service" >> "${MANIFEST}"
+      # The notice at the old address, for 30 days after a move (moved_page.py).
+      cp "${SCRIPT_DIR}/whm/serverscrub-moved.service" /etc/systemd/system/serverscrub-moved.service
+      chmod 644 /etc/systemd/system/serverscrub-moved.service
+      grep -q "^MOVED_SERVICE=" "${MANIFEST}" 2>/dev/null || echo "MOVED_SERVICE=/etc/systemd/system/serverscrub-moved.service" >> "${MANIFEST}"
+      systemctl daemon-reload
+      # The move to 127.0.0.1 waits for this update and for the switch above,
+      # in a unit of its own, and is undone if the panel does not answer.
+      if [[ "$_PANEL_NEXT" == "move" ]]; then
+        if command -v systemd-run >/dev/null 2>&1; then
+          systemd-run --quiet --collect --on-active=15 --unit="serverscrub-panel-$(date +%s)" \
+            /usr/bin/serverscrub panel move >/dev/null 2>&1 \
+            && ok "The panel moves to 127.0.0.1 in a moment, after this update" \
+            || warn "Could not schedule the panel move: run serverscrub panel move"
+        else
+          warn "Run: serverscrub panel move   (systemd-run is missing)"
+        fi
+      fi
+    else
+      grep -q "^WEB_PID_FILE=" "${MANIFEST}" 2>/dev/null || echo "WEB_PID_FILE=${INSTALL_DIR}/web.pid" >> "${MANIFEST}"
+    fi
   else
-    info "  systemd not available — starting PHP server in background"
-    nohup "$SG_PHP" -S 0.0.0.0:${SG_PORT} \
-      "${INSTALL_DIR}/backend/standalone-router.php" \
-      >> "${LOG_DIR}/web.log" 2>&1 &
-    echo $! > "${INSTALL_DIR}/web.pid"
-    ok "Web server started (PID: $(cat ${INSTALL_DIR}/web.pid))"
-    echo "WEB_PID_FILE=${INSTALL_DIR}/web.pid" >> "${MANIFEST}"
+    warn "python3 is missing, so the web panel cannot start. Install python3 and run: bash ${INSTALL_DIR}/install.sh --register-only"
   fi
 
 elif [[ "$INSTALL_MODE" == "cpanel" ]]; then
@@ -2434,6 +2655,10 @@ if ! $REGISTER_ONLY && ! $SKIP_DEPS && ! $SKIP_WAF_PKG; then
 
   if [[ -n "$_MS_SO" ]]; then
     ok "  ModSecurity already present: ${_MS_SO}"
+  elif ! ss_apache_present; then
+    # The package depends on Apache: installing it put a web server on a
+    # machine whose owner was told we never install one.
+    info "  No Apache on this server: ModSecurity not installed (the WAF needs Apache)"
   else
     # EA4 first: if this is a cPanel box the EA4 package is the only correct one.
     if [[ -d /usr/local/cpanel ]] && [[ -d /etc/apache2/conf.d ]]; then
@@ -2448,7 +2673,7 @@ if ! $REGISTER_ONLY && ! $SKIP_DEPS && ! $SKIP_WAF_PKG; then
     if   command -v dnf     >/dev/null 2>&1; then dnf install -y -q "$_MS_PKG" >/dev/null 2>&1 || true
     elif command -v yum     >/dev/null 2>&1; then yum install -y -q "$_MS_PKG" >/dev/null 2>&1 || true
     elif command -v apt-get >/dev/null 2>&1; then
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$_MS_PKG" >/dev/null 2>&1 || true
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "$_MS_PKG" >/dev/null 2>&1 || true
       a2enmod security2 >/dev/null 2>&1 || true
     fi
 
@@ -2460,6 +2685,14 @@ if ! $REGISTER_ONLY && ! $SKIP_DEPS && ! $SKIP_WAF_PKG; then
 
     if [[ -n "$_MS_SO" ]]; then
       ok "  ModSecurity installed: ${_MS_SO}"
+      # EL's mod_security.conf ships with SecRuleEngine On: it would block from
+      # the next Apache reload. Ours starts in detection only, whatever ships.
+      if [[ ! -d /usr/local/cpanel && -f /etc/httpd/conf.d/mod_security.conf ]]; then
+        sed -i 's/^\([[:space:]]*\)SecRuleEngine[[:space:]]\+On\b/\1SecRuleEngine DetectionOnly/' \
+          /etc/httpd/conf.d/mod_security.conf 2>/dev/null || true
+        grep -qE '^[[:space:]]*SecRuleEngine[[:space:]]+On\b' /etc/httpd/conf.d/mod_security.conf 2>/dev/null \
+          && warn "  Could not set SecRuleEngine DetectionOnly in /etc/httpd/conf.d/mod_security.conf: set it by hand"
+      fi
       info "  Rules are NOT active yet. Enable them from the WAF page; it starts"
       info "  in detection-only so you can review before anything is blocked."
       echo "MODSEC_INSTALLED=1" >> "${MANIFEST}"
@@ -2585,43 +2818,24 @@ if ! $REGISTER_ONLY && ! $SKIP_DEPS && ! $SKIP_ROOTKIT_TOOLS; then
   if $_RK_HAVE; then
     ok "  rkhunter and chkrootkit are already installed"
   else
-    _RK_PM=""
-    if   command -v apt-get >/dev/null 2>&1; then _RK_PM=apt
-    elif command -v dnf     >/dev/null 2>&1; then _RK_PM=dnf
-    elif command -v yum     >/dev/null 2>&1; then _RK_PM=yum
+    read -r -a _RK_PKGS <<< "$(ss_rootkit_pkgs)"
+    if [[ -z "$SS_OS_FAMILY" ]]; then
+      warn "  No package names known for this system -- skipping rootkit tools"
+    elif ss_needs_epel "$SS_OS_FAMILY" && $SKIP_EPEL && ! $_SG_CPANEL_HOST; then
+      info "  EPEL refused: rkhunter and chkrootkit are not installed"
+    else
+      # One at a time: EPEL 8 and 9 carry rkhunter but not chkrootkit, and one
+      # unknown name makes dnf install neither.
+      info "  Installing rkhunter and chkrootkit…"
+      for _RK_P in "${_RK_PKGS[@]}"; do
+        ss_have "$_RK_P" && continue
+        ss_pkg_install "$SS_OS_FAMILY" "$_RK_P" >/dev/null 2>&1 && continue
+        ss_needs_epel "$SS_OS_FAMILY" && { ss_pkg_install_epel "$SS_OS_FAMILY" "$_RK_P" >/dev/null 2>&1 || true; }
+      done
     fi
+    [[ "${SS_EPEL_ADDED:-0}" == "1" ]] && ! grep -q '^EPEL_ADDED=1' "${MANIFEST}" 2>/dev/null \
+      && echo "EPEL_ADDED=1" >> "${MANIFEST}"
 
-    case "$_RK_PM" in
-      apt)
-        info "  Installing rkhunter and chkrootkit (apt)…"
-        DEBIAN_FRONTEND=noninteractive apt-get install -y -q rkhunter chkrootkit >/dev/null 2>&1 || true
-        ;;
-      dnf|yum)
-        # Try the configured repositories first: a host that already carries
-        # these packages needs nothing doing to it.
-        info "  Installing rkhunter and chkrootkit…"
-        $_RK_PM install -y -q rkhunter chkrootkit >/dev/null 2>&1 || true
-
-        if ! command -v rkhunter >/dev/null 2>&1 || ! command -v chkrootkit >/dev/null 2>&1; then
-          if [[ ! -f /etc/yum.repos.d/epel.repo ]]; then
-            info "  Adding EPEL (disabled by default) for these two packages…"
-            $_RK_PM install -y -q epel-release >/dev/null 2>&1 || true
-            # Disabled unless explicitly asked for, so EPEL cannot take part in
-            # any later transaction on a cPanel server.
-            if [[ -f /etc/yum.repos.d/epel.repo ]]; then
-              sed -i 's/^enabled=1/enabled=0/' /etc/yum.repos.d/epel.repo 2>/dev/null || true
-              echo "EPEL_ADDED=1" >> "${MANIFEST}"
-            fi
-          fi
-          $_RK_PM install -y -q --enablerepo=epel rkhunter chkrootkit >/dev/null 2>&1 || true
-        fi
-        ;;
-      *)
-        warn "  No supported package manager — skipping rootkit tools"
-        ;;
-    esac
-
-    # Report what actually happened rather than assuming the install worked.
     _RK_OK=0
     if command -v rkhunter >/dev/null 2>&1; then
       ok "  rkhunter installed"; _RK_OK=$((_RK_OK+1))
@@ -2772,7 +2986,13 @@ if [[ $TEST_EXIT -eq 0 ]]; then
     echo -e "  ${BOLD}Access:${NC}  WHM → Plugins → ServerScrub Security"
     echo -e "  ${BOLD}Also:${NC}    https://$(hostname -f 2>/dev/null || hostname)/serverscrub/"
   elif [[ "$INSTALL_MODE" == "standalone" ]]; then
-    echo -e "  ${BOLD}Access:${NC}  http://$(hostname -f 2>/dev/null || hostname):${SG_PORT}"
+    if serverscrub panel | head -1 | grep -q 'every address'; then
+      echo -e "  ${BOLD}Access:${NC}  http://$(hostname -f 2>/dev/null || hostname):${SG_PORT}   (not moved: serverscrub panel)"
+    else
+      echo -e "  ${BOLD}Access:${NC}  through SSH, from your computer:"
+      echo -e "           ssh -N -L ${SG_PORT}:127.0.0.1:${SG_PORT} root@$(hostname -f 2>/dev/null || hostname)"
+      echo -e "           then open http://localhost:${SG_PORT}/   (more: serverscrub panel)"
+    fi
     if $GENERATED_PASS; then
       echo ""
       echo -e "  ${YELLOW}${BOLD}┌─ GENERATED ADMIN PASSWORD — SAVE THIS NOW ─────────────┐${NC}"

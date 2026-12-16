@@ -318,6 +318,13 @@ class Database {
                 updated_at  INTEGER NOT NULL DEFAULT (strftime('%s','now'))
             );
 
+            CREATE TABLE IF NOT EXISTS signin_limits (
+                who         TEXT    PRIMARY KEY,
+                fails       INTEGER NOT NULL DEFAULT 0,
+                last        INTEGER NOT NULL DEFAULT 0,
+                until       INTEGER NOT NULL DEFAULT 0
+            );
+
             CREATE TABLE IF NOT EXISTS ip_reputation (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
                 ip_address  TEXT    NOT NULL UNIQUE,

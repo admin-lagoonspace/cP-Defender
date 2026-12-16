@@ -13,7 +13,7 @@ require_once __DIR__ . '/WAFInstaller.php';
 
 /**
  * ServerScrub — WAF Module
- * ModSecurity 3.0 management + OWASP CRS
+ * ModSecurity (2.9 on cPanel EA4) management + OWASP CRS
  */
 
 class WAF {
@@ -40,6 +40,8 @@ class WAF {
             'events_today' => $this->countEventsToday(),
             // Written by the scheduler's wafcoverage task; null until it ran.
             'coverage_gaps' => json_decode((string) Database::setting('waf_coverage_gaps', 'null'), true),
+            // Written by the scheduler's wafhealth task (WAFHealth::check()); null until it ran.
+            'health'        => json_decode((string) Database::setting('waf_health', 'null'), true),
         ];
     }
 
@@ -381,16 +383,35 @@ class WAF {
      */
     public static function auditLogPath(): ?string
     {
+        // 1. The operator's override, always: it was ignored once a path had
+        //    been stored. 2. The file our own config tells ModSecurity to
+        //    write. 4.40.5 on a test server pinned an empty
+        //    /var/log/httpd/modsec_audit.log instead and the events page
+        //    stayed empty while the WAF denied. 3. A stored path with content.
+        //    4. Candidates, a non-empty one first.
+        $pin = function (string $p): string { Database::setSetting('waf_audit_log', $p); return $p; };
+        $over = (string) (Database::setting('waf_audit_log_override', '') ?? '');
+        if ($over !== '' && is_readable($over)) { return $pin($over); }
+        $ours = self::ourAuditLog();
+        if ($ours !== null && is_readable($ours)) { return $pin($ours); }
         $stored = (string) (Database::setting('waf_audit_log', '') ?? '');
-        if ($stored !== '' && is_readable($stored)) { return $stored; }
-
+        if ($stored !== '' && is_readable($stored) && (int) @filesize($stored) > 0) { return $stored; }
+        $first = null;
         foreach (self::auditLogCandidates() as $cand) {
-            if (is_readable($cand)) {
-                Database::setSetting('waf_audit_log', $cand);
-                return $cand;
-            }
+            if (!is_readable($cand)) { continue; }
+            if ((int) @filesize($cand) > 0) { return $pin($cand); }
+            $first = $first ?? $cand;
         }
-        return null;
+        if ($stored !== '' && is_readable($stored)) { return $stored; }
+        return $first !== null ? $pin($first) : null;
+    }
+
+    /** SecAuditLog in our own serverscrub-waf.conf, or null. */
+    private static function ourAuditLog(): ?string
+    {
+        $f = WAFInstaller::confDir() . '/serverscrub-waf.conf';
+        if (!is_readable($f)) { return null; }
+        return preg_match('/^\s*SecAuditLog\s+"?([^"\s]+)/m', (string) @file_get_contents($f), $m) ? $m[1] : null;
     }
 
     /** Every place ModSecurity is known to write, most likely first. */
@@ -933,6 +954,9 @@ class WAF {
         );
 
         return [
+            // The page's MODE tile read "Unknown" on every server without it.
+            'mode'         => WAFInstaller::currentMode(),
+            'health'       => json_decode((string) Database::setting('waf_health', 'null'), true),
             'total_events' => (int) $total,
             'events_today' => (int) $today,
             'by_severity'  => $bySev,

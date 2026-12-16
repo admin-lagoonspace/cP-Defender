@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # ═══════════════════════════════════════════════════════════════════════════════
 # ServerScrub — Uninstaller
-# Removes everything: services, cron, Apache config, WHM plugin registration,
-# all data (database, logs, quarantine), and the install directory.
+# Removes services, cron, Apache config, WHM plugin registration, firewall
+# rules, the panel port rule, data (database, logs) and the install directory.
 #
-# Usage:  sudo bash uninstall.sh
+# The QUARANTINE is kept unless you ask for it to go: those files are what a
+# scan took off websites, and a false positive can only be put back from there.
+# Either way a list of every quarantined file's original path is written to
+# /root first.
+#
+# Usage:  sudo bash uninstall.sh [--delete-quarantine | --keep-quarantine]
 # ═══════════════════════════════════════════════════════════════════════════════
 
 set -o pipefail
@@ -43,6 +48,25 @@ for _sg_arg in "$@"; do
 done
 
 [[ $EUID -ne 0 ]] && { echo "Must be run as root"; exit 1; }
+
+# The network check (ss_net_check) lives with the installer's helpers. Loaded
+# now: the install directory is deleted further down.
+_SS_DEPS=""
+for _D in "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/backend/install/deps.sh" \
+          "${INSTALL_DIR}/backend/install/deps.sh"; do
+    [[ -f "$_D" ]] && { _SS_DEPS="$_D"; break; }
+done
+# shellcheck source=backend/install/deps.sh
+[[ -n "$_SS_DEPS" ]] && source "$_SS_DEPS"
+
+# keep | delete | ask (ask only with a terminal; without one it is kept)
+QUARANTINE_ACTION="ask"
+for _ARG in "$@"; do
+    case "$_ARG" in
+        --delete-quarantine) QUARANTINE_ACTION="delete" ;;
+        --keep-quarantine)   QUARANTINE_ACTION="keep" ;;
+    esac
+done
 
 echo ""
 echo -e "${BOLD}${RED}╔═══════════════════════════════════════╗"
@@ -145,6 +169,10 @@ stop_service() {
 
 stop_service "serverscrub-firewall" "/etc/systemd/system/serverscrub-firewall.service"
 stop_service "serverscrub-web"     "${WEB_SERVICE}"
+stop_service "serverscrub-moved"   "/etc/systemd/system/serverscrub-moved.service"
+rm -rf /usr/local/lib/serverscrub 2>/dev/null || true
+# The panel's root half (4.41.0+), and the user its web half ran as.
+stop_service "serverscrub-helper"  "/etc/systemd/system/serverscrub-helper.service"
 stop_service "serverscrub-monitor" "${MONITOR_SERVICE}"
 # Left running, this keeps a PHP process alive against a database that is
 # about to be deleted.
@@ -155,13 +183,19 @@ stop_service "serverscrub-scanav"  ""
 command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload 2>/dev/null || true
 
 # Kill any PID-file processes
-for PID_FILE in "${WEB_PID_FILE}" "${INSTALL_DIR}/web.pid" \
+for PID_FILE in "${WEB_PID_FILE}" "${INSTALL_DIR}/web.pid" "${INSTALL_DIR}/helper.pid" \
                 "${INSTALL_DIR}/monitor.pid" "/var/run/serverscrub-monitor.pid"; do
     [[ -z "${PID_FILE}" || ! -f "${PID_FILE}" ]] && continue
     PID=$(cat "${PID_FILE}" 2>/dev/null); [[ -z "$PID" ]] && continue
     kill "${PID}" 2>/dev/null && ok "Killed process PID ${PID}" || true
     rm -f "${PID_FILE}" 2>/dev/null || true
 done
+rm -rf /usr/local/lib/serverscrub-panel 2>/dev/null || true
+rm -f /run/serverscrub/helper.sock 2>/dev/null || true
+rmdir /run/serverscrub 2>/dev/null || true
+if id serverscrub-web >/dev/null 2>&1; then
+    userdel serverscrub-web 2>/dev/null && ok "Removed the panel user serverscrub-web" || warn "Could not remove the user serverscrub-web"
+fi
 
 # ── 1b. Remove our firewall table/chain ───────────────────────────────────────
 # Only the namespaced table we created is removed; rules belonging to CSF,
@@ -169,9 +203,14 @@ done
 section "Removing firewall rules"
 if [[ -f "${INSTALL_DIR}/backend/lib/FirewallEngine.php" ]] && command -v php >/dev/null 2>&1; then
     php -r "define('SG_API', true); require_once '${INSTALL_DIR}/backend/config/mode.php'; require_once '${INSTALL_DIR}/backend/lib/Database.php'; require_once '${INSTALL_DIR}/backend/lib/FirewallEngine.php'; FirewallEngine::teardown();" 2>/dev/null && ok "ServerScrub firewall rules removed" || warn "Could not remove firewall rules"
-else
-    # Fall back to removing the namespace directly if the code is already gone
+fi
+# Ours by name, whatever the backend is now: a boot restore that ran before
+# firewalld (before 4.41) built this table on firewalld servers too.
+if command -v nft >/dev/null 2>&1 && nft list table inet serverscrub >/dev/null 2>&1; then
     nft delete table inet serverscrub 2>/dev/null && ok "nftables table removed" || true
+fi
+if [[ ! -f "${INSTALL_DIR}/backend/lib/FirewallEngine.php" ]]; then
+    # Fall back to removing the chain directly if the code is already gone
     iptables -D INPUT -j SERVERSCRUB 2>/dev/null || true
     iptables -F SERVERSCRUB 2>/dev/null || true
     iptables -X SERVERSCRUB 2>/dev/null && ok "iptables chain removed" || true
@@ -187,7 +226,9 @@ rm -rf /etc/serverscrub/waf 2>/dev/null || true
 
 # ── 2. Remove cron jobs ────────────────────────────────────────────────────────
 section "Removing cron jobs"
-for _CRON in "${CRON_FILE}" /etc/cron.d/serverscrub /etc/cron.d/serverscrub; do
+# With every copy an older updater left beside it (serverscrub.pre-*): cron
+# runs those too, and one kept running after an uninstall.
+for _CRON in "${CRON_FILE}" /etc/cron.d/serverscrub "${CRON_FILE}".* /etc/cron.d/serverscrub.*; do
     [[ -f "${_CRON}" ]] && rm -f "${_CRON}" && ok "Removed ${_CRON}" || true
 done
 
@@ -366,6 +407,7 @@ fi
 if [[ -f /etc/csf/csf.pignore ]]; then
     sed -i '\#serverscrub/backend/daemon/monitor.py#d' /etc/csf/csf.pignore 2>/dev/null || true
     sed -i '\#serverscrub/backend/standalone-router.php#d' /etc/csf/csf.pignore 2>/dev/null || true
+    sed -i '\#serverscrub/backend/daemon/panel_web.py#d;\#serverscrub/backend/daemon/panel_helper.py#d' /etc/csf/csf.pignore 2>/dev/null || true
     ok "Cleaned csf.pignore exemptions"
 fi
 
@@ -497,6 +539,10 @@ if [[ "$INSTALL_MODE" == "standalone" ]]; then
             firewall-cmd --reload 2>/dev/null && \
             ok "Port ${SG_PORT} removed from firewalld" || \
             info "Port ${SG_PORT} not found in firewalld rules"
+    elif [[ "$FIREWALL_TOOL" == "ufw" ]] || { command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "^${SG_PORT}/tcp"; }; then
+        ufw delete allow ${SG_PORT}/tcp >/dev/null 2>&1 && \
+            ok "Port ${SG_PORT} removed from ufw" || \
+            info "Port ${SG_PORT} not found in ufw rules"
     elif [[ "$FIREWALL_TOOL" == "iptables" ]] || command -v iptables >/dev/null 2>&1; then
         iptables -D INPUT -p tcp --dport ${SG_PORT} -j ACCEPT 2>/dev/null && \
             ok "iptables rule removed for port ${SG_PORT}" || \
@@ -513,8 +559,135 @@ else
 fi
 
 # ── 6. Remove install directory and all data ───────────────────────────────────
+# ── firewalld must still be running ───────────────────────────────────────────
+# Older versions removed their ipset but not the rich rule using it; firewalld
+# then refused its whole configuration (INVALID_IPSET) and ran with no rules.
+# The rule is removed whatever the teardown above managed, then the state is
+# checked and reported, never assumed.
+if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-enabled --quiet firewalld 2>/dev/null; then
+    section "Checking firewalld"
+    if firewall-cmd --permanent --query-rich-rule='rule source ipset="sg_deny" drop' >/dev/null 2>&1; then
+        firewall-cmd --permanent --remove-rich-rule='rule source ipset="sg_deny" drop' >/dev/null 2>&1 \
+            && ok "Removed the ServerScrub rich rule from firewalld"
+    fi
+    firewall-cmd --reload >/dev/null 2>&1 || true
+    _FWD_STATE="$(firewall-cmd --state 2>&1 || true)"
+    if [[ "$_FWD_STATE" == "running" ]]; then
+        ok "firewalld is running"
+    else
+        fail "firewalld is NOT running (${_FWD_STATE}): this server may have no firewall rules now."
+        fail "  See: journalctl -u firewalld -n 20; then: firewall-cmd --reload"
+    fi
+fi
+
+# Last firewall change done: is the server still reachable, and can it send?
+section "Checking the network"
+NET_OK=true
+if declare -F ss_net_check >/dev/null; then
+    while IFS= read -r _L; do
+        case "$_L" in OK*) ok "${_L#OK   }" ;; *) fail "${_L#FAIL }"; NET_OK=false ;; esac
+    done < <(ss_net_check || true)
+else
+    warn "Network check unavailable (backend/install/deps.sh not found)"
+fi
+
+[[ -f "${MANIFEST}" ]] && cp -p "${MANIFEST}" "/root/.serverscrub-manifest.$$" 2>/dev/null || true
+MANIFEST_COPY="/root/.serverscrub-manifest.$$"
+
+section "Quarantine"
+# Where quarantined files can be: the configured directory, every directory it
+# has been in (quarantine_known_dirs), and the defaults by volume.
+QUAR_DB="${INSTALL_DIR}/database/serverscrub.db"
+_sg_db() {  # _sg_db SQL -> rows, tab separated; empty when it cannot be read
+    [[ -f "${QUAR_DB}" ]] || return 0
+    if command -v sqlite3 >/dev/null 2>&1; then
+        sqlite3 -separator $'\t' "${QUAR_DB}" "$1" 2>/dev/null || true
+    fi
+}
+declare -a QUAR_DIRS=()
+_sg_add_qdir() {
+    local d="${1%/}" x
+    [[ -z "$d" || "$d" == "/" || ! -d "$d" ]] && return 0
+    for x in "${QUAR_DIRS[@]}"; do [[ "$x" == "$d" ]] && return 0; done
+    QUAR_DIRS+=( "$d" )
+}
+_sg_add_qdir "$(_sg_db "SELECT value FROM settings WHERE key='quarantine_dir'")"
+while IFS= read -r _QD; do _sg_add_qdir "$_QD"; done < <(
+    _sg_db "SELECT value FROM settings WHERE key='quarantine_known_dirs'" \
+      | tr -d '[]"' | tr ',' '\n' | sed 's#\\/#/#g' || true)
+for _QD in /home/.serverscrub/quarantine /var/.serverscrub/quarantine "${INSTALL_DIR}/quarantine"; do
+    _sg_add_qdir "$_QD"
+done
+
+# Empty ones go now, so only directories that hold something are named below.
+QUAR_FILES=0
+declare -a _QFULL=()
+for _QD in "${QUAR_DIRS[@]}"; do
+    _N=$(find "$_QD" -xdev -type f ! -name '.serverscrub-quarantine' ! -name 'quarantine-originals.tsv' 2>/dev/null | wc -l || echo 0)
+    if [[ "$_N" -gt 0 ]]; then
+        _QFULL+=( "$_QD" ); QUAR_FILES=$(( QUAR_FILES + _N ))
+    else
+        rm -rf "$_QD"; rmdir "$(dirname "$_QD")" 2>/dev/null || true
+    fi
+done
+QUAR_DIRS=( "${_QFULL[@]}" )
+
+# The list of original paths, written while the database still exists: once
+# the install directory is gone, the quarantined files are only hashes.
+QUAR_LIST="/root/serverscrub-quarantine-originals-$(date +%Y%m%d-%H%M%S).tsv"
+_ROWS="$(_sg_db "SELECT file_path, IFNULL(quarantine_path,''), IFNULL(threat_name,''), IFNULL(datetime(quarantined_at,'unixepoch'),'') FROM threats WHERE status='quarantined' ORDER BY id")"
+if [[ -n "$_ROWS" ]]; then
+    { printf 'original_path\tquarantined_copy\tthreat\tquarantined_at_utc\n'; printf '%s\n' "$_ROWS"; } > "${QUAR_LIST}"
+    chmod 600 "${QUAR_LIST}"
+    ok "List of original paths: ${QUAR_LIST} ($(printf '%s\n' "$_ROWS" | wc -l) files)"
+    for _QD in "${QUAR_DIRS[@]}"; do cp -p "${QUAR_LIST}" "${_QD}/quarantine-originals.tsv" 2>/dev/null || true; done
+elif [[ ${QUAR_FILES} -gt 0 ]]; then
+    warn "The database lists no quarantined files, but ${QUAR_FILES} files are in quarantine"
+    QUAR_LIST=""
+else
+    QUAR_LIST=""
+fi
+
+QUAR_KEPT=false
+if [[ ${QUAR_FILES} -eq 0 ]]; then
+    info "Quarantine is empty"
+else
+    warn "${QUAR_FILES} quarantined files in: ${QUAR_DIRS[*]}"
+    warn "They are what scans took off websites. A false positive can only be restored from them."
+    if [[ "$QUARANTINE_ACTION" == "ask" ]]; then
+        if [[ -t 0 ]]; then
+            read -rp "  Delete the quarantine too? Type 'delete' to delete, Enter keeps it: " _ANS
+            [[ "$_ANS" == "delete" ]] && QUARANTINE_ACTION="delete" || QUARANTINE_ACTION="keep"
+        else
+            QUARANTINE_ACTION="keep"
+        fi
+    fi
+    if [[ "$QUARANTINE_ACTION" == "delete" ]]; then
+        for _QD in "${QUAR_DIRS[@]}"; do
+            rm -rf "$_QD" && ok "Deleted quarantine: ${_QD}"
+            rmdir "$(dirname "$_QD")" 2>/dev/null || true
+        done
+    else
+        QUAR_KEPT=true
+        ok "Quarantine KEPT: ${QUAR_DIRS[*]}"
+        info "  Delete it later with: rm -rf ${QUAR_DIRS[*]}"
+    fi
+fi
+
+# The SELinux label install.sh gave the log directory.
+if command -v semanage >/dev/null 2>&1 && semanage fcontext -l -C 2>/dev/null | grep -qF "${INSTALL_DIR}/logs(/.*)?"; then
+    semanage fcontext -d "${INSTALL_DIR}/logs(/.*)?" >/dev/null 2>&1 && ok "Removed SELinux label rule for ${INSTALL_DIR}/logs" || true
+fi
+if command -v semanage >/dev/null 2>&1 && semanage fcontext -l -C 2>/dev/null | grep -q '^/etc/cron\.d/serverscrub '; then
+    semanage fcontext -d /etc/cron.d/serverscrub >/dev/null 2>&1 && ok "Removed SELinux label rule for /etc/cron.d/serverscrub" || true
+fi
+
 section "Removing install directory"
-if [[ -d "${INSTALL_DIR}" ]]; then
+if [[ -d "${INSTALL_DIR}" ]] && $QUAR_KEPT && [[ -d "${INSTALL_DIR}/quarantine" ]]; then
+    # An old install kept its quarantine inside the install directory.
+    find "${INSTALL_DIR}" -mindepth 1 -maxdepth 1 ! -name quarantine -exec rm -rf {} +
+    ok "Removed: ${INSTALL_DIR} (except the kept ${INSTALL_DIR}/quarantine)"
+elif [[ -d "${INSTALL_DIR}" ]]; then
     rm -rf "${INSTALL_DIR}"
     [[ -d "${INSTALL_DIR}" ]] && \
         fail "Still present: ${INSTALL_DIR} — remove manually: rm -rf ${INSTALL_DIR}" || \
@@ -557,8 +730,24 @@ else
 fi
 
 # ── Done ───────────────────────────────────────────────────────────────────────
+# Packages are not removed: other software may use PHP, ClamAV or EPEL.
+grep -q '^EPEL_ADDED=1' "${MANIFEST_COPY}" 2>/dev/null && \
+    info "EPEL (added disabled, for ClamAV and rkhunter) was left installed: dnf remove epel-release"
+rm -f "${MANIFEST_COPY}" 2>/dev/null || true
+# A recommendation, never an action: the owner decides when the server restarts.
+info "Last step: reboot this server when convenient (reboot). It confirms the server"
+info "  starts cleanly without ServerScrub. The uninstaller does not reboot by itself."
+if ! $NET_OK; then
+    fail "A network check failed (see 'Checking the network'). Do not close this SSH session"
+    fail "before it is fixed. If it cannot be fixed live, a reboot may be needed."
+fi
 echo ""
-echo -e "${BOLD}${GREEN}╔═══════════════════════════════════════╗"
-echo -e "║  ✔  ServerScrub fully removed.      ║"
-echo -e "╚═══════════════════════════════════════╝${NC}"
+if $QUAR_KEPT; then
+    echo -e "${BOLD}${GREEN}ServerScrub removed.${NC} ${YELLOW}Quarantine kept:${NC} ${QUAR_DIRS[*]}"
+    [[ -n "${QUAR_LIST}" ]] && echo -e "Original paths: ${QUAR_LIST}"
+else
+    echo -e "${BOLD}${GREEN}╔═══════════════════════════════════════╗"
+    echo -e "║  ✔  ServerScrub fully removed.      ║"
+    echo -e "╚═══════════════════════════════════════╝${NC}"
+fi
 echo ""

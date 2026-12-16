@@ -143,9 +143,16 @@ def seed_hashes():
         return {r['value']: r.get('from', '?') for r in json.load(fh) if r.get('kind') == 'exact'}
 
 
-def wrong_fingerprints(work, seed):
-    """Files of an official package that a shipped fingerprint calls malware (SERV-77)."""
+def wrong_fingerprints(work, seed, hashes=None):
+    """Files of an official package that a shipped fingerprint calls malware (SERV-77).
+
+    `hashes` (rel -> sha256, from extract) saves opening every file again: on
+    Windows the first read of a file just written waits for the real-time virus
+    scan, which made this step most of the gate's hour (8.8 s of 10.6 s for
+    Contact Form 7's 218 files; WooCommerce and Jetpack have thousands)."""
     out = []
+    if hashes is not None:
+        return [(rel, h, seed[h]) for rel, h in sorted(hashes.items()) if h in seed]
     for d, _, files in os.walk(work):
         for n in files:
             h = sha256_file(os.path.join(d, n))
@@ -170,8 +177,10 @@ def live_list(row):
     return _live[k]
 
 
-def extract(zp, row, dest):
-    """Into dest/home/gateacct/public_html/..., where WordPress puts it."""
+def extract(zp, row, dest, hashes=None):
+    """Into dest/home/gateacct/public_html/..., where WordPress puts it.
+
+    With `hashes`, also each file's sha256 by its path under dest."""
     site = os.path.join(dest, 'home', 'gateacct', 'public_html')
     if row['place'] == 'core':
         base, strip = site, 'wordpress/'
@@ -188,8 +197,13 @@ def extract(zp, row, dest):
             rel = name[len(strip):]
             out = os.path.join(base, *rel.split('/'))
             os.makedirs(os.path.dirname(out), exist_ok=True)
+            h = hashlib.sha256()
             with z.open(info) as src, open(out, 'wb') as dst:
-                shutil.copyfileobj(src, dst)
+                for b in iter(lambda: src.read(1 << 20), b''):
+                    h.update(b)
+                    dst.write(b)
+            if hashes is not None:
+                hashes[os.path.relpath(out, dest).replace(os.sep, '/')] = h.hexdigest()
             n += 1
     return n
 
@@ -277,8 +291,9 @@ def main():
         seed_sums(sums, row, sums_pinned.get((row['slug'], row['version'])))
         os.environ['SG_PLUGIN_SUMS_CACHE'] = sums
         try:
-            n = extract(zp, row, work)
-            for rel, h, src in wrong_fingerprints(work, seed):
+            hashes = {}
+            n = extract(zp, row, work, hashes)
+            for rel, h, src in wrong_fingerprints(work, seed, hashes):
                 fails.append('%s: the shipped fingerprint %s (%s) is the genuine file %s' % (label, h[:16], src, rel))
             res = {}
             for eng, cmd in (('scanner', [php, os.path.join(REPO, 'tests', 'gate', 'gate_php.php'), work]),

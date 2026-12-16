@@ -7,6 +7,7 @@
  * idempotent and safe across the cycles these classes form. */
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
+require_once __DIR__ . '/PathGuard.php';
 
 /**
  * ServerScrub — File Integrity Monitor
@@ -28,6 +29,19 @@ class FileIntegrity {
      *
      * @return array  ['path' => $path, 'label' => $label, 'files_added' => int, 'files_updated' => int]
      */
+    /**
+     * The hash of a file, read through PathGuard: each folder opened without
+     * following an account's link, the file hashed from that descriptor. A
+     * name checked and then hashed by name can be swapped for a link to
+     * /root in between (Shakaal 4, 2026-12-15). A link is not hashed at all.
+     *
+     * @return string|false
+     */
+    private static function hashOf(string $path) {
+        $r = PathGuard::hash($path);
+        return !empty($r['ok']) && isset($r['sha256']) ? (string) $r['sha256'] : false;
+    }
+
     public function createBaseline(string $path, string $label = ''): array {
         if (!is_dir($path)) {
             Logger::error("FileIntegrity::createBaseline — path not found: $path");
@@ -48,7 +62,7 @@ class FileIntegrity {
                 if (!$file->isFile()) continue;
                 $filePath = $file->getPathname();
 
-                $hash  = @hash_file('sha256', $filePath);
+                $hash  = self::hashOf($filePath);
                 if ($hash === false) continue; // unreadable
 
                 $size  = (int) $file->getSize();
@@ -141,7 +155,7 @@ class FileIntegrity {
                 continue;
             }
 
-            $currentHash = @hash_file('sha256', $row['file_path']);
+            $currentHash = self::hashOf($row['file_path']);
             if ($currentHash === false) continue;
 
             Database::query(
@@ -177,7 +191,11 @@ class FileIntegrity {
                     $fp = $file->getPathname();
                     if (isset($knownPaths[$fp])) continue;
 
-                    $hash  = @hash_file('sha256', $fp);
+                    $hash  = self::hashOf($fp);
+                    // Not read through the guard: not this tree's file (a
+                    // folder swapped for a link) -- its name is not recorded
+                    // either (Shakaal 4: names of root-only files appeared).
+                    if ($hash === false) continue;
                     $size  = (int) $file->getSize();
                     $perms = substr(sprintf('%o', $file->getPerms()), -4);
                     $owner = function_exists('posix_getpwuid')
@@ -327,7 +345,7 @@ class FileIntegrity {
         if (!$row) return false;
 
         $currentHash = file_exists($row['file_path'])
-            ? (@hash_file('sha256', $row['file_path']) ?: $row['hash_sha256'])
+            ? (self::hashOf($row['file_path']) ?: $row['hash_sha256'])
             : $row['hash_sha256'];
 
         Database::query(

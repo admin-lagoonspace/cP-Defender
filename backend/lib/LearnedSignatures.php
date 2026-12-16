@@ -31,6 +31,7 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/AccountRead.php';
 require_once __DIR__ . '/WeakPatterns.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
@@ -223,7 +224,7 @@ class LearnedSignatures
         if (!is_file($path) || is_link($path)) { return []; }
         $size = (int) @filesize($path);
         if ($size < self::MIN_FILE || $size > SCAN_MAX_SIZE) { return []; }
-        $data = @file_get_contents($path);
+        $data = AccountRead::contents($path);
         if ($data === false) { return []; }
         // WordPress's own file, whatever rule matched it. Learned once, it is
         // taken wherever it lies, long after the rule is corrected.

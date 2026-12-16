@@ -40,6 +40,12 @@ class PathGuard
         return self::act('stat', $path, ['link_ok' => $linkOk]);
     }
 
+    /** sha256 of a regular file, read from the descriptor the no-link walk opened. A link is not read. */
+    public static function hash(string $path): array
+    {
+        return self::act('hash', $path, []);
+    }
+
     /** Change the mode; with $from, only when it is that now. 'old' is the mode it had. */
     public static function chmod(string $path, int $mode, ?int $from = null): array
     {
@@ -167,6 +173,10 @@ class PathGuard
         switch ($op) {
             case 'stat':
                 return ['ok' => true] + $info;
+            case 'hash':
+                if (!is_array($st) || is_link($p) || !is_file($p)) { return ['ok' => false, 'error' => 'not a regular file']; }
+                $h = @hash_file('sha256', $p);
+                return $h === false ? $fail() : ['ok' => true, 'sha256' => $h] + $info;
             case 'chmod':
                 if (!is_array($st)) { return ['ok' => false, 'error' => 'nothing to change the mode of']; }
                 if ($a['from'] !== null && $info['mode'] !== $a['from']) { return ['ok' => true, 'changed' => false, 'old' => $info['mode']] + $info; }

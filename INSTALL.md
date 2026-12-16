@@ -146,9 +146,18 @@ bash /usr/local/serverscrub/update.sh --version 3.7.1
 bash /usr/local/serverscrub/uninstall.sh
 ```
 
-Removes everything — services, cron jobs, Apache config, WHM registration and
-all data. It does not ask for confirmation, so take a backup first if you want
-to keep the quarantine or scan history.
+Removes services, cron jobs, firewall rules, Apache config, WHM registration,
+the database and the install directory. Packages (PHP, ClamAV, EPEL) stay.
+
+- **The quarantine is kept** unless you type `delete` at the prompt or pass
+  `--delete-quarantine`. Either way, the original path of every quarantined
+  file is written to `/root/serverscrub-quarantine-originals-<date>.tsv` first.
+- Before it finishes it checks that firewalld (if used) is running, that the
+  server can make outgoing connections and that the SSH port is open. If a
+  check fails, keep your SSH session open until it is fixed.
+- **Last step: reboot the server when convenient** (`reboot`). The uninstaller
+  never reboots by itself; a reboot confirms the server starts cleanly without
+  ServerScrub.
 
 ---
 

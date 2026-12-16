@@ -40,6 +40,8 @@ define('SG_API', true);
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../lib/Database.php';
 require_once __DIR__ . '/../lib/Auth.php';
+require_once __DIR__ . '/../lib/SignInLimit.php';
+require_once __DIR__ . '/../lib/PanelAccessGate.php';
 require_once __DIR__ . '/../lib/Logger.php';
 require_once __DIR__ . '/../lib/Heuristics.php';
 require_once __DIR__ . '/../lib/Verdicts.php';
@@ -79,9 +81,12 @@ require_once __DIR__ . '/../lib/CoreFiles.php';
 header('Content-Type: application/json');
 header('X-Content-Type-Options: nosniff');
 header('X-Frame-Options: SAMEORIGIN');
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
-header('Access-Control-Allow-Headers: Authorization, Content-Type');
+// Under WHM as before. The standalone panel is only ever its own page.
+if (!defined('INSTALL_MODE') || INSTALL_MODE !== 'standalone') {
+    header('Access-Control-Allow-Origin: *');
+    header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
+    header('Access-Control-Allow-Headers: Authorization, Content-Type');
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(204);
@@ -132,7 +137,10 @@ $action = $parts[1] ?? 'index';
 $id     = $parts[2] ?? null;
 
 $method = $_SERVER['REQUEST_METHOD'];
-$body   = json_decode(file_get_contents('php://input'), true) ?? [];
+// Under the standalone panel's root helper there is no web server and so no
+// php://input: cli/panel-dispatch.php hands the checked body over instead.
+$body   = json_decode(defined('SG_REQUEST_BODY') ? SG_REQUEST_BODY : file_get_contents('php://input'), true);
+if (!is_array($body)) { $body = []; }   // a bare string or number is not a request
 $query  = $_GET;
 
 // ── Public routes (no auth required) ─────────────────────────────────────────
@@ -147,6 +155,8 @@ $publicRoutes = [
 $anyUserRoutes = [
     'auth/me' => true,
 ];
+// Until the standalone administrator has chosen a new password, only this.
+$mustChangeRoutes = ['auth/me' => true, 'auth/change-password' => true];
 
 $routeKey = "$module/$action";
 $user     = null;
@@ -198,6 +208,13 @@ if (!isset($publicRoutes[$routeKey])) {
     // question, here, for every route: one that is added later and is not on
     // the list above is closed without anybody having to remember it. A
     // reseller is not an administrator, whatever rights WHM gives him.
+    if (INSTALL_MODE === 'standalone' && !isset($mustChangeRoutes[$routeKey])
+        && Database::setting('local_admin_must_change', '') === '1') {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'code' => 403, 'must_change_password' => true,
+                          'error' => 'Choose a new password first.']);
+        exit;
+    }
     if (!isset($anyUserRoutes[$routeKey])) {
         if (!Auth::isAdmin($user)) {
             http_response_code(403);
@@ -330,12 +347,36 @@ echo json_encode($response);
 // Route Handlers
 // ════════════════════════════════════════════════════════════════════════════
 
+function asText($v): string { return is_scalar($v) ? (string) $v : ''; }
+
+/** The standalone administrator: true, false, or the answer that he has to wait. */
+function signInLocal(string &$user, string $password)
+{
+    // Through the tunnel everybody is 127.0.0.1: there, who is the account
+    // that opened the connection, as the kernel says.
+    $from = PanelAccessGate::who((string) ($_SERVER['REMOTE_ADDR'] ?? ''), (int) ($_SERVER['REMOTE_PORT'] ?? 0),
+                                 (int) ($_SERVER['SERVER_PORT'] ?? 0), (string) ($_SERVER['SERVER_ADDR'] ?? ''));
+    $wait = SignInLimit::claim($from, $user);
+    if ($wait > 0) {
+        header('Retry-After: ' . $wait);
+        return ['success' => false, 'code' => 429, 'retry_after' => $wait,
+                'error' => "Too many failed sign-ins. Try again in $wait second" . ($wait === 1 ? '.' : 's.')];
+    }
+    if (Auth::validateLocal($user, $password)) {
+        SignInLimit::succeeded($from, $user);
+        return true;
+    }
+    // For the log: one line, whatever was typed.
+    $user = substr((string) preg_replace('/[^\x21-\x7e]+/', '?', $user), 0, 64);
+    return false;
+}
+
 function routeAuth(string $action, string $method, array $body, ?array $user): array {
     switch ($action) {
         case 'login':
             return (function() use ($body) {
-                $u = trim($body['username'] ?? '');
-                $p = $body['password'] ?? '';
+                $u = trim(asText($body['username'] ?? ''));
+                $p = asText($body['password'] ?? '');
                 if (!$u || !$p) return ['success' => false, 'error' => 'Missing credentials', 'code' => 400];
 
                 $role = 'admin';
@@ -343,8 +384,9 @@ function routeAuth(string $action, string $method, array $body, ?array $user): a
 
                 if (INSTALL_MODE === 'standalone') {
                     // ── Standalone mode: local credential check ───────────────────
-                    $ok   = Auth::validateLocal($u, $p);
+                    $ok   = signInLocal($u, $p);
                     $role = 'root';
+                    if (is_array($ok)) { return $ok; }
                 } else {
                     // ── cPanel mode: cpcheck / WHM token ─────────────────────────
                     if (!empty($body['token'])) {
@@ -378,6 +420,8 @@ function routeAuth(string $action, string $method, array $body, ?array $user): a
                     'success' => true,
                     'token'   => Auth::generateToken($u, $role),
                     'user'    => ['username' => $u, 'role' => $role, 'mode' => INSTALL_MODE],
+                    'must_change_password' => INSTALL_MODE === 'standalone'
+                        && Database::setting('local_admin_must_change', '') === '1',
                 ];
             })();
         // GET auth/auto-login — cPanel SSO: trust REMOTE_USER from cPanel webserver
@@ -407,20 +451,37 @@ function routeAuth(string $action, string $method, array $body, ?array $user): a
                  * "online" with an unopenable database is half the truth. */
                 'db_available' => $GLOBALS['__db']['ok'] ?? null,
             ];
-        case 'me': return ['success' => true, 'user' => $user];
+        case 'me':
+            // Said where only the administrator reads it.
+            $notice = '';
+            if (INSTALL_MODE === 'standalone' && Auth::isAdmin($user)) {
+                require_once __DIR__ . '/../lib/PanelAccess.php';
+                $why = (string) Database::setting('panel_move_blocked', '');
+                $reach = PanelAccess::reach();
+                if ($why !== '') {
+                    $notice = 'The panel still answers on every address of this server: ' . $why . '. Run `serverscrub panel` on the server.';
+                } elseif (strpos($reach, 'over HTTPS') !== false) {
+                    // Opened to an address by the owner: said every time, until it closes.
+                    $notice = $reach . ' To close it now: `serverscrub panel close`.';
+                }
+            }
+            return ['success' => true, 'user' => $user, 'panel_notice' => $notice];
         // POST auth/change-password (standalone only)
         case 'change-password':
             return $method === 'POST' ? (function() use ($body, $user) {
                 if (INSTALL_MODE !== 'standalone')
                     return ['success' => false, 'error' => 'Only available in standalone mode', 'code' => 400];
                 Auth::requireRole('root', $user);
-                $newPass = $body['password'] ?? '';
+                $newPass = asText($body['password'] ?? '');
                 if (strlen($newPass) < 8)
                     return ['success' => false, 'error' => 'Password must be at least 8 characters', 'code' => 400];
-                $newUser = $body['username'] ?? Database::setting('local_admin_user', 'admin');
+                $newUser = trim(asText($body['username'] ?? '')) ?: Database::setting('local_admin_user', 'admin');
                 Auth::setLocalCredentials($newUser, $newPass);
+                Database::setSetting('local_admin_must_change', '');
                 Logger::info("Admin credentials updated by {$user['sub']}");
-                return ['success' => true];
+                // Every session ends; this one goes on with a new token.
+                Auth::endSessions();
+                return ['success' => true, 'token' => Auth::generateToken($newUser, (string) $user['role'])];
             })() : ['success' => false, 'code' => 405];
         default: return ['success' => false, 'error' => 'Not found', 'code' => 404];
     }
@@ -2456,43 +2517,13 @@ function routeUpdate(string $action, string $method, array $body, ?array $user):
         // that is serving it, so a synchronous call would be killed partway
         // through, leaving a half-applied install with nothing to report it.
         case 'run':
+            // The same start as the automatic update: in a unit of its own, so
+            // that restarting the panel does not end it.
             return $method === 'POST' ? (function() {
-                $state = '/var/lib/serverscrub/update-state.json';
-
-                // Refuse to start a second run over a live one.
-                if (is_readable($state)) {
-                    $cur = json_decode((string)file_get_contents($state), true);
-                    if (is_array($cur) && ($cur['status'] ?? '') === 'running'
-                        && (time() - (int)($cur['updated_at'] ?? 0)) < 900) {
-                        return ['success' => false, 'error' => 'An update is already running',
-                                'data' => $cur, 'code' => 409];
-                    }
-                }
-
-                $script = SG_ROOT . '/update.sh';
-                if (!is_file($script)) {
-                    return ['success' => false, 'error' => 'update.sh not found', 'code' => 500];
-                }
-
-                @mkdir('/var/lib/serverscrub', 0755, true);
-                // Seed the state immediately so the UI has something to poll before
-                // the script has had a chance to write anything itself.
-                @file_put_contents($state, json_encode([
-                    'status' => 'running', 'phase' => 'starting', 'percent' => 1,
-                    'message' => 'Starting update…',
-                    'from_version' => SG_VERSION, 'to_version' => '',
-                    'updated_at' => time(),
-                ]));
-
-                $log = SG_LOGS . '/update.log';
-                // setsid + nohup so the updater survives this request ending, and
-                // </dev/null so it can never block waiting on input.
-                $cmd = sprintf('setsid nohup bash %s --yes </dev/null >> %s 2>&1 & echo $!',
-                    escapeshellarg($script), escapeshellarg($log));
-                $pid = trim((string)@shell_exec($cmd));
-
-                Logger::info('Update started from dashboard (pid ' . $pid . ')');
-                return ['success' => true, 'started' => true, 'pid' => $pid];
+                $r = Updater::launch(false);
+                if (empty($r['success'])) { return $r + ['code' => !empty($r['data']['running']) ? 409 : 500]; }
+                Logger::info('Update started from dashboard');
+                return $r + ['started' => true];
             })() : ['success' => false, 'code' => 405];
         // GET update/progress — read the state file the updater writes.
         // Deliberately outside SG_ROOT: the update rsyncs over the install dir

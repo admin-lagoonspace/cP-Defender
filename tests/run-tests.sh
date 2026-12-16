@@ -187,7 +187,10 @@ run_install_suite() {
     local INSTALL_LOG="${TEST_ROOT}/install.log"
 
     set +e
-    bash "$MOCK_INSTALL" > "$INSTALL_LOG" 2>&1
+    # --any-os: this mock host has no os-release (Git Bash, or a bare
+    # container), and the installer now stops on an untested system without a
+    # terminal. --no-deps: nothing may be installed into the developer machine.
+    bash "$MOCK_INSTALL" --any-os --no-deps > "$INSTALL_LOG" 2>&1
     local EXIT_CODE=$?
     set -e
 
@@ -345,6 +348,16 @@ EOF
     for f in VERSION install.sh uninstall.sh update.sh; do
         [[ -f "${REPO_DIR}/${f}" ]] && cp "${REPO_DIR}/${f}" "${MOCK_RELEASE_DIR}/"
     done
+    # The updater runs the release's install.sh --register-only. Here that is
+    # not root, so it gets the same mock-patched copy suite 1 installs with.
+    cp "$(patch_install_sh)" "${MOCK_RELEASE_DIR}/install.sh"
+    # A package lists its own files, as build.py and make-release.sh write it.
+    # Without the list install.sh --register-only rightly refuses the package,
+    # and since 15 Dec the updater no longer reports that as a success.
+    rm -f "${MOCK_RELEASE_DIR}/backend/data/package-files.sha256"
+    (cd "$MOCK_RELEASE_DIR" && find . -type f ! -path ./backend/data/package-files.sha256 | sed 's#^\./##' | LC_ALL=C sort \
+        | while IFS= read -r f; do sha256sum "$f"; done > "${TEST_ROOT}/package-files.sha256") \
+        && mv "${TEST_ROOT}/package-files.sha256" "${MOCK_RELEASE_DIR}/backend/data/package-files.sha256"
     local MOCK_ZIP="${TEST_ROOT}/serverscrub-${CURRENT_VER}.zip"
     (cd "${TEST_ROOT}/mock-release" && zip -qr "$MOCK_ZIP" "serverscrub-${CURRENT_VER}/")
     assert_file "$MOCK_ZIP"

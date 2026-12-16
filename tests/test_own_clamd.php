@@ -163,10 +163,13 @@ if ($linux && trim((string) shell_exec('command -v timeout ionice')) !== '' && S
     $dir = $sandbox . '/own-job';
     @mkdir($dir, 0700, true);
     $cs = $dir . '/clamscan'; $cd = $dir . '/clamdscan';
-    file_put_contents($cs, "#!/bin/sh\nfor a; do case \$a in --file-list=*) l=\${a#--file-list=};; esac; done\n"
-        . "wc -l < \"\$l\" >> {$dir}/batches\nexit 0\n");
+    // It reads what it is handed: the EICAR test file each run carries is
+    // found and not counted as a batch file (fake_clamd.php).
+    require_once __DIR__ . '/fake_clamd.php';
+    fake_clamscan($cs, 'n=$((n+1))', "n=0\n");
+    file_put_contents($cs, str_replace("exit \${v:-0}\n", "echo \$n >> {$dir}/batches\nexit \${v:-0}\n", (string) file_get_contents($cs)));
     file_put_contents($cd, "#!/bin/sh\necho '--fdpass --file-list'\n");
-    chmod($cs, 0755); chmod($cd, 0755);
+    chmod($cd, 0755);
     Database::setSetting('clamscan_path', $cs); Database::setSetting('clamdscan_path', $cd);
     Database::setSetting('clamd_path', $cs); Database::setSetting('scan_batch_size', '25');
     Scanner::setClamdConfPaths([]);

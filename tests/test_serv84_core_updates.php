@@ -221,7 +221,9 @@ putenv('SG_WPORG_DL=file://' . $ORG . '/dl');
 $src = (string) file_get_contents($repo . '/backend/lib/CoreIntegrity.php');
 $b = t_fn_body($src, 'checkInstall', 'php');
 $i = strpos($b, 'Prevent::backup($p'); $w = strpos($b, 'self::write($root, $rel, $bytes');
-t_ok($i !== false && $w !== false && strpos(substr($b, $i, $w - $i), 'md5_file($p)') !== false, 'the file is read again immediately before it is overwritten');
+// 2026-12-15: the re-read is AccountRead::md5() (md5 of the checked open).
+$last = $i !== false && $w !== false ? substr($b, $i, $w - $i) : '';
+t_ok(strpos($last, 'md5_file($p)') !== false || strpos($last, 'AccountRead::md5($p)') !== false, 'the file is read again immediately before it is overwritten');
 
 // ── The monitor gives the same answers ───────────────────────────────────────
 $q = [];

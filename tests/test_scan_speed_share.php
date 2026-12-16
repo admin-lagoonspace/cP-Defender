@@ -136,20 +136,24 @@ if (!(DIRECTORY_SEPARATOR === '/' && trim((string) shell_exec('command -v timeou
 $dir = $root . '/par'; $tree = $dir . '/tree';
 @mkdir($tree, 0700, true);
 $files = [];
-for ($i = 0; $i < 200; $i++) { $f = sprintf('%s/f%03d%s.php', $tree, $i, $i % 40 === 7 ? '_virus' : ''); file_put_contents($f, '<?php // x'); $files[] = $f; }
-file_put_contents("$dir/clamdscan", "#!/bin/sh\nfor a; do case \$a in --file-list=*) l=\${a#--file-list=};; esac; done\n"
-    . "echo \"\$(grep -c . \"\$l\") \$(date +%s%N)\" >> $dir/log\n[ -e $dir/dead ] && { echo 'ERROR: Could not connect'; exit 2; }\n"
-    . "while read -r f; do case \$f in *slow*) exit 124;; esac\n"
-    . "case \$f in *virus*) echo \"\$f: Test.Virus FOUND\"; v=1;; *) echo \"\$f: OK\";; esac; done < \"\$l\"\nexit \${v:-0}\n");
-chmod("$dir/clamdscan", 0755);
+// Shakaal 4 on 6d290d5: the stand-in was a #! clamdscan matching by name, so
+// the real client never ran. Now a clamd that reads the descriptors it is
+// sent (fake_clamd.py): the markers are in the files' bytes.
+require_once __DIR__ . '/fake_clamd.php';
+for ($i = 0; $i < 200; $i++) {
+    $f = sprintf('%s/f%03d%s.php', $tree, $i, $i % 40 === 7 ? '_virus' : '');
+    file_put_contents($f, '<?php // x' . ($i % 40 === 7 ? ' VIRUS-MARK' : '')); $files[] = $f;
+}
+$sock = fake_clamd_start($dir, ['found' => ['VIRUS-MARK' => 'Test.Virus'], 'slow' => 'SLOW-MARK',
+                                'dead' => "$dir/dead", 'log' => "$dir/log"]);
 $prop = function (string $c, string $n) { $p = new ReflectionProperty($c, $n); $p->setAccessible(true); return $p; };
 $call = function (string $n) { $m = new ReflectionMethod(Scanner::class, $n); $m->setAccessible(true); return $m; };
-$go = function (array $files, int $quota) use ($dir, $prop, $call): array {
+$go = function (array $files, int $quota) use ($dir, $prop, $call, $sock): array {
     @unlink("$dir/log");
     $s  = new Scanner();
     $id = (int) Database::insert('scan_jobs', ['scan_type' => 'custom', 'status' => 'running', 'started_at' => time(), 'scan_path' => '/x']);
-    $prop(Scanner::class, 'engine')->setValue($s, ['job' => $id, 'engine' => 'clamd', 'kind' => 'own', 'bin' => "$dir/clamdscan", 'conf' => '/dev/null',
-        'socket' => '/x', 'multiscan' => false, 'settled' => true, 'reason' => '', 'pct' => 50, 'max' => 200]);
+    $prop(Scanner::class, 'engine')->setValue($s, ['job' => $id, 'engine' => 'clamd', 'kind' => 'own', 'bin' => '/usr/bin/clamdscan', 'conf' => '/dev/null',
+        'socket' => $sock, 'multiscan' => false, 'settled' => true, 'reason' => '', 'pct' => 50, 'max' => 200]);
     $prop(OwnClamd::class, 'quota')->setValue(null, $quota);
     $prop(OwnClamd::class, 'look')->setValue(null, [microtime(true), 0, 0, 0]);   // looked just now
     $r = $call('ask')->invoke($s, '/bin/false', $files, $id, 60, true);
@@ -163,7 +167,7 @@ ksort($one['found']); ksort($three['found']);
 t_eq([5, 200, []], [count($one['found']), $one['done'], $one['left']], 'one connection: five findings, all done');
 t_eq([$one['found'], 200, [], ''], [$three['found'], $three['done'], $three['left'], $three['error']], 'three: the same, word for word');
 
-$slow = $files; $slow[90] = "$tree/slow.php"; file_put_contents($slow[90], 'x');
+$slow = $files; $slow[90] = "$tree/slow.php"; file_put_contents($slow[90], 'x SLOW-MARK');
 $r = $go($slow, 200);
 t_ok($r['cut'] && $r['left'][0] === $slow[90], 'a slow file in one of them: it is still the first one without an answer');
 t_eq(200, $r['done'] + count($r['left']), 'and every file is either done or asked again, never silently clean');

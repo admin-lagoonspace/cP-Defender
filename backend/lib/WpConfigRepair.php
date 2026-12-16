@@ -19,6 +19,7 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/AccountRead.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/Prevent.php';
@@ -126,7 +127,7 @@ class WpConfigRepair
         if (!is_file($path)) { return ['state' => 'missing', 'detail' => 'no such file']; }
         $size = @filesize($path);
         if ($size === false || $size > self::MAX_BYTES) { return $rec('left in place', 'report', 'too large to check'); }
-        $c = @file_get_contents($path);
+        $c = AccountRead::contents($path);
         if ($c === false) { return $rec('left in place', 'failed', 'it could not be read'); }
 
         $a = self::analyse($c);
@@ -161,7 +162,7 @@ class WpConfigRepair
         if (!hash_equals((string) $b['hash'], hash('sha256', $c))) {
             return $rec('not repaired', 'failed', 'the file changed while it was being checked', ['threat_id' => $b['threat_id']]);
         }
-        if (!Prevent::atomicWrite($path, $a['keep'], null) || @hash_file('sha256', $path) !== hash('sha256', $a['keep'])) {
+        if (!Prevent::atomicWrite($path, $a['keep'], null) || AccountRead::sha256($path) !== hash('sha256', $a['keep'])) {
             return $rec('not repaired', 'failed', 'the write failed or did not verify', ['threat_id' => $b['threat_id']]);
         }
         Logger::event('wpconfig_repaired', 'high', '', $path,

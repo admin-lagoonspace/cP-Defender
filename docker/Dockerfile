@@ -39,7 +39,7 @@ RUN dnf -y install dnf-plugins-core epel-release \
       php-cli php-common php-pdo php-mbstring php-json php-xml php-posix \
       php-pecl-zip \
       sqlite python3 \
-      cronie procps-ng findutils tar unzip gzip which diffutils \
+      cronie procps-ng findutils tar unzip gzip which diffutils rsync \
       shadow-utils iproute hostname \
       ipset \
  && dnf clean all \

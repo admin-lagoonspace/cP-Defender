@@ -47,36 +47,44 @@ if (!(DIRECTORY_SEPARATOR === '/' && trim((string) shell_exec('command -v timeou
 $dir  = $ctx['sandbox'] . '/s65';
 $tree = $dir . '/tree';
 @mkdir($tree, 0700, true);
-$mk = function (string $n, string $c = '<?php // x') use ($tree) { file_put_contents("$tree/$n", $c); return "$tree/$n"; };
+// The markers are in the bytes: the engines are handed /dev/fd/N, not names.
+$mk = function (string $n, ?string $c = null) use ($tree) {
+    $c = $c ?? '<?php // x' . (strpos($n, 'virus') !== false ? ' VIRUS-MARK' : '') . (strpos($n, 'slow_') === 0 ? ' SLOW-MARK' : '');
+    file_put_contents("$tree/$n", $c); return "$tree/$n";
+};
 $files = [];
 for ($i = 0; $i < 200; $i++) { $files[] = $mk(sprintf('f%03d.php', $i)); }
 
-/* An engine: "OK" per file in the order of the list, "FOUND" for a name with
- * "virus" in it, and cut off at a name with "slow" in it, as by timeout(1).
- * $dir/log gets one line per run; $dir/dead makes every run fail. */
-$engine = function (string $name) use ($dir): string {
-    file_put_contents("$dir/$name", "#!/bin/sh\nfor a; do case \$a in --file-list=*) l=\${a#--file-list=};; /*) one=\$a;; esac; done\n"
-        . "if [ -n \"\$l\" ]; then cp \"\$l\" $dir/now; else echo \"\$one\" | head -1 > $dir/now; fi\n"
-        . "echo \"$name \$(grep -c . $dir/now) \$(head -1 $dir/now)\" >> $dir/log\n"
-        . "[ -e $dir/dead-$name ] && { echo 'ERROR: Could not connect'; exit 2; }\n"
-        . "while read -r f; do case \$f in */slow_*) [ -e $dir/fast ] || exit 124;; esac\n"
-        . "case \$f in *virus*) echo \"\$f: Test.Virus FOUND\"; v=1;; *) echo \"\$f: OK\";; esac; done < $dir/now\nexit \${v:-0}\n");
-    chmod("$dir/$name", 0755);
-    return "$dir/$name";
-};
-$clamd = $engine('clamdscan'); $clamscan = $engine('clamscan');
+/* Two engines that read what they are handed: "OK" per file, "FOUND" for a
+ * file with VIRUS-MARK in it, and cut off at one with SLOW-MARK, as by
+ * timeout(1), unless $dir/fast exists. $dir/log gets one line per run;
+ * $dir/dead-<engine> makes every run fail.
+ * Shakaal 4 on 6d290d5: these were #! scripts matching by name, and the clamd
+ * one stood in for the client, so the real client never ran. clamd is now
+ * fake_clamd.py, sent the descriptors by engine_fds.py's own client. */
+require_once __DIR__ . '/fake_clamd.php';
+$sock = fake_clamd_start($dir, ['found' => ['VIRUS-MARK' => 'Test.Virus'], 'slow' => 'SLOW-MARK', 'fast' => "$dir/fast",
+                                'dead' => "$dir/dead-clamdscan", 'log' => "$dir/log", 'prefix' => 'clamdscan ']);
+$clamd = '/usr/bin/clamdscan';
+$clamscan = fake_clamscan("$dir/clamscan",
+    "case \$c in *SLOW-MARK*) [ -e $dir/fast ] || exit 124;; esac\n"
+  . "case \$c in *VIRUS-MARK*) echo \"\$t: Test.Virus FOUND\"; v=1;; *) echo \"\$t: OK\";; esac",
+    "n=0; first=\nwhile read -r t; do case \$(head -c 4096 \"\$t\") in *EICAR-STANDARD-ANTIVIRUS-TEST-FILE*) ;; "
+  . "*) n=\$((n+1)); [ -n \"\$first\" ] || first=\$(readlink \"\$t\");; esac; done < \"\$l\"\n"
+  . "echo \"clamscan \$n \$first\" >> $dir/log\n"
+  . "[ -e $dir/dead-clamscan ] && { echo 'ERROR: Could not connect'; exit 2; }\n");
 $prop = function (string $n) { $p = new ReflectionProperty(Scanner::class, $n); $p->setAccessible(true); return $p; };
 $call = function (string $n) { $m = new ReflectionMethod(Scanner::class, $n); $m->setAccessible(true); return $m; };
 $job  = function () use ($tree): int {
     return (int) Database::insert('scan_jobs', ['scan_type' => 'custom', 'status' => 'running', 'started_at' => time(), 'scan_path' => $tree]);
 };
 /** One batch on the stand-in clamd, then the end of the job. */
-$run = function (array $files, ?callable $between = null) use ($dir, $clamd, $clamscan, $prop, $call, $job): array {
+$run = function (array $files, ?callable $between = null) use ($dir, $clamd, $clamscan, $prop, $call, $job, $sock): array {
     @unlink("$dir/log");
     $s = new Scanner(); $id = $job();
     Database::setSetting('clamscan_path', $clamscan);
     $prop('engine')->setValue($s, ['job' => $id, 'engine' => 'clamd', 'kind' => 'shared', 'bin' => $clamd, 'conf' => '/dev/null',
-                                   'socket' => '/x', 'multiscan' => false, 'settled' => true, 'reason' => '']);
+                                   'socket' => $sock, 'multiscan' => false, 'settled' => true, 'reason' => '']);
     $prop('acctNow')->setValue($s, 'acct');
     $found = $call('scanBatchOnEngine')->invoke($s, $clamscan, $files, $id);
     $out = ['scanned' => $prop('batchScanned')->getValue($s), 'late' => $prop('unscannedFiles')->getValue($s),
@@ -169,7 +177,7 @@ for ($i = 0; $i < 8; $i++) { $p = "$tree/big$i"; $h = fopen($p, 'wb'); ftruncate
 @unlink("$dir/log");
 $s = new Scanner(); $id = $job(); $threats = []; $n = 0; $batch = $big;
 $prop('engine')->setValue($s, ['job' => $id, 'engine' => 'clamd', 'kind' => 'shared', 'bin' => $clamd, 'conf' => '/dev/null',
-                               'socket' => '/x', 'multiscan' => false, 'settled' => true, 'reason' => '']);
+                               'socket' => $sock, 'multiscan' => false, 'settled' => true, 'reason' => '']);
 $m = $call('flushBatch');
 $args = [$clamscan, &$batch, 200, $id, &$threats, &$n, 0, 0];
 $m->invokeArgs($s, $args);

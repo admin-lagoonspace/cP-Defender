@@ -47,7 +47,10 @@ t_contains($upd, 'backend/cron/user-scans.php >> ${_cron_log}',
    . 'problem it could have fixed');
 t_contains($upd, "grep -q 'cron/scheduler\\.php' \"\$CRON_FILE\"",
      'the scheduler line is repaired the same way');
-t_contains($upd, 'cp -a "$CRON_FILE" "${CRON_FILE}.pre-cronfix"',
+// The copy goes under the install, not beside the file: cron runs every file
+// in /etc/cron.d, and the old "${CRON_FILE}.pre-cronfix" ran every task again
+// (tests/test_cron_backups.py).
+t_contains($upd, 'ss_cron_backup "$CRON_FILE" "$_SG_CRON_BAK" pre-cronfix',
      'with a copy of the file first, because this is editing something an '
    . 'administrator may also have touched');
 

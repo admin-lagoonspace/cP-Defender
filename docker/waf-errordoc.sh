@@ -40,6 +40,7 @@ RewriteRule . /index.php [L]
 H
 chown -R apache:apache $W; : > $C; chmod 666 $C
 cp "$CONF" /etc/httpd/conf.d/zz-serverscrub-waf.conf
+rm -f /etc/httpd/conf.d/cpalias.conf
 # cPanel's error pages: ErrorDocument at server level, served from
 # /var/www/html only where the Alias applies; here, as on the 40 sites, it
 # does not apply inside the vhost.
@@ -97,14 +98,44 @@ if [[ $MODE == On && -d /etc/httpd/modsecurity.d/activated_rules ]]; then
   refused GET "/?q=%3Cscript%3Ealert(1)%3C/script%3E"
   refused GET "/?id=1%27%20UNION%20SELECT%20password%20FROM%20wp_users--"
 fi
-# A site whose own .htaccess sends 403s to WordPress. Our four rules mark
-# their deny and the error page after it is refused; the CRS's denies are not
-# marked, so this case is ours only.
-printf 'ErrorDocument 403 /index.php\n' >> $W/.htaccess
-refused GET  "/?+config-create+/%3C?=1;?%3E+/tmp/Z13321.php"
-refused GET  "/about/?+install+--installroot+/tmp+http://x.test/a.tgz"
-refused GET  "/?template=../../wp-config"
-runs "/?s=hello"
+# A site whose own .htaccess sends 403s to WordPress. In On the CRS refuses
+# first (949110) for most attacks, so our rules never run and nothing is
+# marked (Shakaal on 4.40.6: 4 of 8 probes ran PHP); the error page for any
+# 403 must still not be PHP.
+site_errordoc() {  # site_errordoc LINE -- replace the site's own ErrorDocument
+  sed -i '/^ErrorDocument /d' $W/.htaccess
+  [[ -n $1 ]] && printf '%s\n' "$1" >> $W/.htaccess
+  return 0
+}
+attacks() {
+  refused GET  "/?+config-create+/%3C?=1;?%3E+/tmp/Z13321.php"
+  refused GET  "/about/?+install+--installroot+/tmp+http://x.test/a.tgz"
+  refused GET  "/?template=../../wp-config"
+  refused POST "/wp-admin/admin-ajax.php" "pagename=a/../../x"
+  if [[ $MODE == On && -d /etc/httpd/modsecurity.d/activated_rules ]]; then
+    # CRS refuses first: nothing of ours runs for these.
+    refused GET "/?q=%3Cscript%3Ealert(1)%3C/script%3E"
+    refused GET "/?id=1%27%20UNION%20SELECT%20password%20FROM%20wp_users--"
+    refused POST "/" "id=1' UNION SELECT user_pass FROM wp_users--"
+  fi
+  # A 403 that is not the WAF's: the server refuses a file by itself.
+  refused GET "/.ht-secret"
+  runs "/?s=hello"
+}
+printf 'secret\n' > $W/.ht-secret
+site_errordoc 'ErrorDocument 403 /index.php'; attacks
+# A static error page the site does not have: WordPress's .htaccess rewrites
+# it to index.php, a second redirect.
+site_errordoc 'ErrorDocument 403 /missing-403.html'; attacks
+# A static error page the site has must still be shown.
+printf 'SITE-403-PAGE\n' > $W/site-403.html
+site_errordoc 'ErrorDocument 403 /site-403.html'; attacks
+body=$(curl -s -g "http://127.0.0.1:8098/?template=../../wp-config" || true)
+if [[ $body == *SITE-403-PAGE* ]]; then pass=$((pass+1)); else
+  # Our own denies refuse even a static error page (SG_WAF_DENIED); the CRS's do not.
+  if [[ $MODE == On ]]; then fail=$((fail+1)); echo "FAIL the site's static 403 page is not shown for a CRS refusal"; else pass=$((pass+1)); fi
+fi
+site_errordoc ''
 httpd -k stop || true
 echo "WAFERRDOC ${MODE} pass $pass fail $fail"
 [[ $fail -eq 0 ]]

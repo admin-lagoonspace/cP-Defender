@@ -7,6 +7,9 @@ logs/
 database/*.db
 database/*.db-shm
 database/*.db-wal
+# Signs panel sessions; made at the first sign-in on each install
+database/session.key
+database/session.key.*
 
 # Quarantine directory (runtime)
 quarantine/

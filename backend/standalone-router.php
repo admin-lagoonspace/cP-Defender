@@ -13,6 +13,19 @@
  */
 
 $root = dirname(__DIR__);                          // /usr/local/serverscrub
+
+// ── Who may come in, before any panel code runs ───────────────────────────────
+// From this machine with the name localhost. See PanelAccess.
+require_once $root . '/backend/lib/PanelAccessGate.php';
+$why = PanelAccessGate::refusal($root . '/config/panel.json', (string) ($_SERVER['REMOTE_ADDR'] ?? ''),
+                                (string) ($_SERVER['HTTP_HOST'] ?? ''));
+if ($why !== '') {
+    http_response_code(403);
+    header('Content-Type: text/plain; charset=UTF-8');
+    header('Cache-Control: no-store');
+    echo $why, "\n";
+    exit;
+}
 $uri  = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 $uri  = '/' . ltrim($uri, '/');
 

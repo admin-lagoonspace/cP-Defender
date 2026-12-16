@@ -1,8 +1,8 @@
 # Functions that change or open files, and how many such calls each makes. An
 # inventory, not a judgement. See test_account_writes_declared.py. Tab separated.
 backend/api/index.php	routeStorage	3
-backend/api/index.php	routeUpdate	2
 backend/api/index.php	sg_file_count	3
+backend/cli/panel-dispatch.php		1
 backend/cli/serverscrub.php	valid_ip	1
 backend/cron/scan.php		3
 backend/cron/scheduler.php	isDue	4
@@ -21,32 +21,51 @@ backend/daemon/account_files.py	own_dir	2
 backend/daemon/account_files.py	read_plain	1
 backend/daemon/account_files.py	sha256_at	1
 backend/daemon/account_files.py	write_new	5
+backend/daemon/engine_fds.py	canary_fd	1
+backend/daemon/engine_fds.py	clamd_socket	1
+backend/daemon/engine_fds.py	main	1
+backend/daemon/engine_fds.py	read_list	1
+backend/daemon/engine_fds.py	run_clamdc	1
+backend/daemon/engine_fds.py	run_scan	2
 backend/daemon/monitor.py	_common_hosts	1
 backend/daemon/monitor.py	_docroot_set	1
 backend/daemon/monitor.py	_genuine_rules	1
 backend/daemon/monitor.py	_json_cached	1
 backend/daemon/monitor.py	_plugin_list	8
 backend/daemon/monitor.py	_product_list	1
-backend/daemon/monitor.py	_read_head	1
 backend/daemon/monitor.py	_read_int	1
 backend/daemon/monitor.py	_read_json_list	1
 backend/daemon/monitor.py	_weak_names	1
-backend/daemon/monitor.py	apply_policy	1
+backend/daemon/monitor.py	account_open	1
 backend/daemon/monitor.py	core_release	1
 backend/daemon/monitor.py	account_domains	1
-backend/daemon/monitor.py	dir_holds_kit_config	1
-backend/daemon/monitor.py	disguised_php	1
 backend/daemon/monitor.py	find_running	2
-backend/daemon/monitor.py	genuine_excuse	1
 backend/daemon/monitor.py	known_official	1
 backend/daemon/monitor.py	main	1
 backend/daemon/monitor.py	note_taken	1
 backend/daemon/monitor.py	quarantine	2
 backend/daemon/monitor.py	remove_pid	1
-backend/daemon/monitor.py	scan	3
-backend/daemon/monitor.py	sha256_of	1
 backend/daemon/monitor.py	system_sweep	2
 backend/daemon/monitor.py	write_pid	2
+backend/daemon/panel_helper.py	bind	6
+backend/daemon/panel_helper.py	main	2
+backend/daemon/panel_helper.py	session_key	1
+backend/daemon/panel_setup.py	cmd_open	7
+backend/daemon/panel_setup.py	cmd_status	1
+backend/daemon/panel_setup.py	fingerprint	1
+backend/daemon/panel_setup.py	in_web_service	1
+backend/daemon/panel_setup.py	install	6
+backend/daemon/panel_setup.py	listening	1
+backend/daemon/panel_setup.py	lock_private	2
+backend/daemon/panel_setup.py	main_pid_uid	1
+backend/daemon/panel_setup.py	read_json	1
+backend/daemon/panel_setup.py	start_without_systemd	2
+backend/daemon/panel_setup.py	still_legacy	1
+backend/daemon/panel_setup.py	switch_systemd	4
+backend/daemon/panel_setup.py	sync_web_files	11
+backend/daemon/panel_setup.py	write_file	4
+backend/daemon/panel_web.py	load_config	1
+backend/daemon/panel_web.py	static_file	2
 backend/daemon/pathguard.py	copy_out	2
 backend/daemon/pathguard.py	do_chmod	1
 backend/daemon/pathguard.py	do_move	7
@@ -60,6 +79,8 @@ backend/daemon/restore_file.py	by_link	6
 backend/daemon/restore_file.py	dress	3
 backend/daemon/restore_file.py	open_parent	2
 backend/daemon/restore_file.py	restore	1
+backend/daemon/treeread.py	open_checked	1
+backend/lib/AccountRead.php	fopenBounded	1
 backend/lib/Auth.php	key	4
 backend/lib/BruteForce.php	collect	1
 backend/lib/CoreIntegrity.php	cacheDir	1
@@ -78,7 +99,6 @@ backend/lib/Firewall.php	setGeoBlock	1
 backend/lib/FirewallEngine.php	initialise	1
 backend/lib/FirewallEngine.php	persist	1
 backend/lib/FirewallEngine.php	teardown	2
-backend/lib/Heuristics.php	disguisedPhp	1
 backend/lib/HttpFlood.php	tail	1
 backend/lib/LearnedSignatures.php	update	5
 backend/lib/License.php	installedAt	4
@@ -115,7 +135,7 @@ backend/lib/Quarantine.php	unlinkOurs	1
 backend/lib/QuarantineRestore.php	move	1
 backend/lib/RealTimeMonitor.php	installService	1
 backend/lib/RealTimeMonitor.php	stop	1
-backend/lib/Scanner.php	ask	4
+backend/lib/Scanner.php	ask	7
 backend/lib/Scanner.php	engineWell	3
 backend/lib/Scanner.php	moveQuarantine	1
 backend/lib/Scanner.php	moveQuarantineLocked	6
@@ -139,3 +159,10 @@ backend/lib/WAFInstaller.php	writeAll	1
 backend/lib/WAFInstaller.php	writeConfig	1
 backend/lib/WpConfigRepair.php	lints	3
 cpanel/serverscrub/index.live.php	sg_leave	6
+backend/lib/PanelAccess.php	move	3
+backend/lib/PanelAccess.php	save	4
+backend/lib/PanelAccess.php	writeEnv	2
+backend/lib/Auth.php	endSessions	1
+backend/lib/PanelAccessGate.php	who	1
+backend/daemon/monitor.py	projectsend_file	1
+backend/lib/WAFHealth.php	send	1

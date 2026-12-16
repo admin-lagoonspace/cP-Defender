@@ -144,7 +144,24 @@ const API = (() => {
     finally { busyEnd(); }
   }
 
-  async function req(method, path, data = null, opts2 = {}) {
+  // The standalone panel refuses rather than queues above its limits (32
+// connections, 8 root requests at once), answering 503 with busy:true before
+// anything ran. A page that starts several loaders at once can meet that, so
+// such an answer is asked again, twice, after a pause. Nothing else is retried.
+async function fetchBusyRetry(url, opts) {
+  let r = await fetch(url, opts);
+  for (const wait of [400, 1200]) {
+    if (r.status !== 503) break;
+    let busy = false;
+    try { busy = (await r.clone().json()).busy === true; } catch (_) { busy = false; }
+    if (!busy) break;
+    await new Promise(res => setTimeout(res, wait));
+    r = await fetch(url, opts);
+  }
+  return r;
+}
+
+async function req(method, path, data = null, opts2 = {}) {
     const opts = {
       method,
       headers: {
@@ -162,7 +179,7 @@ const API = (() => {
     if (block) busyStart(opts2.label);
 
     try {
-      const r = await fetch(url, opts);
+      const r = await fetchBusyRetry(url, opts);
 
       // Read as text first so a non-JSON body (PHP warnings, 500 pages) never
       // surfaces a raw parse-error string to the user.
@@ -178,6 +195,12 @@ const API = (() => {
       // 401 on anything except a login attempt means the session expired.
       if (r.status === 401 && path !== 'auth/login') {
         Auth.logout();
+      }
+
+      // A new password is asked for first.
+      if (r.status === 403 && json && json.must_change_password) {
+        if (typeof mustChangePassword === 'function') mustChangePassword();
+        return json;
       }
 
       // This session may not use the panel. One message instead of one per call.

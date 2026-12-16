@@ -81,6 +81,22 @@ JSON
 state_done()   { STATE_STATUS="success";     state "done" 100 "${1:-Update complete}"; }
 state_failed() { STATE_STATUS="failed";      state "failed" "${STATE_PCT}" "${1:-Update failed}"; }
 state_rolled() { STATE_STATUS="rolled_back"; state "rolled_back" 100 "${1:-Rolled back to the previous version}"; }
+# Called by the EXIT traps. A plain `exit 1` does not fire ERR, so without this
+# a refusal left the dashboard on "running" until the stale-state timeout.
+sg_state_on_exit() {
+    [[ "$STATE_STATUS" == "running" ]] || return 0
+    if [[ "${1:-0}" -eq 0 ]]; then
+        # Nothing installed and nothing wrong: already up to date, or declined.
+        STATE_STATUS="idle"; state "idle" 0 "No update installed. See the update log."
+        return 0
+    fi
+    if [[ "$STATE_PHASE" == "idle" ]]; then
+        state_failed "Update did not start. See the update log for the reason."
+    else
+        state_failed "Update stopped at: ${STATE_PHASE}"
+    fi
+    return 0
+}
 
 # ── Rollback ──────────────────────────────────────────────────────────────────
 # Armed only once the overlay starts. Before that nothing has been modified, so
@@ -262,7 +278,17 @@ done
 [[ -d "$INSTALL_DIR" ]] || die "ServerScrub not found at $INSTALL_DIR"
 
 # Cleanup on exit
-trap 'rm -rf "$TMP_DIR"' EXIT
+trap '_sg_rc=$?; rm -rf "$TMP_DIR"; sg_state_on_exit "$_sg_rc"' EXIT
+
+# Every directory is copied with rsync. Without it each copy failed on its own,
+# the loop went on, and the update ended "success" with only the top-level
+# files new (AlmaLinux 8 without rsync, 15 Dec). Stop before anything changes.
+for _sg_cmd in rsync unzip; do
+    if ! command -v "$_sg_cmd" >/dev/null 2>&1; then
+        state_failed "Update not started: ${_sg_cmd} is not installed"
+        die "${_sg_cmd} is needed to update and is not installed. Install it (dnf install ${_sg_cmd}, or apt-get install ${_sg_cmd}) and run the update again. Nothing was changed."
+    fi
+done
 
 echo ""
 echo -e "${BOLD}${CYAN}╔═══════════════════════════════════════╗"
@@ -1126,11 +1152,13 @@ sg_monitor_restore() {
 
 # Runs however this script ends: success, failure, rollback, or a kill.
 sg_on_exit_restore_monitor() {
+    local rc=$?
     if [[ "${SG_MONITOR_RESTARTED:-0}" != "1" && "$SG_MONITOR_WAS_UP" == "1" ]]; then
         warn "Update ended before the monitor was restarted — starting it now"
         sg_monitor_restore
     fi
     rm -rf "${TMP_DIR:-}" 2>/dev/null || true
+    sg_state_on_exit "$rc"
 }
 trap sg_on_exit_restore_monitor EXIT
 
@@ -1264,8 +1292,20 @@ chmod +x "${INSTALL_DIR}/backend/cron/update-check.php" 2>/dev/null || true
 # and only from the cron file this project owns. Anything an administrator added
 # by hand is left alone.
 CRON_FILE="/etc/cron.d/serverscrub"
+# Backups of the cron file go under the install, never beside it: cron runs
+# every file in /etc/cron.d, so a copy there ran every task a second time
+# (backend/install/deps.sh, ss_cron_backup).
+_SG_CRON_BAK="${INSTALL_DIR}/backups/cron"
+# shellcheck source=backend/install/deps.sh
+source "${INSTALL_DIR}/backend/install/deps.sh" 2>/dev/null || true
+if ! declare -F ss_cron_backup >/dev/null; then
+    ss_cron_backup() { [[ -f "$1" ]] || return 0; mkdir -p "$2" && cp -p "$1" "$2/$(basename "$1").$3.$(date +%Y%m%d%H%M%S)"; }
+    ss_cron_sweep()  { local f n=0; for f in "$1"/serverscrub.*; do [[ -e "$f" ]] || continue; mkdir -p "$2" && mv -f "$f" "$2/$(basename "$f").moved.$(date +%Y%m%d%H%M%S)" && n=$((n + 1)); done; echo "$n"; }
+fi
+_sg_moved="$(ss_cron_sweep /etc/cron.d "$_SG_CRON_BAK" 2>/dev/null || echo 0)"
+[[ "${_sg_moved:-0}" != "0" ]] && ok "Moved ${_sg_moved} old copies of the cron file out of /etc/cron.d (cron ran them too) to ${_SG_CRON_BAK}"
 if [[ -f "$CRON_FILE" ]] && grep -q 'cron/update-check\.php' "$CRON_FILE"; then
-    cp -a "$CRON_FILE" "${CRON_FILE}.pre-${CURRENT_VERSION:-update}" 2>/dev/null || true
+    ss_cron_backup "$CRON_FILE" "$_SG_CRON_BAK" "pre-${CURRENT_VERSION:-update}" 2>/dev/null || true
     sed -i -e '/^# Daily update check at 8am$/d' \
            -e '\#cron/update-check\.php#d' "$CRON_FILE" 2>/dev/null \
       && ok "Removed the duplicate update-check cron entry (the scheduler owns updating now)" \
@@ -1341,14 +1381,18 @@ fi
 # Code changes between versions sometimes touch how the plugin registers with
 # WHM/cPanel. Overlaying files alone won't re-register, so the freshly-installed
 # install.sh is invoked in --register-only mode (auto-detects mode, no prompts,
-# never touches data, never offers uninstall). Non-fatal: a failure here doesn't
-# undo the update — it just warns.
+# never touches data, never offers uninstall). A failure here does not undo
+# the update, but the update does not end as a success either: this step sets
+# up the services (on a standalone server, the panel's two processes), and an
+# update that printed its success banner after it refused was believed.
+_SG_REGISTER_FAILED=false
 section "Re-registering plugin"
 if [[ -f "${INSTALL_DIR}/install.sh" ]]; then
     if bash "${INSTALL_DIR}/install.sh" --register-only 2>&1 | sed 's/^/  /'; then
         ok "Plugin re-registered"
     else
-        warn "Re-registration reported a problem — check WHM → Plugins after upgrade"
+        _SG_REGISTER_FAILED=true
+        warn "Setting up the new version reported a problem (see above)"
     fi
 else
     warn "install.sh not found in install dir — skipping re-registration"
@@ -1398,7 +1442,7 @@ if [[ -f "$CRON_FILE" ]] && [[ -n "${_SG_PHP:-}" ]]; then
     _cron_log="${INSTALL_DIR}/logs/cron.log"
     _added=0
     if ! grep -q 'cron/user-scans\.php' "$CRON_FILE" 2>/dev/null; then
-        cp -a "$CRON_FILE" "${CRON_FILE}.pre-cronfix" 2>/dev/null || true
+        ss_cron_backup "$CRON_FILE" "$_SG_CRON_BAK" pre-cronfix 2>/dev/null || true
         {
             echo "#"
             echo "# Customer scan requests, every minute. Added by update.sh because this"
@@ -1409,7 +1453,7 @@ if [[ -f "$CRON_FILE" ]] && [[ -n "${_SG_PHP:-}" ]]; then
         _added=1
     fi
     if ! grep -q 'cron/scheduler\.php' "$CRON_FILE" 2>/dev/null; then
-        cp -a "$CRON_FILE" "${CRON_FILE}.pre-cronfix" 2>/dev/null || true
+        ss_cron_backup "$CRON_FILE" "$_SG_CRON_BAK" pre-cronfix 2>/dev/null || true
         {
             echo "#"
             echo "# Task scheduler. Added by update.sh because this line was missing."
@@ -1711,6 +1755,17 @@ if [[ -n "$_SG_CODE_VER" && -n "$NEW_VERSION" && "$_SG_CODE_VER" != "$NEW_VERSIO
     err "Re-run this updater. If it happens again, the rsync of backend/ is"
     err "failing -- check ${LOG_DIR:-${INSTALL_DIR}/logs}/update.log and disk space."
     state_failed "Partial update: VERSION ${NEW_VERSION}, code ${_SG_CODE_VER}"
+    exit 1
+fi
+
+if $_SG_REGISTER_FAILED; then
+    err "The files of v${NEW_VERSION} are in place, but setting them up failed (see above)."
+    err "Run: bash ${INSTALL_DIR}/install.sh --register-only"
+    # Not rolled back: the new files are in place and the set-up step is the
+    # one to repeat. The backup is there if it cannot be finished.
+    ROLLBACK_ARMED=false
+    state_failed "Updated to v${NEW_VERSION}, but setting it up failed. Run: bash ${INSTALL_DIR}/install.sh --register-only"
+    info "Backup of the previous version: ${BACKUP_DIR}"
     exit 1
 fi
 

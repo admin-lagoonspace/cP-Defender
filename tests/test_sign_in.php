@@ -78,8 +78,13 @@ foreach (['standalone' => [$sRoot, $sPort], 'cpanel' => [$cRoot, $cPort]] as $mo
 $pdo = new PDO("sqlite:$sRoot/database/serverscrub.db");
 $pdo->prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('local_admin_user', 'boss'), ('local_admin_hash', ?)")
     ->execute([password_hash($local, PASSWORD_BCRYPT)]);
+// The three refused sign-ins above are this address's free tries: the fourth
+// within the same second is asked to wait one second (SignInLimit, tested in
+// test_signin_limit.php). That is the limit working, not this test's subject,
+// and whether it hit depended on the clock: the 8.2 "flake" of 15 Dec.
+$pdo->exec('DELETE FROM signin_limits');
 $r = $ask($sPort, 'auth/login', ['username' => 'boss', 'password' => $local]);
-t_ok(($r['success'] ?? null) === true && $r['user']['role'] === 'root', 'standalone: the administrator signs in');
+t_ok(($r['success'] ?? null) === true && $r['user']['role'] === 'root', 'standalone: the administrator signs in: ' . json_encode(['code' => $r['code'] ?? null, 'error' => $r['error'] ?? null]));
 $t = (string) ($r['token'] ?? '');
 t_eq('boss', $ask($sPort, 'auth/me', null, $t)['user']['sub'] ?? null, 'and the session works');
 t_eq(false, $ask($sPort, 'auth/me', null, $old('boss', 'root'))['success'], 'an old session is refused now that there is a key, too');

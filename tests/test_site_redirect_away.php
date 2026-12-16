@@ -7,9 +7,10 @@
  * [L], then "RewriteRule ^ https://<other domain> [R=302,L]": every visitor
  * went to a gambling site, the owner saw a working dashboard. Beside it, 24
  * static HTML pages titled "NAGAWIN Game Online x ..." with hidden
- * (display:none) toto/togel link blocks (those are 4.41.0). 4.40.3 found neither.
+ * (display:none) toto/togel link blocks. 4.40.3 found neither.
  *
- * Reported, never removed: an owner may move domains on purpose. It is high when its target is on
+ * Both are reported, never removed (an owner may move domains on purpose; the
+ * pages are the customer's files). The redirect is high when its target is on
  * none of the account's domains, medium when the account's domains could not
  * be read, and not reported when the target is the account's own.
  */
@@ -71,3 +72,17 @@ $mon = (string) file_get_contents($ctx['repo'] . '/backend/daemon/monitor.py');
 t_ok(strpos($mon, "away = site_redirect_away(path, data)") !== false, "the monitor's .htaccess branch asks the redirect rule");
 t_ok(in_array('site_redirect_away', Heuristics::PREVENT_REPORT, true), 'Prevent only reports the redirect, it never removes the .htaccess');
 
+// The spam pages: hidden gambling link blocks.
+$page = "<!DOCTYPE html><html><head><title>NAGAWIN Game Online x Hiburan Terbaik</title></head><body><h1>NAGAWIN</h1>"
+      . "<div style=\"display:none\"><a href=\"https://ex.test/1\">situs toto</a> <a href=\"https://ex.test/2\">togel online</a></div></body></html>";
+$hidden1 = "<html><body><p>Our bakery</p><div style=\"display: none\"><a href=\"https://ex.test/\">gacor</a></div></body></html>";
+$visible = "<html><body><p>Lottery results</p><a href=\"https://ex.test/1\">toto results</a> <a href=\"https://ex.test/2\">togel</a></body></html>";
+$tabs = "<html><body><div class=\"tab\" style=\"display:none\"><a href=\"#a\">Booking slot</a> <a href=\"#b\">Next slot</a></div></body></html>";
+t_engines($ctx, [
+    ['a spam page with a hidden toto/togel link block', '/home/acct/public_html/nagawin-game.html', $page, 'seo_gambling_hidden_links', 'medium'],
+    ['one hidden gambling link', '/home/acct/public_html/bakery.html', $hidden1, null, null],
+    ['visible lottery links', '/home/acct/public_html/lotto.html', $visible, null, null],
+    ['hidden tabs that say "slot"', '/home/acct/public_html/book.html', $tabs, null, null],
+]);
+$h = Heuristics::evaluate('/home/acct/public_html/nagawin-game.html', $page, false);
+t_ok(!empty($h['report_only']), "the spam page is reported, not removed: it is the customer's file");

@@ -143,7 +143,7 @@ class WAFInstaller
             'crs_rule_files'        => $ruleFiles,
             'rules_loaded'          => $rulesLoaded,
             'ready'                 => $ready,
-            'claim'                 => self::engineClaim(
+            'claim'                 => self::notAvailable() !== '' ? self::notAvailable() : self::engineClaim(
                                            $modsec, $crs, $ruleFiles,
                                            self::currentMode(),
                                            is_file(self::confDir() . '/serverscrub-waf.conf'),
@@ -153,7 +153,10 @@ class WAFInstaller
             'mode'                  => self::currentMode(),
             'apache'                => self::apacheFlavour(),
             'package_manager'       => self::pkgManager(),
-            'can_install'           => self::pkgManager() !== null,
+            'can_install'           => self::pkgManager() !== null && self::notAvailable() === '',
+            'apache_present'        => self::apachePresent(),
+            'distro_crs'            => self::distroCrs() !== null,
+            'not_available'         => self::notAvailable(),
             'managed_by_us'         => is_file(self::confDir() . '/serverscrub-waf.conf'),
             'include_path'          => $inc,
             'include_present'       => $inc !== null && is_file($inc),
@@ -253,8 +256,9 @@ class WAFInstaller
             '/usr/lib64/httpd/modules/mod_security2.so',
             '/usr/lib/apache2/modules/mod_security2.so',
         ] as $p) {
-            if (file_exists($p)) { return true; }
+            if (file_exists(self::$root . $p)) { return true; }
         }
+        if (self::$root !== null) { return false; }
         $o = (string)@shell_exec('httpd -M 2>/dev/null || apache2ctl -M 2>/dev/null');
         return stripos($o, 'security2_module') !== false;
     }
@@ -319,8 +323,8 @@ class WAFInstaller
         foreach ([
             // The vendor tree first, deliberately: on a cPanel server that is
             // the one Apache loads, so it is the one whose rules are live.
-            '/etc/apache2/conf.d/modsec_vendor_configs/OWASP3/crs-setup.conf',
-            '/etc/httpd/modsecurity.d/owasp-crs/crs-setup.conf',
+            self::$root . '/etc/apache2/conf.d/modsec_vendor_configs/OWASP3/crs-setup.conf',
+            self::$root . '/etc/httpd/modsecurity.d/owasp-crs/crs-setup.conf',
             self::confDir() . '/coreruleset/crs-setup.conf',
         ] as $p) {
             if (is_file($p)) { return dirname($p); }
@@ -380,12 +384,67 @@ class WAFInstaller
         return 'unknown';
     }
 
+    /** Tests only: a directory standing in for / when looking for Apache. */
+    private static $root = null;
+    public static function setRoot(?string $dir): void { self::$root = $dir; }
+
     private static function apacheFlavour(): ?string
     {
-        if (is_dir('/etc/apache2/conf.d'))  { return 'ea4';      }  // cPanel
-        if (is_dir('/etc/httpd/conf.d'))    { return 'httpd';    }  // RHEL
-        if (is_dir('/etc/apache2/conf-available')) { return 'debian'; }
+        $r = (string) self::$root;
+        // EasyApache 4 only on cPanel. install.sh creates
+        // /etc/apache2/conf.d/modsec_vendor_configs wherever it finds a
+        // ModSecurity config, so on plain httpd that folder exists too, and an
+        // include written there is never read (testlinux, 16 Dec: "WAF active",
+        // and a PEAR installer request answered 200).
+        if (is_dir("$r/etc/apache2/conf.d") && is_dir("$r/usr/local/cpanel")) { return 'ea4'; }   // cPanel
+        if (is_dir("$r/etc/httpd/conf.d"))    { return 'httpd';    }  // RHEL
+        if (is_dir("$r/etc/apache2/conf-available")) { return 'debian'; }
+        if (is_dir("$r/etc/apache2/conf.d"))  { return 'ea4';      }  // EasyApache without the cPanel tree
         return null;
+    }
+
+    /**
+     * Is there an Apache to load ModSecurity into? Its layout AND its binary:
+     * the WAF needs Apache, and ServerScrub never installs a web server
+     * (Shakaal 1, 16 Dec: with no Apache the panel offered the engine, and
+     * installing it pulled in apache2-bin before failing).
+     */
+    private static function apachePresent(): bool
+    {
+        if (self::apacheFlavour() === null) { return false; }
+        foreach (['/usr/sbin/httpd', '/usr/sbin/apache2', '/usr/local/apache/bin/httpd'] as $b) {
+            if (is_file(self::$root . $b)) { return true; }
+        }
+        return false;
+    }
+
+    /**
+     * The distribution's own rule set (Debian and Ubuntu: modsecurity-crs).
+     * Apache refuses a second copy of the same rules, so ServerScrub's WAF is
+     * not enabled beside it (4.41.1).
+     */
+    private static function distroCrs(): ?string
+    {
+        foreach (['/usr/share/modsecurity-crs/rules', '/etc/modsecurity/crs/rules'] as $d) {
+            $g = @glob(self::$root . $d . '/*.conf');
+            if ($g) { return self::$root . $d; }
+        }
+        return null;
+    }
+
+    /** Why the engine cannot be offered here, or '' when it can. */
+    private static function notAvailable(): string
+    {
+        if (!self::apachePresent()) {
+            return 'The WAF is not available on this server: it needs Apache, and Apache is not '
+                 . 'installed. ServerScrub does not install a web server. The rest of ServerScrub works.';
+        }
+        if (self::distroCrs() !== null && !is_file(self::confDir() . '/serverscrub-waf.conf')) {
+            return 'ModSecurity and the distribution\'s rule set (the modsecurity-crs package) are '
+                 . 'installed and in use. ServerScrub\'s WAF is not enabled beside it, because Apache '
+                 . 'refuses two copies of the same rules; this is planned for 4.41.1. Apache is left as it is.';
+        }
+        return '';
     }
 
     private static function pkgManager(): ?string
@@ -407,6 +466,10 @@ class WAFInstaller
         $ok = static function (string $m) use (&$steps) { $steps[] = ['ok' => true,  'message' => $m]; };
         $no = static function (string $m) use (&$steps) { $steps[] = ['ok' => false, 'message' => $m]; };
 
+        $why = self::notAvailable();
+        if ($why !== '') {
+            return ['success' => false, 'steps' => $steps, 'error' => $why];
+        }
         $pm = self::pkgManager();
         if ($pm === null) {
             return ['success' => false, 'steps' => $steps,
@@ -976,7 +1039,10 @@ class WAFInstaller
         "id:30110,phase:2,ctl:ruleEngine=On,deny,status:403,setenv:SG_WAF_DENIED=1,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: PEAR pearcmd/peclcmd named in a request'"
     SecRule QUERY_STRING|REQUEST_BODY "@rx (?i)^[+\s]*(?:config-create|install|download|upgrade|channel-discover|run-scripts|remote-install)[+\s]" \
         "id:30111,phase:2,ctl:ruleEngine=On,deny,status:403,setenv:SG_WAF_DENIED=1,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: PEAR command line in a query string'"
-    SecRule ARGS|ARGS_NAMES "@rx (?i)(?:^|[+\s])config-create(?:[+\s]|$)" \
+    # PEAR's own syntax only: the value starts with config-create and then an
+    # absolute path. Post text that mentions "config-create" is not refused
+    # (Shakaal, 4.40.5: a classic-editor save got 403).
+    SecRule ARGS|ARGS_NAMES "@rx (?i)^[+\s]*config-create[+\s]+/" \
         "id:30112,phase:2,ctl:ruleEngine=On,deny,status:403,setenv:SG_WAF_DENIED=1,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: PEAR config-create in a request'"
     # ../ in the parameters themes use to pick a template file, however many
     # times it was percent-encoded: ModSecurity decodes once, then four more.
@@ -1002,6 +1068,16 @@ class WAFInstaller
 # refused before any handler runs, so a site's own "ErrorDocument 403
 # /index.php" cannot run PHP for it either. The visitor still gets the 403.
 <If "-n reqenv('REDIRECT_SG_WAF_DENIED')">
+    Require all denied
+</If>
+# The error page for ANY 403 may only be a static page (4.41.0). In Blocking
+# mode the CRS refuses first (949110) and leaves no mark, so a site's own
+# "ErrorDocument 403 /index.php" ran PHP for 4 of 8 refused attacks and every
+# CRS-only refusal (Shakaal, 4.40.6). A refused request has no business
+# running the site's code, whoever refused it. REDIRECT_REDIRECT_STATUS: a
+# missing static page that WordPress's .htaccess rewrites to index.php. The
+# visitor still gets the 403; static and cPanel .shtml pages still show.
+<If "(reqenv('REDIRECT_STATUS') == '403' || reqenv('REDIRECT_REDIRECT_STATUS') == '403') && %{REQUEST_URI} !~ m#\\.(?:s?html?|txt)\$#">
     Require all denied
 </If>
 CONF;
@@ -1043,11 +1119,11 @@ CONF;
         $flavour = self::apacheFlavour();
         $incDir  = self::$includeDir;
         if ($incDir === null && $flavour !== null) {
-            $incDir = [
+            $incDir = (string) self::$root . ([
                 'ea4'    => '/etc/apache2/conf.d',
                 'httpd'  => '/etc/httpd/conf.d',
                 'debian' => '/etc/apache2/conf-enabled',
-            ][$flavour] ?? null;
+            ][$flavour] ?? '');
         }
         if ($incDir === null || !is_dir($incDir)) { return null; }
         // zz- prefix so our settings load last and win over earlier includes.

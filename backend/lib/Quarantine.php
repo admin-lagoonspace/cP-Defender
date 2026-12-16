@@ -38,6 +38,7 @@ declare(strict_types=1);
 
 if (!defined('SG_ROOT')) { die('Direct access denied'); }
 
+require_once __DIR__ . '/AccountRead.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/Scanner.php';
@@ -365,7 +366,7 @@ class Quarantine
         $want = strtolower(trim((string) (($row['quarantine_hash'] ?? '') ?: ($row['hash'] ?? ''))));
         $algo = [32 => 'md5', 40 => 'sha1', 64 => 'sha256'][strlen($want)] ?? '';
         if ($algo === '' || (int) @filesize($file) > self::bound('hash_bytes')) { return null; }
-        $got = strtolower((string) (@hash_file($algo, $file) ?: ''));
+        $got = strtolower((string) (AccountRead::hash($algo, $file) ?: ''));
         return $got === '' ? null : hash_equals($want, $got);
     }
 
@@ -1367,7 +1368,7 @@ class Quarantine
                 }
                 $hash['files']--;
                 $hash['bytes'] -= $size;
-                $got = strtolower((string) (@hash_file($algo, $path) ?: ''));
+                $got = strtolower((string) (AccountRead::hash($algo, $path) ?: ''));
             }
             if ($got === '' || !hash_equals($want, $got)) {
                 return ['as' => 'mismatch', 'set' => [

@@ -264,6 +264,14 @@ class Updater
         // it can never block on input even if a prompt slips through.
         $cmd = sprintf('setsid nohup bash %s --yes </dev/null >> %s 2>&1 & echo $!',
                        escapeshellarg($script), escapeshellarg($log));
+        // In a unit of its own where there is systemd: started from the panel,
+        // it would otherwise belong to the panel's service, and restarting
+        // that would end the update half way.
+        if (is_dir('/run/systemd/system') && trim((string) @shell_exec('command -v systemd-run 2>/dev/null')) !== '') {
+            $cmd = sprintf('systemd-run --quiet --collect --unit=%s /bin/bash -c %s >/dev/null 2>&1; echo 0',
+                escapeshellarg('serverscrub-update-' . time()),
+                escapeshellarg(sprintf('exec bash %s --yes </dev/null >> %s 2>&1', escapeshellarg($script), escapeshellarg($log))));
+        }
         $pid = (int)trim((string)@shell_exec($cmd));
 
         Logger::info(sprintf('%s update launched (pid %d): %s',

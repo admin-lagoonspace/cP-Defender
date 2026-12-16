@@ -90,9 +90,21 @@ foreach ($rows as [$slug, $ver, $rel, $sha, $bytes, $rule]) {
     $hdr = "<?php\n/*\nPlugin Name: Gate copy\nVersion: $ver\n*/\n";
     $put("wp-content/plugins/$slug/$slug.php", $hdr);
     $p = $put("wp-content/plugins/$slug/$rel", $c);
-    $official[] = [$p, $rule];
-    t_ok(in_array($rule, $names($p), true),
-         "$rule still matches $slug $rel: the rule was not loosened to make an official file pass");
+    // charmap_obfuscation was narrowed on purpose (2026-12-15): it now asks
+    // that the substitution, the long literal and the call be one chain, and
+    // this file's three are unrelated (a str_replace() on $tag at line 1015,
+    // an SVG data URI at 472, new $class_name() at 226), as in the theme
+    // wizard on production. The chains it must still catch, and the near
+    // misses, are in tests/test_charmap_bound.php.
+    $narrowed = $rule === 'charmap_obfuscation';
+    if ($narrowed) {
+        t_ok(!in_array($rule, $names($p), true),
+             "$rule no longer matches $slug $rel: its three parts do not belong together");
+    } else {
+        $official[] = [$p, $rule];
+        t_ok(in_array($rule, $names($p), true),
+             "$rule still matches $slug $rel: the rule was not loosened to make an official file pass");
+    }
     t_eq("plugin $slug $ver", OfficialChecksums::verify($p, $c),
          "the checksum clears $slug $ver $rel, so the scanner does not quarantine a customer's plugin");
 
@@ -106,7 +118,7 @@ foreach ($rows as [$slug, $ver, $rel, $sha, $bytes, $rule]) {
         $put("$base/$slug.php", str_replace("Version: $ver", "Version: $v", $hdr));
         $q = $put("$base/$r2", $body);
         t_eq(null, OfficialChecksums::verify($q, $body), "$slug $rel is not cleared when $why");
-        $refused[] = [$q, $rule, "$slug $rel when $why"];
+        if (!$narrowed) { $refused[] = [$q, $rule, "$slug $rel when $why"]; }
     }
 }
 

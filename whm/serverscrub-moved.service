@@ -1,0 +1,19 @@
+[Unit]
+Description=ServerScrub: where the panel went (for 30 days after it moved)
+After=network-online.target
+
+[Service]
+Type=simple
+User=nobody
+EnvironmentFile=-/usr/local/serverscrub/config/panel.env
+Environment="SG_MOVED_UNTIL=1"
+ExecStart=/usr/bin/python3 /usr/local/lib/serverscrub/moved_page.py 31150 ${SG_MOVED_UNTIL}
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -22,7 +22,7 @@ StandardError=append:/usr/local/serverscrub/logs/monitor.log
 NoNewPrivileges=false
 PrivateTmp=false
 ProtectSystem=false
-ReadWritePaths=/usr/local/serverscrub /tmp /home /var/www
+ReadWritePaths=/usr/local/serverscrub /tmp -/home -/var/www
 
 [Install]
 WantedBy=multi-user.target

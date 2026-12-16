@@ -34,6 +34,7 @@ require_once SG_ROOT . '/backend/lib/Logger.php';
 require_once SG_ROOT . '/backend/lib/Heuristics.php';
 require_once SG_ROOT . '/backend/lib/UpdateChecker.php';
 require_once SG_ROOT . '/backend/lib/Updater.php';
+require_once SG_ROOT . '/backend/lib/PanelAccess.php';
 require_once SG_ROOT . '/backend/lib/Scanner.php';
 require_once SG_ROOT . '/backend/lib/IPReputation.php';
 // Used by the iprep task to check this server's own addresses. Calling a
@@ -57,6 +58,8 @@ require_once SG_ROOT . '/backend/lib/FileIntegrity.php';
 require_once SG_ROOT . '/backend/lib/UserReport.php';
 require_once SG_ROOT . '/backend/lib/UserScanRequest.php';
 require_once SG_ROOT . '/backend/lib/PearLock.php';
+require_once SG_ROOT . '/backend/lib/WAFInstaller.php';
+require_once SG_ROOT . '/backend/lib/WAFHealth.php';
 // The rtguard task starts the monitor once backups finish; without this
 // require the task fatals in cron and nothing ever resumes.
 require_once SG_ROOT . '/backend/lib/RealTimeMonitor.php';
@@ -184,6 +187,17 @@ function isDue(string $task, string $schedule, int $now,
 
 // ── Tasks ─────────────────────────────────────────────────────────────────────
 $tasks = [
+    // The standalone panel: plain HTTP opened for a while, and the page at the
+    // old address, end on time.
+    'panel' => [
+        'schedule' => 'hourly',
+        'time'     => '00:00',
+        'day'      => 0,
+        'run'      => function () {
+            foreach (PanelAccess::housekeeping() as $d) { slog('  panel: ' . $d); }
+            return true;
+        },
+    ],
     'scan' => [
         'schedule' => setting('scan_schedule', 'daily'),
         'time'     => setting('scan_time', '02:00'),
@@ -608,6 +622,26 @@ $tasks = [
     // like). The 3 Dec break-in was a server-wide gap (no blocks 1-10 Dec),
     // not a vhost; this is the per-site form of the same gap.
     // Reported in the log and on the WAF status, never edited.
+    // Is the WAF protecting anything? Off, DetectionOnly, our rules missing,
+    // nothing refused in 24 h while attacks arrive, and a self-test request
+    // our own rule must refuse. 1-10 Dec 2026 nothing was refused and nothing
+    // said so. Hourly; the first tick after an install or update is the
+    // start-up self-test. Stored for the panel.
+    'wafhealth' => [
+        'schedule' => setting('waf_health_schedule', 'hourly'),
+        'time'     => '00:00',
+        'day'      => 0,
+        'run'      => function () {
+            if (Database::setting('waf_managed', '') !== '1' && WAFInstaller::currentMode() === 'unknown') {
+                slog('  WAF health: the WAF is not set up by ServerScrub on this server - nothing to check');
+                return;
+            }
+            $h = WAFHealth::check();
+            Database::setSetting('waf_health', (string) json_encode($h));
+            slog('  ' . WAFHealth::summary($h));
+        },
+    ],
+
     'wafcoverage' => [
         'schedule' => setting('waf_coverage_schedule', 'hourly'),
         'time'     => '00:00',

@@ -270,6 +270,21 @@ def do_stat(pl, req):
     return info(pl)
 
 
+def do_hash(pl, req):
+    """sha256 of the file this walk opened: a read that no link swapped in
+    after a check can redirect (file integrity)."""
+    if pl.fd < 0 or not stat.S_ISREG(pl.st.st_mode):
+        raise Refused('not a regular file')
+    h = hashlib.sha256()
+    os.lseek(pl.fd, 0, os.SEEK_SET)
+    while True:
+        b = os.read(pl.fd, 1 << 20)
+        if not b:
+            break
+        h.update(b)
+    return dict(info(pl), sha256=h.hexdigest())
+
+
 def do_chmod(pl, req):
     if pl.fd < 0:
         raise Refused('nothing to change the mode of')
@@ -451,10 +466,10 @@ def do_symlink(pl, req):
     return {'made': True}
 
 
-OPS = {'stat': do_stat, 'chmod': do_chmod, 'unlink': do_unlink, 'copy': do_copy, 'move': do_move,
+OPS = {'stat': do_stat, 'hash': do_hash, 'chmod': do_chmod, 'unlink': do_unlink, 'copy': do_copy, 'move': do_move,
        'write': do_write, 'unlock': do_unlock, 'symlink': do_symlink}
 WANT = {'chmod': None, 'unlink': None, 'copy': 'file', 'move': 'file', 'write': None, 'unlock': None,
-        'symlink': None, 'stat': None}
+        'symlink': None, 'stat': None, 'hash': 'file'}
 
 
 def run(op, path, user='', **kw):

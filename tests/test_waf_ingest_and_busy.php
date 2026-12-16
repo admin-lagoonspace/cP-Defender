@@ -99,7 +99,9 @@ t_contains($api_js, 'setTimeout(() => busyShow', 'showing it is delayed');
 
 // finally, not after the return: an early return or a thrown fetch would
 // otherwise leave the overlay stuck on, locking the user out of the error.
-$reqFn = substr($api_js, strpos($api_js, 'async function req('), 3000);
+// The whole function, not a fixed 3000 characters: req() grew past the window
+// in 4.41.0 (the busy retry) and the release moved out of sight, not away.
+$reqFn = t_fn_body($api_js, 'req', 'js');
 t_contains($reqFn, '} finally {', 'the busy state is released in a finally block');
 t_contains($reqFn, 'if (block) busyEnd();', 'releasing exactly what it raised');
 

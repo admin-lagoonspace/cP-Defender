@@ -31,7 +31,9 @@ t_engines($ctx, [
     ['in a short folder, other names and spaces', "$w/ab/x9.php", $x("<?php \$zz = '" . md5('x') . "'; if (md5 ( \$_COOKIE['k'] ) !== \$zz) die; \$q=curl_ex~ec(\$h);\n ev~al ( '?>' . \$q );"), 'shell_behind_login', 'critical'],
     ['code kept in the session', "$w/s.php", $x($login . "ev~al(\$_SESSION['code']);"), 'shell_behind_login', 'critical'],
     ['a command, decoded', "$w/t.php", $x($login . "\$c = base64_de~code(\$_POST['c']); shell_ex~ec(\$c);"), 'shell_behind_login', 'critical'],
-    ['the same in a comment, reported as before', "$w/u.php", $x($login . "/* ev~al(\$_POST['c']); */ echo 1;"), 'eval_decoded_payload', 'high'],
+    // Changed in 4.41.0: an eval() in a comment does not run, and reporting it
+    // as eval_decoded_payload was the clue/stream-filter false report.
+    ['the same in a comment: not code, so nothing', "$w/u.php", $x($login . "/* ev~al(\$_POST['c']); */ echo 1;"), null, null],
     ['a login and nothing it runs', "$w/v.php", $login . "echo 'Hello';", null, null],
     ['an upload page behind the same login', "$w/w.php", $x($login . $up), null, null],
     ['and one that also runs what it is sent', "$w/y.php", $x($login . $up . " @sys~tem(\$_POST['x']);"), 'shell_behind_login', 'critical'],

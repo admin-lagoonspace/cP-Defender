@@ -7,6 +7,7 @@
 require_once __DIR__ . '/Heuristics.php';
 require_once __DIR__ . '/PhpFlow.php';
 require_once __DIR__ . '/Signatures.php';
+require_once __DIR__ . '/AccountRead.php';
 require_once __DIR__ . '/SignatureFeeds.php';
 require_once __DIR__ . '/RealTimeMonitor.php';
 require_once __DIR__ . '/UserReport.php';
@@ -1670,6 +1671,36 @@ class Scanner {
     /** Files handed to an engine or waiting to be, for job $sizeJob. */
     private $jobFiles = 0;
     private $sizeJob = 0;
+    /** @var array{files:int,bytes:int} Dovecot mdbox storage of the current account not given to ClamAV */
+    private $mailSkipped = ['files' => 0, 'bytes' => 0];
+    /** @var array{job:int,bytes:int} bytes handed to the engine so far in this job, for the panel */
+    private static $bytesDone = ['job' => 0, 'bytes' => 0];
+
+    /**
+     * A Dovecot mdbox storage file: <home>/mail/.../storage/m.<n>.
+     *
+     * Each is a container of many messages, rotated at about 10 MB, and cPanel
+     * stores every mailbox this way. A quick sweep spent most of its hours
+     * handing these to ClamAV, 10 MB at a time, for a web server's malware
+     * scan: web shells, droppers and injected PHP do not live in mail storage,
+     * and Exim's own scanning is the place for attachments. Skipped unless
+     * scan_mail_storage is 'scan'; every skipped file and byte is counted and
+     * logged per account, so the scan never implies it read them. Our own
+     * rules still see the path (kitCheck runs first).
+     */
+    public static function isMailStorage(string $path): bool
+    {
+        return preg_match('#/mail/(?:[^/]+/){0,4}storage/m\.\d+$#', str_replace('\\', '/', $path)) === 1;
+    }
+
+    /** Whether mdbox storage goes to ClamAV. Default 'skip'; 'scan' restores the old behaviour. */
+    public static function scansMailStorage(): bool
+    {
+        return Database::setting('scan_mail_storage', 'skip') === 'scan';
+    }
+
+    /** @return array{job:int,bytes:int} */
+    public static function bytesDone(): array { return self::$bytesDone; }
 
     /** Seconds this job spent waiting for a daemon to load. Not scanning time. */
     private $engineWaited = 0.0;
@@ -1764,7 +1795,7 @@ class Scanner {
             $this->noteUnchecked($file, 'over the ' . SCAN_MAX_SIZE . '-byte limit');
             return null;
         }
-        $content = $size === false ? false : @file_get_contents($file);
+        $content = $size === false ? false : AccountRead::contents($file);
         if ($content === false) { $this->noteUnchecked($file, 'it could not be read'); return null; }
         return $content;
     }
@@ -2928,6 +2959,7 @@ class Scanner {
                 'deadline'        => min(microtime(true) + $b['account_seconds'], $until),
             ] : null;
             $this->acctNow = $acct;
+            $this->mailSkipped = ['files' => 0, 'bytes' => 0];
             $this->uncheckedFiles = 0;
             $this->uncheckedNames = [];
             $this->toolkitJob = $jobId;
@@ -2955,6 +2987,14 @@ class Scanner {
                 $short[] = $acct . ': ' . $this->boundHit;
                 Logger::warn("Scan job {$jobId}: account {$acct} incomplete -- {$this->boundHit}");
                 $this->boundHit = '';
+            }
+            if ($this->mailSkipped['files'] > 0) {
+                // Declared scope, not a failure: the job is not made incomplete
+                // by it, but the log says exactly what ClamAV did not read.
+                Logger::info("Scan job {$jobId}: account {$acct}: " . $this->mailSkipped['files']
+                           . ' mail storage file(s), ' . (int) round($this->mailSkipped['bytes'] / 1048576)
+                           . ' MB, not given to ClamAV (scan_mail_storage=skip)');
+                $this->mailSkipped = ['files' => 0, 'bytes' => 0];
             }
             if ($this->uncheckedFiles > 0) {
                 $short[] = $acct . ': ' . $this->uncheckedFiles . ' file(s) not fully checked by the rules ('
@@ -3066,6 +3106,7 @@ class Scanner {
      */
     private function walkFiles(string $path): Generator
     {
+        if (!$this->rootInTree($path)) { return; }
         if (is_file($path)) { yield $path; return; }
         if (!is_dir($path)) { return; }
 
@@ -3116,9 +3157,43 @@ class Scanner {
             // recorded so the account is reported incomplete, not clean.
             if (!$this->boundAllowsAnother($n)) { return; }
             $n++;
+            if (!AccountRead::inTree($file->getPathname())) { $this->outOfTree($file->getPathname()); continue; }
             yield $file->getPathname();
         }
     }
+
+    /**
+     * A scan root that an account's link leads out of its tree -- /home/u/x
+     * -> /etc -- is not walked, in either mode, and is reported (Shakaal 4,
+     * 2026-12-15: cPanel mode scanned 263 files of /etc through such a link).
+     */
+    private function rootInTree(string $path): bool
+    {
+        if (AccountRead::inTree($path)) { return true; }
+        Logger::warn('Scanner: ' . $path . ' was not scanned: it leads out of its account\'s tree through a link');
+        if (@is_link($path)) { $this->linkSeen($path); }
+        $this->noteUnchecked($path, "it leads out of the account's tree through a link, so it was not scanned");
+        return false;
+    }
+
+    /**
+     * A file the walk listed whose name no longer leads inside its home: a
+     * folder on the way was swapped for a link after it was listed. Skipped,
+     * and reported once per folder by the folder's (the account's) name, never
+     * by the names of what it led to.
+     */
+    private function outOfTree(string $file): void
+    {
+        $dir = dirname($file);
+        if (isset($this->outOfTreeDirs[$dir])) { return; }
+        if (count($this->outOfTreeDirs) >= 100) { return; }
+        $this->outOfTreeDirs[$dir] = true;
+        Logger::warn('Scanner: files listed under ' . $dir . ' were skipped: the folder now leads out of its account\'s tree');
+        $this->noteUnchecked($dir, "the folder was swapped for a link out of the account's tree during the scan");
+    }
+
+    /** @var array<string,bool> folders reported by outOfTree() in this scan */
+    private $outOfTreeDirs = [];
 
     /**
      * Why this clamscan run is no answer for its batch, or '' when it is one.
@@ -3202,7 +3277,20 @@ class Scanner {
                     break;
                 }
             }
+            // Every branch below ends, for a stubborn file, in a run of its own,
+            // seconds each with clamscan. A file that is gone, or that no longer
+            // leads inside its tree, is not given one -- checked here, at the
+            // moment of asking, whatever path put it back in the queue -- and no
+            // scan spends more than a bounded number of runs on single files
+            // (Shakaal 4: a flickering folder, 25 of 385 files in 5 min).
+            $g = $this->stillAskable($g);
+            if (!$g) { continue; }
             $single = count($g) === 1;
+            if ($single && !$first && ++$this->singleRuns > self::singleRunsMax()) {
+                $this->giveUp($jobId, $g[0], 'more than ' . self::singleRunsMax()
+                            . ' files of this scan needed an engine run of their own', 0.0, $last);
+                continue;
+            }
             $limit  = $single ? self::fileTimeout() : ($first ? self::batchTimeout() : self::groupTimeout($g));
             // Only an untroubled batch goes over several connections. Once one was
             // cut off, the first file without an answer must be the slow one.
@@ -3224,7 +3312,16 @@ class Scanner {
                 if ($single) {
                     $this->giveUp($jobId, $left[0], $r['bad'][$left[0]] ?? 'no answer from the engine', $r['seconds'], $last);
                 } else {
-                    foreach ($left as $f) { $queue[] = [$f]; }
+                    // One engine run per file is seconds each with clamscan. A file
+                    // that is gone, or whose folder now leads out of its tree, is
+                    // not asked about again: an account swapping a folder made 200
+                    // such files take over 7 minutes (Shakaal 4, 2026-12-15).
+                    foreach ($left as $f) {
+                        clearstatcache(true);
+                        if (!@file_exists($f)) { continue; }
+                        if (!AccountRead::inTree($f)) { $this->outOfTree($f); continue; }
+                        $queue[] = [$f];
+                    }
                 }
                 $t0 = $t0 ?? microtime(true);
                 continue;
@@ -3267,6 +3364,28 @@ class Scanner {
             }
         }
         return $threats;
+    }
+
+    /** @var int engine runs this scan spent on a single file */
+    private $singleRuns = 0;
+
+    /** Single-file engine runs one scan may spend (scan_single_runs_max). */
+    public static function singleRunsMax(): int
+    {
+        return max(5, min(5000, (int) (Database::setting('scan_single_runs_max', '50') ?? 50)));
+    }
+
+    /** @param string[] $g @return string[] the files still there and still inside their tree */
+    private function stillAskable(array $g): array
+    {
+        $keep = [];
+        foreach ($g as $f) {
+            clearstatcache(true);
+            if (!@file_exists($f)) { continue; }
+            if (!AccountRead::inTree($f)) { $this->outOfTree($f); continue; }
+            $keep[] = $f;
+        }
+        return $keep;
     }
 
     /** Seconds for one file tried on its own. */
@@ -3411,37 +3530,79 @@ class Scanner {
         $parts = [];
         foreach ($files as $i => $f) { $parts[$i % $n][] = $f; }
 
-        // A list keeps the command line short. A name with a line break in it
-        // cannot be in one; it gets no answer there and is then asked alone.
+        // The engine is given descriptors, never names (engine_fds.py): a name
+        // an account can change after this look is not opened by ClamAV.
+        // Shakaal 4, 2026-12-15: clamscan read root's EICAR through a folder
+        // swapped for a link. Its answers name /dev/fd/N; $byTok maps back.
+        $fdw = self::fdWrapper();
+        if ($fdw === null) {
+            $out['left']  = $files;
+            $out['error'] = 'python3 was not found, and ClamAV is not given files by name';
+            return $out;
+        }
+        $byTok = []; $asked = []; $bases = []; $k = 0;
+        ksort($parts);
+        foreach ($parts as $pi => $part) {
+            $bases[$pi] = self::FD_BASE + $k;
+            foreach ($part as $f) { $t = '/dev/fd/' . (self::FD_BASE + $k++); $byTok[$t] = $f; $asked[] = $t; }
+        }
+        // Each engine run is also given the EICAR test file (engine_fds.py).
+        // Shakaal 4, 6d290d5: a one-line #! wrapper around clamdscan was handed
+        // /dev/fd/N, answered OK without reading, and the job ended "done, 0
+        // threats" with EICAR in it. An answer set without FOUND for the test
+        // file is not used, whatever the client is.
+        $canary = [];
+        if ($fdw !== '') {
+            foreach (array_keys($parts) as $i => $pi) { $canary[$pi] = self::FD_BASE + $k + ($clamd ? $i : 0); }
+            foreach (array_unique($canary) as $c) { $asked[] = '/dev/fd/' . $c; }
+        }
+        $skip = $fdw !== '' ? tempnam(sys_get_temp_dir(), 'sg-skip-') : '';
+
+        // A list keeps the command line short. NUL-separated for the wrapper,
+        // so a name with a line break in it is one name.
         $lists = []; $what = [];
-        foreach ($parts as $part) {
-            if (count($files) === 1 && strpos($files[0], "\n") !== false) { $what[] = escapeshellarg($files[0]); break; }
+        foreach ($parts as $pi => $part) {
+            if ($fdw === '' && count($files) === 1 && strpos($files[0], "\n") !== false) { $what[$pi] = escapeshellarg($files[0]); break; }
             $list = tempnam(sys_get_temp_dir(), 'sg-scan-');
             if ($list !== false) { $lists[] = $list; }
-            if ($list === false || file_put_contents($list, implode("\n", $part) . "\n") === false) {
+            $body = $fdw !== '' ? implode("\0", $part) . "\0" : implode("\n", $part) . "\n";
+            if ($list === false || $skip === false || file_put_contents($list, $body) === false) {
                 foreach ($lists as $l) { @unlink($l); }
+                if (is_string($skip) && $skip !== '') { @unlink($skip); }
                 $out['left']  = $files;
                 $out['error'] = 'could not write the file list';
                 return $out;
             }
-            $what[] = '--file-list=' . escapeshellarg($list);
+            $what[$pi] = '--file-list=' . escapeshellarg($list);
         }
 
         // timeout(1) stays as the second line: it outlives this process.
         if ($clamd) {
             $exe = (string) $e['bin'];
-            $one = sprintf('%s --config-file=%s --fdpass%s --no-summary ', escapeshellarg($exe),
-                           escapeshellarg((string) $e['conf']), $e['multiscan'] ? ' --multiscan' : '');
+            // clamdscan cannot be handed descriptors (with --fdpass or --stream
+            // it answers OK for /dev/fd/N unread), and neither can a wrapper
+            // script around it: engine_fds.py's own client sends them to the
+            // socket, always. clamdscan itself is only probed (clamdscanUsable).
+            $ones = [];
+            foreach ($what as $pi => $w) {
+                $ones[$pi] = $fdw !== ''
+                    ? sprintf('%s scan --skipped %s --base %d --canary %d -- clamdc --socket=%s --config-file=%s %s', $fdw,
+                              escapeshellarg($skip), $bases[$pi], $canary[$pi], escapeshellarg((string) $e['socket']),
+                              escapeshellarg((string) $e['conf']), $w)
+                    : sprintf('%s --config-file=%s --fdpass%s --no-summary %s', escapeshellarg($exe),
+                              escapeshellarg((string) $e['conf']), $e['multiscan'] ? ' --multiscan' : '', $w);
+            }
             if ($n > 1) {
                 // All at once, and the worst exit code of them. The lists are removed
                 // here as well: a stopped scan's worker is killed and cannot do it.
+                // Each connection under its own limit as well: one that is cut
+                // off ends with 124 by itself, and the others keep their answers.
                 $sh = 'p=; r=0; ';
-                foreach ($what as $w) { $sh .= $one . $w . ' & p="$p $!"; '; }
-                $one  = 'sh -c ';
-                $what = [escapeshellarg($sh . 'for i in $p; do wait $i; c=$?; [ $c -le $r ] || r=$c; done; rm -f '
+                foreach ($ones as $o) { $sh .= 'timeout ' . (int) $limit . ' ' . $o . ' & p="$p $!"; '; }
+                $ones = ['sh -c ' . escapeshellarg($sh . 'for i in $p; do wait $i; c=$?; [ $c -le $r ] || r=$c; done; rm -f '
                                        . implode(' ', array_map('escapeshellarg', $lists)) . '; exit $r')];
             }
-            $cmd = sprintf('timeout %d nice -n%d ionice -c3 %s%s', $limit, self::getCpuNice(), $one, $what[0]);
+            $cmd = sprintf('timeout %d nice -n%d ionice -c3 %s', $limit, self::getCpuNice(), reset($ones));
         } else {
             // The quota goes OUTSIDE timeout, so timeout and clamscan are both
             // inside the capped scope. nice and ionice stay: the quota is the
@@ -3449,8 +3610,10 @@ class Scanner {
             $exe    = $bin;
             $limit += self::LOAD_SECS;
             $cap    = self::cpuCapPrefix();
-            $cmd    = sprintf('%stimeout %d nice -n%d ionice -c3 %s --no-summary --max-filesize=50M --max-scansize=200M %s',
-                              $cap === '' ? '' : $cap . ' ', $limit, self::getCpuNice(), escapeshellarg($bin), $what[0]);
+            $pre    = $fdw !== '' ? sprintf('%s scan --skipped %s --base %d --canary %d -- ', $fdw, escapeshellarg($skip),
+                                            self::FD_BASE, reset($canary)) : '';
+            $cmd    = sprintf('%stimeout %d nice -n%d ionice -c3 %s%s --no-summary --max-filesize=50M --max-scansize=200M %s',
+                              $cap === '' ? '' : $cap . ' ', $limit, self::getCpuNice(), $pre, escapeshellarg($bin), reset($what));
         }
 
         $beat = time();
@@ -3466,9 +3629,43 @@ class Scanner {
             }
             return !self::isCancelled($jobId);
         };
-        $r = EngineRun::run($cmd, $files, $limit, self::fileTimeout(), $clamd && isset($this->talks[$exe]), $turn);
+        $r = EngineRun::run($cmd, $fdw !== '' ? $asked : $files, $limit, self::fileTimeout(), $clamd && isset($this->talks[$exe]), $turn);
         foreach ($lists as $l) { @unlink($l); }
         if ($r['talks']) { $this->talks[$exe] = true; }
+        $skipped = [];
+        $unseen  = false;
+        if ($fdw !== '') {
+            foreach (['ok', 'found', 'bad'] as $key) {
+                $named = [];
+                foreach ($r[$key] as $t => $v) { $named[$byTok[$t] ?? $t] = $v; }
+                $r[$key] = $named;
+            }
+            $r['other'] = array_map(function ($l) use ($byTok) { return strtr($l, $byTok); }, $r['other']);
+            foreach (explode("\0", (string) @file_get_contents($skip)) as $f) {
+                if ($f === '') { continue; }
+                $skipped[$f] = true;
+                clearstatcache(true);
+                if (@file_exists($f) || @is_link($f)) { $this->outOfTree($f); }
+            }
+            @unlink($skip);
+            // The test file: wanted from every run that was given a file at all.
+            // Without it no "OK" of that run is believed. Its findings are kept:
+            // a detection is never a false clean, and is checked again when
+            // recorded (notTheirs). The test file goes first, so a run cut off
+            // later has already shown that it reads.
+            foreach ($parts as $pi => $part) {
+                $tok = '/dev/fd/' . $canary[$pi];
+                $given = count(array_filter($part, function ($f) use ($skipped) { return !isset($skipped[$f]); }));
+                if ($given && !isset($r['found'][$tok]) && !$r['stopped']) { $unseen = true; }
+            }
+            foreach (array_unique($canary) as $c) {
+                unset($r['found']['/dev/fd/' . $c], $r['ok']['/dev/fd/' . $c], $r['bad']['/dev/fd/' . $c]);
+                $r['other'] = array_values(array_filter($r['other'], function ($l) use ($c) { return strpos($l, '/dev/fd/' . $c . ':') !== 0; }));
+            }
+            // Exit 1 is "found": the test file alone does not make it so.
+            if (!$unseen && $r['rc'] === 1 && !$r['found']) { $r['rc'] = 0; }
+            if ($unseen) { $r['ok'] = []; $r['bad'] = []; }
+        }
 
         $out['found']   = $r['found'];
         $out['seconds'] = $r['seconds'];
@@ -3484,10 +3681,16 @@ class Scanner {
             $rc = $r['rc'] === 2 && $r['bad'] ? 0 : $r['rc'];
             $out['error'] = $clamd ? self::parseDaemonOutput($lines, $rc)['error'] : self::clamscanFailure($lines, $rc);
         }
+        if ($unseen && $out['error'] === '' && !$r['stopped']) {
+            $out['error'] = ($clamd ? 'clamd' : 'clamscan') . ' did not report the EICAR test file it was given with the files: '
+                          . 'it did not read what it was handed, or its database has no EICAR signature; no file of this run is called clean';
+            Logger::warn("Scan job {$jobId}: " . $out['error']);
+        }
         // It ran to its end. One that prints only what it finds has answered
         // for the rest by that.
-        $whole = !$r['cut'] && !$r['stopped'] && $out['error'] === '' && (!$r['talks'] || count($files) === 1);
+        $whole = !$unseen && !$r['cut'] && !$r['stopped'] && $out['error'] === '' && (!$r['talks'] || count($files) === 1);
         foreach ($files as $f) {
+            if (isset($skipped[$f])) { $out['done']++; continue; }        // refused or gone: reported, not asked again
             if (isset($r['ok'][$f]) || isset($r['found'][$f])) { $out['done']++; continue; }
             if (isset($r['bad'][$f])) { $out['bad'][$f] = $r['bad'][$f]; }
             elseif ($whole) { $out['done']++; continue; }
@@ -3495,6 +3698,26 @@ class Scanner {
             if (file_exists($f) || is_link($f)) { $out['left'][] = $f; }     // gone: nothing to scan
         }
         return $out;
+    }
+
+    /** First descriptor engine_fds.py hands ClamAV; its own files open below it. */
+    private const FD_BASE = 64;
+
+    /**
+     * The command that opens and checks each file and gives ClamAV the
+     * descriptor: '' on a machine without links or owners (Windows, the
+     * developer's), null when python3 is missing (then nothing is scanned by
+     * name either).
+     */
+    private static function fdWrapper(): ?string
+    {
+        if (DIRECTORY_SEPARATOR !== '/') { return ''; }
+        foreach (['/usr/bin/python3', '/usr/libexec/platform-python', '/usr/local/bin/python3'] as $py) {
+            if (@is_executable($py)) {
+                return escapeshellarg($py) . ' -I -S -B ' . escapeshellarg(dirname(__DIR__) . '/daemon/engine_fds.py');
+            }
+        }
+        return null;
     }
 
     /**
@@ -3599,7 +3822,10 @@ class Scanner {
             Logger::event('scan_slow', 'medium', '', '', "Scan job {$jobId} is slower than it was: " . $j['warn']);
         }
         try {
-            Database::query('UPDATE scan_jobs SET scan_speed=? WHERE id=?', [json_encode($j + ['at' => $now]), $jobId]);
+            // Bytes as well as files: one 10 MB mail file and one 2 KB PHP file
+            // were the same "1 file" and the rate meant nothing.
+            $mb = self::$bytesDone['job'] === $jobId ? (int) round(self::$bytesDone['bytes'] / 1048576) : 0;
+            Database::query('UPDATE scan_jobs SET scan_speed=? WHERE id=?', [json_encode($j + ['at' => $now, 'mb_done' => $mb]), $jobId]);
         } catch (\Throwable $x) {
             // Before the migration: the panel shows no speed.
         }
@@ -3689,6 +3915,23 @@ class Scanner {
      * contents: the file was still scanned and still matched, but the operator
      * has already judged these bytes and we do not re-ask.
      */
+    /**
+     * The engine named this file by its path, and read it by that path. If
+     * the name no longer leads to a file in the same tree -- an account's link
+     * swapped in -- what was read may have been root's, and nothing is
+     * recorded against the account's name. Logged, never silent.
+     */
+    private static function notTheirs(string $filePath): bool
+    {
+        if (!file_exists($filePath)) { return false; }
+        $before = AccountRead::$refused;
+        $h = AccountRead::open($filePath);
+        if ($h !== null) { fclose($h); return false; }
+        if (AccountRead::$refused === $before) { return false; }   // unreadable, not refused
+        Logger::warn('Scanner: a finding for ' . $filePath . ' was not recorded: the name does not lead to a file of that tree');
+        return true;
+    }
+
     private function recordThreat(string $filePath, string $threatName, int $jobId): ?array
     {
         if ($this->hold($filePath, $threatName, function () use ($filePath, $threatName, $jobId) {
@@ -3696,13 +3939,14 @@ class Scanner {
         })) { return null; }
         // wordpress.org's own file in its own place: no finding at all.
         if (OfficialChecksums::ownPlace($filePath)) { return null; }
+        if (self::notTheirs($filePath)) { return null; }
         $threatId = ThreatStore::record([
             'scan_job_id'  => $jobId,
             'file_path'    => $filePath,
             'threat_name'  => $threatName,
             'threat_type'  => $this->classifyThreat($threatName),
             'severity'     => $this->getSeverity($threatName),
-            'hash'         => file_exists($filePath) ? hash_file('sha256', $filePath) : null,
+            'hash'         => file_exists($filePath) ? AccountRead::sha256($filePath) : null,
             'size'         => file_exists($filePath) ? filesize($filePath) : 0,
             'status'       => 'active',
             'cpanel_user'  => self::getCpanelUser($filePath),
@@ -3765,6 +4009,7 @@ class Scanner {
         $threats = [];
         $batch   = [];
         $scanned = 0;
+        $mailToo = self::scansMailStorage();
 
         /* CUMULATIVE ACROSS PATHS, not per path.
          *
@@ -3797,6 +4042,11 @@ class Scanner {
             if ($k !== null) {
                 $threats[] = $k;
                 if (!is_file($file)) { continue; }   // removed: nothing left for clamscan
+            }
+            if (!$mailToo && self::isMailStorage($file)) {
+                $this->mailSkipped['files']++;
+                $this->mailSkipped['bytes'] += (int) @filesize($file);
+                continue;
             }
             $batch[] = $file;
             $this->jobFiles++;
@@ -3854,6 +4104,8 @@ class Scanner {
             $bytes += $b;
         }
         self::$speed['mb'] = (int) ($bytes / 1048576);
+        if (self::$bytesDone['job'] !== $jobId) { self::$bytesDone = ['job' => $jobId, 'bytes' => 0]; }
+        self::$bytesDone['bytes'] += $bytes;
         $this->progress = [$baseFiles + $scanned, $baseThreats + count($threats)];
         $threats  = array_merge($threats, $this->scanBatchOnEngine($bin, array_splice($batch, 0, $size), $jobId));
         $this->progress = null;
@@ -3879,6 +4131,8 @@ class Scanner {
 
     /** Retained for callers that want the old one-shot behaviour. */
     private function runClamScanLegacy(string $path, int $jobId, string $bin): array {
+        // clamscan follows a link it is given on its command line.
+        if (!$this->rootInTree($path)) { return []; }
         $nice = self::getCpuNice();
         $cmd  = sprintf(
             'nice -n%d ionice -c3 %s --recursive --infected --no-summary --max-filesize=50M --max-scansize=200M %s 2>&1',
@@ -3897,13 +4151,14 @@ class Scanner {
                 $filePath   = $m[1];
                 $threatName = $m[2];
                 if (OfficialChecksums::ownPlace($filePath)) { continue; }
+                if (self::notTheirs($filePath)) { continue; }
                 $threatId   = ThreatStore::record([
                     'scan_job_id'  => $jobId,
                     'file_path'    => $filePath,
                     'threat_name'  => $threatName,
                     'threat_type'  => $this->classifyThreat($threatName),
                     'severity'     => $this->getSeverity($threatName),
-                    'hash'         => file_exists($filePath) ? hash_file('sha256', $filePath) : null,
+                    'hash'         => file_exists($filePath) ? AccountRead::sha256($filePath) : null,
                     'size'         => file_exists($filePath) ? filesize($filePath) : 0,
                     'status'       => 'active',
                     'cpanel_user'  => self::getCpanelUser($filePath),
@@ -4042,7 +4297,7 @@ class Scanner {
                         'threat_name' => 'SG.WP.' . $h['name'],
                         'threat_type' => 'backdoor',
                         'severity'    => $h['severity'],
-                        'hash'        => hash_file('sha256', $file),
+                        'hash'        => AccountRead::sha256($file),
                         'size'        => filesize($file),
                         'status'      => 'active',
                         'cpanel_user' => self::getCpanelUser($file),
@@ -4117,7 +4372,7 @@ class Scanner {
                             'threat_name' => $sig['name'],
                             'threat_type' => 'custom',
                             'severity'    => 'high',
-                            'hash'        => hash_file('sha256', $file),
+                            'hash'        => AccountRead::sha256($file),
                             'size'        => filesize($file),
                             'status'      => 'active',
                         ]);
@@ -4159,7 +4414,7 @@ class Scanner {
             'threat_name' => $name,
             'threat_type' => $this->classifySigName($sigName),
             'severity'    => $sev,
-            'hash'        => hash_file('sha256', $file),
+            'hash'        => AccountRead::sha256($file),
             'size'        => filesize($file),
             'status'      => 'active',
             'cpanel_user' => self::getCpanelUser($file),
@@ -4409,7 +4664,7 @@ class Scanner {
         if (!Heuristics::isPhpName($file)) { return null; }
         $who = self::foreignOwner($file);
         if ($who === null) { return null; }
-        $content = @file_get_contents($file);
+        $content = AccountRead::contents($file);
         if ($content === false || OfficialChecksums::verify($file, $content) !== null) { return null; }
         $pair = $jobId . ' ' . $who . ' ' . self::getCpanelUser($file);
         $n = self::$foreignSeen[$pair] = (self::$foreignSeen[$pair] ?? 0) + 1;
@@ -4438,7 +4693,7 @@ class Scanner {
             'threat_type' => 'backdoor',
             'severity'    => $h['severity'],
             // A link brings its own: hashing it would read what it points to.
-            'hash'        => $h['hash'] ?? (@hash_file('sha256', $file) ?: null),
+            'hash'        => $h['hash'] ?? (AccountRead::sha256($file) ?: null),
             'size'        => isset($h['hash']) ? 0 : (int) @filesize($file),
             'status'      => 'active',
             'cpanel_user' => self::getCpanelUser($file),
@@ -4476,7 +4731,7 @@ class Scanner {
             'threat_name' => $name,
             'threat_type' => 'backdoor',
             'severity'    => $h['severity'],
-            'hash'        => @hash_file('sha256', $file) ?: null,
+            'hash'        => AccountRead::sha256($file) ?: null,
             'size'        => (int) @filesize($file),
             'status'      => 'active',
             'cpanel_user' => self::getCpanelUser($file),
@@ -4504,7 +4759,7 @@ class Scanner {
             'threat_name' => $l['name'],
             'threat_type' => 'malware',
             'severity'    => $l['severity'],
-            'hash'        => @hash_file('sha256', $file) ?: null,
+            'hash'        => AccountRead::sha256($file) ?: null,
             'size'        => (int) @filesize($file),
             'status'      => 'active',
             'cpanel_user' => self::getCpanelUser($file),
@@ -4574,6 +4829,7 @@ class Scanner {
                     return $this->anomalyAdmits($current);
                 }
             );
+            if (!$this->rootInTree($path)) { return; }
             $this->anomalyBegin($path);
             $it = new RecursiveIteratorIterator(
                 $dirs,
@@ -4595,6 +4851,7 @@ class Scanner {
                 $sz = (int)$file->getSize();
                 if (Heuristics::shouldInspect($p, $sz) || Heuristics::exactOnlyName($p, $sz)
                     || ($sz > 0 && Heuristics::disguiseName($p))) {
+                    if (!AccountRead::inTree($p)) { $this->outOfTree($p); continue; }
                     yield $p;
                 }
             }
@@ -4891,7 +5148,7 @@ class Scanner {
         // read anything -- relying on that would mean no hash at all whenever
         // this runs as anyone else.
         $size = $meta['size'] ?? (int) @filesize($filePath);
-        $hash = $meta['hash'] ?? (@hash_file('sha256', $filePath) ?: '');
+        $hash = $meta['hash'] ?? (AccountRead::sha256($filePath) ?: '');
 
         Logger::warn("Deleting infected file (threat {$threatId}, {$why}): {$filePath} "
                    . "[{$size} bytes, sha256 {$hash}]");
@@ -4955,7 +5212,7 @@ class Scanner {
     private static function officialStop(string $path, int $threatId, string $name): ?array
     {
         if (!is_file($path) || is_link($path) || (int) @filesize($path) > SCAN_MAX_SIZE) { return null; }
-        $c = @file_get_contents($path);
+        $c = AccountRead::contents($path);
         if ($c === false || $c === '') { return null; }
         $off = OfficialChecksums::verify($path, $c, true);
         if ($off === null && OfficialChecksums::anywhere($path, $c) === null) { return null; }
@@ -4989,7 +5246,7 @@ class Scanner {
     {
         $ok = function (string $n): bool { return strpos($n, 'SG.Learned.exact.') === 0 && strpos($n, 'SG.Learned.exact.SG.') !== 0; };
         if (!$ok($name) || is_link($path) || !is_file($path)) { return false; }
-        $c = @file_get_contents($path, false, null, 0, SCAN_MAX_SIZE + 1);
+        $c = AccountRead::contents($path, SCAN_MAX_SIZE + 1);
         return is_string($c) && strlen($c) <= SCAN_MAX_SIZE && $ok((string) (LearnedSignatures::match($c)['name'] ?? ''));
     }
 
@@ -5013,7 +5270,7 @@ class Scanner {
             return 'The plugin or theme this file is part of was still being written when it was looked at; the next scan judges it';
         }
         if (!$k['update'] || OfficialChecksums::packageListed($k) || WeakPatterns::runs($path, $name)) { return null; }
-        return count(Heuristics::signs($path, (string) @file_get_contents($path, false, null, 0, SCAN_MAX_SIZE))) >= 2 ? null : self::UPDATE_COPY_WHY;
+        return count(Heuristics::signs($path, (string) AccountRead::contents($path, SCAN_MAX_SIZE))) >= 2 ? null : self::UPDATE_COPY_WHY;
     }
 
     /**
@@ -5035,7 +5292,7 @@ class Scanner {
         }
         if ($c[1]) { return false; }
         if (count($this->waiting) >= self::WAITING_MAX) { $this->early[$file] = true; return false; }
-        $this->waiting[] = [$k, $file, (string) @hash_file('sha256', $file), $again];
+        $this->waiting[] = [$k, $file, (string) AccountRead::sha256($file), $again];
         return true;
     }
 
@@ -5068,7 +5325,7 @@ class Scanner {
                 $ready[$d] = $ready[$d] ?? (!is_dir($d) || time() - $from >= $k['max'] || OfficialChecksums::packageReady($k));
                 if (!$ready[$d]) { continue; }
                 unset($todo[$i]);
-                if (!is_file($file) || @hash_file('sha256', $file) !== $sha || OfficialChecksums::ownPlace($file)) { continue; }
+                if (!is_file($file) || AccountRead::sha256($file) !== $sha || OfficialChecksums::ownPlace($file)) { continue; }
                 $t = $again();
                 if ($t !== null) { $out[] = $t; }
             }
@@ -5256,7 +5513,7 @@ class Scanner {
         // only trace that will remain of it.
         $meta = is_file($filePath)
             ? ['size' => (int) @filesize($filePath),
-               'hash' => @hash_file('sha256', $filePath) ?: '']
+               'hash' => AccountRead::sha256($filePath) ?: '']
             : null;
 
         /* Owner and mode, recorded BEFORE anything is touched.
@@ -5341,7 +5598,7 @@ class Scanner {
         $on = Prevent::enabled() === true;
         $r = ['release' => '', 'backup' => null, 'error' => 'Stop reinfection automatically is off'];
         if ($on) {
-            $sha = strtolower(trim((string) ($row['hash'] ?? ''))) ?: (string) @hash_file('sha256', $path);
+            $sha = strtolower(trim((string) ($row['hash'] ?? ''))) ?: (string) AccountRead::sha256($path);
             $r = CoreIntegrity::putBack($root, $rel, $sha);
             if ($r['backup'] !== null) {
                 $say('');
@@ -5475,7 +5732,7 @@ class Scanner {
         if (is_link($path) || !is_file($path)) { return null; }
         $size = @filesize($path);
         if ($size === false || $size > Heuristics::KIT_CONFIG_MAX) { return null; }
-        $now = @hash_file('sha256', $path);
+        $now = AccountRead::sha256($path);
         if ($now === false) { return null; }
         $row = Database::fetchOne('SELECT hash FROM threats WHERE id=?', [$threatId]);
         $rec = strtolower(trim((string) ($row['hash'] ?? '')));
@@ -5486,7 +5743,7 @@ class Scanner {
         $b = Prevent::backup($path, 'htaccess', '.htaccess replaced with the official ' . $src . ' copy');
         if (!$b['ok']) { return $leave('not restored: ' . ($b['error'] ?? 'no backup'), 'failed'); }
         Prevent::unlockParents($path, 'the official restore');
-        if (!Prevent::atomicWrite($path, $bytes, 0644) || !in_array(@hash_file('sha256', $path), $s['sha256'], true)) {
+        if (!Prevent::atomicWrite($path, $bytes, 0644) || !in_array(AccountRead::sha256($path), $s['sha256'], true)) {
             Prevent::record(['kind' => 'official_restore', 'path' => $path, 'rule' => $base['rule'],
                              'action' => 'not restored', 'status' => 'failed',
                              'detail' => 'the write failed or did not verify', 'threat_id' => $b['threat_id']]);
@@ -6615,7 +6872,7 @@ class Scanner {
         }
 
         $size = (int) filesize($path);
-        $data = (string) @file_get_contents($path, false, null, 0, $maxBytes);
+        $data = (string) AccountRead::contents($path, $maxBytes);
 
         if ($data === '' && $size > 0) {
             return ['success' => false,
@@ -6631,7 +6888,7 @@ class Scanner {
             'path'      => $path,
             'size'      => $size,
             'binary'    => $binary,
-            'sha256'    => (string) (hash_file('sha256', $path) ?: ''),
+            'sha256'    => (string) (AccountRead::sha256($path) ?: ''),
             'content'   => $binary ? '' : $data,
             'truncated' => !$binary && $size > $maxBytes,
         ];

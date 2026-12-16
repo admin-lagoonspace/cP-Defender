@@ -61,6 +61,7 @@ want 200 GET  "/?elementor-preview=42&ver=1700000000"
 want 200 POST "/wp-admin/admin-ajax.php" "action=elementor_ajax&actions=%7B%22save%22%3A%7B%7D%7D"
 want 200 GET  "/?template=elementor_canvas"
 want 200 POST "/" "content=%3Ca+href%3D%22..%2Fabout%22%3E"
+want 200 POST "/" "content=Use+pear+config-create+then+install+the+package"
 # Elementor saves from a signed-in editor: a section of widgets (~20 KB, body
 # inspected) and a long page (> 64 KB, rule 30100 skips the body).
 EL=$(python3 - <<'PY' 2>/dev/null || true

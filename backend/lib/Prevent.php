@@ -24,6 +24,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
+require_once __DIR__ . '/AccountRead.php';
 require_once __DIR__ . '/Heuristics.php';
 require_once __DIR__ . '/ThreatStore.php';
 require_once __DIR__ . '/PathGuard.php';
@@ -407,7 +408,7 @@ class Prevent
             $tid = (int) ($a['threat_id'] ?? 0);
             if ($tid <= 0) { return ['success' => false, 'error' => 'this action kept no copy'];  }
             if (in_array($a['kind'], ['core_restore', 'wpconfig_repair', 'official_restore'], true)) {
-                $now = is_file($path) ? @hash_file('sha256', $path) : false;
+                $now = is_file($path) ? AccountRead::sha256($path) : false;
                 if ($now === false || !hash_equals((string) $a['new_hash'], $now)) {
                     return ['success' => false, 'error' => 'the file has changed since the repair; restore the backup by hand (finding #' . $tid . ')'];
                 }

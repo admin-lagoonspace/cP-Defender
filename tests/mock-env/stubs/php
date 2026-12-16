@@ -15,7 +15,12 @@ if [[ "$1" == "-r" ]]; then
         echo "cli"
         exit 0
     fi
-    # PHP version check
+    # PHP version check. PHP_VERSION_ID first: the installer's floor is 7.4
+    # exactly (backend/install/deps.sh), and its code also names MAJOR.
+    if [[ "$CODE" == *"PHP_VERSION_ID"* ]]; then
+        echo "80200"
+        exit 0
+    fi
     if [[ "$CODE" == *"PHP_MAJOR_VERSION"* ]]; then
         echo "8"
         exit 0

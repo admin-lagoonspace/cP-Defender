@@ -91,6 +91,9 @@ foreach ($files as $what => [$f, $c, $name]) {
 // The near misses: the same places with something else in them still act.
 $bad = "$site/wp-content/uploads/wpforms/cache/x.php";
 file_put_contents($bad, "<?php\nheader('X: 1');\n@eval(\$_POST['c']);\n");
+// A web shell sample: Windows Defender blocks reading it the moment it is
+// written ("Invalid argument"), 16 Dec. Not a pass here; the Docker step runs it.
+if (@file_get_contents($bad) === false) { echo "NEEDS-LINUX this host's antivirus blocks the web shell sample: run in the Docker step\n"; exit(0); }
 $h = Heuristics::evaluate($bad, (string) file_get_contents($bad));
 t_eq('php_in_uploads', $h['name'] ?? null, 'a file in the same folder that runs what it is sent is still php_in_uploads');
 t_ok(empty($h['report_only']), 'and it still acts');
