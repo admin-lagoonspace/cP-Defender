@@ -973,18 +973,37 @@ class WAFInstaller
     # command is never a real page. Each one is in our own config, so it holds
     # whatever the CRS tree has.
     SecRule REQUEST_URI|ARGS|ARGS_NAMES "@rx (?i)(?:pear|pecl)cmd(?:\.php)?" \
-        "id:30110,phase:2,ctl:ruleEngine=On,deny,status:403,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: PEAR pearcmd/peclcmd named in a request'"
+        "id:30110,phase:2,ctl:ruleEngine=On,deny,status:403,setenv:SG_WAF_DENIED=1,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: PEAR pearcmd/peclcmd named in a request'"
     SecRule QUERY_STRING|REQUEST_BODY "@rx (?i)^[+\s]*(?:config-create|install|download|upgrade|channel-discover|run-scripts|remote-install)[+\s]" \
-        "id:30111,phase:2,ctl:ruleEngine=On,deny,status:403,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: PEAR command line in a query string'"
+        "id:30111,phase:2,ctl:ruleEngine=On,deny,status:403,setenv:SG_WAF_DENIED=1,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: PEAR command line in a query string'"
     SecRule ARGS|ARGS_NAMES "@rx (?i)(?:^|[+\s])config-create(?:[+\s]|$)" \
-        "id:30112,phase:2,ctl:ruleEngine=On,deny,status:403,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: PEAR config-create in a request'"
+        "id:30112,phase:2,ctl:ruleEngine=On,deny,status:403,setenv:SG_WAF_DENIED=1,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: PEAR config-create in a request'"
     # ../ in the parameters themes use to pick a template file, however many
     # times it was percent-encoded: ModSecurity decodes once, then four more.
     SecRule ARGS:pagename|ARGS:template|ARGS:page_template|ARGS:tpl|ARGS:layout|ARGS:view "@rx \.\.[\\\\/]" \
-        "id:30113,phase:2,ctl:ruleEngine=On,deny,status:403,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: ../ in a template parameter'"
+        "id:30113,phase:2,ctl:ruleEngine=On,deny,status:403,setenv:SG_WAF_DENIED=1,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: ../ in a template parameter'"
 
 {$rules}{$excl}
 </IfModule>
+
+# A refused request must never reach PHP through the error page (4.40.6).
+# cPanel sets "ErrorDocument 403 /cpanel-error-pages/403.shtml"; where that is
+# not a file in the site, WordPress's .htaccess (!-f, !-d -> /index.php) ran
+# index.php as the error page, with the attacker's request line: on prod 40
+# of 52 sites answered a refused PEAR attack "301 X-Redirect-By: WordPress".
+# No .htaccess may rewrite cPanel's error pages; this covers the CRS's denies.
+<Location "/cpanel-error-pages/">
+    <IfModule rewrite_module>
+        RewriteEngine Off
+    </IfModule>
+</Location>
+# After one of ServerScrub's own denies (setenv SG_WAF_DENIED, seen by the
+# error-page request as REDIRECT_SG_WAF_DENIED) the error page itself is
+# refused before any handler runs, so a site's own "ErrorDocument 403
+# /index.php" cannot run PHP for it either. The visitor still gets the 403.
+<If "-n reqenv('REDIRECT_SG_WAF_DENIED')">
+    Require all denied
+</If>
 CONF;
         if (@file_put_contents($conf, $body) === false) {
             return ['success' => false, 'error' => 'Could not write ' . $conf];
