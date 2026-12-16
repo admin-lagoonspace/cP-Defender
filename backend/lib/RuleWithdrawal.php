@@ -286,7 +286,7 @@ class RuleWithdrawal
 
         $closed = 0;
         $ran = Database::runOnce($marker, function () use ($rule, $plan, &$closed) {
-            $why = 'withdrawn: a known ' . $rule . ' false positive (wordpress.org file, listed by sha256); the rule was corrected';
+            $why = 'withdrawn: a known ' . $rule . ' false positive (a product\'s own file, listed by sha256); the rule was corrected';
             foreach ($plan['close'] as [$id, $path, $sha]) {
                 // Still Active and still the same file: anything that changed
                 // since the plan was made is left as it is.

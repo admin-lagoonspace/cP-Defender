@@ -617,7 +617,7 @@ function routeScanner(string $action, string $method, array $body, array $q, ?st
         // them individually means finding every job id first.
         case 'stop-all':
             return $method === 'POST'
-                ? Scanner::stopAllScans()
+                ? Scanner::stopAllScans(Scanner::STOP_BY_OPERATOR)
                 : ['success' => false, 'error' => 'POST required', 'code' => 405];
         // POST scanner/reap — clear jobs whose worker died and kill clamscan
         // processes those dead workers left behind.
@@ -648,7 +648,7 @@ function routeScanner(string $action, string $method, array $body, array $q, ?st
         // Stop button stops the monitor, which never runs clamscan.
         case 'stop':
             return $method === 'POST'
-                ? Scanner::stopScan(isset($body['job_id']) ? (int)$body['job_id'] : null)
+                ? Scanner::stopScan(isset($body['job_id']) ? (int)$body['job_id'] : null, Scanner::STOP_BY_OPERATOR)
                 : ['success' => false, 'error' => 'POST required', 'code' => 405];
         // GET scanner/jobs — the scan log.
         //

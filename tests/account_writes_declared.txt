@@ -23,6 +23,7 @@ backend/daemon/account_files.py	sha256_at	1
 backend/daemon/account_files.py	write_new	5
 backend/daemon/monitor.py	_common_hosts	1
 backend/daemon/monitor.py	_docroot_set	1
+backend/daemon/monitor.py	_genuine_rules	1
 backend/daemon/monitor.py	_json_cached	1
 backend/daemon/monitor.py	_plugin_list	8
 backend/daemon/monitor.py	_product_list	1
@@ -32,9 +33,11 @@ backend/daemon/monitor.py	_read_json_list	1
 backend/daemon/monitor.py	_weak_names	1
 backend/daemon/monitor.py	apply_policy	1
 backend/daemon/monitor.py	core_release	1
+backend/daemon/monitor.py	account_domains	1
 backend/daemon/monitor.py	dir_holds_kit_config	1
 backend/daemon/monitor.py	disguised_php	1
 backend/daemon/monitor.py	find_running	2
+backend/daemon/monitor.py	genuine_excuse	1
 backend/daemon/monitor.py	known_official	1
 backend/daemon/monitor.py	main	1
 backend/daemon/monitor.py	note_taken	1
@@ -101,6 +104,7 @@ backend/lib/OwnClamd.php	setQuota	2
 backend/lib/OwnClamd.php	start	7
 backend/lib/OwnClamd.php	takeLease	1
 backend/lib/PathGuard.php	byPath	19
+backend/lib/PearLock.php	apply	3
 backend/lib/Prevent.php	backup	3
 backend/lib/Prevent.php	undo	2
 backend/lib/Quarantine.php	forgetDir	1

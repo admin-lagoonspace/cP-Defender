@@ -68,7 +68,9 @@ foreach (['quarantine', 'delete'] as $act) {
         $r = Database::fetchOne('SELECT * FROM threats WHERE file_path=? AND threat_name LIKE ? ORDER BY id DESC LIMIT 1', [$p, 'SG.WP.' . $rule . '%']);
         t_eq(['quarantined', false], [$r['status'] ?? null, is_file($p)], "$rule, high and critical set to $act: quarantined");
         $ids[$rule] = (int) ($r['id'] ?? 0);
-        QuarantineRestore::run(['id' => $ids[$rule]], ['apply' => true, 'by' => 'test']);
+        // Put back for the next round, not judged: since 4.40.4 a restore
+        // marks the bytes not malware unless asked not to.
+        QuarantineRestore::run(['id' => $ids[$rule]], ['apply' => true, 'by' => 'test', 'keep_flagged' => true]);
         clearstatcache();
         t_eq($c, (string) @file_get_contents($p), "$rule: put back byte for byte");
         if (DIRECTORY_SEPARATOR === '/') { t_eq('0640', sprintf('%04o', @fileperms($p) & 07777), "$rule: with the mode it had"); }

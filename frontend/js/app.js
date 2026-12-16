@@ -746,6 +746,60 @@ function topStatusFor(sc) {
 }
 
 /** Apply the pill from a payload the caller already has. No extra request. */
+/**
+ * The scanner card's lines under the headline, as plain text: what is running
+ * (path, files so far, started), the last complete server scan or why there is
+ * none, and when the next scheduled one runs. From scan_card in scanner/stats.
+ */
+function scanCardLines(sc, now) {
+  const c = sc?.scan_card;
+  if (!c || typeof c !== 'object') { return []; }
+  const out = [];
+  const when = ts => {
+    const t = Number(ts);
+    if (!Number.isFinite(t) || t <= 0) { return ''; }
+    if (t <= now + 60) { return 'now'; }
+    const left = t - now;
+    const inText = left < 3600 ? `${Math.max(1, Math.round(left / 60))}m`
+                 : left < 86400 ? `${Math.round(left / 3600)}h` : `${Math.round(left / 86400)}d`;
+    return `${new Date(t * 1000).toLocaleString([], {weekday: 'short', hour: '2-digit', minute: '2-digit'})} (in ${inText})`;
+  };
+  const run = Array.isArray(c.running) ? c.running : [];
+  run.slice(0, 3).forEach(r => {
+    const files = Number(r?.files_scanned);
+    const started = Number(r?.started_at);
+    out.push(`Running now: ${String(r?.label ?? 'a scan')}`
+      + ` · ${Number.isFinite(files) ? fmtNum(files) : '—'} files so far`
+      + (Number.isFinite(started) && started > 0 ? ` · started ${reltime(started)}` : ' · waiting to start'));
+  });
+  if (run.length > 3) { out.push(`and ${run.length - 3} more scan(s) running`); }
+  const lc = c.last_complete;
+  if (lc && Number(lc.finished_at) > 0) {
+    out.push(`Last complete server scan: ${new Date(Number(lc.finished_at) * 1000).toLocaleDateString()} (${reltime(Number(lc.finished_at))})`);
+  } else {
+    out.push('No complete server scan on record.');
+  }
+  if (c.summary) { out.push(String(c.summary)); }
+  const rt = c.retry || {};
+  const why = String(rt.why ?? '');
+  if (why.indexOf('update is running') >= 0) {
+    out.push('The stopped scheduled scan starts again after the update.');
+  } else if (why.indexOf('could not be started') === 0) {
+    // Refused by the scanner: nothing started and no try was used.
+    out.push(`The stopped scheduled scan ${why.replace(/; asked again$/, '')}; it is asked again ${when(rt.at)}.`);
+  } else if (why.indexOf('stopped by the operator') === 0) {
+    out.push('The scheduled scan was stopped in the panel; the next scheduled run starts it.');
+  } else if (Number(rt.at) > 0) {
+    out.push(`The stopped scheduled scan starts again ${when(rt.at)} (try ${Number(rt.count) + 1} of ${Number(rt.max)}).`);
+  }
+  if (c.next_at) {
+    out.push(`Next scheduled scan: ${when(c.next_at)}`);
+  } else if (c.next_text) {
+    out.push(String(c.next_text));
+  }
+  return out;
+}
+
 function applyTopStatus(sc) {
   const [state, text, title] = topStatusFor(sc);
   setTopStatus(state, text, title);
@@ -947,17 +1001,33 @@ async function refreshDashboard() {
   // are computed from the same two figures by the same code.
   applyTopStatus(sc);
 
+  // The last scan that FINISHED; what is running is said below it. The newest
+  // row used to stand for both, so a folder scan under way read "Scan in
+  // progress" over four zeros, and named nothing.
   const ls = sc?.last_scan_stats || null;
-  if (!lastJob?.finished_at) {
-    // The newest job is still running. "never" only if nothing ever finished.
-    scanMeta.textContent = sc?.last_finished_scan?.finished_at
-      ? 'Scan in progress' : 'Last scan: never';
+  const ended = sc?.last_finished_scan || null;
+  if (!ended?.finished_at) {
+    scanMeta.textContent = 'Last scan: never';
   } else {
     const found = Number.isFinite(ls?.threats_found) ? ls.threats_found
-                : (Number.isFinite(lastJob.threats_found) ? lastJob.threats_found : null);
-    scanMeta.textContent = `Last scan: ${reltime(lastJob.finished_at)} · `
+                : (Number.isFinite(Number(ended.threats_found)) ? Number(ended.threats_found) : null);
+    scanMeta.textContent = `Last scan: ${reltime(ended.finished_at)} · `
       + (found === null ? '— found by that scan'
                         : `${fmtNum(found)} found by that scan`);
+  }
+  let sweepBox = document.getElementById('dash-scan-sweep');
+  if (!sweepBox && scanMeta?.parentNode) {
+    sweepBox = document.createElement('div');
+    sweepBox.id = 'dash-scan-sweep';
+    sweepBox.style.cssText = 'color:var(--txt2);font-size:.78rem;margin-top:4px;line-height:1.45';
+    scanMeta.parentNode.appendChild(sweepBox);
+  }
+  if (sweepBox) {
+    sweepBox.replaceChildren(...scanCardLines(sc, Math.floor(Date.now() / 1000)).map(t => {
+      const d = document.createElement('div');
+      d.textContent = t;
+      return d;
+    }));
   }
 
   /* Coverage is files examined against files that exist, and nothing in this

@@ -22,6 +22,26 @@ warn() { echo -e "  ${YELLOW}⚠${NC}  $*"; }
 fail() { echo -e "  ${RED}✖${NC}  $*"; }
 section() { echo -e "\n${BOLD}${BLUE}▶ $*${NC}"; }
 
+usage() {
+  cat <<'USAGE'
+Usage: sudo bash uninstall.sh
+
+Removes ServerScrub completely: services, cron, Apache and WHM/cPanel
+registration, the database, logs, quarantine and the install directory.
+It takes no options. -h, --help: show this and exit; nothing is removed.
+USAGE
+}
+
+# Before anything else, and before the root check: in 4.40.3 `uninstall.sh
+# --help` (any argument at all) ran the whole uninstall. An option this script
+# does not know stops it here, with nothing touched.
+for _sg_arg in "$@"; do
+  case "$_sg_arg" in
+    -h|--help) usage; exit 0 ;;
+    *) echo "uninstall.sh: unknown option: ${_sg_arg} (nothing was removed)" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
 [[ $EUID -ne 0 ]] && { echo "Must be run as root"; exit 1; }
 
 echo ""

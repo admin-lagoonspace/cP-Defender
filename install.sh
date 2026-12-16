@@ -659,6 +659,19 @@ _sg_withdraw_learned() {
     warn "  Could not withdraw the known false positives — run by hand:"
     warn "    serverscrub learned withdraw self_healing_dropper"
   fi
+  # 4.40.3 also learned WP Toolkit's sign-in (auth_cookie_in_dropin) and
+  # WPForms' 404 stub (php_in_uploads), and went on taking them from the
+  # learned store after the rules were corrected: same list, same step.
+  local _r
+  for _r in php_in_uploads auth_cookie_in_dropin; do
+    if _SG_WD_OUT="$(timeout 300 "${SG_PHP:-php}" "${INSTALL_DIR}/backend/cli/serverscrub.php" \
+          learned withdraw "${_r}" 2>&1)"; then
+      printf '%s\n' "$_SG_WD_OUT" | sed -n '1,2s/^/    /p'
+    else
+      printf '%s\n' "$_SG_WD_OUT" | sed 's/^/    /'
+      warn "  Could not withdraw what ${_r} learned from known false positives; run by hand: serverscrub learned withdraw ${_r}"
+    fi
+  done
   # SERV-85: fingerprints learned from genuine files that are merely encoded.
   # Before contain-active as well, and once; a damaged file is left as it is.
   if _SG_WD_OUT="$(timeout 120 "${SG_PHP:-php}" "${INSTALL_DIR}/backend/cli/serverscrub.php" \

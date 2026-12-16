@@ -38,7 +38,55 @@ class WAF {
             'rule_count'   => $ruleCount,
             'crs_version'  => $this->getCRSVersion(),
             'events_today' => $this->countEventsToday(),
+            // Written by the scheduler's wafcoverage task; null until it ran.
+            'coverage_gaps' => json_decode((string) Database::setting('waf_coverage_gaps', 'null'), true),
         ];
+    }
+
+    /** cPanel's per-account and per-domain Apache includes (WHM's ModSecurity domain switch writes here). */
+    public const USERDATA_GLOBS = [
+        '/etc/apache2/conf.d/userdata/{std,ssl}/2_4/*/*.conf',
+        '/etc/apache2/conf.d/userdata/{std,ssl}/2_4/*/*/*.conf',
+        '/etc/apache2/conf.d/userdata/{std,ssl}/2_4/*.conf',
+    ];
+    public const COVERAGE_MAX_FILES = 5000;
+    public const COVERAGE_MAX_BYTES = 65536;
+
+    private static string $coverageBase = '';
+    public static function setCoverageBase(string $b): void { self::$coverageBase = rtrim($b, '/'); }
+
+    /**
+     * Vhosts the WAF does not fully cover: a cPanel userdata include that
+     * turns the engine off or to DetectionOnly, or removes rules. Not the
+     * cause of the 3 Dec 2026 break-in: prod logs show the WAF blocked nothing
+     * on ANY account from 1 to 10 Dec (it was not enforcing server-wide). This
+     * covers the per-site way the same gap can open. Read-only: these
+     * files are the operator's, so they are reported, never edited.
+     * @return array{checked:int,truncated:bool,gaps:array<int,array{user:string,domain:string,file:string,directive:string}>}
+     */
+    public static function coverageGaps(): array
+    {
+        $out = ['checked' => 0, 'truncated' => false, 'gaps' => []];
+        $base = self::$coverageBase;
+        foreach (self::USERDATA_GLOBS as $g) {
+            foreach (glob($base . $g, GLOB_BRACE) ?: [] as $f) {
+                if ($out['checked'] >= self::COVERAGE_MAX_FILES) { $out['truncated'] = true; break 2; }
+                if (is_link($f) || !is_file($f) || (int) @filesize($f) > self::COVERAGE_MAX_BYTES) { continue; }
+                $out['checked']++;
+                $rel = substr($f, strlen($base . '/etc/apache2/conf.d/userdata/'));
+                $parts = explode('/', $rel);             // std|ssl / 2_4 / [user / [domain /]] x.conf
+                $user = count($parts) >= 4 ? $parts[2] : '';
+                $dom = count($parts) >= 5 ? $parts[3] : '';
+                foreach (preg_split('/\r?\n/', (string) @file_get_contents($f)) ?: [] as $line) {
+                    $l = trim($line);
+                    if ($l === '' || $l[0] === '#') { continue; }
+                    if (preg_match('/^(SecRuleEngine\s+(?:Off|DetectionOnly)|SecRuleRemoveBy(?:Id|Tag|Msg)\b.{0,120})/i', $l, $m)) {
+                        $out['gaps'][] = ['user' => $user, 'domain' => $dom, 'file' => $f, 'directive' => $m[1]];
+                    }
+                }
+            }
+        }
+        return $out;
     }
 
     /**

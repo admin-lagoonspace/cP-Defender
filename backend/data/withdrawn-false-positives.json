@@ -1,5 +1,5 @@
 {
- "_about": "Files from wordpress.org plugin zips that ServerScrub v4.39.2 wrongly flagged. RuleWithdrawal forgets any fingerprint learned from them, by sha256. Never used to skip detection: the rule itself decides what it flags.",
+ "_about": "Product files that a ServerScrub rule wrongly flagged, by sha256. RuleWithdrawal forgets any fingerprint learned from them. An entry with \"exempt\" and \"place\" is also excused for that rule, at that place, byte for byte (GenuineFiles; \"none\": not a finding, \"report\": reported and left); one changed byte, or the same bytes elsewhere, is judged as any file is. Entries without \"exempt\" never skip detection.",
  "self_healing_dropper": {
   "corrected_in": "the release after 4.39.2",
   "files": [
@@ -1259,6 +1259,34 @@
     "version": "4.40.2",
     "path": "backend/api/index.php",
     "sha256": "dc982d5a1435a564bb5d6caeb4d124ece366b7ee1c258368c6dacb7653389ab0"
+   }
+  ]
+ },
+ "php_in_uploads": {
+  "corrected_in": "4.40.4",
+  "files": [
+   {
+    "plugin": "wpforms-lite",
+    "version": "1.9.7.3 to 2.0.5.3",
+    "path": "wp-content/uploads/wpforms/cache/index.php (written by wpforms_create_index_php_file())",
+    "sha256": "76e7cd6781911a19d14c02f36b30ef35ebf891c9bcff7bdce70b366f66d06c6f",
+    "exempt": "none",
+    "place": "#/wp-content/uploads/wpforms/(?:[^/]+/)*index\\.php$#",
+    "why": "the 404 stub WPForms writes into its upload folders (4.40.3 quarantined it on four sites)"
+   }
+  ]
+ },
+ "auth_cookie_in_dropin": {
+  "corrected_in": "4.40.4",
+  "files": [
+   {
+    "product": "WP Toolkit (cPanel)",
+    "version": "6.11.8",
+    "path": "wp-content/mu-plugins/wp-toolkit/Login/LoginProcessor.php",
+    "sha256": "fe1c3cf80701fc1d5ff341d3325a36e1717307ecd90ae01fb7dff45b213425ca",
+    "exempt": "report",
+    "place": "#/wp-content/mu-plugins/wp-toolkit/Login/LoginProcessor\\.php$#",
+    "why": "WP Toolkit's own one-click sign-in, installed by the hosting panel (4.40.3 quarantined it on six sites). Read it, then decide"
    }
   ]
  }

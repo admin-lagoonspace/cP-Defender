@@ -59,11 +59,19 @@ foreach (['ABSPATH' => 'if (!defined("ABSPATH")) { exit; }', 'WHMCS' => 'defined
           'a session' => 'session_start(); if (empty($_SESSION["admin"])) { header("Location: login.php"); exit; }',
           'a login helper' => 'requireLogin();', 'a method that checks' => '$auth->checkLogin();',
           'HTTP authentication' => 'if ($_SERVER["PHP_AUTH_PW"] != "x9Zq") { exit; }',
-          'a password' => 'if ($_POST["pass"] !== "x9Zq77") { die; }', 'a hashed password' => 'if (md5($_POST["pass"]) != $h) { die; }',
-          'a password in a variable' => '$p = $_REQUEST["p"]; if ($p != "x9Zq77") { exit; }',
+          'a hashed password' => 'if (md5($_POST["pass"]) != $h) { die; }',
           'a token' => 'if (!hash_equals($t, $_GET["t"])) { exit; }', 'one address only' => 'if ($_SERVER["REMOTE_ADDR"] != "192.0.2.7") { exit; }',
          ] as $what => $chk) {
     $add("asks first: $what", "$chk\n$S", $NO);
+}
+// Changed 2026-12-15 (user decision, 4.40.4): a key written in the file and
+// compared with the request is not "asking who is there". /.Nx_l574di.php,
+// exactly this shape, let an attacker upload file managers for 12 days.
+// These two were [null, null] under SERV-74; now key_gated_uploader acts,
+// quarantined with a copy (QUARANTINE_ONLY) so an owner's page can come back.
+foreach (['a password' => 'if ($_POST["pass"] !== "x9Zq77") { die; }',
+          'a password in a variable' => '$p = $_REQUEST["p"]; if ($p != "x9Zq77") { exit; }'] as $what => $chk) {
+    $add("a key written in the file: $what", "$chk\n$S", ['key_gated_uploader', 'critical']);
 }
 
 // ── Left for a person ────────────────────────────────────────────────────────

@@ -21,6 +21,7 @@ $S = [
     'xncrypt_packed' => [$u . 'x.php', '<?php /* Protection by xNc~rypt */ echo 1;', 'critical'],
     'eval_decoded_payload' => [$u . 'v.php', '<?php if (false) { ev~al(base64~_decode("eA==")); }', 'high'],
     'kit_upload_stub' => [$u . 'k.php', '<?php if (trim($_GET["f"]) == "f") { $n = "../" . $_FILES["u"]["name"]; move_uploaded~_file("", $n); }', 'high'],
+    'key_gated_uploader' => [$u . 'kg.php', '<?php if ($_REQUEST["k"] === "Nx574di") { move_uploaded~_file($_FILES["f"]["tmp_name"], $_FILES["f"]["name"]); }', 'critical'],
     'upload_backdoor_hashkey' => [$u . 'h.php', '<?php if (hash_equals("0123456789abcdef0123456789abcdef", $k)) { fwr~ite($f, base64~_decode("")); }', 'critical'],
     'upload_backdoor_gifmask' => [$u . 'm.php', '<?php echo "\\x47\\x49\\x46\\x38\\x39\\x61";', 'critical'],
     'auth_cookie_from_request' => [$u . 'l.php', '<?php if (false) { $t = $_GET["t"]; $m = get_user_meta(1, "t"); wp_set_auth~_cookie(1); }', 'critical'],

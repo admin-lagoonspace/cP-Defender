@@ -45,6 +45,8 @@ require_once __DIR__ . '/AccountFiles.php';
 require_once __DIR__ . '/PathGuard.php';
 // The scanner's own clamd, for the length of a scan.
 require_once __DIR__ . '/OwnClamd.php';
+require_once __DIR__ . '/ServerSweep.php';
+require_once __DIR__ . '/GenuineFiles.php';
 
 class Scanner {
 
@@ -5099,6 +5101,14 @@ class Scanner {
             return ['action' => 'flagged', 'report_only' => true, 'reason' => $ro];
         }
         $threatName = $name;
+        // A product's own file at its own place, found by any engine, now or
+        // before this build. Byte for byte (GenuineFiles), and any learned fingerprint on those
+        // bytes: 4.40.3 learned WP Toolkit's sign-in and went on taking it as
+        // SG.Learned.exact.SG.WP.auth_cookie_in_dropin.
+        if (($ro = GenuineFiles::excuse($name, $filePath)) !== null) {
+            Database::query('UPDATE threats SET action_taken=?, detail=? WHERE id=?', [self::FLAGGED_ONLY, 'Left in place: ' . $ro, $threatId]);
+            return ['action' => 'flagged', 'report_only' => true, 'reason' => 'report only: ' . $ro];
+        }
         // Recorded as report only where it was found, by a rule that acts
         // elsewhere (SERV-73). contain-active must not act on it afterwards.
         if (($ro = self::flaggedOnly($threatId)) !== null) {
@@ -5952,6 +5962,10 @@ class Scanner {
      *      clamscan running -- it would finish the batch it was given, which on
      *      a large file can take a while.
      */
+    /** The reason a Stop in the panel records. A sweep stopped so is not
+     *  started again the same day (ServerSweep): the operator meant it. */
+    const STOP_BY_OPERATOR = 'stopped by the operator in the panel';
+
     public static function stopScan(?int $jobId = null, string $reason = ''): array
     {
         $job = $jobId !== null
@@ -6793,9 +6807,14 @@ class Scanner {
          *
          * Two different questions, two sets of numbers, named for which is
          * which. Three indexed counts against one job id, not a table scan. */
+        // The last scan that FINISHED. The newest row can be one still
+        // running, and its counts are where it has got to, not what it found:
+        // a folder scan under way put "0 Scanned 0 Clean" on the card. What
+        // is running is in scan_card, with its own figures.
         $lastStats = null;
-        if ($lastScan) {
-            $jid = (int) $lastScan['id'];
+        $lastEnded = Database::fetchOne("SELECT * FROM scan_jobs WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1");
+        if ($lastEnded) {
+            $jid = (int) $lastEnded['id'];
             $c = static function (string $status) use ($jid): int {
                 $r = Database::fetchOne(
                     "SELECT COUNT(*) AS c FROM threats WHERE scan_job_id = ? AND status = ?",
@@ -6803,8 +6822,8 @@ class Scanner {
                 );
                 return (int) ($r['c'] ?? 0);
             };
-            $files  = (int) ($lastScan['files_scanned'] ?? 0);
-            $found  = (int) ($lastScan['threats_found'] ?? 0);
+            $files  = (int) ($lastEnded['files_scanned'] ?? 0);
+            $found  = (int) ($lastEnded['threats_found'] ?? 0);
             $lastStats = [
                 'job_id'        => $jid,
                 'files_scanned' => $files,
@@ -6818,6 +6837,8 @@ class Scanner {
             ];
         }
 
+        $now = $now ?? time();
+        $pi  = self::protectionInputs((int) $active, $lastScan ?: null, $now);
         return [
             'total_threats'  => (int) $total,
             'active'         => (int) $active,
@@ -6831,7 +6852,10 @@ class Scanner {
             // that found nothing" are different answers and the card has to be
             // able to tell them apart.
             'last_scan_stats' => $lastStats,
-        ] + self::protectionInputs((int) $active, $lastScan ?: null, $now ?? time());
+            // What is running, the last complete server scan or why there
+            // is none, and when the next one runs.
+            'scan_card'       => ServerSweep::card($pi['last_done_scan'], $now),
+        ] + $pi;
     }
 
     /** How many `done` jobs getStats() will look back through for one that

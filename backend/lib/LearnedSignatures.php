@@ -36,6 +36,7 @@ require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/PhpFlow.php';
 require_once __DIR__ . '/CoreReleaseData.php';
+require_once __DIR__ . '/GenuineFiles.php';
 
 class LearnedSignatures
 {
@@ -227,6 +228,10 @@ class LearnedSignatures
         // WordPress's own file, whatever rule matched it. Learned once, it is
         // taken wherever it lies, long after the rule is corrected.
         if (strpos($threatName, 'operator:') !== 0 && CoreReleaseData::has(md5($data))) { return []; }
+        // A product's own file on the shipped list, or bytes an operator has
+        // marked not malware at any path (a restore does that): never a
+        // fingerprint, or the mistake is repeated on every other account.
+        if (strpos($threatName, 'operator:') !== 0 && (GenuineFiles::known(hash('sha256', $data)) || self::cleared(hash('sha256', $data)))) { return []; }
 
         $new = [['kind' => 'exact', 'value' => hash('sha256', $data)]];
         $shape = self::shape($data);
@@ -402,6 +407,10 @@ class LearnedSignatures
             }
         }
         $sha = hash('sha256', $data);
+        // A product's own file on the shipped list (GenuineFiles): whatever
+        // was learned, these bytes are not it. 4.40.3 learned WP Toolkit's
+        // sign-in and took it on every site, also after a restore.
+        if (GenuineFiles::known($sha)) { return null; }
         if (isset($exact[$sha])) { return self::hit('exact', $exact[$sha]); }
         // Shape and web addresses: of what can run, not of data behind a hard stop.
         $data = WeakPatterns::code($data);
@@ -417,6 +426,16 @@ class LearnedSignatures
         return null;
     }
 
+    /** Has an operator marked these bytes not malware, at any path? A failed lookup is a no. */
+    private static function cleared(string $sha): bool
+    {
+        try {
+            return (bool) Database::fetchOne("SELECT 1 FROM file_verdicts WHERE sha256 = ? AND verdict = 'not_malware' LIMIT 1", [$sha]);
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
     /**
      * Exact (sha256) match only. For files where the shape and the hosts mean
      * nothing -- a php.ini, an .htaccess -- and for the ClamAV walk, which
@@ -427,7 +446,7 @@ class LearnedSignatures
         $exact = self::index()['exact'];
         if (!$exact) { return null; }
         $sha = hash('sha256', $data);
-        return isset($exact[$sha]) ? self::hit('exact', $exact[$sha]) : null;
+        return isset($exact[$sha]) && !GenuineFiles::known($sha) ? self::hit('exact', $exact[$sha]) : null;
     }
 
     private static ?array $index = null;

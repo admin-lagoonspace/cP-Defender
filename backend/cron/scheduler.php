@@ -56,6 +56,7 @@ require_once SG_ROOT . '/backend/lib/FileIntegrity.php';
 // database is root-only and must stay that way.
 require_once SG_ROOT . '/backend/lib/UserReport.php';
 require_once SG_ROOT . '/backend/lib/UserScanRequest.php';
+require_once SG_ROOT . '/backend/lib/PearLock.php';
 // The rtguard task starts the monitor once backups finish; without this
 // require the task fatals in cron and nothing ever resumes.
 require_once SG_ROOT . '/backend/lib/RealTimeMonitor.php';
@@ -63,6 +64,7 @@ require_once SG_ROOT . '/backend/lib/RealTimeMonitor.php';
 require_once SG_ROOT . '/backend/lib/WAF.php';
 // The bruteforce task reads auth logs and blocks repeat offenders.
 require_once SG_ROOT . '/backend/lib/Schedule.php';
+require_once SG_ROOT . '/backend/lib/ServerSweep.php';
 require_once SG_ROOT . '/backend/lib/BruteForce.php';
 require_once SG_ROOT . '/backend/lib/NetworkGuard.php';
 require_once SG_ROOT . '/backend/lib/MailGuard.php';
@@ -589,6 +591,38 @@ $tasks = [
     // Off the request path deliberately: iptables can sit on the xtables lock,
     // and cpsrvd serialises requests, so one slow call stalls every page. The
     // page now reads what this leaves behind.
+    // PEAR's pearcmd.php/peclcmd.php kept 0600 root so no website can
+    // include them (3 Dec 2026: an LFI into pearcmd.php's config-create wrote
+    // a web shell). Hourly, because a PHP package update resets them to 0644.
+    // pear_lock = 0 turns it off. A no-op where the files do not exist.
+    'pearlock' => [
+        'schedule' => setting('pear_lock', '1') === '1' ? 'hourly' : 'off',
+        'time'     => '00:00',
+        'day'      => 0,
+        'run'      => function () {
+            slog('  ' . PearLock::summary(PearLock::apply()));
+        },
+    ],
+
+    // Vhosts the WAF does not cover (per-domain SecRuleEngine Off and the
+    // like). The 3 Dec break-in was a server-wide gap (no blocks 1-10 Dec),
+    // not a vhost; this is the per-site form of the same gap.
+    // Reported in the log and on the WAF status, never edited.
+    'wafcoverage' => [
+        'schedule' => setting('waf_coverage_schedule', 'hourly'),
+        'time'     => '00:00',
+        'day'      => 0,
+        'run'      => function () {
+            $c = WAF::coverageGaps();
+            Database::setSetting('waf_coverage_gaps', (string) json_encode($c));
+            slog('  WAF coverage: ' . $c['checked'] . ' userdata include(s) read, ' . count($c['gaps']) . ' gap(s)'
+               . ($c['truncated'] ? ' (stopped at ' . WAF::COVERAGE_MAX_FILES . ' files: NOT all checked)' : ''));
+            foreach (array_slice($c['gaps'], 0, 20) as $g) {
+                slog('    ' . ($g['domain'] !== '' ? $g['domain'] : ($g['user'] !== '' ? $g['user'] . ' (all domains)' : 'every vhost')) . ': ' . $g['directive']);
+            }
+        },
+    ],
+
     'fwprobe' => [
         'schedule' => setting('fw_probe_schedule', 'every'),
         'time'     => '00:00',
@@ -680,6 +714,12 @@ $tasks = [
         'run'      => function () {
             $marker = SG_ROOT . '/logs/.resume-scans.json';
             if (!is_file($marker)) { return; }
+            // Not while an update runs: it stops every scan, and the one
+            // started here would be stopped again half way.
+            if (!empty(Updater::state()['running'])) {
+                slog('  interrupted scan(s) wait until the update has finished');
+                return;
+            }
 
             $list = json_decode((string) @file_get_contents($marker), true);
             if (!is_array($list) || !$list) { @unlink($marker); return; }
@@ -722,6 +762,24 @@ $tasks = [
                 @unlink($marker);
                 if ($started) { slog('  all interrupted scans resumed'); }
             }
+        },
+    ],
+
+    // Start the scheduled whole-server scan again when something stopped it.
+    //
+    // On a live server the schedule was daily and the last whole-server scan
+    // that finished was weeks old: each night's sweep was stopped -- by an
+    // update, or by scan-stop-all -- and nothing started it again until the
+    // next night. An hour after the stop, at most three times per slot, the
+    // same day only, and never while an update runs. ServerSweep decides.
+    'sweepretry' => [
+        'schedule' => 'every',
+        'time'     => '00:00',
+        'day'      => 0,
+        'run'      => function () {
+            $m = ServerSweep::tick();
+            // Quiet unless it did something: the reason not to is in the panel.
+            if (strpos($m, 'not started again') !== 0) { slog('  ' . $m); }
         },
     ],
 

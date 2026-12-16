@@ -75,6 +75,26 @@ class Schedule
         return false;
     }
 
+    /**
+     * When isDue() will next say yes: $now if it already does, null if never.
+     * Asked by the dashboard, which says when the next scheduled scan runs.
+     * Looks at most eight days ahead, a minute at a time only where needed.
+     */
+    public static function nextRun(string $schedule, int $last, int $now,
+                                   string $atTime = '02:00', int $onDay = 0): ?int
+    {
+        if (!in_array($schedule, ['every', 'hourly', 'daily', 'weekly'], true)) { return null; }
+        if (self::isDue($schedule, $last, $now, $atTime, $onDay)) { return $now; }
+        if ($schedule === 'every')  { return $last + 60; }
+        if ($schedule === 'hourly') { return $last + 3600 - 300; }
+        [$h, $m] = array_pad(explode(':', $atTime, 2), 2, '0');
+        for ($d = 0; $d <= 8; $d++) {
+            $t = mktime((int) $h, (int) $m, 0, (int) date('n', $now), (int) date('j', $now) + $d, (int) date('Y', $now));
+            if ($t > $now && self::isDue($schedule, $last, $t, $atTime, $onDay)) { return $t; }
+        }
+        return null;
+    }
+
     /** True once today has passed the configured time and we have not run since. */
     public static function pastTimeOfDay(string $hhmm, int $now, int $last): bool
     {

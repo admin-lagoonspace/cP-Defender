@@ -365,6 +365,11 @@ if command -v unzip >/dev/null 2>&1; then
 # Directory listings are required: the installer walks this tree as a
 # last-resort source when every zip path fails.
 Options +Indexes -ExecCGI -FollowSymLinks
+
+# The site's own RewriteRules are inherited here, and Apache forbids them where
+# FollowSymLinks is off: every file in releases/latest/ answered 403 (status.html
+# showed it). Nothing in this tree needs a rewrite.
+RewriteEngine Off
 HTACCESS
     chmod 644 "${LATEST_DIR}/.htaccess" 2>/dev/null || true
 

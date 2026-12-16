@@ -953,6 +953,24 @@ class WAFInstaller
         SecRule REQUEST_HEADERS:Content-Type "!@rx ^multipart/" "chain"
         SecRule REQUEST_COOKIES_NAMES "@rx ^wordpress_logged_in_" "ctl:requestBodyAccess=Off"
 
+    # PEAR's installer reached through a file include (3 Dec 2026): a theme
+    # included pearcmd.php via "pagename=templates%252f%252e%252e%252f...",
+    # and "/?+config-create+/<?=...?>+/path/x.php" wrote a web shell. No site
+    # names pearcmd/peclcmd in a request, and PHP only reads a query string as
+    # PEAR's argv when it has no "=", so a bare query starting with a PEAR
+    # command is never a real page. Each one is in our own config, so it holds
+    # whatever the CRS tree has.
+    SecRule REQUEST_URI|ARGS|ARGS_NAMES "@rx (?i)(?:pear|pecl)cmd(?:\.php)?" \
+        "id:30110,phase:2,deny,status:403,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: PEAR pearcmd/peclcmd named in a request'"
+    SecRule QUERY_STRING|REQUEST_BODY "@rx (?i)^[+\s]*(?:config-create|install|download|upgrade|channel-discover|run-scripts|remote-install)[+\s]" \
+        "id:30111,phase:2,deny,status:403,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: PEAR command line in a query string'"
+    SecRule ARGS|ARGS_NAMES "@rx (?i)(?:^|[+\s])config-create(?:[+\s]|$)" \
+        "id:30112,phase:2,deny,status:403,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: PEAR config-create in a request'"
+    # ../ in the parameters themes use to pick a template file, however many
+    # times it was percent-encoded: ModSecurity decodes once, then four more.
+    SecRule ARGS:pagename|ARGS:template|ARGS:page_template|ARGS:tpl|ARGS:layout|ARGS:view "@rx \.\.[\\\\/]" \
+        "id:30113,phase:2,deny,status:403,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: ../ in a template parameter'"
+
 {$rules}{$excl}
 </IfModule>
 CONF;

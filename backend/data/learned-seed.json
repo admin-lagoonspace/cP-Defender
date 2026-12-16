@@ -10198,5 +10198,13 @@
   "source_sha256": "ff2081014f86c3d3627e8b2788c66dcb3adb6ea209ae5f460e5db2529b8976d9",
   "example": "malware removed from a production cPanel server, December 2026",
   "learned_at": "2026-12-13"
+ },
+ {
+  "kind": "exact",
+  "value": "f40f651d5eca5e0bfbfd8d616961890f0576773352f4a78eafb8b0ce4e3849e6",
+  "from": "incident-2026-12-03-uploader",
+  "source_sha256": "f40f651d5eca5e0bfbfd8d616961890f0576773352f4a78eafb8b0ce4e3849e6",
+  "example": "hidden key-gated uploader /.Nx_l574di.php, written via PEAR config-create on a production cPanel server, December 2026",
+  "learned_at": "2026-12-15"
  }
 ]

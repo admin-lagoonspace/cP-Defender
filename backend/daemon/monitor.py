@@ -836,6 +836,84 @@ SEV = {'c99_shell':'critical','rev_shell':'critical','fsock_bd':'critical',
 # recorded under the same name and severity, but left in place here for now:
 # rules that start moving files on every server at once have cost customers
 # before. A pattern above that already acted on such a file still does.
+# GenuineFiles: a product's own file, known by its exact bytes at its own place
+# (backend/data/withdrawn-false-positives.json, entries with "exempt"). Never by
+# folder or shape: those let upload shells and a login back door through.
+GENUINE_FILE = os.environ.get('SG_WITHDRAWN_FP_FILE', os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'withdrawn-false-positives.json'))
+_genuine = {'key': None, 'rules': {}}
+
+
+def _genuine_rules():
+    """rule -> sha256 -> (exempt, why, compiled place), re-read when the list changes."""
+    try:
+        st = os.stat(GENUINE_FILE)
+        key = (st.st_mtime, st.st_size)
+    except OSError:
+        key = None
+    if key == _genuine['key']:
+        return _genuine['rules']
+    out = {}
+    try:
+        with open(GENUINE_FILE, encoding='utf-8') as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    for rule, v in (d.items() if isinstance(d, dict) else []):
+        if not isinstance(v, dict):
+            continue
+        for e in v.get('files') or []:
+            if not isinstance(e, dict):
+                continue
+            sha = str(e.get('sha256', '')).lower()
+            ex = e.get('exempt')
+            place = str(e.get('place', ''))
+            if not re.match(r'^[a-f0-9]{64}$', sha) or ex not in ('none', 'report') or len(place) < 3:
+                continue
+            try:
+                rx = re.compile(place[1:place.rindex(place[0])])
+            except (ValueError, re.error):
+                continue
+            out.setdefault(rule, {})[sha] = (ex, str(e.get('why', '')), rx)
+    _genuine['key'] = key
+    _genuine['rules'] = out
+    return out
+
+
+def genuine_known(sha):
+    """GenuineFiles::known(): listed for any rule, at any place."""
+    return any(sha in files for files in _genuine_rules().values())
+
+
+def genuine_for(name, path, sha):
+    """GenuineFiles::forRule(): (exempt, why) or None."""
+    n = re.sub(r'^SG\.Learned\.[a-z]+\.', '', name)
+    n = re.sub(r'(?:\.recurring)+$', '', re.sub(r'^SG\.WP\.', '', n))
+    e = _genuine_rules().get(n, {}).get(sha)
+    if e is None or not e[2].search(path.replace('\\', '/')):
+        return None
+    return e[0], e[1]
+
+
+def genuine_excuse(name, path, cap=4194304):
+    """GenuineFiles::excuse() as the monitor needs it: 'none', 'report' or None."""
+    if not _genuine_rules():
+        return None
+    try:
+        if os.path.islink(path) or os.path.getsize(path) > cap:
+            return None
+        with open(path, 'rb') as f:
+            sha = hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
+    e = genuine_for(name, path, sha)
+    if e is not None:
+        return e[0]
+    if name.startswith('SG.Learned.') and genuine_known(sha):
+        return 'report'
+    return None
+
+
 MONITOR_REPORT = {'role_injection', 'login_password_capture', 'login_token_plant', 'wpconfig_injection',
                   'charmap_obfuscation', 'hidden_payload_stash', 'duplicated_core_dir'}
 FLAGGED_ONLY = 'flagged: report only'   # Scanner::FLAGGED_ONLY
@@ -980,6 +1058,12 @@ HEUR = [
       re.compile(rb'fwrite\s*\(.{0,80}base64_decode', re.I | re.S)],
      [re.compile(rb'wp_verify_nonce\s*\(|check_admin_referer\s*\(', re.I),
       re.compile(rb'current_user_can\s*\(', re.I)],
+     None),
+    # Heuristics: a small uploader behind a key in the address (/.Nx_l574di.php, 3 Dec 2026).
+    ('key_gated_uploader', 'critical',
+     [re.compile(rb'(?<![\w$>:])move_uploaded_file\s*\(', re.I), re.compile(rb'\$_(?:GET|POST|REQUEST|COOKIE)\s*\[')],
+     [],
+     [re.compile(rb'(?<![\w$>:])(?:wp_verify_nonce|check_admin_referer|check_ajax_referer|current_user_can)\s*\(', re.I)],
      None),
     ('upload_backdoor_gifmask', 'critical',
      [re.compile(rb'\\x47\\x49\\x46\\x38\\x39\\x61'),
@@ -1690,6 +1774,42 @@ def _tok_in(key, t):
     return re.search(rb'(?<![\w$\x80-\xff])' + re.escape(key) + rb'(?![\w\x80-\xff])', t) is not None
 
 
+KEY_UP_MAX = 4096
+_KEY_REQ = rb'\$_(?:GET|POST|REQUEST|COOKIE)\s*\[[^\]]{1,64}\](?:\s*\?\?\s*[\'"][^\'"]{0,16}[\'"])?'
+_KEY_UP_FM = re.compile(rb'(?<![\w$>:])(unlink|rmdir|rename|chmod|scandir|opendir|readdir|file_put_contents|fwrite|copy)\s*\(', re.I)
+_KEY_LIT = rb'[\'"]([^\'"\r\n]{4,64})[\'"]'
+
+
+def _key_like(s):
+    return bool(re.search(rb'\d', s) or (re.search(rb'[a-z]', s) and re.search(rb'[A-Z]', s)))
+
+
+def key_gated_upload(data):
+    """Heuristics::keyGatedUpload(): a request value compared with a key-like literal, in a small file."""
+    if len(data) > KEY_UP_MAX:
+        return False
+    mk = PhpFlow.masks(data.decode('latin-1'))
+    t = mk[0].encode('latin-1') if mk is not None else data
+    if len({x.lower() for x in _KEY_UP_FM.findall(t)}) >= 2:
+        return False   # a file manager: SERV-82's rules decide
+    names = []
+    for v in re.findall(rb'\$(\w+)\s*=\s*(?:\(?\s*(?:isset\s*\([^)]{0,80}\)\s*\?\s*)?)' + _KEY_REQ, t):
+        if v not in names:
+            names.append(v)
+    names = names[:16]
+    subj = b'(?:' + _KEY_REQ + ((b'|\\$(?:' + b'|'.join(re.escape(v) for v in names) + b')(?!\\w)') if names else b'') + b')'
+    wrap = (b'(?:(?:md5|sha1|trim|hash\\s*\\(\\s*[\'"]\\w+[\'"]\\s*,)\\s*\\(?\\s*' + subj + b'[^;)]{0,20}\\)|' + subj + b')')
+    pats = [wrap + rb'\s*\)?\s*[!=]==?\s*' + _KEY_LIT,
+            _KEY_LIT + rb'\s*[!=]==?\s*' + wrap,
+            rb'(?<![\w$>:])(?:strcmp|hash_equals)\s*\(\s*' + wrap + rb'\s*,\s*' + _KEY_LIT,
+            rb'(?<![\w$>:])(?:strcmp|hash_equals)\s*\(\s*' + _KEY_LIT + rb'\s*,\s*' + wrap]
+    for i, p in enumerate(pats):
+        for lit in re.findall(p, t, re.I if i > 1 else 0):
+            if _key_like(lit):
+                return True
+    return False
+
+
 def unconsumed_login_token(data):
     """False when the login token is used once: the key that is looked up is the
     key that is deleted. Any other delete_user_meta() call proves nothing.
@@ -1777,7 +1897,8 @@ HEUR_FLOW = {'goto_flattened_dropper': goto_scrambled,
              'eval_decoded_payload': eval_hidden,
              'self_healing_dropper': stored_payload_to_file,
              'self_healing_dropper_review': lambda data: stored_payload_to_file(data, True),
-             'auth_cookie_from_request_review': unconsumed_login_token}
+             'auth_cookie_from_request_review': unconsumed_login_token,
+             'key_gated_uploader': key_gated_upload}
 
 # ── Sentinel paths ──────────────────────────────────────────────────────────
 #
@@ -1928,6 +2049,7 @@ def interesting(path):
 # against one lowercased copy of the file, so most rules cost an 'in' rather
 # than a regex over the whole file (SERV-46 finding 4: +21-24%).
 HEUR_PRE = {
+    'key_gated_uploader': (b'move_uploaded_file',),
     'request_to_exec_oneliner': (b'$_',),
     'seo_gambling_doorway': (b'<titl' b'e>',),
     'seo_gambling_stuffed': (b'gaco' b'r', b'maxwi' b'n', b'hitam', b'slot8' b'8', b'sbobe' b't', b'bocoran'),
@@ -1973,6 +2095,7 @@ def heuristic(path, data):
     if disguise_name(low):
         return disguise_hit(low, data)
     hits = []
+    wsha = None
     ldata = data.lower()
     for name, sev, alls, anys, nones, pathre in HEUR:
         pre = HEUR_PRE.get(name)
@@ -2001,6 +2124,12 @@ def heuristic(path, data):
                 # reason (Scanner::noteUnchecked()).
                 log.warning('NOT FULLY CHECKED %s: rule %s: %s', path, name, e)
                 continue
+        # GenuineFiles: the product's own bytes at its own place.
+        if wsha is None:
+            wsha = hashlib.sha256(whole).hexdigest()
+        g = genuine_for(name, low, wsha)
+        if g is not None and g[0] == 'none':
+            continue
         hits.append((name, sev))
     if any(h[0] == 'self_deleting_script' for h in hits) and not signs(path, data):
         hits = [h if h[0] != 'self_deleting_script' else ('self_deleting_script_review', 'medium') for h in hits]
@@ -2152,6 +2281,62 @@ _GRANTED = re.compile(rb'\bRequire\s+all\s+granted\b', re.I)
 _DENIED = re.compile(rb'\bDeny\s+from\s+all\b|\bRequire\s+all\s+denied\b', re.I)
 
 
+# Heuristics::siteRedirectAway(): a site sent elsewhere while WordPress's own paths still work.
+_WP_EXEMPT = ('wp-admin', 'wp-login', 'wp-content', 'wp-includes', 'wp-json')
+_CATCH_ALL = {'^', '.', '.*', '^.*', '^.*$', '(.*)', '^(.*)', '(.*)$', '^(.*)$', '^/?(.*)$', '^/(.*)$', '/', '^/?'}
+_REDIR = re.compile(r'^RewriteRule\s+(\S+)\s+https?://([a-z0-9.-]+)(?::\d+)?(?:[/?]\S*)?\s+\[([^\]]*)\]', re.I)
+_RFLAG = re.compile(r'(?:^|,)\s*R(?:=30[1278])?\s*(?:,|$)', re.I)
+
+
+def account_domains(path):
+    """Heuristics::accountDomains(): DNS= lines of the account's cPanel file, or None."""
+    m = re.match(r'^/home\d*/([a-z0-9][a-z0-9_.-]{0,31})/', path.replace('\\', '/'))
+    if not m:
+        return None
+    f = CPUSERS_DIR + '/' + m.group(1)
+    try:
+        if os.path.islink(f) or not os.path.isfile(f) or os.path.getsize(f) > 262144:
+            return None
+        with open(f, 'rb') as fh:
+            raw = fh.read().decode('utf-8', 'replace')
+    except OSError:
+        return None
+    out = []
+    for line in raw.splitlines():
+        d = re.match(r'^DNS\d*=([a-z0-9][a-z0-9.-]{0,252})$', line.strip(), re.I)
+        if d and d.group(1).lower() not in out:
+            out.append(d.group(1).lower())
+        if len(out) >= 200:
+            break
+    return out or None
+
+
+def site_redirect_away(path, data):
+    """Severity ('high' foreign target, 'medium' domains unreadable) or None."""
+    if len(data) > KIT_CONFIG_MAX or b'rewriterule' not in data.lower():
+        return None
+    seen = set()
+    for line in data.decode('latin-1').splitlines():
+        l = line.strip()
+        if not l or l[0] == '#':
+            continue
+        r = _REDIR.match(l)
+        if r:
+            if r.group(1) not in _CATCH_ALL or not _RFLAG.search(r.group(3)) or len(seen) < 3:
+                continue
+            host = r.group(2).lower().rstrip('.')
+            doms = account_domains(path)
+            if doms is None:
+                return 'medium'
+            for d in doms:
+                if host == d or host.endswith('.' + d) or d.endswith('.' + host):
+                    return None
+            return 'high'
+        if re.match(r'^Rewrite(?:Rule|Cond)\b', l, re.I):
+            seen.update(w for w in _WP_EXEMPT if w in l.lower())
+    return None
+
+
 def kit_config_name(path):
     """'php.ini' or '.htaccess' when the kit's config rules own this file."""
     name = path.replace('\\', '/').rsplit('/', 1)[-1]
@@ -2278,7 +2463,7 @@ PREVENT_RULES = {'alfa_web_shell', 'file_manager_shell', 'fake_plugin_dropper',
                  'eval_in_repeated_dir', 'attack_toolkit_file', 'copied_site_config', 'standalone_file_manager',
                  'eval_by_variable_name', 'php_in_core_assets', 'one_time_admin_creator', 'shell_behind_login', 'packed_loader',
                  'login_password_stealer'}
-PREVENT_REPORT = {'product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'sql_admin_creator_review', 'one_time_admin_creator_review',
+PREVENT_REPORT = {'product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'site_redirect_away', 'sql_admin_creator_review', 'one_time_admin_creator_review',
                   'packed_code_review', 'foreign_owner_php', 'open_upload_page_review',
                   'php_disguised_review', 'attack_toolkit_dir', 'standalone_file_manager_review',
                   'hidden_code_in_data', 'eval_by_variable_name_review', 'php_in_core_assets_review', 'login_password_stealer_review'}
@@ -4098,8 +4283,9 @@ def _load_learned():
 def learned_exact(data):
     """learned_match() for exact (sha256) rows only: php.ini and .htaccess."""
     _load_learned()
-    r = _learned['exact'].get(hashlib.sha256(data).hexdigest())
-    if r is None:
+    sha = hashlib.sha256(data).hexdigest()
+    r = _learned['exact'].get(sha)
+    if r is None or genuine_known(sha):
         return None
     base = re.sub(r'[^A-Za-z0-9_.-]', '_', str(r.get('from', 'unknown')))
     return ('SG.Learned.exact.%s' % base, 'medium')
@@ -4119,6 +4305,9 @@ def learned_match(data):
         return None
     hit = None
     sha = hashlib.sha256(data).hexdigest()
+    # Learned from a product's own file (GenuineFiles): never these bytes.
+    if genuine_known(sha):
+        return None
     if sha in _learned['exact']:
         hit = ('exact', _learned['exact'][sha])
     else:
@@ -4620,6 +4809,8 @@ def scan(path, max_size=None):
                 return official_fingerprint(data)
             k = kit_config(path, data)
             if k: return ('SG.WP.' + k, 'high')
+            away = site_redirect_away(path, data)
+            if away: return ('SG.WP.site_redirect_away', away)
             # Known bytes first: this rule only reports.
             return learned_exact(data) or (('SG.WP.htaccess_opens_scripts', 'high') if path.endswith('/.htaccess') and opens_scripts(data, path) else None)
         if exact_only_name(path, sz) or ('.' not in path.rsplit('/', 1)[-1] and not EXTLESS.search(path)):
@@ -4722,6 +4913,13 @@ def judge(conn, path, hit, full=False):
     # file after two rounds (SERV-85).
     # Nor for a web address learned from malware, which never acts at all: a
     # genuine plugin file with "site.com" in it was deleted as ".recurring".
+    # A product's own file, byte for byte at its own place (GenuineFiles):
+    # 'none' is not a finding of that rule, 'report' is left in place. Asked
+    # of learned names too: 4.40.3 learned WP Toolkit's sign-in.
+    genuine = genuine_excuse(t, path)
+    if genuine == 'none':
+        return
+    genuine = genuine == 'report'
     weak = weak_name(t)
     address = t.startswith(LEARNED_ADDRESS)
     if (weak or address) and _already_left(conn, path, t):
@@ -4764,7 +4962,7 @@ def judge(conn, path, hit, full=False):
         # Content rules (injected SEO): alert only, same as the scanner.
         log.warning('THREAT id=%s LEFT IN PLACE at %s: report-only rule, review it', tid, path)
         return
-    if (rr in MONITOR_REPORT or full or address
+    if (rr in MONITOR_REPORT or full or address or genuine
             or (weak and _WFLOGS.search(path.replace('\\', '/')))):
         # Recorded on the row as well: the rule acts in a scan without ClamAV,
         # so its name alone would not keep contain-active off this file.

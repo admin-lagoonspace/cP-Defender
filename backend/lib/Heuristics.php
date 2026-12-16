@@ -11,6 +11,7 @@ require_once __DIR__ . '/LearnedSignatures.php';
 require_once __DIR__ . '/PhpFlow.php';
 require_once __DIR__ . '/WeakPatterns.php';
 require_once __DIR__ . '/CoreReleaseData.php';
+require_once __DIR__ . '/GenuineFiles.php';
 
 /**
  * ServerScrub — Heuristic rule engine
@@ -357,6 +358,25 @@ class Heuristics
                     '/current_user_can\s*\(/i',
                 ],
             ],
+
+            // A small uploader behind a key in the address: /.Nx_l574di.php
+            // (3 Dec 2026, 1,281 bytes) compared $_REQUEST['k'] with a key in
+            // the file and saved whatever $_FILES brought. 4.40.3 missed it
+            // for 12 days. keyGatedUpload() reads the details.
+            [
+                'name'     => 'key_gated_uploader',
+                'pre'      => ['move_uploaded_file'],
+                'severity' => 'critical',
+                'why'      => 'A small file that saves any uploaded file once the visitor gives a key written in it. '
+                            . 'Nothing asks who is signed in: whoever knows the key can put files, such as web shells, on the site',
+                'all'      => ['/(?<![\w$>:])move_uploaded_file\s*\(/i', '/\$_(?:GET|POST|REQUEST|COOKIE)\s*\[/'],
+                'none'     => ['/(?<![\w$>:])(?:wp_verify_nonce|check_admin_referer|check_ajax_referer|current_user_can)\s*\(/i'],
+                'flow'     => 'key_gated_upload',
+            ],
+
+            // GIF89a emitted from PHP as an escape sequence. A real image is
+            // never produced this way; this is camouflage so a request for the
+            // backdoor returns something that looks like a picture.
 
             // GIF89a emitted from PHP as an escape sequence. A real image is
             // never produced this way; this is camouflage so a request for the
@@ -1004,6 +1024,7 @@ class Heuristics
             if ($i !== null) { $hits[] = $i; }
         } else {
             $lower = strtolower($content);
+            $sha = null;
             foreach (self::rules() as $rule) {
                 if ($try($rule['name'], function () use ($rule, $path, $content, $lower) {
                     return self::matches($rule, $path, $content, $lower);
@@ -1011,6 +1032,15 @@ class Heuristics
                     if ($clamWalk && empty($rule['report_only']) && !in_array($rule['name'], self::CLAM_ACTING, true)) {
                         $rule['report_only'] = true;
                         $rule['why'] .= '. Scans that use ClamAV only report this rule for now';
+                    }
+                    // A product's own file at its own place, byte for byte
+                    // (GenuineFiles): WPForms' 404 stub, WP Toolkit's sign-in.
+                    // Never by folder or shape: those let shells through.
+                    $sha = $sha ?? hash('sha256', $content);
+                    if (($g = GenuineFiles::forRule($rule['name'], $path, $sha)) !== null) {
+                        if ($g['exempt'] === 'none') { continue; }
+                        $rule['report_only'] = true;
+                        $rule['why'] .= '. The product\'s own file, byte for byte, so it is left in place: ' . $g['why'];
                     }
                     $hits[] = $rule;
                 }
@@ -1200,10 +1230,10 @@ class Heuristics
      * files were moved in November, so the rest only report there, for now.
      * Findings that do not come from rules() act as they always have.
      */
-    public const CLAM_ACTING = ['kit_upload_stub', 'goto_flattened_dropper'];
+    public const CLAM_ACTING = ['kit_upload_stub', 'goto_flattened_dropper', 'key_gated_uploader'];
 
     /** Rules whose files are quarantined with a copy, never deleted, whatever policy_high_action says. */
-    public const QUARANTINE_ONLY = ['goto_flattened_dropper', 'standalone_file_manager', 'eval_by_variable_name', 'php_in_core_assets',
+    public const QUARANTINE_ONLY = ['goto_flattened_dropper', 'standalone_file_manager', 'key_gated_uploader', 'eval_by_variable_name', 'php_in_core_assets',
                                     'one_time_admin_creator', 'open_upload_page', 'php_disguised', 'eval_in_repeated_dir',
                                     'attack_toolkit_file', 'copied_site_config', 'shell_behind_login', 'packed_loader', 'login_password_stealer'];
 
@@ -1298,6 +1328,17 @@ class Heuristics
                             . 'web shells - a lock written to stop a shell beside it being replaced or cleaned',
             ]];
         }
+        $away = self::siteRedirectAway($path, $content);
+        if ($away !== null) {
+            return [[
+                'name'     => 'site_redirect_away',
+                'severity' => $away['severity'],
+                'report_only' => true,
+                'why'      => '.htaccess sending every visitor to ' . $away['host'] . ' while wp-admin, wp-login.php and the '
+                            . 'other WordPress paths still work, so the owner sees nothing wrong - how sites are turned into '
+                            . 'gambling doorways. ' . $away['note'] . ' Left in place: an owner may move a site on purpose',
+            ]];
+        }
         if (self::opensScripts($content, $path)) {
             return [[
                 'name'     => 'htaccess_opens_scripts',
@@ -1331,6 +1372,71 @@ class Heuristics
         }
         return false;
     }
+
+    private static ?string $cpUsersDir = null;
+
+    /** Tests point this at a sandbox; null is /var/cpanel/users. */
+    public static function setCpanelUsersDir(?string $dir): void { self::$cpUsersDir = $dir; }
+
+    /** WordPress paths a hijacking .htaccess passes through so the owner can still sign in. */
+    private const WP_EXEMPT = ['wp-admin', 'wp-login', 'wp-content', 'wp-includes', 'wp-json'];
+    private const WP_EXEMPT_MIN = 3;
+
+    /**
+     * The account's domains from /var/cpanel/users/<user> (DNS=, DNSn=), or
+     * null when the file cannot be read. Bounded at 256 KB and 200 names, as
+     * UserReport::domainsFor().
+     * @return string[]|null
+     */
+    private static function accountDomains(string $path): ?array
+    {
+        if (!preg_match('#^/home\d*/([a-z0-9][a-z0-9_.-]{0,31})/#', str_replace('\\', '/', $path), $m)) { return null; }
+        $f = (self::$cpUsersDir ?? '/var/cpanel/users') . '/' . $m[1];
+        if (is_link($f) || !is_file($f) || !is_readable($f) || (int) @filesize($f) > 262144) { return null; }
+        $out = [];
+        foreach (preg_split('/\r?\n/', (string) @file_get_contents($f)) ?: [] as $line) {
+            if (preg_match('/^DNS\d*=([a-z0-9][a-z0-9.-]{0,252})$/i', trim($line), $d)) { $out[strtolower($d[1])] = true; }
+            if (count($out) >= 200) { break; }
+        }
+        return $out ? array_keys($out) : null;
+    }
+
+    /**
+     * An .htaccess that passes at least three WordPress paths through, then
+     * sends everything else to an absolute URL with [R]. Null when not, or when
+     * the target is one of the account's domains (or a subdomain of one, or the
+     * parent of one). site_redirect_away() in monitor.py.
+     * @return array{severity:string,host:string,note:string}|null
+     */
+    public static function siteRedirectAway(string $path, string $content): ?array
+    {
+        if (strlen($content) > self::KIT_CONFIG_MAX || stripos($content, 'rewriterule') === false) { return null; }
+        $seen = [];
+        foreach (preg_split('/\r?\n/', $content) ?: [] as $line) {
+            $l = trim($line);
+            if ($l === '' || $l[0] === '#') { continue; }
+            if (preg_match('/^RewriteRule\s+(\S+)\s+https?:\/\/([a-z0-9.-]+)(?::\d+)?(?:[\/?]\S*)?\s+\[([^\]]*)\]/i', $l, $r)) {
+                $all = in_array($r[1], self::CATCH_ALL, true);
+                if (!$all || !preg_match('/(?:^|,)\s*R(?:=30[1278])?\s*(?:,|$)/i', $r[3]) || count($seen) < self::WP_EXEMPT_MIN) { continue; }
+                $host = strtolower(rtrim($r[2], '.'));
+                $doms = self::accountDomains($path);
+                if ($doms === null) {
+                    return ['severity' => 'medium', 'host' => $host, 'note' => 'The account\'s domains could not be read, so whether ' . $host . ' is the owner\'s was not checked.'];
+                }
+                foreach ($doms as $d) {
+                    if ($host === $d || substr($host, -strlen($d) - 1) === '.' . $d || substr($d, -strlen($host) - 1) === '.' . $host) { return null; }
+                }
+                return ['severity' => 'high', 'host' => $host, 'note' => $host . ' is none of the account\'s ' . count($doms) . ' domains.'];
+            }
+            if (preg_match('/^Rewrite(?:Rule|Cond)\b/i', $l)) {
+                foreach (self::WP_EXEMPT as $w) { if (stripos($l, $w) !== false) { $seen[$w] = true; } }
+            }
+        }
+        return null;
+    }
+
+    /** RewriteRule patterns that match every request. */
+    private const CATCH_ALL = ['^', '.', '.*', '^.*', '^.*$', '(.*)', '^(.*)', '(.*)$', '^(.*)$', '^/?(.*)$', '^/(.*)$', '/', '^/?'];
 
     /** action_taken reason for a kit php.ini that also holds other settings. */
     public const KIT_INI_MIXED = 'it also holds settings that are not the kit\'s; removing it would '
@@ -1530,7 +1636,7 @@ class Heuristics
                                   'login_password_stealer'];
 
     /** Rules that only report. Kept in step with monitor.py REPORT_ONLY. */
-    public const PREVENT_REPORT = ['product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat',
+    public const PREVENT_REPORT = ['product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'site_redirect_away',
                                    'sql_admin_creator_review', 'one_time_admin_creator_review', 'packed_code_review', 'foreign_owner_php',
                                    'open_upload_page_review', 'php_disguised_review', 'attack_toolkit_dir', 'login_password_stealer_review',
                                    'standalone_file_manager_review', 'hidden_code_in_data',
@@ -3184,6 +3290,8 @@ class Heuristics
                 if (!self::evalHidden($content)) return false;
             } elseif ($rule['flow'] === 'unconsumed_login_token') {
                 if (!self::unconsumedLoginToken($content)) return false;
+            } elseif ($rule['flow'] === 'key_gated_upload') {
+                if (!self::keyGatedUpload($content)) return false;
             } else {
                 return false;
             }
@@ -3918,6 +4026,48 @@ class Heuristics
             ? '/' . $q . '(?!=>|\])/'
             : '/(?<![\w$\x80-\xff])' . $q . '(?![\w\x80-\xff])/';
         return preg_match($rx, $t) === 1;
+    }
+
+    // ── key_gated_uploader ──────────────────────────────────────────────────
+    public const KEY_UP_MAX = 4096;   // bytes: the uploader found was 1,281; plugins' upload code is larger
+    private const KEY_REQ = '\$_(?:GET|POST|REQUEST|COOKIE)\s*\[[^\]]{1,64}\](?:\s*\?\?\s*[\'"][^\'"]{0,16}[\'"])?';
+    private const KEY_UP_FM = '/(?<![\w$>:])(unlink|rmdir|rename|chmod|scandir|opendir|readdir|file_put_contents|fwrite|copy)\s*\(/i';
+    private const KEY_LIT = '[\'"]([^\'"\r\n]{4,64})[\'"]';
+
+    /** A key, not a word: a digit, both cases, or a hex digest. */
+    private static function keyLike(string $s): bool
+    {
+        return preg_match('/\d/', $s) === 1 || (preg_match('/[a-z]/', $s) === 1 && preg_match('/[A-Z]/', $s) === 1);
+    }
+
+    /**
+     * Under KEY_UP_MAX bytes, outside comments: a request value (directly, in a
+     * variable, through md5/sha1/trim, or by strcmp/hash_equals) compared with
+     * a key-like literal. key_gated_upload() in monitor.py.
+     */
+    public static function keyGatedUpload(string $c): bool
+    {
+        if (strlen($c) > self::KEY_UP_MAX) { return false; }
+        $t = PhpFlow::masks($c)[0] ?? $c;
+        // A file manager (two or more other file operations) is SERV-82's:
+        // behind its own password it may be the owner's, and is reported.
+        if (preg_match_all(self::KEY_UP_FM, $t, $fm) && count(array_unique(array_map('strtolower', $fm[1]))) >= 2) { return false; }
+        $vars = [];
+        if (preg_match_all('/\$(\w+)\s*=\s*(?:\(?\s*(?:isset\s*\([^)]{0,80}\)\s*\?\s*)?)' . self::KEY_REQ . '/', $t, $m)) { $vars = array_slice(array_unique($m[1]), 0, 16); }
+        $subj = '(?:' . self::KEY_REQ . ($vars ? '|\$(?:' . implode('|', array_map(function ($v) { return preg_quote($v, '/'); }, $vars)) . ')(?!\w)' : '') . ')';
+        $wrap = '(?:(?:md5|sha1|trim|hash\s*\(\s*[\'"]\w+[\'"]\s*,)\s*\(?\s*' . $subj . '[^;)]{0,20}\)|' . $subj . ')';
+        $pats = [
+            '/' . $wrap . '\s*\)?\s*[!=]==?\s*' . self::KEY_LIT . '/',
+            '/' . self::KEY_LIT . '\s*[!=]==?\s*' . $wrap . '/',
+            '/(?<![\w$>:])(?:strcmp|hash_equals)\s*\(\s*' . $wrap . '\s*,\s*' . self::KEY_LIT . '/i',
+            '/(?<![\w$>:])(?:strcmp|hash_equals)\s*\(\s*' . self::KEY_LIT . '\s*,\s*' . $wrap . '/i',
+        ];
+        foreach ($pats as $p) {
+            if (preg_match_all($p, $t, $mm)) {
+                foreach ($mm[1] as $lit) { if (self::keyLike($lit)) { return true; } }
+            }
+        }
+        return false;
     }
 
     /**

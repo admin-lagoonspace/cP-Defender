@@ -417,7 +417,7 @@ class Prevent
                 $st = PathGuard::stat($path);
                 $m = PathGuard::move($path, $aside, false);
                 if (empty($m['ok'])) { return ['success' => false, 'error' => 'the repaired file could not be moved aside: ' . $m['error']]; }
-                $r = QuarantineRestore::run(['id' => (string) $tid], ['apply' => true, 'by' => $by]);
+                $r = QuarantineRestore::run(['id' => (string) $tid], ['apply' => true, 'by' => $by, 'keep_flagged' => true]);
                 if ((int) ($r['restored'] ?? 0) !== 1) {
                     PathGuard::write($path, (string) @file_get_contents($aside), (int) ($st['mode'] ?? 0644), $st['uid'] ?? null, $st['gid'] ?? null, '');
                     @unlink($aside);
@@ -425,7 +425,7 @@ class Prevent
                 }
                 @unlink($aside);
             } else {
-                $r = QuarantineRestore::run(['id' => (string) $tid], ['apply' => true, 'by' => $by]);
+                $r = QuarantineRestore::run(['id' => (string) $tid], ['apply' => true, 'by' => $by, 'keep_flagged' => true]);
                 if ((int) ($r['restored'] ?? 0) !== 1) {
                     $why = '';
                     foreach (['skipped', 'failed'] as $k) {

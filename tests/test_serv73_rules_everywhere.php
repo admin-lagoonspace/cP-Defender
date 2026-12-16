@@ -32,7 +32,7 @@ foreach ($samples as $name => [$rel, $c, $sev]) {
     t_eq([$name, $sev], [$h['name'] ?? null, $h['severity'] ?? null], "$name: found without ClamAV");
     $k = Heuristics::evaluate($path, $c, true);
     t_eq([$name, $sev], [$k['name'] ?? null, $k['severity'] ?? null], "$name: found, and named the same, with ClamAV");
-    $acts = in_array($name, ['kit_upload_stub', 'goto_flattened_dropper'], true);
+    $acts = in_array($name, ['kit_upload_stub', 'goto_flattened_dropper', 'key_gated_uploader'], true);
     t_eq(!$acts, $k['report_only'] ?? null, "$name: " . ($acts ? 'acts' : 'only reports') . ' in a scan with ClamAV');
     $cases[] = [$path, base64_encode($c), $name, $sev];
 }

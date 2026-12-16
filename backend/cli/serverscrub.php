@@ -1378,7 +1378,9 @@ try {
                 'by'            => 'cli:' . (function_exists('posix_getpwuid')
                                              ? (string) (@posix_getpwuid(posix_geteuid())['name'] ?? 'root')
                                              : 'root'),
-                'clear_verdict' => $has('clear-verdict'),
+                // Restoring records the bytes as not malware unless asked not
+                // to; --clear-verdict, the old switch, is still accepted.
+                'keep_flagged'  => $has('keep-flagged') && !$has('clear-verdict'),
                 'accept_changed' => $has('accept-changed'),
             ];
             $modeFlag = $flag('mode');
@@ -1468,11 +1470,14 @@ try {
             /* The thing an operator will otherwise find out the hard way:
              * restoring does not stop the next scan doing it again. Both
              * levers are named rather than one being chosen for them. */
-            if (!$r['dry_run'] && (int) $r['restored'] > 0 && empty($opts['clear_verdict'])) {
+            if (!$r['dry_run'] && (int) $r['restored'] > 0 && !empty($opts['keep_flagged'])) {
                 echo PHP_EOL
-                   . 'NOTE: these files are back, and the next scan will match them again.' . PHP_EOL
+                   . 'NOTE: these files are back, and the next scan will match them again (--keep-flagged).' . PHP_EOL
                    . '      Suppress the signature:  serverscrub signatures suppress add <name> --reason="..."' . PHP_EOL
-                   . '      or clear the files:      add --clear-verdict to this command' . PHP_EOL;
+                   . '      or clear the files:      run the restore again without --keep-flagged' . PHP_EOL;
+            } elseif (!$r['dry_run'] && (int) $r['restored'] > 0) {
+                echo PHP_EOL . 'Marked ' . (int) ($r['verdicts'] ?? 0) . ' restored file(s) not malware (these bytes at these paths),'
+                   . ' and forgot what was learned from them. Use --keep-flagged to restore without that.' . PHP_EOL;
             }
             break;
         }
@@ -1741,7 +1746,7 @@ Usage: serverscrub <command> [args] [--json]
   learned withdraw-hosts       Forget common web addresses that were learned from links in malware
   learned withdraw-official    Forget what was learned from WordPress's and plugins' own files [--dry-run]
   quarantine status            Show where quarantine is and how big
-  quarantine sweep             Apply retention now: expire, reconcile and retire records\n  quarantine prune [days]      Delete quarantined files older than N days\n  quarantine genuine           Official files held in quarantine; restore <id> puts one back\n  quarantine missing [--all]   Official files gone from the sites, and where to get them. Reads only\n  quarantine move <dir>        Relocate quarantine to another volume\n  quarantine restore <scope>   Put quarantined files back. DRY RUN unless --apply.\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n                               Scope: --job=N --signature=NAME --account=USER\n                               --ext=tar,gz,zip --path=/abs/file --id=N[,N...]\n                               Also: --limit=N --batch=N --mode=0644 --clear-verdict --accept-changed\n  license status               Show license state
+  quarantine sweep             Apply retention now: expire, reconcile and retire records\n  quarantine prune [days]      Delete quarantined files older than N days\n  quarantine genuine           Official files held in quarantine; restore <id> puts one back\n  quarantine missing [--all]   Official files gone from the sites, and where to get them. Reads only\n  quarantine move <dir>        Relocate quarantine to another volume\n  quarantine restore <scope>   Put quarantined files back. DRY RUN unless --apply.\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n                               Scope: --job=N --signature=NAME --account=USER\n                               --ext=tar,gz,zip --path=/abs/file --id=N[,N...]\n                               Also: --limit=N --batch=N --mode=0644 --keep-flagged --accept-changed\n  license status               Show license state
   license activate <key>       Store and verify a license key
   license refresh              Force a re-check against the server
   license identity             Show the domain/IP this server reports

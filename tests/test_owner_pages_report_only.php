@@ -54,7 +54,17 @@ foreach ($LOGIN as $w => $g) {
 }
 foreach ($TYPE as $w => $t) { $C[] = [$R . 'up/a.php', $page($t[0], $t[1] ?? '$_FILES["f"]["name"]')]; $W[] = "an upload page limited by $w"; }
 $mon = t_monitor($ctx, $C);
+// Changed 2026-12-15 (user decision, 4.40.4): an upload page behind a key
+// written in the file is the shape of /.Nx_l574di.php, which let an attacker
+// in for 12 days, and is now taken (quarantined with a copy). A file manager
+// behind the same key is still SERV-82's and left in place.
+$KEYED = 'an upload page behind a secret in the address';
 foreach ($C as $i => [$p, $c]) {
+    if ($W[$i] === $KEYED) {
+        t_eq('key_gated_uploader', $taken($p, $c), "$KEYED: taken, as the user decided for key-gated uploaders");
+        t_eq(['key_gated_uploader', 'critical'], $mon[$i] ?? null, "$KEYED: the monitor agrees");
+        continue;
+    }
     t_eq('left in place', $taken($p, $c), $W[$i] . ': the scan does not take it');
     t_ok(!in_array($mon[$i][1] ?? null, ['critical', 'high'], true), $W[$i] . ': nor does the monitor: ' . json_encode($mon[$i] ?? null));
 }

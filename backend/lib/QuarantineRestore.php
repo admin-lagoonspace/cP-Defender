@@ -334,7 +334,12 @@ class QuarantineRestore
      *
      * @param array<string,mixed> $scope see selector()
      * @param array{apply?:bool,limit?:int,batch?:int,mode?:int,by?:string,
-     *              clear_verdict?:bool,accept_changed?:bool} $opts
+     *              keep_flagged?:bool,accept_changed?:bool} $opts
+     *
+     * An operator's restore records the bytes as not malware (Verdicts), which
+     * also forgets what was learned from them; keep_flagged puts the file back
+     * without that. 4.40.3 learned WP Toolkit's sign-in, and a restore without
+     * a verdict was undone by the next scan, on every site, every time.
      * @return array<string,mixed>
      */
     public static function run(array $scope, array $opts = []): array
@@ -346,7 +351,7 @@ class QuarantineRestore
         $limit  = max(0, (int) ($opts['limit'] ?? 0));
         $batch  = max(1, min(5000, (int) ($opts['batch'] ?? self::DEFAULT_BATCH)));
         $by     = mb_substr(trim((string) ($opts['by'] ?? 'cli')), 0, 64);
-        $clear  = !empty($opts['clear_verdict']);
+        $clear  = empty($opts['keep_flagged']);
         $mode   = isset($opts['mode']) ? (int) $opts['mode'] : null;
         $yes    = !empty($opts['accept_changed']);
 
@@ -444,7 +449,8 @@ class QuarantineRestore
         if (!$row) { return ['success' => false, 'error' => 'Threat ' . $id . ' not found.']; }
         $out = self::report(false, 'id ' . $id, 1);
         self::$done = [];
-        self::one($row, true, null, $by, false, $acceptChanged, $out);
+        // The panel's Restore is an operator's decision, as on the CLI.
+        self::one($row, true, null, $by, true, $acceptChanged, $out);
         self::endHelper();
         AccountFiles::tidyNotes(self::$done);
         self::$done = [];
@@ -558,7 +564,12 @@ class QuarantineRestore
             // next scan leaves it alone.
             $v = Verdicts::clearThreat((int) $row['id'],
                                        'restored from quarantine', $by);
-            if (!empty($v['success'])) { $out['verdicts']++; }
+            if (!empty($v['success'])) {
+                $out['verdicts']++;
+                // The row stays the record of the restore, and says what else it did.
+                Database::query("UPDATE threats SET status='restored', action_taken=? WHERE id=?",
+                    ['restored from quarantine by ' . $by . '; marked not malware', (int) $row['id']]);
+            }
         }
 
         self::tally($out, 'restored', '', $dest);

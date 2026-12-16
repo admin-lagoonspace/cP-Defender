@@ -267,7 +267,7 @@ class GenuineQuarantine
             Database::query('UPDATE threats SET file_path=?, detail=?, orig_real=NULL WHERE id=?',
                             [$g['dest'], self::MARK . $g['what'] . '. It was taken from ' . $g['path'], $id]);
         }
-        $r = QuarantineRestore::run(['id' => (string) $id], ['apply' => true, 'by' => $by]);
+        $r = QuarantineRestore::run(['id' => (string) $id], ['apply' => true, 'by' => $by, 'keep_flagged' => true]);
         if (!empty($r['success']) && (int) $r['restored'] === 1) { return ['success' => true]; }
         Database::query('UPDATE threats SET file_path=?, orig_real=? WHERE id=?', [$g['path'], $row['orig_real'] ?? null, $id]);
         $why = array_keys((array) ($r['failed'] ?? []) + (array) ($r['skipped'] ?? []));
