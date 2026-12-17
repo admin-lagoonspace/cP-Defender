@@ -136,7 +136,7 @@ t_ok(!NetworkGuard::isWhitelisted('1.2.3.4', ['garbage/99']),
 // The real addresses from the October incident handoff. Named explicitly
 // because a backup server opening many parallel connections is exactly what
 // the flood detector is looking for, and these must survive it.
-$safe = ['51.68.163.24', '51.68.163.25', '24.150.90.129',
+$safe = ['203.0.113.24', '203.0.113.25', '198.51.100.129',
          '51.255.209.208', '144.217.169.187'];
 foreach ($safe as $ip) {
     t_ok(NetworkGuard::isWhitelisted($ip, $safe),

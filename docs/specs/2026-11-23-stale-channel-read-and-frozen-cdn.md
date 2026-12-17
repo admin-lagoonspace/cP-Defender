@@ -317,7 +317,7 @@ scripts take `SG_CDN_BASE` / `SG_MANIFEST_URL` / `SG_RELEASES_REPO`.
 ## Open questions
 
 **1. Root cause of the CDN freeze (blocking for the prod half, not for the code
-half).** `host.lws-s1.com` is not reachable from this environment — no SSH key,
+half).** `host.example-prod.net` is not reachable from this environment — no SSH key,
 confirmed on the previous spec. The requirements above make a failed mirror
 impossible to miss; they cannot make it publish. The standing hypothesis is
 unconfirmed: `cdn-sync.sh` writing to a hard-coded
@@ -325,7 +325,7 @@ unconfirmed: `cdn-sync.sh` writing to a hard-coded
 (addon domain / subdomain / docroot move), publishing successfully to disk and
 exiting 0 the whole time.
 
-Read-only, bounded, as root on host.lws-s1.com:
+Read-only, bounded, as root on host.example-prod.net:
 
 ```bash
 # 1. Is the sync still scheduled, and what docroot does the cron pass it?
@@ -538,7 +538,7 @@ check", which is correct mid-week. No commit subject in this batch begins with
 ### Not done, and why
 
 * **The CDN freeze itself is not fixed.** Root cause needs the production box,
-  and `host.lws-s1.com` is not reachable from here. Open question 1's eight
+  and `host.example-prod.net` is not reachable from here. Open question 1's eight
   read-only commands stand as written; nothing in this change assumes a cause.
   What this change does is make a failed mirror impossible to miss next time.
 * Back-filling `v4.37.1` ... `v4.37.9` onto the CDN: out of scope, as

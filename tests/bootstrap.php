@@ -62,6 +62,8 @@ foreach ([
 }
 
 register_shutdown_function(function () use ($sandbox) {
+    // The open database first: Windows will not delete an open file.
+    if (class_exists('Database', false)) { Database::close(); }
     $it = new RecursiveIteratorIterator(
         new RecursiveDirectoryIterator($sandbox, FilesystemIterator::SKIP_DOTS),
         RecursiveIteratorIterator::CHILD_FIRST

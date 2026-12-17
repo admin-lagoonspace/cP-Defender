@@ -814,7 +814,7 @@ class WAF {
      * Loopback and RFC1918 are obvious. The server's OWN address is the one
      * that caught us out: nginx on this server proxies to Apache over the
      * public interface for some vhosts, so the connection address was
-     * 51.68.163.24 -- the machine itself -- and it was duly filed as the
+     * 203.0.113.24 -- the machine itself -- and it was duly filed as the
      * busiest attacker on the server.
      *
      * Section A gives us the server address for that very connection, so the

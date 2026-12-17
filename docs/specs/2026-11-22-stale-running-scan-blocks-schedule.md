@@ -293,7 +293,7 @@ Neither blocks implementation; both are recorded because they were decided
 here rather than confirmed.
 
 1. **Not confirmed on production.** There is no SSH key for
-   `host.lws-s1.com` in this environment (`ssh root@host.lws-s1.com` →
+   `host.example-prod.net` in this environment (`ssh root@host.example-prod.net` →
    `Permission denied (publickey)`), so the mechanism above is read out of the
    code, not observed on the server. It is consistent with every symptom
    reported, and the two candidate causes — a reused pid (gap 1) and a wedged
@@ -633,6 +633,6 @@ corpse with `proc_open` and never waiting: a bash parent reaps when it runs
 - No new status, page, card, filter or colour, and no change to what a scan
   scans.
 - No `maxConcurrent()` change: a suspect scan still blocks a second one.
-- Nothing run against `host.lws-s1.com`. The read-only confirmation commands in
+- Nothing run against `host.example-prod.net`. The read-only confirmation commands in
   open question 1 are still unexecuted; after this release the row's own
   `stop_reason` answers that question without anyone having to be asked.

@@ -64,7 +64,7 @@ for i in $(seq 1 "$ACCOUNTS"); do
     # /var/cpanel/users/<user> — the account file, in cPanel's key=value shape.
     cat > "/var/cpanel/users/${user}" <<EOF
 DNS=${domain}
-IP=51.68.163.24
+IP=203.0.113.24
 OWNER=root
 PLAN=default
 USER=${user}
@@ -207,8 +207,8 @@ ServerName host.test
 <IfModule remoteip_module>
     RemoteIPHeader X-Forwarded-For-TESTSUFFIXTESTSUFFIXTESTSUFFIX
     RemoteIPInternalProxy host.test
-    RemoteIPInternalProxy 51.68.163.24
-    RemoteIPInternalProxy 51.68.163.25
+    RemoteIPInternalProxy 203.0.113.24
+    RemoteIPInternalProxy 203.0.113.25
 </IfModule>
 
 Include "/etc/apache2/conf.d/*.conf"

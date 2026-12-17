@@ -32,7 +32,7 @@ require_once __DIR__ . '/Logger.php';
  *   send rate           arrivals per account per hour.
  *   the script          exim's cwd= on a locally injected message names the
  *                       directory that sent it. This is the signal that turns
- *                       "inditdel is sending a lot" into "this form on this
+ *                       "accti is sending a lot" into "this form on this
  *                       site is the relay", which took hours to work out by
  *                       hand.
  *   authenticated sends A=dovecot_login:... means a real mailbox password is
@@ -1241,12 +1241,12 @@ class MailGuard
         $local  = substr($sender, 0, $at);
         $domain = substr($sender, $at + 1);
 
-        // bgkgvs@host.lws-s1.com -> bgkgvs, NOT lwss1.
+        // acctb@host.example-prod.net -> acctb, NOT srvacct.
         //
         // WordPress sends as <account>@<server hostname> when a site has no
         // From address configured, which is most of them. Resolving the
         // DOMAIN then gives whoever owns the server's own hostname -- on this
-        // server, lwss1 -- so every such row in the queue viewer was labelled
+        // server, srvacct -- so every such row in the queue viewer was labelled
         // with the same wrong account. Technically correct ownership,
         // materially useless: it pointed the operator at the wrong customer.
         //

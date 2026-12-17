@@ -37,7 +37,7 @@
 # ── CHANNELS ──────────────────────────────────────────────────────────────────
 # Tried in order; the sha256 in latest.json is verified regardless of source:
 #   1. https://serverscrub.com/releases          (primary)
-#   2. https://defender.lws-s1.com/releases      (legacy, during the move)
+#   2. https://defender.example-prod.net/releases      (legacy, during the move)
 #   3. raw.githubusercontent.com/<repo>/main             (mirror)
 # Override with SG_BASE_URL=<base> (pins to that one channel).
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -55,8 +55,11 @@ PIN_VERSION="${SG_VERSION:-}"
 PRIMARY_BASE="${SG_BASE_URL:-https://serverscrub.com/releases}"
 GITHUB_BASE="https://raw.githubusercontent.com/${REPO}/${BRANCH}"
 # Kept through the move to serverscrub.com; see update.sh for why.
-LEGACY_BASE="https://defender.lws-s1.com/releases"
+# The legacy mirror is named only by the operator (the old host's name is not
+# published here); empty, it is left out.
+LEGACY_BASE="${SG_LEGACY_BASE:-}"
 MIRRORS=("$PRIMARY_BASE" "$LEGACY_BASE" "$GITHUB_BASE")
+_m=(); for _b in "${MIRRORS[@]}"; do [[ -n "$_b" ]] && _m+=("$_b"); done; MIRRORS=("${_m[@]}")
 
 # Explicit override wins and disables mirror rotation
 [[ -n "${SG_MANIFEST_URL:-}" ]] && MIRRORS=("${SG_MANIFEST_URL%/latest.json}")

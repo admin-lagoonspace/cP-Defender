@@ -129,7 +129,10 @@ t_ok($posCheck !== false && $posBanner !== false && $posCheck < $posBanner,
 $up2 = (string)file_get_contents($repo . '/update.sh');
 
 preg_match_all('/^\s*rsync\s+(.*)$/m', $up2, $rs);
-t_ok(count($rs[1]) >= 2, 'update.sh uses rsync to apply and to roll back');
+// 4.41.1: one rsync, inside sg_sync_dir(), which the apply loop and the
+// rollback both call (cp where rsync is missing copies every byte anyway).
+t_ok(count($rs[1]) >= 1, 'update.sh copies with rsync where it is installed');
+t_ok(preg_match_all('/^\s*(?:if )?sg_sync_dir "/m', $up2) >= 2, 'and that copy is used to apply and to roll back');
 foreach ($rs[1] as $args) {
     t_contains($args, '--checksum',
          'every rsync compares checksums, not size+mtime: ' . trim(substr($args, 0, 44)));

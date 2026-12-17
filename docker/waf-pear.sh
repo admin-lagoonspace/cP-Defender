@@ -15,6 +15,10 @@ MODE=$(sed -n 's/^[[:space:]]*SecRuleEngine[[:space:]]\+\(On\|DetectionOnly\|Off
 install -d /var/www/pear/wp-admin /etc/httpd/conf.d
 echo ok > /var/www/pear/index.html
 echo ok > /var/www/pear/wp-admin/admin-ajax.php
+# WooCommerce's Store API paths, as files so only ModSecurity decides.
+install -d /var/www/pear/wp-json/wc/store/v1/cart
+echo ok > /var/www/pear/wp-json/wc/store/v1/cart/add-item
+echo ok > /var/www/pear/wp-json/wc/store/v1/checkout
 cp "$CONF" /etc/httpd/conf.d/zz-serverscrub-waf.conf
 cat > /etc/httpd/conf.d/zz-pear-vhost.conf <<'V'
 Listen 8099
@@ -36,6 +40,10 @@ httpd -k stop >/dev/null 2>&1 || true; sleep 1
 httpd -k start
 for _ in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null http://127.0.0.1:8099/ && break; sleep 0.5; done
 pass=0; fail=0
+# WAF_SRC=127.0.1.x sends every request from that address, so ServerScrub's
+# scanner blocking (39000-39011), which exempts this server's own 127.0.0.1,
+# judges the Elementor and WooCommerce traffic as well.
+curl() { command curl ${WAF_SRC:+--interface "$WAF_SRC"} "$@"; }
 want() {  # want CODE METHOD URL [BODY] -- label
   local code=$1 m=$2 u=$3 b=${4-} got
   if [[ $m == POST ]]; then got=$(curl -s -o /dev/null -w '%{http_code}' -X POST --data-raw "$b" "http://127.0.0.1:8099$u" || true)
@@ -91,6 +99,32 @@ if [[ -n $EL ]]; then
 else
   echo "NOTE python3 missing: Elementor saves not tried"; fail=$((fail+1))
 fi
+# WooCommerce, the other plugin most production sites run: shop pages, cart,
+# checkout (an apostrophe in a name, a "../" in an order note, an address
+# with a slash) and the Store API. Our rules must never refuse these; in On
+# the CRS decides too, so a refusal there is reported with the rule that made
+# it and fails only when it is one of ours (3011x).
+woo() {  # woo METHOD URL [BODY] [CONTENT_TYPE]
+  local m=$1 u=$2 b=${3-} ct=${4:-application/x-www-form-urlencoded} got ours
+  : > /tmp/woo.body; [[ -n $b ]] && printf '%s' "$b" > /tmp/woo.body
+  local before; before=$(grep -c 'id "3011' /var/log/httpd/error_log 2>/dev/null || true)
+  if [[ $m == POST ]]; then got=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Content-Type: $ct" --data-binary @/tmp/woo.body "http://127.0.0.1:8099$u" || true)
+  else got=$(curl -s -o /dev/null -w '%{http_code}' -g "http://127.0.0.1:8099$u" || true); fi
+  ours=$(( $(grep -c 'id "3011' /var/log/httpd/error_log 2>/dev/null || true) - before ))
+  if [[ $ours -gt 0 ]]; then fail=$((fail+1)); echo "FAIL WooCommerce $m $u: refused by a ServerScrub rule ($got)"
+  elif [[ $got == 200 ]]; then pass=$((pass+1))
+  elif [[ $MODE == On ]]; then pass=$((pass+1)); echo "NOTE On + CRS, WooCommerce $m $u: $got (CRS, not our rules)"
+  else fail=$((fail+1)); echo "FAIL WooCommerce $m $u: want 200 got $got"; fi
+}
+woo GET  "/?post_type=product&s=blue+shirt"
+woo GET  "/?orderby=price-desc&paged=2&filter_size=xl"
+woo GET  "/?add-to-cart=123&quantity=2&variation_id=456&attribute_pa_size=large"
+woo POST "/?wc-ajax=add_to_cart" "product_id=123&quantity=1&product_sku=TS-01"
+woo POST "/?wc-ajax=update_order_review" "security=0123456789&payment_method=stripe&country=CA&state=ON&postcode=M5V+2T6&s_address=12+Main+St+Apt%2F4&has_full_address=true"
+woo POST "/?wc-ajax=checkout" "billing_first_name=Siobhan&billing_last_name=O%27Brien&billing_company=O%27Brien+%26+Sons&billing_address_1=12+Main+St%2C+Unit+3%2F4&billing_city=Toronto&billing_postcode=M5V+2T6&billing_phone=%2B1+416+555+0100&billing_email=s.obrien%40example.test&order_comments=Leave+it+at+the+back+door+-+../garage+if+raining&payment_method=cod&woocommerce-process-checkout-nonce=0123456789&_wp_http_referer=%2Fcheckout%2F"
+woo POST "/wp-json/wc/store/v1/cart/add-item" '{"id":123,"quantity":2,"variation":[{"attribute":"pa_size","value":"large"}]}' application/json
+woo POST "/wp-json/wc/store/v1/checkout" '{"billing_address":{"first_name":"Siobhan","last_name":"O'"'"'Brien","address_1":"12 Main St, Unit 3/4","city":"Toronto","postcode":"M5V 2T6","country":"CA","email":"s.obrien@example.test"},"customer_note":"Ring twice","payment_method":"cod"}' application/json
+woo POST "/wp-admin/admin-ajax.php" "action=woocommerce_get_refreshed_fragments"
 # The CRS keeps the operator's mode: a plain XSS probe, which none of our rules
 # matches, is refused in On and only logged in DetectionOnly.
 if [[ -d /etc/httpd/modsecurity.d/activated_rules ]]; then

@@ -14,7 +14,7 @@
 
   On a live server that produced:
 
-  > **critical** — inditdel sent 5,036 messages to 5,036 recipients in the last
+  > **critical** — accti sent 5,036 messages to 5,036 recipients in the last
   > hour (threshold 500)
   > **medium** — 19,862 messages passed through the system account "mailnull"
 

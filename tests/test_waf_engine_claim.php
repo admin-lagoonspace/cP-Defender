@@ -25,7 +25,7 @@
  *
  * WHY THIS HELD A RELEASE. It is a protection claim the product has not
  * verified, which is the same failure shape as `setMode()` reporting success
- * for a config Apache had rejected — that took host.lws-s1.com down for two
+ * for a config Apache had rejected — that took host.example-prod.net down for two
  * minutes across 132 accounts on 2026-11-07 and cost the operator a customer.
  * That server has one line of defence and no CPGuard, and the April ransomware
  * went unnoticed for six months partly because nothing contradicted the

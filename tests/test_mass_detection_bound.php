@@ -46,7 +46,7 @@ $OTHER = '{HEX}php.cmdshell.gifheader.400.UNOFFICIAL';
 $job = Database::insert('scan_jobs', [
     'scan_type' => 'quick', 'status' => 'running', 'started_at' => time() - 212400,
     'files_scanned' => 500000, 'threats_found' => 0,
-    'scan_path' => '/home/kbroadlines/public_html,/home/inditdel/public_html',
+    'scan_path' => '/home/acctk/public_html,/home/accti/public_html',
     'requested_by' => '@schedule',
 ]);
 
@@ -77,19 +77,19 @@ t_eq(3, MassDetection::limit(), 'and it is a setting, because a server with a '
 // ── Below the bound, nothing changes ───────────────────────────────────────
 
 MassDetection::reset();
-$finding('/home/kbroadlines/public_html/a.md', $SIG, 'kbroadlines');
+$finding('/home/acctk/public_html/a.md', $SIG, 'acctk');
 $r = MassDetection::allow($job, $SIG);
 t_ok($r['act'] === true,
      'ONE detection is just a detection: the bound must not change what the '
    . 'product does about ordinary findings, or it is a worse product');
 t_eq(1, $r['count'], 'and it reports what it counted');
 
-$finding('/home/kbroadlines/public_html/b.md', $SIG, 'kbroadlines');
+$finding('/home/acctk/public_html/b.md', $SIG, 'acctk');
 t_ok(MassDetection::allow($job, $SIG)['act'] === true, 'two is still fine');
 
 // ── At the bound: flag, halt, alarm ────────────────────────────────────────
 
-$finding('/home/inditdel/vendor/c.md', $SIG, 'inditdel');
+$finding('/home/accti/vendor/c.md', $SIG, 'accti');
 $r = MassDetection::allow($job, $SIG);
 t_ok($r['act'] === false,
      'AT THE BOUND THE PRODUCT STOPS ACTING: the third file is flagged, not '
@@ -167,7 +167,7 @@ t_ok(strpos((string) $ev['description'], 'has been halted') === false,
 
 // ── A different signature in the same scan is unaffected ───────────────────
 
-$finding('/home/kbroadlines/public_html/shell.php', $OTHER, 'kbroadlines');
+$finding('/home/acctk/public_html/shell.php', $OTHER, 'acctk');
 t_ok(MassDetection::allow($job, $OTHER)['act'] === true,
      'the bound is PER SIGNATURE: the one finding in that run that might be '
    . 'real is still acted on. A bound that disarmed the whole scanner would '

@@ -58,7 +58,7 @@ MassDetection::reset();
 // ── CASE 1: a REAL mass detection. 600 byte-identical ransom notes. ─────────
 
 $jobReal = $mkjob('real');
-$users   = ['kbroadlines', 'inditdel', 'vaultrun', 'pargolf'];
+$users   = ['acctk', 'accti', 'acctv', 'acctp'];
 for ($i = 1; $i <= 600; $i++) {
     $u = $users[$i % 4];
     $finding($jobReal, '/home/' . $u . '/public_html/.qtox_READ_ME_' . $i . '.txt',

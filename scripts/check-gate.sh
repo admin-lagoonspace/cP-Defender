@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# ServerScrub — is there a GREEN release-gate result for this commit?
+#
+#   bash scripts/check-gate.sh [REV]        REV defaults to HEAD
+#
+# Shakaal runs `bash tests/tiers/run.sh gate` (critical + major) on the GO
+# commit; on a clean tree it writes <git-common-dir>/serverscrub-gate/<commit>.txt.
+# Gabbar does not re-run the suite: scripts/publish.sh calls this, and the
+# release stops unless a stamp says
+#   result GREEN, exit 0, incomplete false, tier gate
+# for a commit G whose TREE is REV's tree except release bookkeeping
+# (VERSION, latest.json, dist/ as whole files; CHANGELOG.md only in its
+# "## [...]" headings; backend/config/config.php and frontend/index.html
+# only in lines where the old version became the new one) and the private
+# paths a release leaves out (docs/findings/). The tree, not the history:
+# a release is a squashed commit on main, never a descendant of the GO
+# commit, so an ancestry test refused every release (Gabbar, 17 Dec 2026).
+# A stamp for a commit with other code still never covers REV: the trees
+# differ in that code. Anything else changed
+# since G means the code being released is not the code that was judged
+# (Shakaal, 16 Dec 2026: a <script> in index.html rode on an older stamp).
+# A stamp must also list, as PASS, every critical and major row of G's own
+# tests/tiers/tiers.tsv: a hand-written stamp with no results was accepted.
+# The stamp is a convenience, not proof: anyone who can write the git dir
+# can forge one with every row.
+# Renames are never detected (--no-renames): a moved file is a deletion at
+# its old path, so `git mv backend/lib/X.php docs/findings/` is refused
+# (Shakaal, 17 Dec 2026: it passed GREEN, listed only by its new path).
+# Exit 0 covered, 1 not covered, 2 usage error.
+set -euo pipefail
+REV=${1:-HEAD}
+cd "$(dirname "$0")/.."
+TARGET=$(git rev-parse --verify -q "${REV}^{commit}") || { echo "check-gate: no such commit: $REV" >&2; exit 2; }
+GD="$(cd "$(git rev-parse --git-common-dir)" && pwd)/serverscrub-gate"
+ALLOWED='^(VERSION|latest\.json|dist/.*|docs/findings/.*)$'
+VERSION_ONLY='^(backend/config/config\.php|frontend/index\.html)$'
+
+# Every changed line of $3 between $1 and $2 is an old line with the old
+# version replaced by the new one; nothing else added, removed or moved.
+version_only() {
+  local v0 v1
+  v0=$(git show "$1:VERSION" 2>/dev/null | tr -d '\r\n ') ; v1=$(git show "$2:VERSION" 2>/dev/null | tr -d '\r\n ')
+  [[ $v0 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $v1 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  git diff --no-renames -U0 --no-color "$1" "$2" -- "$3" | awk -v a="$v0" -v b="$v1" '
+    function swap(s,   o, i) { o = ""; while ((i = index(s, a)) > 0) { o = o substr(s, 1, i - 1) b; s = substr(s, i + length(a)) } return o s }
+    /^(---|\+\+\+) / { next }
+    /^-/ { old[++no] = swap(substr($0, 2)); next }
+    /^\+/ { new[++nn] = substr($0, 2); next }
+    /^@@/ { if (no != nn) bad = 1; for (k = 1; k <= no; k++) if (old[k] != new[k]) bad = 1; no = 0; nn = 0 }
+    END { if (no != nn) bad = 1; for (k = 1; k <= no; k++) if (old[k] != new[k]) bad = 1; exit bad }'
+}
+
+# CHANGELOG.md between $1 and $2 differs only in "## [...]" heading lines
+# (and blank lines next to them): Unreleased renamed to the version.
+headings_only() {
+  git diff --no-renames -U0 --no-color "$1" "$2" -- CHANGELOG.md | awk '
+    /^(---|\+\+\+) / { next }
+    /^[-+]/ { l = substr($0, 2); sub(/\r$/, "", l); if (l != "" && l !~ /^## \[/) bad = 1 }
+    END { exit bad }'
+}
+
+# Every critical and major row of $1's tiers.tsv is PASS in stamp $2.
+rows_missing() {
+  local want
+  want=$(git show "$1:tests/tiers/tiers.tsv" 2>/dev/null | tr -d '\r' | awk -F'\t' '($1=="critical"||$1=="major") && ($2=="unit"||$2=="docker") {print $1"\t"$3}' | sort -u)
+  [[ -n $want ]] || { echo "no critical/major rows in tests/tiers/tiers.tsv"; return; }
+  comm -23 <(printf '%s\n' "$want") <(awk '/^--- results/{r=1;next} r' "$2" | tr -d '\r' | awk -F'\t' '$3=="PASS"{print $1"\t"$2}' | sort -u) | head -3 | tr '\t\n' ': '
+}
+
+field() { sed -n "s/^$1 //p" "$2" | head -1; }
+best=""; why=""
+if [[ -d $GD ]]; then
+  for f in "$GD"/*.txt; do
+    [[ -f $f ]] || continue
+    c=$(field commit "$f")
+    [[ $c =~ ^[0-9a-f]{40}$ && $(basename "$f" .txt) == "$c" ]] || continue
+    git cat-file -e "${c}^{commit}" 2>/dev/null || continue
+    if [[ $(field tier "$f") != gate || $(field result "$f") != GREEN || $(field exit "$f") != 0 || $(field incomplete "$f") != false ]]; then
+      why="${why}  ${c:0:7}: $(field result "$f") (exit $(field exit "$f"))"$'\n'; continue
+    fi
+    miss=$(rows_missing "$c" "$f")
+    if [[ -n $miss ]]; then why="${why}  ${c:0:7}: GREEN, but not a full gate result (no PASS for: $miss)"$'\n'; continue; fi
+    extra=""
+    while read -r p; do
+      [[ -z $p || $p =~ $ALLOWED ]] && continue
+      [[ $p =~ $VERSION_ONLY ]] && version_only "$c" "$TARGET" "$p" && continue
+      [[ $p == CHANGELOG.md ]] && headings_only "$c" "$TARGET" && continue
+      extra="${extra}${p}"$'\n'
+    done < <(git diff --no-renames --name-only "$c" "$TARGET")
+    extra=${extra%$'\n'}
+    if [[ -n $extra ]]; then
+      why="${why}  ${c:0:7}: GREEN, but $(printf '%s\n' "$extra" | wc -l | tr -d ' ') file(s) changed since, e.g. $(printf '%s\n' "$extra" | head -3 | tr '\n' ' ')"$'\n'; continue
+    fi
+    best=$f; break
+  done
+fi
+if [[ -n $best ]]; then
+  c=$(field commit "$best")
+  echo "release gate: GREEN for ${c:0:7} ($(field date "$best")), covers ${TARGET:0:7}"
+  awk '/^--- results/{r=1;next} r' "$best" | awk -F'\t' '{n[$1]++; if($3=="PASS")p[$1]++} END{for(t in n) printf "  %-9s %d/%d passed\n", t, p[t], n[t]}' | sort
+  exit 0
+fi
+echo "release gate: NO green gate result covers ${TARGET:0:7}." >&2
+[[ -n $why ]] && { echo "  results found, none usable:" >&2; printf '%s' "$why" >&2; }
+echo "  Shakaal: on a clean checkout of the GO commit, bash tests/tiers/run.sh gate" >&2
+echo "  (stamps are kept in $GD)" >&2
+exit 1

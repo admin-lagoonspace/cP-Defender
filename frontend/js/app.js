@@ -2812,8 +2812,46 @@ function renderWafHealth(h) {
     + (h.checked_at ? '<div style="opacity:.7;margin-top:4px">Checked ' + esc(new Date(h.checked_at * 1000).toLocaleString()) + '</div>' : '');
 }
 
+/* Scanner blocking (rules 30120-30131). The server validates and clamps every
+ * value; what it refused is listed back, never silently dropped. */
+async function loadScanBlock() {
+  if (!document.getElementById('waf-sb-limit')) { return; }
+  const res = Demo.active ? { success: true, data: { enabled: true, limit: 60, window: 60, block: 600, net_limit: 300, allow: [] } }
+                          : await API.get('waf/scanblock');
+  if (!res || !res.success || !res.data) { setText('waf-sb-badge', 'Unknown'); return; }
+  fillScanBlock(res.data);
+}
+
+function fillScanBlock(d) {
+  document.getElementById('waf-sb-enabled').checked = !!d.enabled;
+  document.getElementById('waf-sb-limit').value = d.limit;
+  document.getElementById('waf-sb-window').value = d.window;
+  document.getElementById('waf-sb-net').value = d.net_limit;
+  document.getElementById('waf-sb-block').value = d.block;
+  document.getElementById('waf-sb-allow').value = (d.allow || []).join('\n');
+  const b = document.getElementById('waf-sb-badge');
+  b.textContent = d.enabled ? 'On' : 'Off';
+  b.className = 'badge ' + (d.enabled ? 'badge-green' : 'badge-gray');
+}
+
+async function saveScanBlock() {
+  const v = id => document.getElementById(id).value;
+  const body = { enabled: document.getElementById('waf-sb-enabled').checked ? '1' : '0', limit: v('waf-sb-limit'),
+                 window: v('waf-sb-window'), net_limit: v('waf-sb-net'), block: v('waf-sb-block'), allow: v('waf-sb-allow') };
+  setText('waf-sb-msg', 'Saving…');
+  const res = Demo.active ? { success: true, data: { settings: Object.assign({ allow: [] }, body), rejected: [], apply: {} } }
+                          : await API.post('waf/scanblock', body);
+  if (!res || !res.success || !res.data) { setText('waf-sb-msg', 'Not saved: ' + ((res && res.error) || 'no answer')); return; }
+  fillScanBlock(res.data.settings);
+  const rej = res.data.rejected || [];
+  const ap = res.data.apply || {};
+  setText('waf-sb-msg', (rej.length ? 'Saved. Not addresses, left out: ' + rej.join(', ') + '. ' : 'Saved. ')
+          + (ap.applied === false ? (ap.message || 'The WAF config was not rewritten.') : ''));
+}
+
 async function loadWAF() {
   loadWafIngestState();
+  loadScanBlock();
   const [stats, cats] = await Promise.all([
     Demo.active ? Demo.mockWAFStats() : API.wafStats(),
     API.wafCats(),

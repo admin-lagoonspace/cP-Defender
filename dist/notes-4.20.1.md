@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- **The Mail Queue filter did nothing.** Type `inditdel`, press Search, get
+- **The Mail Queue filter did nothing.** Type `accti`, press Search, get
   *"57 of 57 matching"*.
 
   Text was only honoured when a **Field** had also been chosen, and the default

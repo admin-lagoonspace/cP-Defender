@@ -62,8 +62,8 @@ $home = $sandbox . '/home';
 Database::setSetting('quarantine_dir', $sandbox . '/quarantine-store');
 $qdir = Database::storagePath('quarantine') . '/' . date('Y-m-d');
 @mkdir($qdir, 0700, true);
-@mkdir($home . '/kbroadlines/public_html/node_modules/left-pad', 0755, true);
-@mkdir($home . '/inditdel/backups', 0755, true);
+@mkdir($home . '/acctk/public_html/node_modules/left-pad', 0755, true);
+@mkdir($home . '/accti/backups', 0755, true);
 
 $SIG = '{HEX}linux.ransom.sessionscribe.qtox.toxid.171.UNOFFICIAL';
 
@@ -73,7 +73,7 @@ Database::query(
   . 'files_scanned, threats_found, scan_path, requested_by) '
   . 'VALUES (?,?,?,?,?,?,?,?,?)',
     [12457, 'quick', 'running', time() - 212400, null, 1200000, 32003,
-     '/home/kbroadlines/public_html,/home/inditdel/public_html', '@schedule']
+     '/home/acctk/public_html,/home/accti/public_html', '@schedule']
 );
 $JOB = 12457;
 
@@ -109,19 +109,19 @@ $plant = function (string $path, string $content, ?string $sig = null,
 };
 $GLOBALS['sgHome'] = $home;
 
-$md1 = $plant($home . '/kbroadlines/public_html/node_modules/left-pad/README.md',
+$md1 = $plant($home . '/acctk/public_html/node_modules/left-pad/README.md',
               "# left-pad\n\nsha 4f8c3d1e9b7a2c5f8e1d0a3b6c9f2e5d8a1b4c7e\n");
-$md2 = $plant($home . '/kbroadlines/public_html/node_modules/left-pad/CHANGELOG.md',
+$md2 = $plant($home . '/acctk/public_html/node_modules/left-pad/CHANGELOG.md',
               "## 1.3.0\n\ncommit 9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b\n");
-$tar = $plant($home . '/inditdel/backups/site-2026-11-01.tar',
+$tar = $plant($home . '/accti/backups/site-2026-11-01.tar',
               str_repeat("TARDATA", 400));
-$gz  = $plant($home . '/inditdel/backups/db-2026-11-01.sql.gz',
+$gz  = $plant($home . '/accti/backups/db-2026-11-01.sql.gz',
               str_repeat("GZDATA", 300));
 /* The other signature from job 12457 -- the one finding in the run that looks
  * like it could be genuine. What matters here is only that it carries a
  * DIFFERENT signature NAME, so a scope aimed at the false positive can be
  * shown not to drag it back; the bytes are inert (see the note above). */
-$php = $plant($home . '/kbroadlines/public_html/shell.php',
+$php = $plant($home . '/acctk/public_html/shell.php',
               t_inert_payload('stands in for the one finding that may be real'),
               '{HEX}php.cmdshell.gifheader.400.UNOFFICIAL');
 
@@ -226,7 +226,7 @@ t_ok(!is_file($md2['path']), 'nothing was written');
 
 // ── A missing copy says where it looked ────────────────────────────────────
 
-$lost = $plant($home . '/kbroadlines/public_html/node_modules/left-pad/LICENSE.md', "MIT\n");
+$lost = $plant($home . '/acctk/public_html/node_modules/left-pad/LICENSE.md', "MIT\n");
 @unlink($lost['dest']);
 $r = QuarantineRestore::run(['id' => (string) $lost['id']], ['apply' => true]);
 t_eq(1, $r['skipped']['the quarantined copy is not on disk any more'] ?? 0,
@@ -239,7 +239,7 @@ t_ok(count(QuarantineRestore::searchedDirs()) >= 1,
 
 // ── Ownership and mode ─────────────────────────────────────────────────────
 
-$own = $plant($home . '/inditdel/backups/owned.tar', str_repeat('X', 100), null,
+$own = $plant($home . '/accti/backups/owned.tar', str_repeat('X', 100), null,
               ['prev_mode' => 0640]);
 $r = QuarantineRestore::run(['id' => (string) $own['id']], ['apply' => true]);
 t_eq(1, $r['restored'], 'a finding with a recorded mode is restored');

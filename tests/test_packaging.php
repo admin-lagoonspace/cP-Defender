@@ -319,7 +319,7 @@ t_contains($appJs2, "relLink.style.display = 'none'",
 
 // ── The download host ───────────────────────────────────────────────────────
 //
-// Moved from defender.lws-s1.com to serverscrub.com when the product got its
+// Moved from defender.example-prod.net to serverscrub.com when the product got its
 // own domain and cPanel account. The risk in a move like this is not the new
 // URL, it is the servers already running: each has the OLD host baked into
 // the update.sh on its disk and only learns the new one by taking an update.
@@ -344,14 +344,14 @@ t_ok($cdnAt !== false, 'and the new host is first, so it is the one that is actu
 $sync = (string) file_get_contents($repoRoot . '/scripts/cdn-sync.sh');
 t_contains($sync, '/home/serversc/public_html/releases',
      'the sync script writes into the new account\'s docroot');
-t_ok(strpos($sync, '/home/lwss1') === false, 'and no path still names the old account');
+t_ok(strpos($sync, '/home/srvacct') === false, 'and no path still names the old account');
 
 $hook = (string) file_get_contents($repoRoot . '/scripts/webhook.php');
-t_ok(strpos($hook, '/home/lwss1') === false,
+t_ok(strpos($hook, '/home/srvacct') === false,
      'nor does the webhook — its secret, trigger and log all moved with it');
 
 // History is left alone.
 $chg = (string) file_get_contents($repoRoot . '/CHANGELOG.md');
-t_ok(strpos($chg, 'defender.lws-s1.com') !== false,
+t_ok(strpos($chg, 'defender.example-prod.net') !== false,
      'the changelog still records the old host where releases genuinely used '
    . 'it — rewriting history to match a later move would make the record lie');

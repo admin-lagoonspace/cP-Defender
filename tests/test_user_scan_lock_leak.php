@@ -13,7 +13,7 @@
  *
  *     $ ps -eo pid,lstart,etime,cmd | grep scan.php
  *     2223916  Sun Nov 8 02:00:01 2026  2-11:10:13
- *       scan.php --job-id=12457 --path=/home/aaksh/public_html,… (~120 accounts)
+ *       scan.php --job-id=12457 --path=/home/accta/public_html,… (~120 accounts)
  *
  * UserScanRequest::lock() takes flock(LOCK_EX|LOCK_NB) on
  * /tmp/serverscrub/user-scans.lock and deliberately keeps the handle open,

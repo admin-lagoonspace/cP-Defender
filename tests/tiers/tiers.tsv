@@ -1,0 +1,285 @@
+tier	kind	item	incident
+major	unit	account_files	
+major	unit	account_reads_guarded	
+major	unit	account_writes_declared	
+critical	unit	act_or_report	
+major	unit	alfa_names	
+critical	unit	apache_alias_scope	
+major	unit	api_db_unavailable	
+major	unit	asset_cache	
+critical	unit	auth	
+major	unit	autoupdate	
+major	unit	backup_gate_off	
+major	unit	bash_locator	
+major	unit	blockchain_payload_eval	
+major	unit	blocklist	
+cosmetic	unit	botshield_describe	
+major	unit	botshield_paging	
+major	unit	bruteforce	
+major	unit	bruteforce_ladder	
+major	unit	cdn_latest_htaccess	
+major	unit	cdn_manifest_cache	
+major	unit	cdn_setup	
+major	unit	charmap_bound	
+cosmetic	unit	chart_labels	
+major	unit	clamd_engine	
+major	unit	clamd_engine_failures	
+critical	unit	cmsguard	
+major	unit	colon_calls	
+major	unit	config	
+major	unit	contain_active	
+major	unit	core_file_warning	
+major	unit	core_integrity	
+major	unit	core_links	
+major	unit	cpanel_menu_entry	
+major	unit	cron_and_cdn	
+major	unit	cron_backups	scheduler ran 3x from cron.d backup copies
+major	unit	dashboard_overview	
+major	unit	dashboard_scan_card	
+major	unit	dashboard_wiring	
+critical	unit	database	
+critical	unit	db_integrity	
+major	unit	dependencies	
+cosmetic	unit	design_tokens	
+major	unit	dropin_decrypt_eval	
+major	unit	encoded_and_run	
+major	unit	engine_fds	
+major	unit	engine_real_clamav	
+major	unit	eval_in_comment	
+major	unit	event_resolved	
+major	unit	firewall_rules_paging	
+major	unit	firewall_speed	
+critical	unit	firewalld_teardown	4.40.3: uninstall killed the test server's network
+critical	unit	foreign_owner	
+critical	unit	gate_plugin_fp	
+major	unit	gated_rules	
+critical	unit	genuine_by_hash	Dec 2026: genuine WP Toolkit / WPForms files quarantined
+critical	unit	genuine_files_monitor	Dec 2026: genuine WP Toolkit / WPForms files re-quarantined by the monitor
+critical	unit	genuine_tools	
+major	unit	geo_block_wipe	
+major	unit	goodbots	
+major	unit	heuristics	
+major	unit	htaccess_daemon	
+critical	unit	htaccess_guard	
+critical	unit	htaccess_handling	
+major	unit	httpflood	Oct 2026: distributed 404 scan, nothing watched it
+critical	unit	install_permissions	
+critical	unit	install_wiring	
+major	unit	integrity	
+major	unit	integrity_reads_guarded	
+major	unit	js_escape	
+major	unit	key_gated_uploader	
+major	unit	kit_monitor	
+major	unit	kit_rules	
+major	unit	kit_scan	
+major	unit	learned_hosts	
+critical	unit	learned_signatures	4.40.4 cand.: learned fingerprint re-took the genuine WP Toolkit file after upgrade
+critical	unit	legacy_csf_include_cleanup	
+critical	unit	legacy_waf_cleanup	
+major	unit	license	
+major	unit	license_grace	
+major	unit	linux_install_deps	
+major	unit	login_stealer	
+major	unit	login_stealer_variants	
+major	unit	mail_storage_skip	mdbox mail storage made scans crawl
+major	unit	mailguard	
+major	unit	mailqueue_filter	
+major	unit	mailqueue_prune	
+critical	unit	mass_bound_lever	Apr 2026 ransomware notes
+critical	unit	mass_detection_bound	Apr 2026 ransomware: qTox README notes, scan halted at 500
+critical	unit	mass_detection_no_halt	Apr 2026 ransomware notes: scan must not stop
+major	unit	module_fixes	
+major	unit	monitor	
+major	unit	monitor_account_open	
+major	unit	monitor_autoresume	
+major	unit	monitor_backup	
+major	unit	monitor_newdirs	
+major	unit	monitor_pause	
+cosmetic	unit	monitor_pause_wording	
+major	unit	monitor_queue	
+major	unit	monitor_resource_ui	
+major	unit	monitor_resources	
+major	unit	monitor_restart	
+major	unit	monitor_seo	
+major	unit	monitor_suppression	
+major	unit	monitor_virtfs	
+major	unit	monitor_watch_coverage	
+major	unit	monitor_watch_reload	
+cosmetic	unit	navigation	
+major	unit	needs_linux_gate	
+major	unit	networkguard	
+critical	unit	never_deleted_without_copy	
+critical	unit	official_checksums	
+critical	unit	official_files_never_lost	
+critical	unit	official_monitor	
+critical	unit	official_policy	
+major	unit	own_clamd	
+critical	unit	own_files	
+critical	unit	owner_pages_report_only	
+critical	unit	packaging	
+critical	unit	panel_admin_only	
+major	unit	panel_dispatch	
+major	unit	panel_helper	
+major	unit	panel_local	
+major	unit	panel_setup	
+major	unit	panel_split	
+major	unit	panel_web	
+major	unit	path_guard	
+critical	unit	pear_lock	
+critical	unit	plugin_gate_hashes	
+major	unit	preflight_says_why	
+major	unit	prevent_monitor	
+major	unit	prevent_policy	
+major	unit	prevent_report	
+major	unit	prevent_rules	
+critical	unit	projectsend_recognised	ProjectSend files flagged
+major	unit	proxy_ranges	
+major	unit	publish_worktree	
+critical	unit	quarantine_default	
+critical	unit	quarantine_inert	
+critical	unit	quarantine_other_writers	
+critical	unit	quarantine_refusals	
+critical	unit	quarantine_relocation	
+critical	unit	quarantine_rescan	
+critical	unit	quarantine_restore	
+critical	unit	quarantine_stop_the_loss	
+critical	unit	quarantine_storage	
+major	unit	quick_scan_whole_homedir	
+major	unit	realtime_containment	
+cosmetic	unit	rebrand	
+cosmetic	unit	refresh_feedback	
+critical	unit	release_mirror_verified	
+critical	unit	release_parts_together	
+critical	unit	release_payload	
+critical	unit	report_only_never_acts	
+major	unit	reseller_privilege	
+critical	unit	restore_mode	
+critical	unit	restore_refused	
+critical	unit	restore_scope_floor	
+major	unit	resume_deferral	
+major	unit	rootkit_tools	
+major	unit	router	
+major	unit	rule_excuses	
+major	unit	rule_speed	
+critical	unit	rule_withdrawal	
+major	unit	scan_card_sweep	
+major	unit	scan_concurrency	
+major	unit	scan_cpu_cap	
+major	unit	scan_log	
+major	unit	scan_skip_virtfs	
+major	unit	scan_speed_share	
+major	unit	scan_stall_reconcile	
+major	unit	scan_stop	
+major	unit	scan_threat_detail	
+major	unit	scan_types	
+major	unit	scanlog_paging	
+major	unit	scanner_progress	
+major	unit	scanner_virtfs	
+major	unit	schedule_drift	
+major	unit	schedule_status	
+major	unit	scheduler	
+major	unit	scheduler_lock	
+major	unit	seed_dec10	
+major	unit	seed_dec12	
+major	unit	self_healing_dropper	
+critical	unit	seo_oneliner_admins	
+major	unit	serv65_slow_file	
+major	unit	serv72_crafted_file	
+major	unit	serv72_memory	
+major	unit	serv73_rules_everywhere	
+major	unit	serv74_open_uploader	
+major	unit	serv75_disguised_php	
+critical	unit	serv76_toolkit_folder	WP Toolkit folder exemption too wide
+critical	unit	serv77_billing_modules	
+critical	unit	serv77_genuine_restore	
+major	unit	serv77_unpacked_late	
+major	unit	serv77_update_copies	
+critical	unit	serv82_file_manager	
+major	unit	serv82_neighbours	
+critical	unit	serv83_encoded_modules	
+critical	unit	serv84_core_updates	
+major	unit	serv85_weak_patterns	
+major	unit	serv88_panels_and_links	
+major	unit	serv88_scan_and_monitor_agree	
+major	unit	shell_php	
+critical	unit	sign_in	
+major	unit	signature_feeds	
+major	unit	signature_store	
+major	unit	signature_suppression	
+critical	unit	signin_limit	4.41.0 cand.: sign-in limit locked the owner out
+critical	unit	signin_owner_floods	4.41.0 cand.: one bot kept the owner out for 30+ min
+cosmetic	unit	site_redesign	
+critical	unit	site_redirect_away	
+major	unit	smaller_gaps	
+critical	unit	softaculous_config_copy	Softaculous files
+critical	unit	softaculous_signon	Softaculous one-time sign-on files flagged as malware
+cosmetic	unit	splash	
+major	unit	threat_actions	
+major	unit	threat_policy	
+major	unit	threats_paging	
+cosmetic	unit	top_status_pill	
+major	unit	ui_honesty	
+major	unit	ui_wiring	
+critical	unit	uninstall_options	
+major	unit	update_channels	
+critical	unit	update_corroboration	
+major	unit	update_corroboration_panel	
+critical	unit	update_exit_state	update reported success / rolled back silently
+major	unit	update_panel_stale_channel	
+critical	unit	update_space	
+major	unit	update_stale_channel	
+critical	unit	updater_selfoverwrite	
+major	unit	user_plugin	
+major	unit	user_scan_ignores_backup	
+major	unit	user_scan_live	
+major	unit	user_scan_lock_leak	
+major	unit	user_scan_request	
+major	unit	user_scan_window	
+major	unit	verdicts	
+major	unit	version	
+major	unit	waf_body_limits	
+major	unit	waf_categories_real	
+major	unit	waf_client_ip	
+critical	unit	waf_config_rollback	
+major	unit	waf_crs_tree	
+major	unit	waf_custom_rule	
+critical	unit	waf_deny_no_php	4.40.5: WordPress ran after our 403 via the cPanel error page (40/52 sites)
+critical	unit	waf_detectiononly_own_rules	4.40.4: WAF left in DetectionOnly, our rules only warned
+major	unit	waf_engine_claim	
+major	unit	waf_event_detail	
+major	unit	waf_events_paging	
+major	unit	waf_events_source	
+major	unit	waf_exclusions	
+critical	unit	waf_flavour	
+major	unit	waf_health	
+major	unit	waf_ingest_and_busy	
+critical	unit	waf_mode_one_control	two WAF mode controls disagreed on screen
+critical	unit	waf_no_apache	4.41.0 cand.: WAF offered and apache2-bin installed with no Apache
+major	unit	waf_parse	
+critical	unit	waf_pear_lfi	
+critical	unit	waf_restore_verified	
+critical	unit	waf_rollback_honesty	
+major	unit	waf_triage	
+cosmetic	unit	watch_coverage_line	
+critical	unit	wpconfig_repair	
+major	unit	wpdb_scanner	
+major	unit	wpdb_sweep_discovery	
+major	unit	write_paths	
+critical	docker	errordoc-matrix	4.40.5/4.40.6: PHP ran after a WAF deny; Elementor/Woo/classic saves must pass
+critical	docker	upgrade-keeps	4.40.4: WAF mode reset on install; settings, update honesty
+critical	docker	uninstall-network	4.40.3: uninstall killed the server's network
+critical	docker	waf-plain-httpd	4.41.0 cand.: WAF include written where plain Apache never reads it
+critical	docker	compose-suite	the whole unit suite on Linux, PHP 7.4, sqlite 3.26
+major	docker	selfcheck-truthful	16 Dec 2026 prod: post-update self-check FAIL 8 "Table missing" (php-cgi)
+major	docker	no-apache-waf	4.41.0 cand.: WAF offered without Apache; Debian distro rule set
+major	docker	linux-matrix	4.41.0: eight supported distributions
+critical	unit	monitor_pear_write	PEAR installer write caught when it lands (4.41.1)
+critical	unit	scanblock_hand_file	hand scanner rules 39000-39011 flagged, never moved (4.41.1)
+major	unit	selfcheck_php_cli	self-check used php-cgi: PASS 40 FAIL 8 on healthy 4.41.0 prod
+major	unit	suite_cleans_temp	12,000+ sg-* temp dirs (~14 GB) left by the suites
+critical	unit	update_without_rsync	standalone update/rollback without rsync (4.41.1)
+critical	unit	waf_docker_woo	WooCommerce traffic in the real-module WAF check
+critical	unit	waf_scanblock	spread /24 scan, 75% of traffic, refused before WordPress (4.41.1)
+critical	docker	waf-scanblock	16 Dec 2026 prod: spread /24 scan, 75% of traffic; refused before PHP, crawler not
+critical	unit	release_gate	4.41.0 shipped with a major the tiered suites caught; release needs a GREEN gate stamp
+critical	docker	waf-scanblock-real	4.41.1 cand.: shipped limits refused shoppers, Googlebot, CDN /24, the server itself

@@ -28,7 +28,7 @@
   nothing there.
 
 - `publish.sh` and `scripts/cdn-trigger-watch.sh` still named the old hosting
-  account (`lwss1`) after the move to `serverscrub.com`, so the "force a sync"
+  account (`srvacct`) after the move to `serverscrub.com`, so the "force a sync"
   instruction pointed at a path that does not exist.
 
 ---

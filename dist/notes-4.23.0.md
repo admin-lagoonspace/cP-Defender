@@ -6,14 +6,14 @@
 
 - **Downloads moved to serverscrub.com.** The product has its own domain and
   cPanel account, so the release channel moved from
-  `https://defender.lws-s1.com/serverscrub/code` to
+  `https://defender.example-prod.net/serverscrub/code` to
   `https://serverscrub.com/serverscrub/code`. The path is unchanged — only the
   host — so published URLs keep the same shape.
 
   Updated across the installer (`get.sh`), the updater (`update.sh`,
   `upgrade.sh`), the update checker, the build and publish scripts, the CDN
   sync script, the webhook, the install docs and the tests. The CDN-side paths
-  moved with the account: `/home/lwss1/...` became `/home/serversc/...`, and
+  moved with the account: `/home/srvacct/...` became `/home/serversc/...`, and
   the sync script's docroot is now `/home/serversc/public_html/serverscrub/code`
   — the new account serves the domain from `public_html` directly rather than
   from a per-domain folder.

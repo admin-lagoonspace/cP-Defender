@@ -98,6 +98,37 @@ sg_state_on_exit() {
     return 0
 }
 
+# ── Copying a directory over the install ──────────────────────────────────────
+# sg_sync_dir SRC DST [EXCLUDED_REL_PATH...]: make DST exactly SRC, keeping
+# DST's copy of each excluded path. rsync where it exists (--checksum: the
+# release's files all carry the ZIP epoch, so size+mtime would skip a changed
+# file of the same size), cp where it does not. Returns non-zero on failure.
+# Standalone servers often have no rsync; every "rsync ... && ok" here failed
+# without a word and the file check then blamed the package (Shakaal, 4.41.0).
+# SG_SYNC_TOOL=cp forces the cp path (tests).
+sg_sync_dir() {
+    local src=$1 dst=$2; shift 2
+    [[ -d "$src" ]] || return 1
+    if [[ "${SG_SYNC_TOOL:-}" != cp ]] && command -v rsync >/dev/null 2>&1; then
+        local ex=() e
+        for e in "$@"; do ex+=( "--exclude=${e}" ); done
+        mkdir -p "$dst" || return 1
+        rsync -a --checksum --delete ${ex[@]+"${ex[@]}"} "$src/" "$dst/"
+        return
+    fi
+    # Built beside DST and swapped in, so a failed copy leaves DST as it was.
+    local new="${dst}.sg-new.$$" old="${dst}.sg-old.$$" e
+    rm -rf "$new" "$old"
+    cp -a "$src" "$new" || { rm -rf "$new"; return 1; }
+    for e in "$@"; do
+        rm -rf "${new:?}/$e"
+        if [[ -e "$dst/$e" ]]; then mkdir -p "$(dirname "$new/$e")" && cp -a "$dst/$e" "$new/$e" || { rm -rf "$new"; return 1; }; fi
+    done
+    if [[ -e "$dst" ]]; then mv "$dst" "$old" || { rm -rf "$new"; return 1; }; fi
+    mv "$new" "$dst" || { [[ -e "$old" ]] && mv "$old" "$dst"; return 1; }
+    rm -rf "$old"
+}
+
 # ── Rollback ──────────────────────────────────────────────────────────────────
 # Armed only once the overlay starts. Before that nothing has been modified, so
 # a failure needs no repair — arming earlier would restore a snapshot over an
@@ -122,7 +153,8 @@ rollback() {
         # --checksum here too. A rollback that silently keeps a same-size file
         # from the failed version leaves a half-reverted install, which is
         # worse than either version on its own.
-        rsync -a --checksum --delete "${CODE_SNAPSHOT}/${dir}/" "${INSTALL_DIR}/${dir}/" 2>/dev/null             && ok "Restored code: ${dir}/"
+        if sg_sync_dir "${CODE_SNAPSHOT}/${dir}" "${INSTALL_DIR}/${dir}"; then ok "Restored code: ${dir}/"
+        else err "Could not restore ${dir}/ from ${CODE_SNAPSHOT}/${dir}: copy it back by hand"; fi
     done
     for file in "${UPDATE_FILES[@]}"; do
         [[ -f "${CODE_SNAPSHOT}/${file}" ]] || continue
@@ -237,8 +269,11 @@ GITHUB_BASE="https://raw.githubusercontent.com/${RELEASES_REPO}/${RELEASES_BRANC
 # other direction: a server that HAS taken this update, on a day the new host
 # is not yet reachable, still has somewhere to go. Remove it once no
 # installation predates the move.
-LEGACY_BASE="https://defender.lws-s1.com/releases"
+# The legacy mirror is named only by the operator (the old host's name is not
+# published here); empty, it is left out.
+LEGACY_BASE="${SG_LEGACY_BASE:-}"
 CHANNELS=("$CDN_BASE" "$LEGACY_BASE" "$GITHUB_BASE")
+_c=(); for _b in "${CHANNELS[@]}"; do [[ -n "$_b" ]] && _c+=("$_b"); done; CHANNELS=("${_c[@]}")
 # Explicit override wins and disables channel rotation
 [[ -n "${SG_MANIFEST_URL:-}" ]] && CHANNELS=("${SG_MANIFEST_URL%/latest.json}")
 MANIFEST_URL="${CHANNELS[0]}/latest.json"
@@ -1247,11 +1282,16 @@ for dir in "${UPDATE_DIRS[@]}"; do
     #
     # Comparing checksums costs a hash of ~1 MB of code. Trusting a timestamp
     # we do not control costs a silent non-update.
-    rsync -a --checksum --delete \
-        --exclude='backend/config/mode.php' \
-        --exclude='backend/signatures/custom.sig' \
-        "$src/" "$dst/" \
-        && ok "Updated: ${dir}/"
+    # The excludes are relative to the directory being copied (as rsync's
+    # were, which matched nothing under a leading backend/); the user-data
+    # restore below puts mode.php and custom.sig back either way.
+    sg_sync_dir "$src" "$dst" config/mode.php signatures/custom.sig || {
+        err "Could not copy ${dir}/ into ${INSTALL_DIR}: nothing past this point was applied."
+        state_failed "Update failed: could not copy ${dir}/"
+        rollback || true
+        exit 1
+    }
+    ok "Updated: ${dir}/"
 done
 
 for file in "${UPDATE_FILES[@]}"; do

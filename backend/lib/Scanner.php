@@ -2385,7 +2385,7 @@ class Scanner {
      * Nothing a CUSTOMER owns is on this list. Until 4.37.11 it also pruned
      * 'node_modules', '.git', '.svn', 'cache' and '.cache' by name, at every
      * depth, for every scan type. The April 2026 qTox dropper sat at
-     * /home/officialwebspace/.cache/.<41 hex> -- inside a directory this list
+     * /home/accto/.cache/.<41 hex> -- inside a directory this list
      * told every scan, full included, never to open. A name is not a reason to
      * trust a directory: an attacker picks the name. What stays is either
      * not customer content at all (kernel pseudo-filesystems, bind-mounted

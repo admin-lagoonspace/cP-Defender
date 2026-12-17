@@ -14,7 +14,7 @@
 #
 # It does ONE real thing: `-t` walks the config that our include points at,
 # follows IncludeOptional globs, and fails on a DUPLICATE SecRule id. That is
-# the actual fault that took host.lws-s1.com down on 7 Nov:
+# the actual fault that took host.example-prod.net down on 7 Nov:
 #
 #   AH00526: Syntax error on line 56 of .../REQUEST-913-SCANNER-DETECTION.conf
 #   ModSecurity: Found another rule with the same id

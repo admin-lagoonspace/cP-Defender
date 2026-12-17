@@ -56,7 +56,7 @@ $benign = t_inert_payload('stands in for a line of ai-bolit that was flagged');
 
 [$id, $path] = mkFinding($sandbox, 'procu2.php', $benign);
 
-$r = Verdicts::clearThreat($id, 'Imunify360 engine', 'rohan');
+$r = Verdicts::clearThreat($id, 'Imunify360 engine', 'operator1');
 t_ok(!empty($r['success']), 'a finding with a readable file can be cleared');
 t_eq(hash('sha256', $benign), $r['sha256'] ?? '',
      'the verdict records the hash of the bytes actually on disk');

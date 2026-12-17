@@ -1008,7 +1008,7 @@ class Heuristics
          * skipped directories must not report clean coverage.
          *
          * `.cache` is the one that cost something. The hidden PHP droppers on
-         * this server lived in /home/officialwebspace/.cache/, re-executed
+         * this server lived in /home/accto/.cache/, re-executed
          * every minute from a user crontab, and were invisible to a FULL scan
          * for that reason. (`.cpanel/caches/` was reachable only because
          * `caches` is not `cache`, which is how arbitrary the prune is.)
@@ -1289,7 +1289,7 @@ class Heuristics
     public const CLAM_ACTING = ['kit_upload_stub', 'goto_flattened_dropper', 'dropin_decrypt_eval', 'blockchain_payload_eval', 'key_gated_uploader'];
 
     /** Rules whose files are quarantined with a copy, never deleted, whatever policy_high_action says. */
-    public const QUARANTINE_ONLY = ['goto_flattened_dropper', 'standalone_file_manager', 'key_gated_uploader', 'eval_by_variable_name', 'php_in_core_assets',
+    public const QUARANTINE_ONLY = ['goto_flattened_dropper', 'pear_installer_write', 'standalone_file_manager', 'key_gated_uploader', 'eval_by_variable_name', 'php_in_core_assets',
                                     'one_time_admin_creator', 'open_upload_page', 'php_disguised', 'eval_in_repeated_dir',
                                     'attack_toolkit_file', 'copied_site_config', 'shell_behind_login', 'packed_loader', 'login_password_stealer'];
 

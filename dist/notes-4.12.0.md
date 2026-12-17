@@ -39,8 +39,8 @@ the panel reported nothing wrong.
 ### Fixed
 
 - **The queue viewer named the wrong customer.** Every
-  `bgkgvs@host.lws-s1.com` row was attributed to `lwss1`, because it resolved
-  the *domain* — and the server's own hostname belongs to `lwss1`. Technically
+  `acctb@host.example-prod.net` row was attributed to `srvacct`, because it resolved
+  the *domain* — and the server's own hostname belongs to `srvacct`. Technically
   correct ownership, materially useless: seventy messages pointed the operator
   at an account that had nothing to do with them.
 

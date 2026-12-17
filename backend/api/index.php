@@ -1115,6 +1115,17 @@ function routeWAF(string $action, string $method, array $body, array $q, ?array 
         Logger::info('WAF install: ' . ($r['success'] ? 'ok' : ($r['error'] ?? 'failed')));
         return ['success' => (bool)$r['success'], 'data' => $r, 'error' => $r['error'] ?? null];
     }
+    // Scanner blocking (rules 39000-39011): limits and allow-list. Saving
+    // rewrites the WAF config in the mode it is in.
+    if ($action === 'scanblock') {
+        if ($method === 'POST') {
+            Auth::requireRole('admin', $user);
+            $r = WAFScanBlock::save($body);
+            $r['apply'] = WAFInstaller::reapplyConfig();
+            return ['success' => true, 'data' => $r];
+        }
+        return ['success' => true, 'data' => WAFScanBlock::settings()];
+    }
     if ($action === 'engine-mode' && $method === 'POST') {
         Auth::requireRole('admin', $user);
         $r = WAFInstaller::setMode((string)($body['mode'] ?? ''));

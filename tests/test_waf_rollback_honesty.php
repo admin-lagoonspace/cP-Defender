@@ -18,7 +18,7 @@
  * returns 'rolled_back' => true unconditionally. So when the restore fails the
  * product reports a rollback that did not happen, and the config Apache
  * rejected is still on disk -- which is precisely the state that took
- * host.lws-s1.com down for 132 accounts:
+ * host.example-prod.net down for 132 accounts:
  *
  *     AH00526: Syntax error on line 56 of .../REQUEST-913-SCANNER-DETECTION.conf
  *     ModSecurity: Found another rule with the same id

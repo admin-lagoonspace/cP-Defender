@@ -57,6 +57,15 @@ class Database {
         }
     }
 
+    /**
+     * Drop the connection; the next query opens a new one. On Windows an open
+     * SQLite file cannot be deleted, which left 56,239 test sandboxes behind.
+     */
+    public static function close(): void {
+        self::$pdo = null;
+        gc_collect_cycles();
+    }
+
     public static function get(): PDO {
         if (self::$pdo === null) {
             $db_path = SG_DB;

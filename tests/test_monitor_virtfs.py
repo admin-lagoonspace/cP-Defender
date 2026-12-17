@@ -28,7 +28,7 @@ spec = importlib.util.spec_from_file_location('sg_monitor_virtfs', DAEMON)
 mon = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mon)
 
-for p in ('/home/virtfs/lwss1/usr/local/backuply/license.php',
+for p in ('/home/virtfs/srvacct/usr/local/backuply/license.php',
           '/home/virtfs/newinfoblog/usr/local/cpanel/whostmgr/docroot/cgi/softaculous/enduser/license.php',
           '/home2/virtfs/u/usr/local/x.php', '/home/virtfs'):
     ok(bool(mon.BUILTIN_SKIP.search(p)), 'skipped: ' + p)
@@ -37,7 +37,7 @@ for p in ('/home/alice/public_html/virtfs/index.php', '/home/virtfsuser/public_h
           '/home/alice/public_html/wp-content/plugins/x/license.php'):
     ok(not mon.BUILTIN_SKIP.search(p), 'still watched: ' + p)
 
-ok(mon.add_watch_tree(None, None, {}, '/home/virtfs/lwss1', 0,
+ok(mon.add_watch_tree(None, None, {}, '/home/virtfs/srvacct', 0,
                       {'excludes': set(), 'max_watches': 10}, None, None) == 0,
    'no watch is ever added under /home/virtfs')
 

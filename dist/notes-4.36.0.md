@@ -126,7 +126,7 @@
   must not report clean coverage.
 
   `.cache` is the one that cost something: the hidden PHP droppers on this
-  server lived in `/home/officialwebspace/.cache/`, re-executed every minute
+  server lived in `/home/accto/.cache/`, re-executed every minute
   from a user crontab, and were invisible to a *full* scan for that reason.
   (`.cpanel/caches/` was reachable only because `caches` is not `cache`.)
   Removing the prune needs per-account depth and file-count bounds that do not

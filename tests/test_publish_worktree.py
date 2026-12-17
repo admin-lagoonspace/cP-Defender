@@ -6,7 +6,7 @@ separate `git worktree` at ../cP-Defender-release, because the main checkout
 held three concurrent workstreams and publish.sh's `git add -A -- <dir>` would
 have swept them into a customer release. The run died on its fourth line:
 
-    [x] Not a git repo: /c/Users/rohan/OneDrive/code/cP-Defender-release
+    [x] Not a git repo: /c/Users/<user>/code/cP-Defender-release
     EXIT=1
 
 The check was `[[ -d .git ]]`. In a worktree `.git` is a FILE containing

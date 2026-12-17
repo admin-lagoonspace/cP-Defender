@@ -5055,6 +5055,75 @@ def foreign_owner(path):
     return None
 
 
+# PEAR's installer as a file writer (3 Dec 2026): "/?+config-create+/<?=...?>
+# +/home/<acct>/public_html/x.php" wrote a web shell at the path named in the
+# request. A new PHP file is tied to such a request in the account's Apache
+# domain logs: config-create and this file's path, not refused (403), logged
+# 0-5 s before the file's mtime. Bounded: files written in the last minute,
+# at most 20 domains x 4 logs, the last 256 KB of each. Python 3.6.
+DOMLOG_DIRS = [d for d in os.environ.get('SG_DOMLOG_DIRS', '/usr/local/apache/domlogs:/etc/apache2/logs/domlogs').split(':') if d]
+_PEAR_RECENT = 60
+_PEAR_WINDOW = (-1, 5)
+_PEAR_TAIL = 262144
+_PEAR_LINE = re.compile(r'\[(\d{2}/\w{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})\] "\S+ (\S+)[^"]*" (\d{3})')
+
+
+def pear_written(path, mtime=None):
+    """('pear_installer_write', 'critical') when a PEAR config-create request wrote this file, else None."""
+    from urllib.parse import unquote_plus
+    p = str(path).replace('\\', '/')
+    if not _PHP_NAME.search(p.lower()):
+        return None
+    m = re.match(r'^/home\d*/([a-z0-9][a-z0-9_.-]{0,31})/(.+)$', p)
+    if not m:
+        return None
+    user, rel = m.group(1), m.group(2)
+    try:
+        if mtime is None:
+            mtime = os.stat(p).st_mtime
+    except OSError:
+        return None
+    if time.time() - mtime > _PEAR_RECENT:
+        return None
+    logs = []
+    for d in (account_domains(p) or [])[:20]:
+        for base in DOMLOG_DIRS:
+            for f in (base + '/' + d, base + '/' + d + '-ssl_log', base + '/' + user + '/' + d, base + '/' + user + '/' + d + '-ssl_log'):
+                if f not in logs and os.path.isfile(f) and not os.path.islink(f):
+                    logs.append(f)
+    for f in logs:
+        try:
+            with open(f, 'rb') as fh:
+                fh.seek(0, 2)
+                size = fh.tell()
+                fh.seek(max(0, size - _PEAR_TAIL))
+                tail = fh.read(_PEAR_TAIL)
+        except OSError:
+            continue
+        for raw in tail.split(b'\n'):
+            low = raw.lower()
+            if b'config' not in low and b'%63' not in low and b'%43' not in low:
+                continue
+            lm = _PEAR_LINE.search(raw.decode('latin-1'))
+            if not lm or lm.group(3) == '403':
+                continue
+            url = lm.group(2)
+            for _ in range(3):
+                nxt = unquote_plus(url)
+                if nxt == url:
+                    break
+                url = nxt
+            if not re.search(r'(?:^|[\s?&])config-create\s+/', url, re.I) or rel not in url:
+                continue
+            try:
+                t = datetime.datetime.strptime(lm.group(1), '%d/%b/%Y:%H:%M:%S %z').timestamp()
+            except ValueError:
+                continue
+            if _PEAR_WINDOW[0] <= mtime - t <= _PEAR_WINDOW[1]:
+                return ('pear_installer_write', 'critical')
+    return None
+
+
 def scan(path, max_size=None):
     try:
         sz = os.path.getsize(path)
@@ -5103,6 +5172,9 @@ def scan(path, max_size=None):
             return official_fingerprint(data)
         if product_changed(path, data):
             return ('SG.WP.product_file_changed', 'high')
+        pw = pear_written(path)
+        if pw:
+            return ('SG.WP.' + pw[0], pw[1])
         # Conjunction rules first. When both fire, the heuristic names
         # something the operator can act on ("an authenticated upload shell")
         # where the flat pattern says "long_b64".

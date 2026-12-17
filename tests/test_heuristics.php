@@ -338,7 +338,7 @@ foreach ([
 
 // Customer paths must NEVER be excluded by default -- that is the entire
 // coverage of this product.
-foreach (['/home/bgkgvs/public_html/wp-content/x.php',
+foreach (['/home/acctb/public_html/wp-content/x.php',
           '/home/alice/public_html/index.php',
           '/home/x/public_html/wp-content/mu-plugins/health-monitor.php'] as $live) {
     t_ok(!Heuristics::isExcluded($live),

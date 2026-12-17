@@ -26,7 +26,7 @@
 
       Why they were skipped:
         132 account(s): Error: Class "UserScanRequest" not found at UserReport.php:478
-          e.g. aaksh, aavvarjunlogisti, aditihospitality
+          e.g. accta, acctlog, aditihospitality
 
 ---
 

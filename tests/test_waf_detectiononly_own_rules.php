@@ -36,7 +36,11 @@ foreach ([30110, 30111, 30112, 30113] as $id) {
     t_ok(preg_match('/"id:' . $id . ',[^"]*ctl:ruleEngine=On[^"]*,deny,/', $c) === 1,
          "rule $id turns the engine on for its request before it denies: in DetectionOnly a bare deny only warned (the 200 on prod)");
 }
-t_eq(4, preg_match_all('/ctl:ruleEngine=On/', $c), 'only our four critical rules force blocking; nothing else in our config does');
+// 4.41.1 changed this on purpose: the four scanner refusals (WAFScanBlock,
+// 30123-30126) also force blocking, on the last link of their chains. Nothing
+// else may: the count stays exact.
+t_eq(8, preg_match_all('/ctl:ruleEngine=On/', $c), 'only our four critical rules and the four scanner refusals force blocking; nothing else in our config does');
+t_eq(4, substr_count(WAFScanBlock::render(), 'ctl:ruleEngine=On'), 'and four of them are the scanner refusals, from WAFScanBlock');
 
 // 2. Loud when only watching.
 $claim = WAFInstaller::engineClaim(true, '/etc/x/crs', 30, 'detectiononly', true, true);

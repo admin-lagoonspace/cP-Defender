@@ -20,7 +20,7 @@ reputation once.
   - **Queue depth** (`exim -bpc`). 93,255 queued is not a busy day.
   - **Send rate** per account per hour, default 500.
   - **The sending script.** exim's `cwd=` on a locally injected message names
-    the directory that sent it. This is the signal that turns *"inditdel is
+    the directory that sent it. This is the signal that turns *"accti is
     sending a lot"* into *"this form on this site is the relay"* — the part
     that took hours to establish manually.
   - **Authenticated sends** (`A=dovecot_login:…`), which are a *different*

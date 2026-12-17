@@ -120,7 +120,7 @@ foreach ([
     'install.sh',
 ] as $f) {
     $body = (string) file_get_contents($repo . '/' . $f);
-    t_ok(!preg_match('#/home/lwss1|lwss1/(bin|logs)#', $body),
+    t_ok(!preg_match('#/home/srvacct|srvacct/(bin|logs)#', $body),
          'THE HALF-DONE MOVE: ' . $f . ' does not still point at the old '
        . 'hosting account — being told to run a path that does not exist '
        . 'costs a round trip and leaves the operator unsure what happened');

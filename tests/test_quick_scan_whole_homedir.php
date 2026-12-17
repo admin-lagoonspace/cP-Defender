@@ -4,7 +4,7 @@
  * and a bounded account is reported incomplete -- never clean.
  *
  * In April 2026 a root-level qTox run left a dropper at
- * /home/officialwebspace/.cache/.<41 hex>. No scan this product could run
+ * /home/accto/.cache/.<41 hex>. No scan this product could run
  * would ever have opened that directory:
  *
  *   - quick walked each account's public_html and nothing else;

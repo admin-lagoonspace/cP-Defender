@@ -5,7 +5,7 @@
 ### Fixed
 
 - **WAF events named the proxy, not the attacker.** On a live server the
-  attacker list opened with the machine's own address, `51.68.163.24`, at
+  attacker list opened with the machine's own address, `203.0.113.24`, at
   1,780 hits, and loopback fourth at 848. Neither was an attack from the box:
   both are cPanel's nginx, which proxies to Apache for accounts with caching
   enabled, and ModSecurity writes its audit-log section A from the

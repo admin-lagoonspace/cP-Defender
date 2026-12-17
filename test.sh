@@ -4,7 +4,7 @@
 # Run from the server AFTER install:  bash test.sh
 # ═══════════════════════════════════════════════════════════════════════════════
 
-INSTALL_DIR="/usr/local/serverscrub"
+INSTALL_DIR="${SG_TEST_INSTALL_DIR:-/usr/local/serverscrub}"   # override: tests only
 PASS=0; FAIL=0; WARN=0
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'
@@ -14,6 +14,23 @@ pass() { echo -e "  ${GREEN}[PASS]${NC} $*"; ((++PASS)); return 0; }
 fail() { echo -e "  ${RED}[FAIL]${NC} $*"; ((++FAIL)); return 0; }
 warn() { echo -e "  ${YELLOW}[WARN]${NC} $*"; ((++WARN)); return 0; }
 section() { echo -e "\n${CYAN}${BOLD}── $* ──${NC}"; }
+
+# ── A real CLI PHP ────────────────────────────────────────────────────────────
+# Not `php` from PATH. In the update's environment on a cPanel server `php`
+# was php-cgi: every `php -r` printed php-cgi's usage, and this check reported
+# "Table missing" for all seven tables and the sign-in as FAILED on a server
+# whose database and panel were fine (PASS 40 FAIL 8, 4.41.0 on prod). Each
+# candidate is asked its SAPI and only "cli" is used, as install.sh and
+# update.sh do. SG_PHP, when install.sh passes it, is tried first.
+PHP=""
+for _c in "${SG_PHP:-}" "$(command -v php 2>/dev/null)" \
+          /usr/local/cpanel/3rdparty/bin/php \
+          /opt/cpanel/ea-php83/root/usr/bin/php /opt/cpanel/ea-php82/root/usr/bin/php \
+          /opt/cpanel/ea-php81/root/usr/bin/php /usr/local/bin/php /usr/bin/php; do
+  [[ -n "$_c" && -x "$_c" ]] || continue
+  if [[ "$("$_c" -r 'echo PHP_SAPI;' 2>/dev/null)" == "cli" ]]; then PHP="$_c"; break; fi
+done
+unset _c
 
 echo ""
 echo -e "${CYAN}${BOLD}ServerScrub — Test Suite${NC}"
@@ -51,13 +68,19 @@ fi
 # ── 3. PHP & extensions ───────────────────────────────────────────────────────
 section "PHP & Extensions"
 
-command -v php >/dev/null 2>&1 && pass "PHP found: $(php -r 'echo PHP_VERSION;')" || fail "PHP not found"
-php -r "new PDO('sqlite::memory:'); echo 'ok';" 2>/dev/null | grep -q ok && pass "PDO SQLite extension available" || fail "PDO SQLite not available"
-php -r "echo function_exists('json_encode') ? 'ok' : 'no';" | grep -q ok && pass "JSON extension available"       || fail "JSON extension missing"
+if [[ -z "$PHP" ]]; then
+  # Every check below needs PHP; without it they are not run, and that is a
+  # failure here, not a list of missing tables.
+  fail "No CLI PHP found (php-cgi cannot run these checks). Install php-cli, or run: SG_PHP=/path/to/php bash test.sh"
+  echo ""; echo -e "  ${GREEN}PASS: ${PASS}${NC}   ${RED}FAIL: ${FAIL}${NC}   ${YELLOW}WARN: ${WARN}${NC}"; exit 1
+fi
+pass "PHP found: ${PHP} ($("$PHP" -r 'echo PHP_VERSION;'))"
+"$PHP" -r "new PDO('sqlite::memory:'); echo 'ok';" 2>/dev/null | grep -q ok && pass "PDO SQLite extension available" || fail "PDO SQLite not available"
+"$PHP" -r "echo function_exists('json_encode') ? 'ok' : 'no';" | grep -q ok && pass "JSON extension available"       || fail "JSON extension missing"
 
 # The command line and the scan workers load the same files. With one missing,
 # an install once reported success and every command ended in a fatal error.
-if _CLI_OUT="$(php "${INSTALL_DIR}/backend/cli/serverscrub.php" version 2>&1)"; then
+if _CLI_OUT="$("$PHP" "${INSTALL_DIR}/backend/cli/serverscrub.php" version 2>&1)"; then
   pass "Command line starts"
 else
   fail "The command line does not start: $(echo "$_CLI_OUT" | head -1 | cut -c1-200)"
@@ -68,13 +91,13 @@ section "Database Schema"
 
 DB="${INSTALL_DIR}/database/serverscrub.db"
 if [[ -f "$DB" ]]; then
-  TABLES=$(php -r "\$pdo = new PDO('sqlite:$DB'); \$rows = \$pdo->query(\"SELECT name FROM sqlite_master WHERE type='table' ORDER BY name\")->fetchAll(PDO::FETCH_COLUMN); echo implode(',', \$rows);" 2>/dev/null)
+  TABLES=$("$PHP" -r "\$pdo = new PDO('sqlite:$DB'); \$rows = \$pdo->query(\"SELECT name FROM sqlite_master WHERE type='table' ORDER BY name\")->fetchAll(PDO::FETCH_COLUMN); echo implode(',', \$rows);" 2>/dev/null)
 
   for TBL in scan_jobs threats firewall_rules waf_events security_events settings cron_log; do
     echo "$TABLES" | grep -q "$TBL" && pass "Table: $TBL" || fail "Table missing: $TBL"
   done
 
-  INST_MODE_DB=$(php -r "\$pdo = new PDO('sqlite:$DB'); \$r = \$pdo->query(\"SELECT value FROM settings WHERE key='install_mode'\")->fetch(PDO::FETCH_COLUMN); echo \$r ?: 'not set';" 2>/dev/null)
+  INST_MODE_DB=$("$PHP" -r "\$pdo = new PDO('sqlite:$DB'); \$r = \$pdo->query(\"SELECT value FROM settings WHERE key='install_mode'\")->fetch(PDO::FETCH_COLUMN); echo \$r ?: 'not set';" 2>/dev/null)
   [[ "${INST_MODE_DB}" == "${INSTALL_MODE}" ]] && pass "DB install_mode = ${INST_MODE_DB}" || warn "DB install_mode='${INST_MODE_DB}' (expected '${INSTALL_MODE}')"
 fi
 
@@ -82,7 +105,7 @@ fi
 # No sign-in is tried: there is no built-in account, and this script does not know the real one.
 section "Panel sessions (direct PHP)"
 
-SESSION_RESULT=$(php -r "define('SG_ROOT', '$INSTALL_DIR'); define('SG_DB', '$INSTALL_DIR/database/serverscrub.db'); define('SG_LOGS', '$INSTALL_DIR/logs'); define('JWT_EXPIRY', 28800); require_once '$INSTALL_DIR/backend/lib/Auth.php'; \$d = Auth::verifyToken(Auth::generateToken('self-test', 'user')); echo (\$d['sub'] ?? '') === 'self-test' ? 'SESSION_OK' : 'SESSION_FAIL';" 2>&1)
+SESSION_RESULT=$("$PHP" -r "define('SG_ROOT', '$INSTALL_DIR'); define('SG_DB', '$INSTALL_DIR/database/serverscrub.db'); define('SG_LOGS', '$INSTALL_DIR/logs'); define('JWT_EXPIRY', 28800); require_once '$INSTALL_DIR/backend/lib/Auth.php'; \$d = Auth::verifyToken(Auth::generateToken('self-test', 'user')); echo (\$d['sub'] ?? '') === 'self-test' ? 'SESSION_OK' : 'SESSION_FAIL';" 2>&1)
 
 echo "$SESSION_RESULT" | grep -q "SESSION_OK" && pass "Panel sessions are signed with this server's own key" || fail "Panel sessions FAILED: $SESSION_RESULT"
 

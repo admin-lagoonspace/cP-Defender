@@ -117,7 +117,7 @@ $runner = function (array $fixture): callable {
     };
 };
 
-// bgkgvs_wp840: 148 administrators, inserted by SQL. Two of them shown.
+// acctb_wp840: 148 administrators, inserted by SQL. Two of them shown.
 $sc = new WPDatabaseScanner($runner([
     'capabilities' => [
         ['ID' => 1, 'user_login' => 'alice', 'user_email' => 'alice@example.com',

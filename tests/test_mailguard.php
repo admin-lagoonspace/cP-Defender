@@ -22,15 +22,15 @@ MailGuard::ensureSchema();
 // The relay. Locally injected by PHP, so U= is the cPanel account and cwd=
 // names the site — the field that turns "this account sends a lot" into
 // "this site is the relay".
-$relay = '2026-10-18 09:30:01 1aBcDe-0001-AB <= wordpress@caiteyefilm.com '
-       . 'U=inditdel P=local S=4211 id=x@caiteyefilm.com T="Thank you" '
-       . 'cwd=/home/inditdel/caiteyefilm.com for victim@example.net';
+$relay = '2026-10-18 09:30:01 1aBcDe-0001-AB <= wordpress@shopdemo.com '
+       . 'U=accti P=local S=4211 id=x@shopdemo.com T="Thank you" '
+       . 'cwd=/home/accti/shopdemo.com for victim@example.net';
 
 $p = MailGuard::parseLine($relay);
 t_eq('arrival', $p['kind'], 'an accepted message is recognised');
-t_eq('inditdel', $p['account'], 'and attributed to the cPanel account via U=');
+t_eq('accti', $p['account'], 'and attributed to the cPanel account via U=');
 t_eq('script', $p['source'], 'as a script-injected send');
-t_eq('/home/inditdel/caiteyefilm.com', $p['script'],
+t_eq('/home/accti/shopdemo.com', $p['script'],
      'and cwd= names the site that sent it — the finding that took hours by hand');
 t_eq(4211, $p['bytes'], 'with the message size');
 t_eq(1, $p['recipients'], 'and its recipient count');
@@ -65,7 +65,7 @@ t_eq(null, MailGuard::parseLine('total nonsense with no markers'),
 
 // ── Attribution helpers ─────────────────────────────────────────────────────
 
-t_eq('inditdel', MailGuard::accountForPath('/home/inditdel/caiteyefilm.com'),
+t_eq('accti', MailGuard::accountForPath('/home/accti/shopdemo.com'),
      'an account is read from a /home path');
 t_eq('bob', MailGuard::accountForPath('/home2/bob/public_html'),
      'including /home2, which large servers use');
@@ -73,10 +73,10 @@ t_eq(null, MailGuard::accountForPath('/tmp/whatever'),
      'and a path outside /home yields nothing rather than a guess');
 
 $map = sys_get_temp_dir() . '/sg-mg-' . getmypid() . '-tud';
-file_put_contents($map, "caiteyefilm.com: inditdel\nexample.com: alice\n");
-t_eq('inditdel', MailGuard::accountForDomain('caiteyefilm.com', $map),
+file_put_contents($map, "shopdemo.com: accti\nexample.com: alice\n");
+t_eq('accti', MailGuard::accountForDomain('shopdemo.com', $map),
      'a domain maps to its account');
-t_eq('inditdel', MailGuard::accountForDomain('mail.caiteyefilm.com', $map),
+t_eq('accti', MailGuard::accountForDomain('mail.shopdemo.com', $map),
      'and so does a subdomain, via its parent');
 t_eq(null, MailGuard::accountForDomain('somebodyelse.net', $map),
      'an unknown domain maps to nothing');
@@ -96,7 +96,7 @@ $db = Database::get();
 $db->prepare("INSERT INTO mail_activity
                 (bucket, account, source, script, sent, recipients, failed, frozen, bytes)
               VALUES (?,?,?,?,?,?,?,?,?)")
-   ->execute([$bucket, 'inditdel', 'script', '/home/inditdel/caiteyefilm.com',
+   ->execute([$bucket, 'accti', 'script', '/home/accti/shopdemo.com',
               1690, 1690, 240, 0, 7100000]);
 
 $f = MailGuard::evaluate();
@@ -104,8 +104,8 @@ $burst = array_values(array_filter($f, fn($x) => $x['type'] === 'account_send_bu
 t_eq(1, count($burst), 'the relay is reported');
 t_eq('critical', $burst[0]['severity'],
      'as critical — 1,690/hour is more than three times the threshold');
-t_contains($burst[0]['what'], 'inditdel', 'naming the account');
-t_contains($burst[0]['what'], 'caiteyefilm.com',
+t_contains($burst[0]['what'], 'accti', 'naming the account');
+t_contains($burst[0]['what'], 'shopdemo.com',
      'and the site, which is what makes the finding actionable');
 t_contains($burst[0]['what'], '1,690', 'with the actual rate');
 t_contains($burst[0]['action'], 'Contact Form 7',
@@ -393,7 +393,7 @@ foreach (['mailnull', 'magicspam', 'nobody', 'root', 'cpanel', 'dovecot',
           '(unattributed)', ''] as $sys) {
     t_ok(MailGuard::isSystemAccount($sys), "\"$sys\" is a system account");
 }
-foreach (['inditdel', 'blubuys', 'alice', 'shop1'] as $cust) {
+foreach (['accti', 'acctu', 'alice', 'shop1'] as $cust) {
     t_ok(!MailGuard::isSystemAccount($cust), "\"$cust\" is a customer account");
 }
 t_ok(MailGuard::isSystemAccount('MailNull'),
@@ -407,14 +407,14 @@ $ins = Database::get()->prepare(
        (bucket, account, source, script, sent, recipients, failed, frozen, bytes)
      VALUES (?,?,?,?,?,?,?,?,?)");
 $ins->execute([$bk, 'mailnull', 'script', null, 3114, 3114, 0, 0, 1000]);
-$ins->execute([$bk, 'inditdel', 'script', null, 1273, 1273, 0, 0, 1000]);
+$ins->execute([$bk, 'accti', 'script', null, 1273, 1273, 0, 0, 1000]);
 $ins->execute([$bk, 'magicspam', 'script', null, 900, 900, 0, 0, 1000]);
 
 $f = MailGuard::evaluate();
 $bursts = array_values(array_filter($f, fn($x) => $x['type'] === 'account_send_burst'));
 t_eq(1, count($bursts),
      'only the real customer account is reported as a sending burst');
-t_contains($bursts[0]['what'], 'inditdel', 'and it is the right one');
+t_contains($bursts[0]['what'], 'accti', 'and it is the right one');
 t_ok(!(strpos($bursts[0]['what'], 'mailnull') !== false),
      'mailnull is NOT reported as an account sending spam');
 
@@ -557,7 +557,7 @@ t_contains($gmq, "mq-state", 'which carries the frozen filter across');
 $nowB = (int)(floor(time() / 3600) * 3600);
 
 $old  = date('Y-m-d H:i:s', time() - 86400 * 3)
-      . ' 1xJFfR-00000008NEJ-2fc1 <= a@b U=inditdel P=local S=1208 for c@d.com';
+      . ' 1xJFfR-00000008NEJ-2fc1 <= a@b U=accti P=local S=1208 for c@d.com';
 $b = MailGuard::lineBucket($old);
 t_ok($b !== null, 'a dated log line yields a bucket');
 t_ok($b < $nowB - 3600,
@@ -589,9 +589,9 @@ t_contains($mgRaw, '$undated',
 
 // ── Sender attribution: the local part, not the hostname's owner ────────────
 //
-// FROM A LIVE SERVER. The queue viewer labelled every `bgkgvs@host.lws-s1.com`
-// row with the account `lwss1`, because it resolved the DOMAIN -- and
-// host.lws-s1.com is owned by lwss1. Technically correct, materially useless:
+// FROM A LIVE SERVER. The queue viewer labelled every `acctb@host.example-prod.net`
+// row with the account `srvacct`, because it resolved the DOMAIN -- and
+// host.example-prod.net is owned by srvacct. Technically correct, materially useless:
 // it pointed the operator at the wrong customer for seventy messages.
 //
 // WordPress sends as <account>@<server hostname> whenever a site has no From
@@ -625,7 +625,7 @@ $routing = '2026-10-20 20:12:46 1xIDrJ-00000003IyZ-0Kvz == furkan131993@gmail.co
          . '<Furkan131993@gmail.com> routing defer: retry time not reached';
 $rate    = '2026-10-19 01:58:57 1xIgCl-00000001IUJ-47QB == a@b.com R=dnslookup '
          . 'T=remote_smtp defer (-46): SMTP error from remote mail server after end '
-         . 'of data: 421-4.7.0 [51.68.163.24 21] Gmail has detected an unusual rate '
+         . 'of data: 421-4.7.0 [203.0.113.24 21] Gmail has detected an unusual rate '
          . 'of unsolicited mail';
 $full    = '2026-10-16 20:30:51 1xAbCd-00000001AAA-1234 == furkan131993@gmail.com '
          . 'R=dnslookup defer (-44): SMTP error from remote mail server after '
@@ -665,11 +665,11 @@ t_contains($e['action'], 'exinext',
 
 // Reasons are normalised so identical failures aggregate. Without this a
 // thousand rate limits are a thousand distinct strings and count as one each.
-$a = MailGuard::failureReason(str_replace('51.68.163.24', '1.2.3.4', $rate));
+$a = MailGuard::failureReason(str_replace('203.0.113.24', '1.2.3.4', $rate));
 $b = MailGuard::failureReason($rate);
 t_eq($b['reason'], $a['reason'],
      'the same failure from a different IP normalises to the same reason');
-t_ok(!(strpos($b['reason'], '51.68.163.24') !== false),
+t_ok(!(strpos($b['reason'], '203.0.113.24') !== false),
      'the IP is stripped');
 t_ok(!(strpos($b['reason'], '1xIgCl') !== false),
      'and the message id');

@@ -2,7 +2,7 @@
 /**
  * The Mail Queue filter must actually filter.
  *
- * Reported from a live panel: Field left at its default, "inditdel" typed into
+ * Reported from a live panel: Field left at its default, "accti" typed into
  * Text, Search pressed — and the result was "57 of 57 matching". The filter
  * had done nothing.
  *
@@ -20,7 +20,7 @@ require_once __DIR__ . '/assert.php';
 // hunted, the rest from elsewhere.
 $bp = '';
 for ($i = 1; $i <= 6; $i++) {
-    $who = ($i <= 2) ? 'inditdel@host.lws-s1.com' : "other$i@kbroadlines.com";
+    $who = ($i <= 2) ? 'accti@host.example-prod.net' : "other$i@acctk.com";
     $bp .= sprintf(" %dh  1.2K 1abcD%d-000%dAB-XY <%s>\n          rcpt%d@elsewhere.com\n\n",
                    $i, $i, $i, $who, $i);
 }
@@ -33,30 +33,30 @@ $parsed['built_at'] = time();
 file_put_contents($cache, json_encode($parsed));
 register_shutdown_function(function () use ($cache) { @unlink($cache); });
 
-$r = MailQueue::search(['text' => 'inditdel', 'field' => '']);
+$r = MailQueue::search(['text' => 'accti', 'field' => '']);
 t_eq(2, $r['matched'],
      'THE REPORTED BUG: text typed with no field chosen now SEARCHES sender, '
    . 'recipient and id, instead of silently matching everything');
 
-t_eq(2, MailQueue::search(['text' => 'inditdel', 'field' => 'any'])['matched'],
+t_eq(2, MailQueue::search(['text' => 'accti', 'field' => 'any'])['matched'],
      'and "any" does the same explicitly');
-t_eq(2, MailQueue::search(['text' => 'inditdel', 'field' => 'from'])['matched'],
+t_eq(2, MailQueue::search(['text' => 'accti', 'field' => 'from'])['matched'],
      'sender search matches');
-t_eq(0, MailQueue::search(['text' => 'inditdel', 'field' => 'to'])['matched'],
+t_eq(0, MailQueue::search(['text' => 'accti', 'field' => 'to'])['matched'],
      'recipient search does not — the fields are honoured, not merged');
 t_eq(1, MailQueue::search(['text' => 'rcpt3', 'field' => 'to'])['matched'],
      'but a real recipient does');
 
-t_eq(4, MailQueue::search(['text' => 'inditdel', 'field' => '', 'negate' => 1])['matched'],
+t_eq(4, MailQueue::search(['text' => 'accti', 'field' => '', 'negate' => 1])['matched'],
      'NOT inverts the match');
 
-t_eq(2, MailQueue::search(['text' => 'inditdel@host.lws-s1.com',
+t_eq(2, MailQueue::search(['text' => 'accti@host.example-prod.net',
                            'field' => 'from', 'op' => 'equals'])['matched'], 'equals');
-t_eq(2, MailQueue::search(['text' => 'inditdel',
+t_eq(2, MailQueue::search(['text' => 'accti',
                            'field' => 'from', 'op' => 'starts'])['matched'], 'begins with');
-t_eq(2, MailQueue::search(['text' => 'lws-s1.com',
+t_eq(2, MailQueue::search(['text' => 'example-prod.net',
                            'field' => 'from', 'op' => 'ends'])['matched'], 'ends with');
-t_eq(0, MailQueue::search(['text' => 'INDITDEL', 'field' => 'from',
+t_eq(0, MailQueue::search(['text' => 'ACCTI', 'field' => 'from',
                            'op' => 'equals'])['matched'] === 2 ? 1 : 0,
      'matching is case-insensitive');
 

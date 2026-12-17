@@ -1,7 +1,7 @@
 # Quick-scan blindspot, and the mass-detection bound that would have made it worse
 
 **Asked for:** "a note" to Wasooli covering the two defects exposed by the
-2026-11-13 review of the host.lws-s1.com ransomware incident.
+2026-11-13 review of the host.example-prod.net ransomware incident.
 **Status:** ready-for-wasooli
 **Size:** Item 1 — Z. Item 2 — Z. (Both are fixes to shipped or about-to-ship
 behaviour. Neither adds a feature; see "Sizing" at the end.)
@@ -19,13 +19,13 @@ to `*.sorry`. It never touched `/var/lib/mysql`, never touched site content and
 never touched PHP, so all 118 sites kept serving and **nobody noticed for six
 and a half months**. 58,597 notes were still live on disk when it was found;
 ~160,000 had been quarantined; 1,864 `.sorry` stubs. CPGuard was installed and
-running throughout — `/home/pnpwebdesign/.cpguard/bforce.db.sorry` is the proof
+running throughout — `/home/acctn/.cpguard/bforce.db.sorry` is the proof
 — and reported none of it. Everything is now cleaned: 0 notes, 0 stubs, no data
 lost.
 
 Separately, hidden PHP droppers named `.<41 hex>` under
-`/home/officialwebspace/`, `/home/officialwebspace/.cache/` and
-`/home/themmw/`, mtime 2026-08-28 11:31, re-executed every minute from user
+`/home/accto/`, `/home/accto/.cache/` and
+`/home/acctm/`, mtime 2026-08-28 11:31, re-executed every minute from user
 crontabs. Contained 2026-11-11.
 
 ---
@@ -59,7 +59,7 @@ Every artifact of both infections was outside `public_html`:
 - notes in `$HOME`, `.cpanel/caches/config/`, `tmp/webalizer/`, `.cphorde/`,
   `.subaccounts/`, `ssl/`
 - droppers in `$HOME` and `.cache/`
-- the one that settles it: `/home/pnpwebdesign/.cpanel/caches/config/README.md`,
+- the one that settles it: `/home/acctn/.cpanel/caches/config/README.md`,
   inside a `drwx------` directory
 
 So the nightly sweep could not have found either infection at any point in six
@@ -70,7 +70,7 @@ droppers from a FULL scan.** `Scanner::SCAN_SKIP_DIRS`
 (`backend/lib/Scanner.php:939`) prunes `'cache', '.cache'` by name at every
 depth, and both walkers (`walkFiles()` and `getPhpFiles()`, the latter building
 its prune regex from the same constant at line ~1402) honour it. The
-officialwebspace droppers lived in `/home/officialwebspace/.cache/`. They were
+accto droppers lived in `/home/accto/.cache/`. They were
 pruned from every scan of any type. Wasooli must resolve this: `.cache` cannot
 stay an unconditional prune. (`.cpanel/caches/` was not pruned — `caches` does
 not equal `cache` — so the notes there were reachable by a full scan.)

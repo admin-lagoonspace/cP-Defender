@@ -14,7 +14,7 @@ and its `.cache` prune fix are reused here by reference, not restated. Item 2
 ## What the user is actually trying to achieve
 
 Malware on this server was found outside `public_html` (the qTox dropper at
-`/home/officialwebspace/.cache/.<41 hex>`, the bgkgvs web shell context). A
+`/home/accto/.cache/.<41 hex>`, the acctb web shell context). A
 "quick" scan that only reads web roots tells the operator an account is clean
 when it has not looked where compromises actually lived. The user wants quick
 to mean "every account, all of it" while still being meaningfully faster than

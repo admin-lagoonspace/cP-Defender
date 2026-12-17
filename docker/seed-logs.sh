@@ -32,7 +32,7 @@ ts() { date '+%d/%b/%Y:%H:%M:%S %z'; }
 # ── 1. A direct connection ────────────────────────────────────────────────────
 cat >> "$AUDIT" <<EOF
 --aa000001-A--
-[$(ts)] Xf8aQwAAQEAAAaa 20.46.43.126 41022 51.68.163.24 443
+[$(ts)] Xf8aQwAAQEAAAaa 20.46.43.126 41022 203.0.113.24 443
 --aa000001-B--
 GET /.env HTTP/1.1
 Host: acct3.test
@@ -79,7 +79,7 @@ EOF
 # ── 3. The same, with a forged header in front of the real one ────────────────
 cat >> "$AUDIT" <<EOF
 --aa000003-A--
-[$(ts)] Xf8aQwAAQEAAAcc 51.68.163.24 33440 51.68.163.24 80
+[$(ts)] Xf8aQwAAQEAAAcc 203.0.113.24 33440 203.0.113.24 80
 --aa000003-B--
 GET /wp-content/plugins/hellopress/wp_filemanager.php HTTP/1.0
 Host: shopfront.test
@@ -128,7 +128,7 @@ EOF
 for i in 1 2 3 4 5 6; do
 cat >> "$AUDIT" <<EOF
 --bb00000${i}-A--
-[$(ts)] Xf8aQwAAQEAAAe${i} 198.51.100.42 4411${i} 51.68.163.24 443
+[$(ts)] Xf8aQwAAQEAAAe${i} 198.51.100.42 4411${i} 203.0.113.24 443
 --bb00000${i}-B--
 POST /shop/checkout HTTP/1.1
 Host: shopfront.test
@@ -152,7 +152,7 @@ mkdir -p "$(dirname "$SECURE")"
 for i in $(seq 1 9); do
     echo "$(date '+%b %e %H:%M:%S') host sshd[$((2000+i))]: Failed password for invalid user admin from 45.148.10.9 port 5$((1000+i)) ssh2" >> "$SECURE"
 done
-echo "$(date '+%b %e %H:%M:%S') host sshd[2100]: Accepted publickey for root from 24.150.90.129 port 50022 ssh2" >> "$SECURE"
+echo "$(date '+%b %e %H:%M:%S') host sshd[2100]: Accepted publickey for root from 198.51.100.129 port 50022 ssh2" >> "$SECURE"
 
 LOGIN=/usr/local/cpanel/logs/login_log
 mkdir -p "$(dirname "$LOGIN")"
@@ -162,7 +162,7 @@ done
 
 MAILLOG=/var/log/maillog
 for i in $(seq 1 6); do
-    echo "$(date '+%b %e %H:%M:%S') host dovecot: imap-login: Disconnected (auth failed, 1 attempts): user=<info@addons.test>, method=PLAIN, rip=91.240.118.4, lip=51.68.163.24" >> "$MAILLOG"
+    echo "$(date '+%b %e %H:%M:%S') host dovecot: imap-login: Disconnected (auth failed, 1 attempts): user=<info@addons.test>, method=PLAIN, rip=91.240.118.4, lip=203.0.113.24" >> "$MAILLOG"
 done
 
 # ── An Exim queue with messages old enough to prune ───────────────────────────

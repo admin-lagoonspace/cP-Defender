@@ -2,7 +2,7 @@
 /**
  * A SCAN MUST NOT STOP FINDING THINGS BECAUSE IT FOUND A LOT OF THINGS.
  *
- * 2026-04-30, host.lws-s1.com, 132 accounts. Something with root privilege
+ * 2026-04-30, host.example-prod.net, 132 accounts. Something with root privilege
  * wrote a qTox ransom note named README.md into effectively every directory of
  * every account, and renamed every database-shaped file (.sql, .db, .sqlite,
  * .bak) to *.sorry. It never touched /var/lib/mysql, never touched site

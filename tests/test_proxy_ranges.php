@@ -35,7 +35,7 @@ t_ok(!ProxyRanges::inRange('104.16.0.1', '2606:4700::/32'),
 t_ok(!ProxyRanges::inRange('garbage', '104.16.0.0/13'), 'nonsense does not match');
 
 // Ordinary addresses, including the attackers from this incident.
-foreach (['185.177.72.49', '8.8.8.8', '51.68.163.24', '213.209.159.11'] as $ip) {
+foreach (['185.177.72.49', '8.8.8.8', '203.0.113.24', '213.209.159.11'] as $ip) {
     t_ok(ProxyRanges::nameFor($ip) === null, $ip . ' is not a proxy address');
 }
 

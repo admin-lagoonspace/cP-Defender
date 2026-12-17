@@ -6,7 +6,7 @@
 
 - **Quick scan now covers each account's whole home directory, mail
   included, and no scan skips `.cache` any more.** The April 2026 dropper sat
-  at `/home/officialwebspace/.cache/.<41 hex>`. Quick walked only
+  at `/home/accto/.cache/.<41 hex>`. Quick walked only
   `public_html`, and every scan type, full included, pruned `cache`, `.cache`,
   `node_modules`, `.git` and `.svn` by name at every depth, so no scan could
   ever have opened the directory it was in; the 57-hour full scan walked

@@ -938,6 +938,32 @@ WAFEOF
   rm -f "$_SG_WAF_SCRIPT"
 fi
 
+# Hand-written scanner rules (ModSecurity ids 39000-39011) from before 4.41.1.
+# ServerScrub's scanner blocking (30120-30131) replaces them, with the limits
+# and allow-list in the panel; a hand file left in place keeps refusing at its
+# own limits whatever the panel says. The ids do not collide, so Apache keeps
+# loading. Flagged, not removed: it is the operator's file. Only the two
+# conf.d folders, top level, are read.
+_sg_scanblock_hand_files() {
+  local _d _f
+  for _d in "$@"; do
+    [[ -d "$_d" ]] || continue
+    for _f in "$_d"/*.conf; do
+      [[ -f "$_f" ]] || continue
+      grep -Eq 'id:390(0[0-9]|1[01])[,"]' "$_f" 2>/dev/null && echo "$_f"
+    done
+  done
+  return 0
+}
+_SG_HAND="$(_sg_scanblock_hand_files /etc/apache2/conf.d /etc/httpd/conf.d)"
+if [[ -n "$_SG_HAND" ]]; then
+  while IFS= read -r _f; do
+    warn "Hand-written scanner rules found: ${_f} (ids 39000-39011)."
+    warn "  ServerScrub's scanner blocking (WAF page) replaces them. To use the panel's limits and allow-list:"
+    warn "  mv '${_f}' /root/ && apachectl -t && apachectl graceful"
+  done <<< "$_SG_HAND"
+fi
+
 # ═══ INSTALL-ONLY SECTIONS (skipped in --register-only mode) ═══════════════════
 if ! $REGISTER_ONLY; then
 
@@ -2968,7 +2994,7 @@ if [[ -f "$TEST_SCRIPT" ]]; then
   info "Waiting 10 seconds for services to settle…"
   sleep 10
   echo ""
-  bash "$TEST_SCRIPT"
+  SG_PHP="${SG_PHP:-}" bash "$TEST_SCRIPT"
   TEST_EXIT=$?
 else
   warn "test.sh not found in ${SCRIPT_DIR} — skipping verification"

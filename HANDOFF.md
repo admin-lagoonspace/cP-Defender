@@ -1,6 +1,6 @@
 # ServerScrub — Work Handoff (resume in Claude Code)
 
-**Repo:** `admin-lagoonspace/cP-Defender` (GitHub, **public**) · working copy `C:\Users\rohan\OneDrive\code\cP-Defender`
+**Repo:** `admin-lagoonspace/cP-Defender` (GitHub, **public**) · working copy `C:\Users\<user>\code\cP-Defender`
 **Target version this cycle:** `3.5.0` (bumped in files, **not built/committed yet**)
 **Last committed:** `a6ab948` — v3.4.1 (local commit; **not pushed**)
 **Product:** cPanel/WHM + standalone Linux server security suite (malware scan, firewall, WAF, rootkit, real-time monitor). PHP backend + vanilla JS frontend + Python monitor daemon.

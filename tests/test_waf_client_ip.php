@@ -4,7 +4,7 @@
  *
  * On a live server the attacker list read:
  *
- *     51.68.163.24   1780      <- the server's OWN address
+ *     203.0.113.24   1780      <- the server's OWN address
  *     20.217.186.29  1485
  *     20.46.43.126   1288
  *     127.0.0.1       848      <- nginx
@@ -63,7 +63,7 @@ t_eq([], WAF::forwardedChain(''), 'an absent header is an empty chain');
 // gets reported and firewalled.
 $spoofed = WAF::resolveClientIp([
     'ip_address' => '127.0.0.1',
-    'server_ip'  => '51.68.163.24',
+    'server_ip'  => '203.0.113.24',
     'xff'        => '8.8.8.8, 20.218.73.251',
 ]);
 t_eq('20.218.73.251', $spoofed['ip'],
@@ -76,8 +76,8 @@ t_eq('8.8.8.8, 20.218.73.251', $spoofed['chain'],
 
 // ── The server's own address is a proxy, not an attacker ───────────────────
 $own = WAF::resolveClientIp([
-    'ip_address' => '51.68.163.24',
-    'server_ip'  => '51.68.163.24',
+    'ip_address' => '203.0.113.24',
+    'server_ip'  => '203.0.113.24',
     'xff'        => '20.218.73.251',
 ]);
 t_eq('20.218.73.251', $own['ip'],
@@ -86,8 +86,8 @@ t_eq('20.218.73.251', $own['ip'],
    . 'Section A hands us the server address for that same connection, so this '
    . 'needs no configured list of our own IPs to spot');
 
-t_ok(WAF::isProxyAddress('51.68.163.24', '51.68.163.24'), 'our own IP is a proxy address');
-t_ok(!WAF::isProxyAddress('51.68.163.24', '203.0.113.9'),
+t_ok(WAF::isProxyAddress('203.0.113.24', '203.0.113.24'), 'our own IP is a proxy address');
+t_ok(!WAF::isProxyAddress('203.0.113.24', '203.0.113.9'),
      'but the same address is a genuine client when it is not OUR server — '
    . 'the test is identity with this connection, not a hardcoded range');
 t_ok(WAF::isProxyAddress('127.0.0.1'), 'loopback is a proxy address');
@@ -98,7 +98,7 @@ t_ok(!WAF::isProxyAddress('20.46.43.126'), 'a routable address is not');
 // ── A direct connection's headers are only the client's claim ──────────────
 $direct = WAF::resolveClientIp([
     'ip_address' => '20.46.43.126',
-    'server_ip'  => '51.68.163.24',
+    'server_ip'  => '203.0.113.24',
     'xff'        => '8.8.8.8',
 ]);
 t_eq('20.46.43.126', $direct['ip'],
@@ -115,7 +115,7 @@ t_eq('direct', $direct['source'], 'and it is labelled as coming from the connect
 // through Cloudflare.
 $cf = WAF::resolveClientIp([
     'ip_address' => '127.0.0.1',
-    'server_ip'  => '51.68.163.24',
+    'server_ip'  => '203.0.113.24',
     'xff'        => '20.218.73.251, 162.158.1.1',
     'cf_ip'      => '20.218.73.251',
 ]);
@@ -127,7 +127,7 @@ t_eq('cf-connecting-ip', $cf['source'],
 
 $forged = WAF::resolveClientIp([
     'ip_address' => '127.0.0.1',
-    'server_ip'  => '51.68.163.24',
+    'server_ip'  => '203.0.113.24',
     'xff'        => '20.218.73.251',          // nginx saw the attacker
     'cf_ip'      => '8.8.8.8',                // and the attacker claimed this
 ]);
@@ -136,7 +136,7 @@ t_eq('20.218.73.251', $forged['ip'],
    . 'Cloudflare — the proxy-written address wins over the claimed one');
 
 $cfOnly = WAF::resolveClientIp([
-    'ip_address' => '127.0.0.1', 'server_ip' => '51.68.163.24', 'cf_ip' => '20.218.73.251',
+    'ip_address' => '127.0.0.1', 'server_ip' => '203.0.113.24', 'cf_ip' => '20.218.73.251',
 ]);
 t_eq('cf-connecting-ip-uncorroborated', $cfOnly['source'],
      'with no chain to corroborate it the header is still used, but labelled '
@@ -149,7 +149,7 @@ t_ok(!WAF::cidrMatch('162.158.1.1', '2606:4700::/32'),
      'and a v4 address never matches a v6 range, whatever its bits look like');
 
 // ── Nothing to resolve it with is said, not guessed ───────────────────────
-$blind = WAF::resolveClientIp(['ip_address' => '127.0.0.1', 'server_ip' => '51.68.163.24']);
+$blind = WAF::resolveClientIp(['ip_address' => '127.0.0.1', 'server_ip' => '203.0.113.24']);
 t_eq('127.0.0.1', $blind['ip'], 'with no header the proxy address is kept');
 t_eq('proxy-unresolved', $blind['source'],
      'AND NAMED: an unattributable event is a fact about the log. Inventing a '
@@ -206,7 +206,7 @@ t_contains($tri, 'should ever be firewalled',
 
 // ── The report does not name the server as its own attacker ────────────────
 //
-// isLocalOrPrivate caught loopback and let 51.68.163.24 through, because it
+// isLocalOrPrivate caught loopback and let 203.0.113.24 through, because it
 // IS a public address -- it just happens to be this machine. It led the
 // attacker list with 1,780 hits, and the report's top line is exactly what an
 // operator acts on first.

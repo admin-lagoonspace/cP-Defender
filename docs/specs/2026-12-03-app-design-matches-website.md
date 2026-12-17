@@ -315,7 +315,7 @@ is not acceptable.
 ## Branch base and dependencies
 
 - **Base on tag `v4.39.1`.** The main checkout
-  (`C:\Users\rohan\OneDrive\code\cP-Defender`) is on
+  (`C:\Users\<user>\code\cP-Defender`) is on
   `fix/stale-channel-read-and-frozen-cdn` with VERSION 4.37.9 and an
   uncommitted, *older* copy of `website/`. `main` is at 4.38.1 and does not
   contain v4.39.1 (`git merge-base --is-ancestor v4.39.1 main` is false).

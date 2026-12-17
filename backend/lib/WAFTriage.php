@@ -128,7 +128,7 @@ class WAFTriage
      * This server's own addresses.
      *
      * NEEDED BECAUSE THE WORST ROW IN THE REPORT WAS PUBLIC. Filtering
-     * loopback and RFC1918 caught 127.0.0.1 and let 51.68.163.24 -- the
+     * loopback and RFC1918 caught 127.0.0.1 and let 203.0.113.24 -- the
      * machine itself -- stand as the busiest attacker on the server with
      * 1,780 hits. An operator acting on the report's top line would have
      * firewalled their own web server.

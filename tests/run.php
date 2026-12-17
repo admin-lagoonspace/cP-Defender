@@ -37,6 +37,30 @@ $total = 0; $failed = 0; $failures = [];
 // step to have run them with a pass.
 $deferred = [];
 
+// One temp folder for the whole run, given to every test through TMPDIR,
+// TEMP and TMP (PHP's sys_get_temp_dir() and Python's tempfile read them), and
+// removed at the end. Tests that forgot to clean up left 73,642 sg-* folders,
+// about 14 GB, in %TEMP%.
+$runTmp = rtrim(str_replace('\\', '/', sys_get_temp_dir()), '/') . '/sg-run-' . getmypid() . '-' . mt_rand(1000, 9999);
+// 0755, not 0700: tests that drop to `nobody` (panel_split, signin_limit,
+// panel_setup.py) must reach their sandbox inside it. With 0700 their attack
+// was never tried and the assertion that it was failed in Docker.
+@mkdir($runTmp, 0755, true);
+@chmod($runTmp, 0755);
+if (is_dir($runTmp)) {
+    putenv('TMPDIR=' . $runTmp); putenv('TEMP=' . $runTmp); putenv('TMP=' . $runTmp);
+    register_shutdown_function(function () use ($runTmp) {
+        if (!is_dir($runTmp)) { return; }
+        $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($runTmp, FilesystemIterator::SKIP_DOTS),
+                                            RecursiveIteratorIterator::CHILD_FIRST);
+        foreach ($it as $f) {
+            if ($f->isLink() || !$f->isDir()) { @chmod($f->getPathname(), 0600); @unlink($f->getPathname()); }
+            else { @chmod($f->getPathname(), 0700); @rmdir($f->getPathname()); }
+        }
+        @rmdir($runTmp);
+    });
+}
+
 foreach ($files as $file) {
     $name = basename($file, '.php');
     echo "\n" . substr($name, 5) . "\n";

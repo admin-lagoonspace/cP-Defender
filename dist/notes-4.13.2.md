@@ -5,8 +5,8 @@
 ### Fixed
 
 - **The "Release Notes" link 404'd.** It pointed at
-  `https://defender.lws-s1.com/serverscrub/code/v<version>/CHANGELOG.md`, and
-  that CDN has never been populated — every `defender.lws-s1.com` path returns
+  `https://defender.example-prod.net/serverscrub/code/v<version>/CHANGELOG.md`, and
+  that CDN has never been populated — every `defender.example-prod.net` path returns
   404. The *download* survives this because `update.sh` walks both channels and
   falls back to the GitHub mirror; **a single link in the panel has no
   fallback**, so it simply broke.

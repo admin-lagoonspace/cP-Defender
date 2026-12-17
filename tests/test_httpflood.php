@@ -55,10 +55,10 @@ t_ok(isset($never['203.0.113.55']),
 t_contains($never['203.0.113.55'], 'panel', 'and the reason says why');
 
 // The Brute Force allow list governs both, so there is one list to maintain.
-Database::setSetting('bf_whitelist', '51.68.163.24, 24.150.90.129');
+Database::setSetting('bf_whitelist', '203.0.113.24, 198.51.100.129');
 $never = HttpFlood::neverBlock();
-t_ok(isset($never['51.68.163.24']), 'the Brute Force allow list is honoured here too');
-t_ok(isset($never['24.150.90.129']), 'for every address on it');
+t_ok(isset($never['203.0.113.24']), 'the Brute Force allow list is honoured here too');
+t_ok(isset($never['198.51.100.129']), 'for every address on it');
 
 // Recording is cheap: a second call inside the hour must not rewrite.
 $before = Database::setting('hf_admin_ips', '');

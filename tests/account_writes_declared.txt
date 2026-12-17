@@ -166,3 +166,4 @@ backend/lib/Auth.php	endSessions	1
 backend/lib/PanelAccessGate.php	who	1
 backend/daemon/monitor.py	projectsend_file	1
 backend/lib/WAFHealth.php	send	1
+backend/daemon/monitor.py	pear_written	1

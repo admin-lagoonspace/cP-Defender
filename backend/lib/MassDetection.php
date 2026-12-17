@@ -31,7 +31,7 @@ require_once __DIR__ . '/Logger.php';
  *
  * Between 13:11 and 13:31 on 2026-04-30 something with ROOT privilege wrote a
  * qTox ransom note named README.md into effectively every directory of every
- * account on host.lws-s1.com, and renamed database-shaped files (.sql, .db,
+ * account on host.example-prod.net, and renamed database-shaped files (.sql, .db,
  * .sqlite, .bak) to *.sorry. It never touched /var/lib/mysql, never touched
  * site content and never touched PHP, so all 118 sites kept serving and NOBODY
  * NOTICED FOR SIX AND A HALF MONTHS. CPGuard was installed and running

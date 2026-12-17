@@ -6,7 +6,7 @@
  * and update.sh starts them again afterwards. On a live server the restart
  * was refused, correctly, because rsync was running:
  *
- *     could not resume /home/aaksh/public_html,/home/aavvarjunlogisti/...
+ *     could not resume /home/accta/public_html,/home/acctlog/...
  *     [132 paths on one line]
  *     0 scan(s) resumed
  *

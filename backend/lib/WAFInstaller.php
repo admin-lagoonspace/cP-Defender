@@ -10,6 +10,7 @@ require_once __DIR__ . '/Logger.php';
 // Rendered into the config writeConfig() generates. Requires only
 // Database and Logger, so no cycle.
 require_once __DIR__ . '/WAFExclusions.php';
+require_once __DIR__ . '/WAFScanBlock.php';
 
 /**
  * ServerScrub — ModSecurity + OWASP CRS provisioning
@@ -962,6 +963,8 @@ class WAFInstaller
                                  . 'config was not written: ' . $e->getMessage()];
         }
 
+        $scan = WAFScanBlock::render();
+
         $rules = '';
         if ($crsDir) {
             $rules = "IncludeOptional " . $crsDir . "/crs-setup.conf\n"
@@ -1049,6 +1052,7 @@ class WAFInstaller
     SecRule ARGS:pagename|ARGS:template|ARGS:page_template|ARGS:tpl|ARGS:layout|ARGS:view "@rx \.\.[\\\\/]" \
         "id:30113,phase:2,ctl:ruleEngine=On,deny,status:403,setenv:SG_WAF_DENIED=1,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: ../ in a template parameter'"
 
+{$scan}
 {$rules}{$excl}
 </IfModule>
 

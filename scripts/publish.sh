@@ -352,6 +352,18 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
 fi
 ok "Working tree clean at ${TAG_COMMIT:0:7}"
 
+# ── 3c. The release gate: Shakaal's critical + major result for this code ─────
+#
+# Not re-run here. Shakaal runs `bash tests/tiers/run.sh gate` on the GO
+# commit, which stamps the result for that commit; check-gate.sh accepts it
+# only if it is GREEN and nothing but the version bump changed since. Before
+# the push, so refusing costs nothing. No override: a release the gate did
+# not judge does not leave this machine.
+if ! bash "${REPO_ROOT}/scripts/check-gate.sh" "$TAG_COMMIT"; then
+    err "No green release gate for ${TAG_COMMIT:0:7} — refusing to publish ${TAG}. Nothing has been pushed."
+    exit 1
+fi
+
 # ── 4. Push main ───────────────────────────────────────────────────────────────
 info "Pushing to origin/main…"
 if [[ -n "$TOKEN" ]]; then
