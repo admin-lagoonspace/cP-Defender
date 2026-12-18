@@ -152,6 +152,17 @@ class FirewallEngine
                      self::SET_DENY . ' drop');
 
         } elseif ($b === 'firewalld') {
+            // A reload replaces the running configuration with the saved one,
+            // so an operator's rule added without --permanent would vanish
+            // (Shakaal, 16 Dec 2026: `firewall-cmd --add-service=http` was
+            // gone after install). Creating our ipset needs that one reload;
+            // with unsaved rules present we stop and say so instead.
+            if (($ro = self::firewalldRuntimeOnly()) !== []) {
+                return ['success' => false, 'backend' => $b,
+                        'error' => 'firewalld has rules that are not saved (' . implode('; ', array_slice($ro, 0, 3))
+                                 . '). Setting up the ServerScrub ipset reloads firewalld and would drop them. Save them with '
+                                 . '`firewall-cmd --runtime-to-permanent` (or remove them), then try again.'];
+            }
             // Work through firewalld's own ipset so it survives its reloads.
             self::sh('firewall-cmd --permanent --new-ipset=' . self::SET_DENY .
                      ' --type=hash:ip 2>/dev/null');
@@ -215,9 +226,20 @@ class FirewallEngine
                 $r = self::sh('nft add element inet ' . self::TABLE . ' ' .
                               self::SET_DENY . ' { ' . escapeshellarg($ip) . ' }'); break;
             case 'firewalld':
+                // No ipset yet: set it up first. While the operator has unsaved
+                // rules that is refused (it needs a reload), and the block says
+                // why instead of firewalld's bare "INVALID_IPSET: sg_deny".
+                if (!self::isInitialised()) {
+                    $in = self::initialise();
+                    if (empty($in['success'])) {
+                        return ['success' => false, 'error' => 'Not blocked: ' . ($in['error'] ?? 'the ServerScrub ipset could not be set up in firewalld')];
+                    }
+                }
+                // Saved and running, each changed directly: no reload, which
+                // would drop the operator's unsaved rules.
                 $r = self::sh('firewall-cmd --permanent --ipset=' . self::SET_DENY .
                               ' --add-entry=' . escapeshellarg($ip));
-                self::sh('firewall-cmd --reload');
+                self::sh('firewall-cmd --ipset=' . self::SET_DENY . ' --add-entry=' . escapeshellarg($ip));
                 break;
             case 'iptables':
                 if (self::sh('iptables -C ' . self::CHAIN . ' -s ' . escapeshellarg($ip) .
@@ -255,7 +277,7 @@ class FirewallEngine
             case 'firewalld':
                 $r = self::sh('firewall-cmd --permanent --ipset=' . self::SET_DENY .
                               ' --remove-entry=' . escapeshellarg($ip));
-                self::sh('firewall-cmd --reload');
+                self::sh('firewall-cmd --ipset=' . self::SET_DENY . ' --remove-entry=' . escapeshellarg($ip));
                 break;
             case 'iptables':
                 $r = self::sh('iptables -D ' . self::CHAIN . ' -s ' .
@@ -283,7 +305,7 @@ class FirewallEngine
             case 'firewalld':
                 $r = self::sh('firewall-cmd --permanent --add-rich-rule=' .
                       escapeshellarg('rule family=ipv4 source address="' . $ip . '" accept'));
-                self::sh('firewall-cmd --reload');
+                self::sh('firewall-cmd --add-rich-rule=' . escapeshellarg('rule family=ipv4 source address="' . $ip . '" accept'));
                 break;
             default:
                 return ['success' => false, 'error' => 'No firewall backend available'];
@@ -403,14 +425,54 @@ class FirewallEngine
                 // rule is also what repairs a server uninstalled that way.
                 self::sh('firewall-cmd --permanent --remove-rich-rule=' .
                          escapeshellarg('rule source ipset="' . self::SET_DENY . '" drop') . ' 2>/dev/null');
+                self::sh('firewall-cmd --remove-rich-rule=' .
+                         escapeshellarg('rule source ipset="' . self::SET_DENY . '" drop') . ' 2>/dev/null');
                 self::sh('firewall-cmd --permanent --delete-ipset=' . self::SET_DENY . ' 2>/dev/null');
-                self::sh('firewall-cmd --reload'); break;
+                // The rule is gone from both; the empty ipset may stay in the
+                // running set until firewalld's next reload rather than drop
+                // the operator's unsaved rules now.
+                if (self::firewalldRuntimeOnly() === []) { self::sh('firewall-cmd --reload'); }
+                break;
         }
         @unlink(self::STATE_DIR . '/nftables.rules');
         @unlink(self::STATE_DIR . '/iptables.rules');
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
+
+    /**
+     * firewalld rules that are running but not saved, which a reload would
+     * drop: services, ports, sources, protocols, forwards and rich rules per
+     * zone, and direct rules. Interfaces are left out: NetworkManager assigns
+     * them at runtime on every server. [] when they agree (or cannot be read).
+     * @return string[]
+     */
+    public static function firewalldRuntimeOnly(): array
+    {
+        $pick = function (string $out): array {
+            $o = []; $zone = '';
+            foreach (preg_split('/\R/', $out) ?: [] as $l) {
+                if (preg_match('/^(\S+)(?:\s+\(.*\))?\s*$/', $l, $m)) { $zone = $m[1]; continue; }
+                if (preg_match('/^\s+(services|ports|sources|protocols|forward-ports|source-ports|masquerade):\s*(.*)$/', $l, $m)) {
+                    foreach (preg_split('/\s+/', trim($m[2])) ?: [] as $v) { if ($v !== '') { $o[] = "$zone $m[1] $v"; } }
+                } elseif (preg_match('/^\s+(rule\s.+)$/', $l, $m)) {
+                    $o[] = "$zone " . trim($m[1]);
+                }
+            }
+            return $o;
+        };
+        $run = self::sh('firewall-cmd --list-all-zones 2>/dev/null');
+        $per = self::sh('firewall-cmd --permanent --list-all-zones 2>/dev/null');
+        if ($run['code'] !== 0 || $per['code'] !== 0) { return []; }
+        $diff = array_values(array_diff($pick($run['out']), $pick($per['out'])));
+        $dr = self::sh('firewall-cmd --direct --get-all-rules 2>/dev/null');
+        $dp = self::sh('firewall-cmd --permanent --direct --get-all-rules 2>/dev/null');
+        if ($dr['code'] === 0 && $dp['code'] === 0) {
+            foreach (array_diff(array_filter(array_map('trim', preg_split('/\R/', $dr['out']) ?: [])),
+                                array_filter(array_map('trim', preg_split('/\R/', $dp['out']) ?: []))) as $l) { $diff[] = "direct $l"; }
+        }
+        return $diff;
+    }
 
     private static function validIp(string $ip): bool
     {

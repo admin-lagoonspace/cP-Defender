@@ -8664,7 +8664,7 @@ async function loadVerdicts() {
   }
 
   if (!rows.length) {
-    tb.innerHTML = '<tr><td colspan="7" class="dim">'
+    tb.innerHTML = '<tr><td colspan="8" class="dim">'
       + 'Nothing marked yet. Use <strong>Not malware</strong> on a finding you '
       + 'have checked and believe is safe.</td></tr>';
     return;
@@ -8686,6 +8686,7 @@ async function loadVerdicts() {
     }
     return `
     <tr>
+      <td><input type="checkbox" class="verdict-check" data-id="${id}"></td>
       <td class="mono" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;
                               white-space:nowrap" title="${esc(path)}">${esc(path)}</td>
       <td class="mono" style="color:var(--txt3);font-size:.75rem">${esc(v.threat_name || '—')}</td>
@@ -8700,6 +8701,39 @@ async function loadVerdicts() {
       </td>
     </tr>`;
   }).join('');
+}
+
+function toggleAllVerdicts(masterEl) {
+  document.querySelectorAll('.verdict-check').forEach(el => { el.checked = !!masterEl.checked; });
+}
+
+// 17 Dec 2026: 143 verdicts given in one go had to be undone one at a time.
+async function revokeSelectedVerdicts() {
+  const ids = Array.from(document.querySelectorAll('.verdict-check:checked'))
+    .map(el => parseInt(el.getAttribute('data-id'), 10))
+    .filter(n => !isNaN(n) && n > 0);
+  if (!ids.length) { toast('Tick the verdicts you want to undo first', 'info'); return; }
+  if (ids.length > 500) { toast('At most 500 at once; tick fewer', 'warn'); return; }
+  const ok = await uiConfirm({
+    title: 'Undo ' + fmtNum(ids.length) + ' not-malware verdict' + (ids.length === 1 ? '' : 's') + '?',
+    body:  '<div>Those files are reported again on the next scan if they still match a signature. '
+         + 'Nothing is moved or deleted now.</div>',
+    ok:    'Undo them',
+    cancel: 'Cancel',
+  });
+  if (ok !== true) return;
+  const r = await API.verdictRevokeMany(ids);
+  const d = (r && (r.data || r)) || {};
+  if (r && r.success) {
+    const failed = Number(d.failed) || 0;
+    toast('Withdrawn: ' + fmtNum(Number(d.ok) || 0) + (failed ? ', could not withdraw ' + fmtNum(failed) : '') + '.',
+          failed ? 'warn' : 'success', 8000);
+  } else {
+    toast((r && r.error) || 'Could not withdraw those verdicts', 'error');
+  }
+  const m = g('verdict-all'); if (m) m.checked = false;
+  await loadVerdicts();
+  await loadThreats();
 }
 
 async function revokeVerdict(id) {

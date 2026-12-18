@@ -48,6 +48,7 @@ require_once __DIR__ . '/PathGuard.php';
 require_once __DIR__ . '/OwnClamd.php';
 require_once __DIR__ . '/ServerSweep.php';
 require_once __DIR__ . '/GenuineFiles.php';
+require_once __DIR__ . '/VaultKit.php';
 
 class Scanner {
 
@@ -2968,6 +2969,7 @@ class Scanner {
             try {
                 // A scan of the folder itself, or of something in it.
                 if (ToolkitFolder::of($one) !== null) { $this->toolkitSeen((string) ToolkitFolder::of($one)); }
+                $this->vaultSeen(rtrim($one, '/'));
                 $threats = array_merge($threats, $this->runClamScan($one, $jobId));
                 $threats = array_merge($threats, $this->toolkitNew);
             } finally {
@@ -3134,6 +3136,11 @@ class Scanner {
                 }
                 if ($this->boundPrunesDir($current->getPathname())) { return false; }
                 $this->toolkitSeen($current->getPathname());
+                $this->vaultSeen($current->getPathname());
+                // Built-in and operator exclusions, as the rules' walk has
+                // them: this walk feeds ClamAV and ignored both, so cPanel
+                // logs and stats were quarantined (prod, 16 Dec 2026).
+                if (Heuristics::isExcluded($current->getPathname() . '/') || Heuristics::markedNoScan($current->getPathname())) { return false; }
                 // Compared by resolved path, not by name: the directory is
                 // configurable and may be called anything.
                 if ($quarReal !== false) {
@@ -3146,6 +3153,7 @@ class Scanner {
             // A .quarantine file outside the directory is still ours, and
             // re-detecting it helps nobody.
             if (substr($current->getFilename(), -11) === '.quarantine') { return false; }
+            if (Heuristics::isExcluded($current->getPathname())) { return false; }
             return $this->anomalyAdmits($current);
         });
         $this->anomalyBegin($path);
@@ -3157,6 +3165,7 @@ class Scanner {
             // recorded so the account is reported incomplete, not clean.
             if (!$this->boundAllowsAnother($n)) { return; }
             $n++;
+            if ($this->vaultFileSeen($file->getPathname())) { continue; }
             if (!AccountRead::inTree($file->getPathname())) { $this->outOfTree($file->getPathname()); continue; }
             yield $file->getPathname();
         }
@@ -4525,6 +4534,84 @@ class Scanner {
         }
     }
 
+    /** wp-content/uploads folders already searched for the vault kit, this job. */
+    private array $vaultDone = [];
+
+    /**
+     * The walk passes a wp-content/uploads folder: look in its hidden folders
+     * for the "vault" kit (VaultKit). The walk itself may never reach them --
+     * .json, .zip and .ttc are not files the rules read.
+     */
+    private function vaultSeen(string $dir): void
+    {
+        $d = str_replace('\\', '/', $dir);
+        if ($this->toolkitJob === null || substr($d, -19) !== '/wp-content/uploads') { return; }
+        $k = $this->toolkitJob . ' ' . $d;
+        if (isset($this->vaultDone[$k])) { return; }
+        $this->vaultDone[$k] = true;
+        try {
+            $this->toolkitNew = array_merge($this->toolkitNew, $this->vaultCheck($d, $this->toolkitJob));
+        } catch (\Throwable $e) {
+            $this->noteUnchecked($dir, $e->getMessage());
+        }
+    }
+
+    /**
+     * Any file the walk passes, wherever it is (17 Dec 2026: the kit on a
+     * second site lived in var/cache/, runtime/cache/ and cache/, not uploads).
+     * Only paths with a dot-folder or dot-name are asked; once per job.
+     */
+    /** @return bool the file is the kit's and was dealt with: the walk passes over it */
+    private function vaultFileSeen(string $path): bool
+    {
+        $p = str_replace('\\', '/', $path);
+        if ($this->toolkitJob === null || !VaultKit::mayBeKit($p)) { return false; }
+        if (isset($this->vaultFiles[$p])) { return true; }
+        try {
+            $j = VaultKit::judge($p);
+            if ($j === null) { return false; }
+            $all = [['file' => $p] + $j];
+            if ($j['name'] === 'vault_kit_manifest') { $all = array_merge($all, VaultKit::related($p)); }
+            if ($j['name'] === 'entry_registry') { $all = array_merge($all, VaultKit::registryRelated($p)); }
+            $this->toolkitNew = array_merge($this->toolkitNew, $this->vaultRecord($all, $this->toolkitJob));
+            clearstatcache(true, $path);
+            return true;
+        } catch (\Throwable $e) {
+            $this->noteUnchecked($path, $e->getMessage());
+            return false;
+        }
+    }
+
+    /** @var array<string,bool> kit files recorded in this job */
+    private array $vaultFiles = [];
+
+    /** Record (and so act on) every vault-kit file under one uploads folder. */
+    public function vaultCheck(string $uploads, int $jobId = 0): array
+    {
+        $out = $this->vaultRecord(VaultKit::find($uploads), $jobId);
+        return $out;
+    }
+
+    /** Record kit files, each once per job: the kit's own quarantined, what it changed reported. */
+    private function vaultRecord(array $found, int $jobId): array
+    {
+        $out = [];
+        foreach ($found as $f) {
+            if (isset($this->vaultFiles[$f['file']]) || Heuristics::isExcluded($f['file'])) { continue; }
+            $this->vaultFiles[$f['file']] = true;
+            $h = ['name' => $f['name'], 'severity' => $f['severity'], 'why' => $f['why']];
+            $t = !empty($f['report_only']) ? $this->recordReportOnly($f['file'], $h, $jobId)
+                                           : $this->recordHeuristic($f['file'], $h, $jobId);
+            if ($t !== null) { $out[] = $t; }
+        }
+        if ($out) {
+            $where = dirname((string) $found[0]['file']);
+            Logger::event('vault_kit', 'critical', '', $where, 'The "vault" attack kit found near ' . $where
+                          . ': ' . count($out) . ' file(s). Its own files are quarantined with a copy kept; files it changed are listed for review.');
+        }
+        return $out;
+    }
+
     /** Links read in this account, for this job. */
     private int $links = 0;
     private array $linksDone = [];
@@ -4818,12 +4905,13 @@ class Scanner {
                 ),
                 function ($current) {
                     if ($current->isDir() && !$current->isLink()
-                        && $this->boundPrunesDir($current->getPathname())) {
+                        && ($this->boundPrunesDir($current->getPathname()) || Heuristics::markedNoScan($current->getPathname()))) {
                         return false;
                     }
                     if ($current->isDir() && !$current->isLink()
                         && !Heuristics::isExcluded($current->getPathname() . '/')) {
                         $this->toolkitSeen($current->getPathname());
+                        $this->vaultSeen($current->getPathname());
                     }
                     if (strcasecmp($current->getFilename(), '.htaccess') === 0) { $this->cgiSeen($current->getPathname()); }
                     return $this->anomalyAdmits($current);
@@ -4845,6 +4933,9 @@ class Scanner {
                 // Counted as walked, not as inspected: the walk is the cost.
                 if (!$this->boundAllowsAnother($n)) { return; }
                 $n++;
+                // The kit is taken out here, mid-walk: a file it moved has no
+                // size any more, and getSize() would throw and end the walk.
+                if ($this->vaultFileSeen($p)) { continue; }
 
                 // Extensionless files ride along for the exact fingerprint
                 // only (SERV-45 R1.1); runPatternScan() routes them there.
@@ -4979,6 +5070,23 @@ class Scanner {
 
     /** The action_taken prefix of a finding that was only reported. The monitor writes it too. */
     public const FLAGGED_ONLY = 'flagged: report only';
+
+    /** Archive names an engine may report as a whole. */
+    private const ARCHIVE_RX = '/\.(?:tar|tgz|tbz2?|txz|gz|bz2|xz|zst|zip|7z|rar|jpa|wpress|daf)$/i';
+
+    /**
+     * Why a finding on this archive is reported and not acted on, or null.
+     * An engine's hit (any name not ours) on an archive: the archive is data,
+     * often a customer's whole account, and nothing in it runs from there.
+     * Our own rules that judge an archive by what it IS (SG.WP.vault_kit_*)
+     * still act.
+     */
+    public static function archiveLeftInPlace(string $path, string $name): ?string
+    {
+        if (strpos($name, 'SG.') === 0 || !preg_match(self::ARCHIVE_RX, $path)) { return null; }
+        return 'an archive (' . basename($path) . ') with a match inside it. Nothing in an archive runs from where it is, '
+             . 'and it may be a customer\'s whole backup, so it was not moved: look inside it and decide';
+    }
 
     /** Why a pattern of Signatures::REPORT_ONLY does not act (SERV-83). */
     private const GENUINE_TOO_WHY = 'Suspected: decodes hidden code and runs it. Web shells do this, and so do encoded modules of '
@@ -5363,6 +5471,26 @@ class Scanner {
         // bytes: 4.40.3 learned WP Toolkit's sign-in and went on taking it as
         // SG.Learned.exact.SG.WP.auth_cookie_in_dropin.
         if (($ro = GenuineFiles::excuse($name, $filePath)) !== null) {
+            Database::query('UPDATE threats SET action_taken=?, detail=? WHERE id=?', [self::FLAGGED_ONLY, 'Left in place: ' . $ro, $threatId]);
+            return ['action' => 'flagged', 'report_only' => true, 'reason' => 'report only: ' . $ro];
+        }
+        // An operator's not-malware verdict holds for every engine and every
+        // path to this point (prod, 16 Dec 2026: a file restored with
+        // `quarantine restore --apply` was taken again by the daily ClamAV
+        // scan an hour later). ThreatStore::record() already refuses such a
+        // row; this is the same rule where something acts.
+        if (is_file($filePath) && !is_link($filePath)) {
+            $sha = (string) AccountRead::sha256($filePath);
+            if ($sha !== '' && ($v = Verdicts::covering($filePath, $sha)) !== null) {
+                Database::query("UPDATE threats SET status='not_malware', action_taken=?, detail=? WHERE id=?",
+                    [self::FLAGGED_ONLY, 'Left in place: an operator marked these bytes not malware (verdict #' . (int) $v['id'] . ')', $threatId]);
+                return ['action' => 'none', 'report_only' => true, 'reason' => 'marked not malware by an operator'];
+            }
+        }
+        // A whole archive is never moved for something inside it: cPanel's
+        // backup-*.tar.gz holds a customer's entire account, and the daily
+        // scan quarantined them for one hit within (prod, 16 Dec 2026).
+        if (($ro = self::archiveLeftInPlace($filePath, $name)) !== null) {
             Database::query('UPDATE threats SET action_taken=?, detail=? WHERE id=?', [self::FLAGGED_ONLY, 'Left in place: ' . $ro, $threatId]);
             return ['action' => 'flagged', 'report_only' => true, 'reason' => 'report only: ' . $ro];
         }

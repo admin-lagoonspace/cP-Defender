@@ -19,7 +19,7 @@ PREV=$(cat "$TIER_TMP/previous.version"); CAND=$(tr -d '[:space:]' < "$TIER_REPO
 ok "previous $PREV -> candidate $CAND"
 P=$(tier_pass)
 # Keys that are the product's own bookkeeping, not the operator's settings.
-VOLATILE='^(fw_|fwcache_|license_|quarantine_reconcil|local_admin_hash=|quarantine_dir=$|update_available=|update_latest_ver=)|_(at|began|ts|time|seen|checked)=|^last_|_last_[a-z]+='
+VOLATILE='^(rt_|fw_|fwcache_|license_|quarantine_reconcil|local_admin_hash=|quarantine_dir=$|update_available=|update_latest_ver=)|_(at|began|ts|time|seen|checked)=|^last_|_last_[a-z]+='
 
 inner() { cat <<'IN'
 set -u; M=$1; P=$2; D=/usr/local/serverscrub; DB=$D/database/serverscrub.db; C=/etc/serverscrub/waf/serverscrub-waf.conf
@@ -34,7 +34,7 @@ bash install.sh --mode standalone --admin-user owner --admin-pass "$P" --no-waf-
 $CLI waf mode $M >/t/m-$M.log 2>&1; echo "R waf_mode_set $?"; systemctl reload httpd 2>/dev/null; sleep 2
 echo "R before_engine $(grep -m1 -oE 'SecRuleEngine [A-Za-z]+' $C)"; echo "R before_probe $(probe)"
 # what an operator changes: every on/off setting except the WAF and licence ones, the schedule, a marker
-q "select key from settings where value in ('0','1') and key not like '%waf%' and key not like 'license%'" | while read k; do q "update settings set value=case value when '1' then '0' else '1' end where key='$k'"; done
+q "select key from settings where value in ('0','1') and key not like '%waf%' and key not like 'license%' and key not like 'rt\_%' escape '\'" | while read k; do q "update settings set value=case value when '1' then '0' else '1' end where key='$k'"; done
 q "update settings set value='weekly' where key='scan_schedule'"; q "insert or replace into settings(key,value) values('sgtier_marker','keep-me')"
 q "select key||'='||value from settings order by key" > /t/s0-$M.txt
 q "select value from settings where key='waf_mode'" > /t/wm0-$M.txt; q "select value from settings where key='waf_mode_operator'" > /t/wo0-$M.txt

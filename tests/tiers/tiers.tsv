@@ -282,4 +282,21 @@ critical	unit	waf_docker_woo	WooCommerce traffic in the real-module WAF check
 critical	unit	waf_scanblock	spread /24 scan, 75% of traffic, refused before WordPress (4.41.1)
 critical	docker	waf-scanblock	16 Dec 2026 prod: spread /24 scan, 75% of traffic; refused before PHP, crawler not
 critical	unit	release_gate	4.41.0 shipped with a major the tiered suites caught; release needs a GREEN gate stamp
+major	unit	verdict_carries_same_place	16 Dec 2026 prod: GoDaddy SSO cleared on 3 sites, flagged on a 4th (same hash)
+critical	unit	vault_kit	16 Dec 2026 prod: vault kit in uploads (manifest, blobs, .core.ttc, snapshots) found and quarantined
+critical	unit	vault_kit_monitor	16 Dec 2026 prod: monitor sees the vault kit and PHP in core twin folders
+critical	unit	core_twin_dir	16 Dec 2026 prod: PHP moved into ocean/ocean, jcrop/jcrop as .wmv/.svg/.fla
+critical	unit	twin_dir_backdoors	16 Dec 2026 prod: 3 missed index.php back doors in plugin/theme twin folders
 critical	docker	waf-scanblock-real	4.41.1 cand.: shipped limits refused shoppers, Googlebot, CDN /24, the server itself
+critical	unit	verdict_holds_every_engine	16 Dec 2026 prod: restored file taken again by the ClamAV scan an hour later
+critical	unit	logs_never_quarantined	16 Dec 2026 prod: modsec2 logs, awstats, analog cache quarantined
+critical	unit	archive_report_only	16 Dec 2026 prod: whole cPanel backup-*.tar.gz quarantined for a hit inside
+critical	unit	vault_kit_anywhere	17 Dec 2026 prod: vault kit on a second site in var/cache, runtime/cache, cache/.sys.ttc
+critical	unit	evidence_never_scanned	17 Dec 2026 prod: 21,621 files of an operator IR folder quarantined
+critical	unit	entry_registry_and_stash	17 Dec 2026 prod: entry-registry shells and a hex-named shell stash only reported for 3 days
+major	docker	waf-scanblock-evasion	4.41.1 re-check (Shakaal): evasion shapes, printed only; judged by waf-scanblock-shapes
+critical	docker	waf-scanblock-shapes	17 Dec 2026: .php/x.css probes uncounted; NAT 65 clicks and AhrefsBot refused 10 min
+major	docker	firewalld-unsaved	16 Dec 2026 (Shakaal): operator unsaved firewalld rule dropped by our reload
+major	unit	verdict_bulk_undo	17 Dec 2026: 143 not-malware verdicts undone one at a time by hand
+major	docker	selfcheck-update	prod 16-17 Dec: self-check inside the update said FAIL 8 on a healthy server
+critical	unit	noscan_marker_trusted	18 Dec 2026 (Gabbar): any account could drop .serverscrub-noscan and hide its site from every scan

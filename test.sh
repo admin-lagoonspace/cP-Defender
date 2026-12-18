@@ -22,19 +22,28 @@ section() { echo -e "\n${CYAN}${BOLD}── $* ──${NC}"; }
 # whose database and panel were fine (PASS 40 FAIL 8, 4.41.0 on prod). Each
 # candidate is asked its SAPI and only "cli" is used, as install.sh and
 # update.sh do. SG_PHP, when install.sh passes it, is tried first.
-PHP=""
+# 4.41.1 on prod printed the same 8 false FAILs after the update. A CLI PHP
+# without pdo_sqlite would do it too, so the first CLI PHP that can open the
+# database is taken; only if none can, the first CLI PHP (and the schema check
+# says why it failed, once, instead of seven "Table missing").
+PHP=""; _PHP_CLI=""
 for _c in "${SG_PHP:-}" "$(command -v php 2>/dev/null)" \
           /usr/local/cpanel/3rdparty/bin/php \
           /opt/cpanel/ea-php83/root/usr/bin/php /opt/cpanel/ea-php82/root/usr/bin/php \
           /opt/cpanel/ea-php81/root/usr/bin/php /usr/local/bin/php /usr/bin/php; do
   [[ -n "$_c" && -x "$_c" ]] || continue
-  if [[ "$("$_c" -r 'echo PHP_SAPI;' 2>/dev/null)" == "cli" ]]; then PHP="$_c"; break; fi
+  _s="$("$_c" -r 'echo PHP_SAPI, extension_loaded("pdo_sqlite") ? "+sqlite" : "";' 2>/dev/null)"
+  [[ $_s == cli* && -z "$_PHP_CLI" ]] && _PHP_CLI="$_c"
+  if [[ $_s == "cli+sqlite" ]]; then PHP="$_c"; break; fi
 done
-unset _c
+[[ -z "$PHP" ]] && PHP="$_PHP_CLI"
+unset _c _s _PHP_CLI
 
 echo ""
 echo -e "${CYAN}${BOLD}ServerScrub — Test Suite${NC}"
 echo -e "Install dir: ${INSTALL_DIR}"
+# Which self-check ran, so a report after an update says whether it was the new one.
+echo -e "Self-check:  $(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/$(basename "${BASH_SOURCE[0]}") (installed version $(cat "${INSTALL_DIR}/VERSION" 2>/dev/null || echo unknown), PHP ${PHP:-none})"
 echo ""
 
 # ── 1. File system ────────────────────────────────────────────────────────────
@@ -91,11 +100,16 @@ section "Database Schema"
 
 DB="${INSTALL_DIR}/database/serverscrub.db"
 if [[ -f "$DB" ]]; then
-  TABLES=$("$PHP" -r "\$pdo = new PDO('sqlite:$DB'); \$rows = \$pdo->query(\"SELECT name FROM sqlite_master WHERE type='table' ORDER BY name\")->fetchAll(PDO::FETCH_COLUMN); echo implode(',', \$rows);" 2>/dev/null)
+  TABLES=$("$PHP" -r "\$pdo = new PDO('sqlite:$DB'); \$rows = \$pdo->query(\"SELECT name FROM sqlite_master WHERE type='table' ORDER BY name\")->fetchAll(PDO::FETCH_COLUMN); echo implode(',', \$rows);" 2>&1)
 
-  for TBL in scan_jobs threats firewall_rules waf_events security_events settings cron_log; do
-    echo "$TABLES" | grep -q "$TBL" && pass "Table: $TBL" || fail "Table missing: $TBL"
-  done
+  if [[ -z "$TABLES" || "$TABLES" == *"Exception"* || "$TABLES" == *"rror"* ]]; then
+    # Could not read it: one FAIL with the reason, not seven "Table missing".
+    fail "Could not read the database with ${PHP}: $(echo "$TABLES" | head -1 | cut -c1-200)"
+  else
+    for TBL in scan_jobs threats firewall_rules waf_events security_events settings cron_log; do
+      echo "$TABLES" | grep -q "$TBL" && pass "Table: $TBL" || fail "Table missing: $TBL"
+    done
+  fi
 
   INST_MODE_DB=$("$PHP" -r "\$pdo = new PDO('sqlite:$DB'); \$r = \$pdo->query(\"SELECT value FROM settings WHERE key='install_mode'\")->fetch(PDO::FETCH_COLUMN); echo \$r ?: 'not set';" 2>/dev/null)
   [[ "${INST_MODE_DB}" == "${INSTALL_MODE}" ]] && pass "DB install_mode = ${INST_MODE_DB}" || warn "DB install_mode='${INST_MODE_DB}' (expected '${INSTALL_MODE}')"

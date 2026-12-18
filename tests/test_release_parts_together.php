@@ -96,6 +96,13 @@ $back($id, $p, $bad, 'the scanner');
 t_eq('changed', CoreFiles::describe($p)['state'], 'the panel does not call the restored stealer official');
 
 // Taken again, and this time the official file is put back from the panel.
+// The restore above marked these bytes not malware, and since 4.41.2 a
+// verdict holds wherever something acts (applyThreatPolicy), so the operator
+// withdraws it first, as they would after restoring the wrong file. Changed on
+// purpose: before, the policy took cleared bytes when handed a row directly.
+$v = Verdicts::covering($p, hash_file('sha256', $p));
+t_ok($v !== null, 'the panel restore recorded the operator\'s verdict');
+Verdicts::revoke((int) $v['id']);
 [$id] = $take($p, 'SG.WP.login_password_stealer');
 $r = CoreFiles::putBack($id);
 t_eq([true, $core['wp-login.php'], '0644 1501:1502'], [$r['success'], (string) @file_get_contents($p), $is($p)], 'the official file is back, as the customer\'s');

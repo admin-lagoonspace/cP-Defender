@@ -123,6 +123,14 @@ done
 n=100; for u in /environment/ /git-guide/ /about/ /wp-content/uploads/backup-plan.pdf /envelope.php /.well-known/security.txt; do
   n=$((n+1)); s=$(get 127.0.5.$n "$u"); if [[ $s == 403 ]]; then fail=$((fail+1)); echo "FAIL look-alike $u refused"; else pass=$((pass+1)); fi
 done
+# 7b. 4.41.2: the probe for the twin-folder back doors, <seg>/<seg>/cache.php.
+n=150; for u in /images/images/cache.php /cgi-bin/cgi-bin/cache.php /wp-admin/css/colors/ocean/ocean/cache.php \
+               /wp-includes/blocks/image/image/cache.php /IMAGES/images/cache.php /images/images/cache%2Ephp; do
+  n=$((n+1)); refused 127.0.5.$n "$u"
+done
+n=170; for u in /images/cache.php /a/b/cache.php /wp-content/cache/cache.php /images/images/mycache.php; do
+  n=$((n+1)); s=$(get 127.0.5.$n "$u"); if [[ $s == 403 ]]; then fail=$((fail+1)); echo "FAIL look-alike $u refused"; else pass=$((pass+1)); fi
+done
 # 8. Elementor and WooCommerce traffic from a judged address: none of it
 #    meets a scanner rule (CRS may refuse in Blocking; that is not ours).
 for u in "/wp-admin/admin-ajax.php|action=elementor_ajax&actions=%7B%22save_builder%22%3A%7B%7D%7D&editor_post_id=1" \

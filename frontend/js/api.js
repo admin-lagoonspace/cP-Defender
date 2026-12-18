@@ -402,6 +402,7 @@ async function req(method, path, data = null, opts2 = {}) {
     verdictClearMany: (ids, note)   => req('POST', 'verdicts/clear-many',
                                            { ids: ids, note: note || '' }),
     verdictRevoke:    (id)          => req('POST', 'verdicts/revoke', { id: id }),
+    verdictRevokeMany:(ids)         => req('POST', 'verdicts/revoke-many', { ids: ids }),
     verdictPrune:     ()            => req('POST', 'verdicts/prune'),
 
     exclList: ()      => req('GET',  'exclusions/list'),

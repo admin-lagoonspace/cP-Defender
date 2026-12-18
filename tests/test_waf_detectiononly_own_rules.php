@@ -39,8 +39,8 @@ foreach ([30110, 30111, 30112, 30113] as $id) {
 // 4.41.1 changed this on purpose: the four scanner refusals (WAFScanBlock,
 // 30123-30126) also force blocking, on the last link of their chains. Nothing
 // else may: the count stays exact.
-t_eq(8, preg_match_all('/ctl:ruleEngine=On/', $c), 'only our four critical rules and the four scanner refusals force blocking; nothing else in our config does');
-t_eq(4, substr_count(WAFScanBlock::render(), 'ctl:ruleEngine=On'), 'and four of them are the scanner refusals, from WAFScanBlock');
+t_eq(9, preg_match_all('/ctl:ruleEngine=On/', $c), 'only our four critical rules and the five scanner refusals (30132 added in 4.41.2) force blocking; nothing else in our config does');
+t_eq(5, substr_count(WAFScanBlock::render(), 'ctl:ruleEngine=On'), 'and five of them are the scanner refusals, from WAFScanBlock');
 
 // 2. Loud when only watching.
 $claim = WAFInstaller::engineClaim(true, '/etc/x/crs', 30, 'detectiononly', true, true);

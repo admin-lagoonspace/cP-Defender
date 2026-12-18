@@ -125,6 +125,21 @@ done
 [[ -n "$REPORT" ]] && cp "$WORK/results" "$REPORT"
 verdict=GREEN; code=0
 if [[ $block -ne 0 ]]; then verdict=BLOCKED; code=1; elif $INCOMPLETE; then verdict=INCOMPLETE; code=3; fi
+# Signs a stamp (scripts/check-gate.sh verifies it): HMAC-SHA256 with a key
+# outside the repository, made on the first gate run on this machine.
+_hmac() {  # _hmac KEYFILE < data: HMAC-SHA256 hex (openssl, else python3, else php)
+  local k; k=$(tr -d '\r\n' < "$1")
+  if command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 -hmac "$k" -r | cut -d' ' -f1
+  elif command -v python3 >/dev/null 2>&1; then SGK="$k" python3 -c 'import hmac,hashlib,os,sys;print(hmac.new(os.environ["SGK"].encode(),sys.stdin.buffer.read(),hashlib.sha256).hexdigest())'
+  elif command -v php >/dev/null 2>&1; then SGK="$k" php -r 'echo hash_hmac("sha256", stream_get_contents(STDIN), getenv("SGK")), "\n";'
+  else return 1; fi
+}
+_sign() {
+  local k="${SG_GATE_KEY_FILE:-$HOME/.serverscrub/gate.key}" s
+  [[ -s $k ]] || { mkdir -p "$(dirname "$k")" && (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$k"); } || return 1
+  s=$(_hmac "$k" < "$1") && [[ -n $s ]] || { echo "gate stamp: no openssl, python3 or php to sign with" >&2; return 1; }
+  printf 'signature hmac-sha256 %s\n' "$s" >> "$1"
+}
 if [[ $TIER == gate ]]; then
   if [[ -n $STAMP_COMMIT && $(git -C "$REPO_GIT" rev-parse HEAD 2>/dev/null) == "$STAMP_COMMIT" ]] && git -C "$REPO_GIT" diff --quiet HEAD -- 2>/dev/null; then
     gd="$(cd "$REPO" && cd "$(git rev-parse --git-common-dir)" && pwd)/serverscrub-gate"
@@ -132,6 +147,7 @@ if [[ $TIER == gate ]]; then
       printf 'commit %s\ntier gate\nresult %s\nexit %s\nincomplete %s\ndate %s\nhost %s\n' \
         "$STAMP_COMMIT" "$verdict" "$code" "$INCOMPLETE" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(hostname 2>/dev/null || echo ?)"
       echo "--- results (tier, item, result, secs, note)"; cat "$WORK/results"; } > "$gd/$STAMP_COMMIT.txt.tmp" \
+      && _sign "$gd/$STAMP_COMMIT.txt.tmp" \
       && mv -f "$gd/$STAMP_COMMIT.txt.tmp" "$gd/$STAMP_COMMIT.txt" \
       && echo "gate stamp: $gd/$STAMP_COMMIT.txt ($verdict)"
   else

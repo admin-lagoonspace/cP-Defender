@@ -587,6 +587,8 @@ class Database {
             );
             CREATE INDEX IF NOT EXISTS idx_verdict_lookup
                 ON file_verdicts(file_path, sha256);
+            CREATE INDEX IF NOT EXISTS idx_verdict_sha
+                ON file_verdicts(sha256);
         ");
 
         // Firewall rules: the seeding INSERT above says OR IGNORE, and until now

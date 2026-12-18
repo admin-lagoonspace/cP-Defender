@@ -24,6 +24,7 @@ t_ok($g !== false && preg_match('/check-gate\.sh" "\$TAG_COMMIT"; then\n.{0,200}
 t_ok(strpos($pub, 'tests/tiers/run.sh gate"') === false && preg_match('/^\s*bash[^\n]*tiers\/run\.sh/m', $pub) === 0, 'publish.sh never runs the suite itself: Gabbar checks, Shakaal runs');
 $run = str_replace("\r", '', (string) file_get_contents("$repo/tests/tiers/run.sh"));
 t_ok(strpos($run, 'serverscrub-gate') !== false && strpos($run, 'if [[ $TIER == gate ]]; then') !== false, 'run.sh gate leaves a stamp for the commit it judged');
+t_ok(strpos($run, '&& _sign "$gd/$STAMP_COMMIT.txt.tmp"') !== false && strpos($run, 'hmac-sha256') !== false, 'and signs it before it is put in place, so a stamp written by hand is refused');
 t_ok(strpos($run, 'git -C "$REPO_GIT" diff --quiet HEAD --') !== false, 'only for a clean tree: a result about uncommitted code is not about a commit (REPO_GIT since the Git Bash fix)');
 $tsv = (string) file_get_contents("$repo/tests/tiers/tiers.tsv");
 t_ok(preg_match('/^major\tdocker\tselfcheck-truthful\t/m', $tsv) === 1, 'the self-check scenario is in the gate (major)');
@@ -55,10 +56,18 @@ $sh('git add -A && git commit -qm A');
 [, $A] = $sh('git rev-parse HEAD');
 [, $gd] = $sh('cd "$(git rev-parse --git-common-dir)" && pwd');
 $gd .= '/serverscrub-gate';
+// 4.41.2: stamps are signed (HMAC-SHA256, key outside the repository). The
+// helper signs as run.sh does, with a test key; changed on purpose, since an
+// unsigned stamp is now refused.
+$key = bin2hex(random_bytes(32));
+file_put_contents("$d-gate.key", $key . "\n");
+putenv("SG_GATE_KEY_FILE=$d-gate.key");
 $stamp = function (string $c, string $result = 'GREEN', string $exit = '0', string $inc = 'false', ?string $name = null,
-                  string $rows = "critical\tx\tPASS\t1\t\nmajor\ty\tPASS\t9\t3 checks\n") use ($gd) {
+                  string $rows = "critical\tx\tPASS\t1\t\nmajor\ty\tPASS\t9\t3 checks\n", ?string $signKey = null) use ($gd, &$key) {
     @mkdir($gd, 0755, true);
-    file_put_contents("$gd/" . ($name ?? $c) . '.txt', "commit $c\ntier gate\nresult $result\nexit $exit\nincomplete $inc\ndate 2026-12-16T00:00:00Z\nhost t\n--- results (tier, item, result, secs, note)\n" . $rows);
+    $body = "commit $c\ntier gate\nresult $result\nexit $exit\nincomplete $inc\ndate 2026-12-16T00:00:00Z\nhost t\n--- results (tier, item, result, secs, note)\n" . $rows;
+    $sig = $signKey === '' ? '' : 'signature hmac-sha256 ' . hash_hmac('sha256', $body, $signKey ?? $key) . "\n";
+    file_put_contents("$gd/" . ($name ?? $c) . '.txt', $body . $sig);
 };
 $check = function (string $rev = 'HEAD') use ($sh) { return $sh('bash scripts/check-gate.sh ' . escapeshellarg($rev)); };
 
@@ -81,6 +90,15 @@ t_eq(1, $rc, 'a GREEN stamp that lacks a major row of tiers.tsv: refused');
 t_ok(strpos($out, 'major:y') !== false, 'and the refusal names the row it lacks');
 $stamp($A, 'GREEN', '0', 'false', null, "critical\tx\tPASS\t1\t\nmajor\ty\tFAIL\t9\t\n");
 t_eq(1, $check()[0], 'a GREEN stamp whose major row FAILED: refused');
+$stamp($A, 'GREEN', '0', 'false', null, "critical\tx\tPASS\t1\t\nmajor\ty\tPASS\t9\t3 checks\n", '');
+[$rc, $out] = $check();
+t_eq(1, $rc, 'a complete GREEN stamp with no signature (typed or copied in by hand): refused');
+t_ok(strpos($out, 'not signed') !== false, 'and the refusal says it is not signed');
+$stamp($A, 'GREEN', '0', 'false', null, "critical\tx\tPASS\t1\t\nmajor\ty\tPASS\t9\t3 checks\n", bin2hex(random_bytes(32)));
+t_eq(1, $check()[0], 'signed with another key: refused');
+$stamp($A, 'GREEN', '0', 'false', null, "critical\tx\tPASS\t1\t\nmajor\ty\tFAIL\t9\t\n");
+$f = "$gd/$A.txt"; file_put_contents($f, str_replace("major\ty\tFAIL", "major\ty\tPASS", (string) file_get_contents($f)));
+t_eq(1, $check()[0], 'a signed stamp edited afterwards (FAIL changed to PASS): refused');
 $stamp($A);
 t_eq(0, $check()[0], 'GREEN for the GO commit: released');
 
@@ -160,3 +178,4 @@ $stamp($O);
 $sh('git checkout -q -');
 t_eq(1, $check()[0], 'a GREEN result for a commit on another branch does not count');
 shell_exec('rm -rf ' . escapeshellarg($d));
+@unlink("$d-gate.key");

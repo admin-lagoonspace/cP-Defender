@@ -496,6 +496,39 @@ class OfficialChecksums
         return null;
     }
 
+    /**
+     * Does the official package ship a file at this path, whatever it holds?
+     * true: listed for the installed version (a plugin from wordpress.org, or
+     * core including its bundled themes). false: the list is there and this
+     * path is not in it. null: no list (premium plugin, other theme, offline)
+     * -- unknown, never "not shipped". For the twin-folder rule: guzzle/guzzle
+     * and phpseclib/phpseclib are listed; wpforms-lite/includes/includes/
+     * index.php was not (prod, 16 Dec 2026).
+     */
+    public static function inPackage(string $path): ?bool
+    {
+        $p = str_replace('\\', '/', $path);
+        if (strpos($p, '/../') !== false) { return null; }
+        if (preg_match(self::PLUGIN_FILE, $p, $m)) {
+            $v = self::pluginVersion($m[1] . $m[2], $m[2]);
+            $list = $v === null ? null : self::pluginList($m[2], $v);
+            return $list === null ? null : isset($list[$m[3]]);
+        }
+        if (preg_match('#^(.*)/(wp-content/themes/[^/]+/.+|wp-admin/.+|wp-includes/.+)$#', $p, $m) && is_file($m[1] . '/wp-includes/version.php')) {
+            $c = self::coreList($m[1]);
+            if ($c === null) { return null; }
+            if (isset($c['sums'][$m[2]])) { return true; }
+            // A theme core does not bundle is not core's to judge.
+            if (strpos($m[2], 'wp-content/themes/') === 0) {
+                $t = explode('/', $m[2])[2];
+                foreach ($c['sums'] as $rel => $_) { if (strpos((string) $rel, "wp-content/themes/$t/") === 0) { return false; } }
+                return null;
+            }
+            return false;
+        }
+        return null;
+    }
+
     /** ['version'=>..., 'sums'=>rel=>md5] for a WordPress root, or null. */
     private static function coreList(string $root): ?array
     {

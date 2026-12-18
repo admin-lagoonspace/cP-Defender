@@ -535,8 +535,10 @@ done
 section "Removing firewall rule"
 if [[ "$INSTALL_MODE" == "standalone" ]]; then
     if [[ "$FIREWALL_TOOL" == "firewalld" ]] || command -v firewall-cmd >/dev/null 2>&1; then
+        # Saved and running configuration changed each on its own: a reload
+        # would also drop the operator's unsaved rules (Shakaal, 16 Dec 2026).
         firewall-cmd --permanent --remove-port=${SG_PORT}/tcp 2>/dev/null && \
-            firewall-cmd --reload 2>/dev/null && \
+            { firewall-cmd --remove-port=${SG_PORT}/tcp >/dev/null 2>&1 || true; } && \
             ok "Port ${SG_PORT} removed from firewalld" || \
             info "Port ${SG_PORT} not found in firewalld rules"
     elif [[ "$FIREWALL_TOOL" == "ufw" ]] || { command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "^${SG_PORT}/tcp"; }; then
@@ -570,7 +572,14 @@ if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-enabled --quiet firew
         firewall-cmd --permanent --remove-rich-rule='rule source ipset="sg_deny" drop' >/dev/null 2>&1 \
             && ok "Removed the ServerScrub rich rule from firewalld"
     fi
-    firewall-cmd --reload >/dev/null 2>&1 || true
+    firewall-cmd --remove-rich-rule='rule source ipset="sg_deny" drop' >/dev/null 2>&1 || true
+    # Reloaded only when nothing unsaved would be lost; otherwise the saved
+    # configuration is already consistent and loads cleanly at the next start.
+    if [[ "$(firewall-cmd --list-all-zones 2>/dev/null | grep -vE '^\s+interfaces:')" == "$(firewall-cmd --permanent --list-all-zones 2>/dev/null | grep -vE '^\s+interfaces:')" ]]; then
+        firewall-cmd --reload >/dev/null 2>&1 || true
+    else
+        info "firewalld has unsaved rules; not reloading it, so they stay. Save them with: firewall-cmd --runtime-to-permanent"
+    fi
     _FWD_STATE="$(firewall-cmd --state 2>&1 || true)"
     if [[ "$_FWD_STATE" == "running" ]]; then
         ok "firewalld is running"

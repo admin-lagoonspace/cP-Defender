@@ -30,9 +30,16 @@
  *     ai-bolit release is new code nobody has read yet, and one click clears it
  *     again.
  *
- *   - Verdicts are per-path. The same bytes at a different path get their own
- *     verdict, because what makes a file benign is partly where it lives --
- *     that is the entire basis of the drop-in detection in Heuristics.
+ *   - Verdicts are per-path, and carry to the SAME PLACE on another site.
+ *     What makes a file benign is partly where it lives -- the basis of the
+ *     drop-in detection in Heuristics -- so the same bytes somewhere else are
+ *     judged again. But "the same place" is the place within a site, not the
+ *     account name: GoDaddy's SSO mu-plugin (wp-content/mu-plugins/sso.php)
+ *     was cleared on three sites and reported again on a fourth with the same
+ *     hash (prod, 16 Dec 2026). A verdict now covers the same sha256 at the
+ *     same site-relative path (from wp-content/, wp-admin/ or wp-includes/,
+ *     else from the account's home), under any /homeN/<user>/. Never outside
+ *     /homeN, never by hash alone.
  */
 
 declare(strict_types=1);
@@ -67,6 +74,9 @@ class Verdicts
      * hash to read as "cleared", because that would turn an unreadable file
      * into a silently trusted one.
      */
+    /** Largest file whose content clearThreat() reads to forget learned shapes. */
+    public const CONTENT_MAX = 4194304;
+
     public static function isCleared(string $path, ?string $hash): bool
     {
         return self::covering($path, $hash) !== null;
@@ -84,7 +94,47 @@ class Verdicts
             'SELECT * FROM file_verdicts WHERE file_path = ? AND sha256 = ? LIMIT 1',
             [$path, $hash]
         );
-        return $row ?: null;
+        if ($row) {
+            return $row;
+        }
+        // The same bytes at the same place on another site (see the header).
+        $rel = self::siteRelative($path);
+        if ($rel === null) {
+            return null;
+        }
+        $rows = Database::fetchAll(
+            "SELECT * FROM file_verdicts WHERE sha256 = ? AND verdict = 'not_malware' ORDER BY id LIMIT 500",
+            [$hash]
+        );
+        foreach ($rows as $r) {
+            if (self::siteRelative((string) $r['file_path']) === $rel) {
+                $r['carried_from'] = $r['file_path'];
+                return $r;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Where a file sits within its site: from wp-content/, wp-admin/ or
+     * wp-includes/ when the path has one, else relative to the account's home.
+     * Null outside /homeN/<user>/ -- a verdict never carries there.
+     * Mirrored by site_relative() in backend/daemon/monitor.py.
+     */
+    public static function siteRelative(string $path): ?string
+    {
+        $path = str_replace('\\', '/', trim($path));
+        if (strpos($path, '/../') !== false || strpos($path, '/./') !== false) {
+            return null;
+        }
+        if (!preg_match('#^/home\d*/[^/]+/(.+)$#', $path, $m)) {
+            return null;
+        }
+        $rest = $m[1];
+        if (preg_match('#(?:^|/)((?:wp-content|wp-admin|wp-includes)/.+)$#', $rest, $w)) {
+            return $w[1];
+        }
+        return $rest;
     }
 
     /**
@@ -192,8 +242,13 @@ class Verdicts
 
         // Not malware: whatever was learned from these bytes goes too, so a
         // mistake is not repeated on every other account.
+        // Content only for a file small enough to have been learned from: a
+        // restored 3 GB cPanel backup read whole here ran out of memory before
+        // the verdict was written, and the next scan took it again (prod,
+        // 16 Dec 2026).
+        $sz0 = (int) @filesize($readAt);
         $forgot = LearnedSignatures::forget((string) @hash_file('sha256', $readAt))
-                + LearnedSignatures::forgetMatching((string) @file_get_contents($readAt));
+                + ($sz0 <= self::CONTENT_MAX ? LearnedSignatures::forgetMatching((string) @file_get_contents($readAt)) : 0);
         if ($forgot) { Logger::info("Forgot $forgot learned fingerprint(s) from finding #$threatId"); }
 
         $hash = strtolower((string) (@hash_file('sha256', $readAt) ?: ''));
@@ -285,6 +340,26 @@ class Verdicts
                       'Not-malware verdict withdrawn for ' . $v['file_path']
                     . ' - it will be reported again if it still matches');
         return ['success' => true, 'path' => (string) $v['file_path']];
+    }
+
+    /**
+     * Withdraw several verdicts, reporting each (17 Dec 2026: 143 verdicts
+     * marked in one go had to be undone one click at a time, by hand).
+     * At most REVOKE_MAX per call.
+     */
+    public const REVOKE_MAX = 500;
+
+    public static function revokeMany(array $verdictIds): array
+    {
+        $ok = 0; $failed = 0; $results = [];
+        foreach (array_slice(array_values(array_unique(array_map('intval', $verdictIds))), 0, self::REVOKE_MAX) as $id) {
+            if ($id <= 0) { continue; }
+            $r = self::revoke($id);
+            if (!empty($r['success'])) { $ok++; } else { $failed++; }
+            $results[] = ['id' => $id, 'ok' => !empty($r['success']), 'path' => (string) ($r['path'] ?? ''),
+                          'error' => (string) ($r['error'] ?? '')];
+        }
+        return ['success' => true, 'ok' => $ok, 'failed' => $failed, 'results' => $results];
     }
 
     /** Drop verdicts whose file no longer exists. Audit-safe: they match nothing. */

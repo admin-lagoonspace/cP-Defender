@@ -660,6 +660,30 @@ def sha256_of(path):
         return ''
 
 
+_SITE_HOME_RE = re.compile(r'^/home\d*/[^/]+/(.+)$')
+_SITE_WP_RE = re.compile(r'(?:^|/)((?:wp-content|wp-admin|wp-includes)/.+)$')
+
+
+def site_relative(path):
+    """Where a file sits within its site; None outside /homeN/<user>/.
+
+    Mirrors Verdicts::siteRelative(): from wp-content/, wp-admin/ or
+    wp-includes/ when present, else relative to the account's home. A
+    not-malware verdict carries to the same bytes at the same site-relative
+    path on another account (GoDaddy's SSO mu-plugin, cleared on three sites
+    and reported on a fourth, 16 Dec 2026).
+    """
+    path = (path or '').strip().replace('\\', '/')
+    if '/../' in path or '/./' in path:
+        return None
+    m = _SITE_HOME_RE.match(path)
+    if not m:
+        return None
+    rest = m.group(1)
+    w = _SITE_WP_RE.search(rest)
+    return w.group(1) if w else rest
+
+
 def is_cleared(conn, path, digest):
     """Has an operator already judged these exact bytes at this exact path?
 
@@ -676,7 +700,18 @@ def is_cleared(conn, path, digest):
         row = conn.execute(
             "SELECT 1 FROM file_verdicts WHERE file_path=? AND sha256=? LIMIT 1",
             (path, digest)).fetchone()
-        return row is not None
+        if row is not None:
+            return True
+        # The same bytes at the same place on another site (Verdicts.php).
+        rel = site_relative(path)
+        if rel is None:
+            return False
+        for (p,) in conn.execute(
+                "SELECT file_path FROM file_verdicts WHERE sha256=? AND verdict='not_malware'"
+                " ORDER BY id LIMIT 500", (digest,)):
+            if site_relative(p or '') == rel:
+                return True
+        return False
     except Exception as e:
         # No table yet (pre-4.14.0 database, or a migration that has not run).
         # Fail OPEN -- report the threat. A monitor that silently stops
@@ -1104,12 +1139,73 @@ def chain_run(data):
     return bool(_CHAIN_EVAL.search(t) or (_CHAIN_INCLUDE.search(t) and _CHAIN_TEMP.search(t)))
 
 
+# Heuristics::WPO_SIGNATURE_TEST: WP-Optimize's server-signature test.php, the whole file.
+WPO_SIGNATURE_TEST = re.compile(rb"\A<\?php\s+if\s*\(\s*isset\s*\(\s*\$_SERVER\['SERVER_SIGNATURE'\]\s*\)\s*&&\s*"
+                                rb"\(\s*\$_SERVER\['SERVER_SIGNATURE'\]\s*!=\s*''\s*\)\s*\)\s*\{\s*echo\s+[01]\s*;\s*\}\s*"
+                                rb"else\s*\{\s*echo\s+[01]\s*;\s*\}\s*(?:\?>\s*)?\Z")
+
+
 def eval_hidden(data):
     """Runs what it decodes, or what a visitor sends. Heuristics::evalHidden(): asked again without comments."""
     if not _eval_seen(data):
         return False
     mk = PhpFlow.masks(data.decode('latin-1'))
     return mk is None or _eval_seen(mk[0].encode('latin-1'))
+
+
+# Heuristics::shellStash(): a shell stash one folder below a site root.
+_STASH_PLACE = re.compile(r'/public_html/(?:(?!wp-)[^/]+/)?(?!wp-|cgi-bin/|\.)[^/]+/([^/]+)\Z')
+_STASH_HEX = re.compile(r'\A[0-9a-f]{8}\.php\Z')
+_STASH_UP = re.compile(rb'(?<![\w$>:])(?:move_uploaded_file|file_put_contents|fwrite|copy)\s*\(', re.I)
+_STASH_READ = 524288   # Heuristics::STASH_READ
+_STASH_SIBS = 8        # Heuristics::STASH_SIBS
+_stash_dirs = {}
+
+
+def _stash_shape(c):
+    return bool(re.search(rb'\$_(?:POST|REQUEST)\b', c)
+                and re.search(rb'(?<![\w$>:])(?:str_rot13|base64_decode)\s*\(', c, re.I)
+                and eval_hidden(c))
+
+
+def shell_stash(path, data):
+    p = path.replace('\\', '/')
+    m = _STASH_PLACE.search(p)
+    if not m:
+        return False
+    if _STASH_HEX.match(m.group(1)):
+        return _stash_shape(data)
+    if m.group(1).lower() != 'index.php':
+        return False
+    mk = PhpFlow.masks(data.decode('latin-1'))
+    t = mk[0].encode('latin-1') if mk else data
+    if not _STASH_UP.search(t) or len(re.findall(rb'\$_(?:GET|POST|REQUEST|FILES)\s*\[', t)) < 3:
+        return False
+    d = os.path.dirname(p)
+    if d not in _stash_dirs:
+        n = asked = 0
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            names = []
+        for e in names:
+            f = d + '/' + e
+            if not _STASH_HEX.match(e) or os.path.islink(f) or not os.path.isfile(f):
+                continue
+            asked += 1
+            if asked > _STASH_SIBS or n >= 2:
+                break
+            try:
+                with account_open(f) as fh:
+                    c = fh.read(_STASH_READ)
+            except Exception:
+                continue
+            if _stash_shape(c):
+                n += 1
+        if len(_stash_dirs) > 1000:
+            _stash_dirs.clear()
+        _stash_dirs[d] = n >= 2
+    return _stash_dirs[d]
 
 
 # How many any() patterns must match, where it is not one ('min_hits').
@@ -1284,7 +1380,7 @@ HEUR = [
       re.compile(rb'\b(?:eval|assert|system|exec|passthru|shell_exec|popen|proc_ope[n])\s*\(', re.I),
       re.compile(rb'base64_decode\s*\(', re.I),
       re.compile(rb'move_uploaded_file\s*\(', re.I)],
-     [],
+     [WPO_SIGNATURE_TEST],
      re.compile(r'/wp-content/uploads/')),
     ('hidden_payload_stash', 'high', [],
      [re.compile(rb'^<\?php'), re.compile(rb'^[A-Za-z0-9+/]{512,}={0,2}$', re.M),
@@ -2119,6 +2215,8 @@ BUILTIN_SKIP = re.compile(
     r'|^/usr/local/cpanel/3rdparty/'
     r'|/(?:malscan_quarantine|malscan_backup)/'
     r'|/serverscrub[_-]?quarantine/'
+    # An account's logs and statistics (Heuristics::BUILTIN_SKIP, 16 Dec 2026).
+    r'|^/home\d*/[^/]+/(?:logs|access-logs|tmp/(?:awstats|analog|webalizer|webalizerftp))/'
 )
 
 _user_excl = []
@@ -2183,6 +2281,12 @@ def interesting(path):
     # Extensionless payloads in this attacker's random folders; same rule as
     # Heuristics::shouldInspect().
     if EXTLESS.search(low):
+        return True
+    # The "vault" kit's hidden folders in uploads (VaultKit.php): any name.
+    if '/.' in low and vault_kit_place(low):
+        return True
+    # The entry-registry kit's registry, any name (VaultKit::registry()).
+    if low.lower().endswith('.json'):
         return True
     # HTML, for injected SEO doorway pages; same rule as Heuristics::shouldInspect().
     if os.path.splitext(low)[1].lower() in ('.html', '.htm'):
@@ -2289,6 +2393,8 @@ def heuristic(path, data):
     hits.extend(prevent_hits(path, data))
     if _PHP_NAME.search(low) and _REPEATED.search(low) and b'<?' in ldata and eval_hidden(data):
         hits.append(('eval_in_repeated_dir', 'critical'))
+    if _PHP_NAME.search(low) and b'<?' in ldata and shell_stash(low, data):
+        hits.append(('shell_stash_dir', 'critical'))
     try:
         up = open_upload_page(path, data, ldata) if _PHP_NAME.search(low) else None
     except FlowOver as e:
@@ -2631,8 +2737,11 @@ PREVENT_RULES = {'alfa_web_shell', 'file_manager_shell', 'fake_plugin_dropper',
                  'sql_admin_creator', 'packed_web_shell', 'open_upload_page', 'php_disguised',
                  'eval_in_repeated_dir', 'attack_toolkit_file', 'copied_site_config', 'standalone_file_manager',
                  'eval_by_variable_name', 'php_in_core_assets', 'one_time_admin_creator', 'shell_behind_login', 'packed_loader',
-                 'login_password_stealer'}
-PREVENT_REPORT = {'product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'softaculous_signon_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'site_redirect_away', 'seo_gambling_hidden_links', 'sql_admin_creator_review', 'one_time_admin_creator_review',
+                 'login_password_stealer', 'php_in_core_twin_dir',
+                 'vault_kit_manifest', 'vault_kit_file', 'vault_kit_payload', 'vault_kit_snapshot',
+                 'php_in_twin_dir', 'eval_layered_decode', 'one_variable_obfuscation',
+                 'entry_registry', 'entry_registry_shell', 'entry_registry_file', 'shell_stash_dir'}
+PREVENT_REPORT = {'entry_registry_target', 'entry_registry_log','php_in_twin_dir_review', 'product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'softaculous_signon_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'site_redirect_away', 'seo_gambling_hidden_links', 'sql_admin_creator_review', 'one_time_admin_creator_review',
                   'packed_code_review', 'foreign_owner_php', 'open_upload_page_review',
                   'php_disguised_review', 'attack_toolkit_dir', 'standalone_file_manager_review',
                   'hidden_code_in_data', 'eval_by_variable_name_review', 'php_in_core_assets_review', 'login_password_stealer_review'}
@@ -2686,6 +2795,8 @@ _P_WPSC = re.compile(rb'Plugin\s+Name\s*:\s*WP\s+Super\s+Cache\b', re.I)
 _P_NUMNAME = re.compile(r'^\.[0-9]{10,20}\.php$')
 _P_REQ = re.compile(rb'\$_(?:GET|POST|REQUEST)\s*\[')
 _P_SEND = re.compile(rb'(?<![\w$])(?<!->|::)mail\s*\(|fsockopen\s*\(|stream_socket_client\s*\(|\bSMTP\b|PHPMailer', re.I)
+# Heuristics::coreTwinDir(): a folder named like its parent under wp-admin/wp-includes.
+_P_TWIN = re.compile(r'/wp-(?:admin|includes)/(?:[^/]+/)*?([^/]+)/\1/')
 _P_HEXDIR = re.compile(r'/wp-(?:content|includes)/(?:br|x)[0-9a-f]{5,6}/[^/]+$')
 _P_HEXBARE = re.compile(r'/(?:wp-content|public_html(?:/[^/]+)?)/(?=[0-9a-f]{0,5}[0-9])[0-9a-f]{5,6}/[^/]+$')
 _P_MU = re.compile(r'/wp-content/mu-plugins/[^/]+\.php$')
@@ -4218,6 +4329,8 @@ def disguise_hit(p, data):
     never = _MEDIA_NAME.search(p) or re.search(r'/wp-(?:admin|includes)/', p, re.I)
     if _DISGUISE_DOES.search(data) if never else eval_hidden(data):
         return ('php_disguised', 'critical')
+    if '/wp-content/' not in p and _P_TWIN.search(p):
+        return ('php_in_core_twin_dir', 'high')
     if not never:
         return None
     return ('php_disguised_review', 'medium')
@@ -4240,6 +4353,68 @@ def disguised_php(path):
             return c + fh.read(_DISGUISE_MAX - len(c)) if len(c) == _DISGUISE_HEAD else c
     finally:
         os.close(fd)
+
+
+# Heuristics::packageTwinDir(), OfficialChecksums::inPackage(), obfuscationShape().
+_P_PKG_TWIN = re.compile(r'/wp-content/(?:plugins|themes)/(?:[^/]+/)*?([^/]+)/\1/[^/]+$')
+_P_CORE_REL = re.compile(r'^(.*)/(wp-content/themes/[^/]+/.+|wp-admin/.+|wp-includes/.+)$')
+_OB_EVAL = re.compile(rb'(?<![\w$>:])eval\s*\(', re.I)
+_OB_LONG = re.compile(rb'[^\n]{1000}')
+_OB_DECL = re.compile(rb'\bfunction\s+&?[A-Za-z_]\w*\s*\(|\bclass\s+[A-Za-z_]', re.I)
+_OB_VAR = re.compile(rb'\$([A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*)')
+_OB_RUN = re.compile(rb'(?<![\w$>:])(?:eval|assert|create_function)\s*\(|\$[A-Za-z_\x80-\xff][\w\x80-\xff]*(?:\s*\[[^\]]{1,80}\])*\s*\(', re.I)
+_OB_COMMON = {b'this', b'lang', b'l10n', b'data', b'html', b'output', b'out', b'str', b'string', b'text', b'txt',
+              b'options', b'args', b'arr', b'array', b'list', b'items', b'item', b'result', b'return', b'rows',
+              b'row', b'sql', b'query', b'config', b'settings', b'vars', b'content', b'buffer', b'tmp', b'value', b'values'}
+
+
+def in_package(p):
+    """True/False when the official list of the installed version does/does not list p; None without one."""
+    if '/../' in p:
+        return None
+    m = _P_PLUGIN.match(p)
+    if m:
+        v = _plugin_version(m.group(1) + m.group(2), m.group(2))
+        lst = _plugin_list(m.group(2), v) if v else None
+        return None if lst is None else (m.group(3) in lst)
+    m = _P_CORE_REL.match(p)
+    if not m or not os.path.isfile(m.group(1) + '/wp-includes/version.php'):
+        return None
+    h = _read_head(m.group(1) + '/wp-includes/version.php', 65536)
+    mv = _P_WPVER.search(h or b'')
+    if not mv:
+        return None
+    ml = _P_WPLOC.search(h)
+    sums = _json_cached(os.path.join(CORE_SUMS_DIR, 'checksums-%s-%s.json' % (
+        mv.group(1).decode('ascii', 'replace'), ml.group(1).decode('ascii') if ml else 'en_US')))
+    if not sums:
+        return None
+    rel = m.group(2)
+    if rel in sums:
+        return True
+    if rel.startswith('wp-content/themes/'):
+        t = 'wp-content/themes/' + rel.split('/')[2] + '/'
+        return False if any(k.startswith(t) for k in sums) else None
+    return False
+
+
+def obfuscation_shape(data):
+    """Heuristics::obfuscationShape(): (rule, severity) or None."""
+    if len(data) > 262144:
+        return None
+    ld = data.lower()
+    if (b'str_rot13' in ld and b'hex2bin' in ld and b'base64_decode' in ld
+            and len(_OB_EVAL.findall(data)) >= 3 and _OB_LONG.search(data)):
+        return ('eval_layered_decode', 'critical')
+    if data.count(b'$') < 200 or _OB_DECL.search(data):
+        return None
+    names = _OB_VAR.findall(data)
+    if len(names) < 200:
+        return None
+    top, n = collections.Counter(names).most_common(1)[0]
+    if n < 200 or n < 0.6 * len(names) or len(top) < 5 or top.lower() in _OB_COMMON:
+        return None
+    return ('one_variable_obfuscation', 'high') if _OB_RUN.search(data) else None
 
 
 def prevent_hits(path, data):
@@ -4275,6 +4450,18 @@ def prevent_hits(path, data):
             hits.append(('hidden_numeric_mailer', 'critical'))
         else:
             hits.append(('hidden_numeric_php', 'medium'))
+    if php and opn and _P_PKG_TWIN.search(p):
+        inp = in_package(p)
+        if inp is False:
+            hits.append(('php_in_twin_dir', 'high'))
+        elif inp is None and p.lower().endswith('/index.php'):
+            hits.append(('php_in_twin_dir_review', 'medium'))
+    if php and opn:
+        ob = obfuscation_shape(data)
+        if ob:
+            hits.append(ob)
+    if opn and '/wp-content/' not in p and _P_TWIN.search(p):
+        hits.append(('php_in_core_twin_dir', 'high'))
     if php and opn and _P_HEXDIR.search(p):
         hits.append(('hex_dropper_dir', 'high'))
     elif php and opn and _P_HEXBARE.search(p):
@@ -5124,8 +5311,237 @@ def pear_written(path, mtime=None):
     return None
 
 
+# -- The "vault" kit (VaultKit.php), 16 Dec 2026 ------------------------------
+_VK_DOTDIR = re.compile(r'^(.*/wp-content/uploads)/(\.[^/]+)/.+$')
+# Anywhere, not only uploads: a second site (17 Dec 2026) kept it in
+# var/cache/, runtime/cache/ and cache/ (VaultKit.php).
+_VK_HEXNEST = re.compile(r'(?:/\.[0-9a-f]{6}){2,}/', re.I)
+_VK_DOTFONT = re.compile(r'/\.[^/]*\.(?:ttc|ttf|otf|woff2?)$', re.I)
+_VK_JSON_ASK = 20
+_vk_blobs = {}
+_VK_SNAPSHOT = re.compile(r'/(?:pre_sed|post_sed|full_snapshot)_[0-9][0-9_-]{5,}_[0-9a-f]{6,64}\.zip$', re.I)
+_VK_ROLES = {'index', 'ttc_dashicons', 'pseudo_php', 'wp_lifecycle_load', 'wp_lifecycle_plugin'}
+_VK_FONT = (b'ttcf', b'\x00\x01\x00\x00', b'OTTO', b'true', b'typ1', b'wOFF', b'wOF2')
+_VK_MANIFEST_MAX = 262144
+_vk_vaults = {}
+
+
+def vault_kit_place(p):
+    """A name check only (no syscall): could this path be part of the kit?"""
+    return bool(p in _vk_blobs or _VK_HEXNEST.search(p) or _VK_DOTFONT.search(p)
+                or (p.lower().endswith('.json') and '/.' in p.rsplit('/', 1)[0]) or _vk_in_vault_name(p))
+
+
+def _vk_in_vault_name(p):
+    """A dot-folder up to 4 levels above p is a known vault (cache only, no syscall)."""
+    parts = p.split('/')[:-1]
+    for i in range(len(parts) - 1, max(len(parts) - 5, 0), -1):
+        if parts[i].startswith('.') and _vk_vaults.get('/'.join(parts[:i + 1]), (False,))[0]:
+            return True
+    return False
+
+
+def _vk_is_vault(d):
+    """VaultKit::isVault(): a .json manifest in d or d/history (at most 20 asked), 60 s cache."""
+    now = time.time()
+    c = _vk_vaults.get(d)
+    if c is None or now - c[1] > 60:
+        hit, n = False, 0
+        for dd in (d, d + '/history'):
+            try:
+                names = sorted(os.listdir(dd))
+            except OSError:
+                continue
+            for e in names:
+                if hit or n >= _VK_JSON_ASK:
+                    break
+                if e.lower().endswith('.json'):
+                    n += 1
+                    if vault_manifest(dd + '/' + e):
+                        hit = True
+                        _vk_register(dd + '/' + e)
+        c = (hit, now)
+        if len(_vk_vaults) > 1000:
+            _vk_vaults.clear()
+        _vk_vaults[d] = c
+    return c[0]
+
+
+def _vk_register(manifest):
+    """VaultKit::register(): the backup blobs a manifest names, inside its account home."""
+    try:
+        with account_open(manifest) as fh:
+            j = json.loads(fh.read(_VK_MANIFEST_MAX + 1).decode('utf-8', 'replace'))
+    except Exception:
+        return
+    rel = j.get('vault_relpath').strip('/') if isinstance(j.get('vault_relpath'), str) else ''
+    w = re.match(r'^(.*?)/wp-content/', manifest)
+    md = os.path.dirname(manifest)
+    if rel and '/../' not in '/' + rel + '/' and md.endswith('/' + rel):
+        site = md[:-len('/' + rel)]
+    else:
+        site = w.group(1) if w else os.path.dirname(os.path.dirname(os.path.dirname(manifest)))
+    m = re.match(r'^(/home\d*/[^/]+)/', manifest)
+    home = m.group(1) if m else site
+    bases = [b for b in ((j.get('vault_abs') or '').rstrip('/') if isinstance(j.get('vault_abs'), str) else '',
+                         os.path.dirname(manifest),
+                         site + '/' + j['vault_relpath'].strip('/') if isinstance(j.get('vault_relpath'), str) else '') if b]
+    for f in (j.get('files') or [])[:500]:
+        b = f.get('backup_blob') if isinstance(f, dict) else None
+        if not isinstance(b, str) or not b or '/../' in '/' + b + '/':
+            continue
+        for a in ([b] if b.startswith('/') or re.match(r'^[A-Za-z]:/', b) else [x + '/' + b.lstrip('/') for x in bases]):
+            if a.startswith(home + '/') and not os.path.islink(a) and os.path.isfile(a):
+                _vk_blobs[a] = manifest
+                break
+    if len(_vk_blobs) > 5000:
+        _vk_blobs.clear()
+
+
+def vault_manifest(path):
+    """VaultKit::isManifest(): by structure, up to 256 KB."""
+    if not path.lower().endswith('.json') or os.path.islink(path) or not os.path.isfile(path):
+        return False
+    try:
+        if not 0 < os.path.getsize(path) <= _VK_MANIFEST_MAX:
+            return False
+        with account_open(path) as fh:
+            j = json.loads(fh.read().decode('utf-8', 'replace'))
+    except Exception:
+        return False
+    if not isinstance(j, dict) or not ('vault_relpath' in j or 'vault_abs' in j) or not isinstance(j.get('files'), list):
+        return False
+    for f in j['files'][:500]:
+        if isinstance(f, dict) and f.get('role') in _VK_ROLES and ('pre_md5' in f or 'post_md5' in f or 'backup_blob' in f):
+            return True
+    return False
+
+
+_er_planted = {}
+_ER_HEAD = 4096
+_ER_PHP = re.compile(r'\.(?:php\d?|phtml|phar|inc)$', re.I)
+
+
+def vault_kit_maybe(path):
+    """VaultKit::mayBeKit(): name only, no syscall."""
+    p = path.replace('\\', '/')
+    return '/.' in p or p in _er_planted or p.lower().endswith('.json')
+
+
+def entry_registry(path):
+    """VaultKit::registry(): version, and entries[] with slot, action, url and a path."""
+    if not path.lower().endswith('.json') or os.path.islink(path) or not os.path.isfile(path):
+        return None
+    try:
+        sz = os.path.getsize(path)
+        if not 0 < sz <= _VK_MANIFEST_MAX:
+            return None
+        with account_open(path) as fh:
+            raw = fh.read(_ER_HEAD)
+            if b'"entries"' not in raw:
+                return None
+            raw += fh.read(_VK_MANIFEST_MAX)
+    except Exception:
+        return None
+    try:
+        j = json.loads(raw.decode('utf-8', 'replace'))
+    except Exception:
+        return None
+    if not isinstance(j, dict) or 'version' not in j or not isinstance(j.get('entries'), list):
+        return None
+    for e in j['entries'][:500]:
+        if isinstance(e, dict) and all(e.get(k) is not None for k in ('slot', 'action', 'url')) \
+                and (isinstance(e.get('path'), str) or isinstance(e.get('rel_path'), str)):
+            return j
+    return None
+
+
+def _er_site(p):
+    """VaultKit::siteOf() without a manifest."""
+    m = re.match(r'^(.*?)/wp-content/', p)
+    if m:
+        return m.group(1)
+    d = os.path.dirname(p)
+    for _ in range(8):
+        if len(d) <= 1:
+            break
+        if os.path.isdir(d + '/wp-includes'):
+            return d
+        d = os.path.dirname(d)
+    m = re.match(r'^(/home\d*/[^/]+/public_html)/', p)
+    return m.group(1) if m else os.path.dirname(os.path.dirname(os.path.dirname(p)))
+
+
+def _er_register(reg, j):
+    """VaultKit::registryFiles(): note the shells a registry lists as created."""
+    site = _er_site(reg)
+    m = re.match(r'^(/home\d*/[^/]+)/', reg)
+    home = m.group(1) if m else site
+    for e in j['entries'][:500]:
+        if not isinstance(e, dict):
+            continue
+        cand = []
+        if isinstance(e.get('path'), str) and e['path']:
+            cand.append(e['path'].replace('\\', '/'))
+        if isinstance(e.get('rel_path'), str) and e['rel_path']:
+            for b in dict.fromkeys((site, os.path.dirname(os.path.dirname(reg)))):
+                cand.append(b + '/' + e['rel_path'].replace('\\', '/').lstrip('/'))
+        for c in cand:
+            if not (c.startswith('/') or re.match(r'^[A-Za-z]:/', c)) or '/../' in '/' + c + '/':
+                continue
+            if not c.startswith(home + '/') or os.path.islink(c) or not os.path.isfile(c):
+                continue
+            in_root = os.path.dirname(c) == site or re.search(r'/wp-(?:admin|includes)/', c[len(site):])
+            if e.get('action') == 'created' and _ER_PHP.search(c) and not in_root:
+                _er_planted[c] = reg
+            break
+    if len(_er_planted) > 5000:
+        _er_planted.clear()
+
+
+def vault_kit(path):
+    """VaultKit::judge(): (rule, severity) for a kit file, or None."""
+    p = path.replace('\\', '/')
+    if p in _er_planted and not os.path.islink(p) and os.path.isfile(p):
+        return ('entry_registry_shell', 'critical')
+    if p.lower().endswith('.json'):
+        j = entry_registry(p)
+        if j is not None:
+            _er_register(p, j)
+            return ('entry_registry', 'critical')
+    if '/.' not in p or os.path.islink(p) or not os.path.isfile(p):
+        return None
+    if p in _vk_blobs:
+        return ('vault_kit_file', 'critical')
+    if _VK_HEXNEST.search(p):
+        return ('vault_kit_snapshot', 'high') if _VK_SNAPSHOT.search(p) else ('vault_kit_file', 'critical')
+    if _VK_DOTFONT.search(p):
+        try:
+            with account_open(p) as fh:
+                head = fh.read(4)
+        except Exception:
+            head = b''
+        if head not in _VK_FONT:
+            return ('vault_kit_payload', 'critical')
+    parts = p.split('/')[:-1]
+    if p.lower().endswith('.json') and any(x.startswith('.') for x in parts) and vault_manifest(p):
+        _vk_register(p)
+        return ('vault_kit_manifest', 'critical')
+    for i in range(len(parts) - 1, max(len(parts) - 5, 0), -1):
+        if parts[i].startswith('.') and _vk_is_vault('/'.join(parts[:i + 1])):
+            return ('vault_kit_file', 'critical')
+    return None
+
+
 def scan(path, max_size=None):
     try:
+        vk = vault_kit(path) if vault_kit_maybe(path) else None
+        if vk:
+            return ('SG.WP.' + vk[0], vk[1])
+        # A .json is asked for the registry only, as before this rule (and
+        # in a dot-folder, the vault manifest above).
+        if path.lower().endswith('.json') and '/.' not in path.replace('\\', '/'):
+            return None
         sz = os.path.getsize(path)
         limit = MAX_SZ if max_size is None else max_size
         # Reading a 40MB file to regex it costs far more than the detection is
@@ -5207,8 +5623,9 @@ def handle(conn, path, limits=None, limiter=None, debouncer=None):
 
     # An upload folder writes thousands of real images. They cost one open and
     # 512 bytes, and none of the budget the PHP files share. Not debounced:
-    # the first event comes before the first byte is written.
-    if disguise_name(path):
+    # the first event comes before the first byte is written. Not in the vault
+    # kit's folders: its blobs are judged by where they are, not by their bytes.
+    if disguise_name(path) and not ('/.' in path and vault_kit_place(path)):
         try:
             if disguised_php(path) is None:
                 return

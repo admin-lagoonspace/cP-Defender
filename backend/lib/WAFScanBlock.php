@@ -1,6 +1,6 @@
 <?php
 /**
- * WAFScanBlock — refuse scanners at the WAF (rules 30120-30131, 30133-30135).
+ * WAFScanBlock — refuse scanners at the WAF (rules 30120-30131, 30132-30135).
  *
  * Production, 16 Dec 2026: a scan spread over 51 addresses of one /24 made 75%
  * of all traffic. Each address stayed under every per-IP limit, and every 404
@@ -38,6 +38,18 @@
  *   - the /24 counter is off by default and, when on, refuses only addresses
  *     of the /24 that made missing-page requests themselves (NET_MIN), never
  *     a fresh address behind the same CDN or NAT.
+ * Shakaal, 17 Dec 2026 (4.41.1 re-check), now fixed:
+ *   - /cand-N.php/x.css was never counted: the name ends in .css, but Apache
+ *     runs cand-N.php with PATH_INFO when it exists, so a scanner hunted for
+ *     web shells without limit. A script name followed by "/" (SCRIPT_PI_RX)
+ *     always counts, for crawler names too;
+ *   - 65 people behind one office or carrier address clicking one dead link
+ *     in a minute were refused for 10 minutes: the same missing page asked
+ *     again by the same address, straight after, does not count (30136).
+ *     A scanner asks for a different page every time;
+ *   - AhrefsBot re-checking 75 dead links was refused: the SEO crawlers
+ *     (AhrefsBot, SemrushBot, MJ12bot, DotBot, PetalBot, SeznamBot) are
+ *     treated as the search crawlers above, scripts still counted.
  * Every value written into the
  * Apache config is validated here: numbers are clamped, the allow-list keeps
  * IP addresses and CIDR networks only.
@@ -52,7 +64,9 @@ class WAFScanBlock
     public const STATIC_RX = '\.(?:jpe?g|png|gif|webp|avif|svg|ico|bmp|tiff?|css|js|mjs|map|json|woff2?|ttf|otf|eot|mp4|webm|ogv|mp3|ogg|wav|m4a|mov|pdf|txt|xml)$';
     /** What a self-declared crawler is still counted for. */
     public const SCRIPT_RX = '\.(?:php\d?|phtml|phar|asp|aspx|jsp|cgi|pl|py|sh|env|sql|zip|bak|old|tar|gz|rar|7z)$';
-    public const CRAWLER_RX = '(?:googlebot|bingbot|applebot|duckduckbot|yandexbot|baiduspider|google-inspectiontool|adsbot-google|mediapartners-google)';
+    public const CRAWLER_RX = '(?:googlebot|bingbot|applebot|duckduckbot|yandexbot|baiduspider|google-inspectiontool|adsbot-google|mediapartners-google|ahrefsbot|semrushbot|mj12bot|dotbot|petalbot|seznambot)';
+    /** A script name with PATH_INFO after it: /shell.php/x.css runs shell.php. */
+    public const SCRIPT_PI_RX = '\.(?:php\d?|phtml|phar|pht|phps|cgi|pl|py|asp|aspx|jsp)/';
     /** Server addresses written into the config, at most. */
     public const SELF_MAX = 256;
     /** [min, max] of each number. net_limit 0 switches the /24 counter off. */
@@ -200,12 +214,26 @@ class WAFScanBlock
         $r[] = '        SecRule REQUEST_HEADERS:User-Agent "@streq ' . self::CUTOFF_UA . '" "setenv:SG_WAF_DENIED=1,ctl:ruleEngine=On"';
         $r[] = '    SecRule &TX:SG_SB_ALLOW "@eq 0" "id:30126,' . $deny . ',msg:\'ServerScrub: scanner refused (probe for secrets or a site backup)\',chain"';
         $r[] = '        SecRule REQUEST_FILENAME "@rx ' . self::SECRET_RX . '" "t:none,t:urlDecodeUni,t:normalizePath,t:lowercase,setenv:SG_WAF_DENIED=1,ctl:ruleEngine=On"';
+        // 30132: public scanners probe this back-door family at X/X/cache.php
+        // (images/images, cgi-bin/cgi-bin, wp-admin/css/colors/<s>/<s>,
+        // wp-includes/blocks/<b>/<b>); no gated plugin or core release has a
+        // cache.php in such a folder (prod, 16 Dec 2026).
+        $r[] = '    SecRule &TX:SG_SB_ALLOW "@eq 0" "id:30132,' . $deny . ',msg:\'ServerScrub: scanner refused (probe for a back door: cache.php in a doubled folder)\',chain"';
+        $r[] = '        SecRule REQUEST_FILENAME "@rx (?:^|/)([^/]+)/\\1/cache\\.php$" "t:none,t:urlDecodeUni,t:normalizePath,t:lowercase,setenv:SG_WAF_DENIED=1,ctl:ruleEngine=On"';
         $r[] = '    # What does not count, decided on the request as sent (phase 1; after WordPress\'s';
         $r[] = '    # rewrite the file name is index.php): a missing image, stylesheet, script file,';
         $r[] = '    # font or media file never; for a self-declared search crawler, anything but scripts.';
-        $r[] = '    SecRule REQUEST_FILENAME "@rx ' . self::STATIC_RX . '" "id:30134,phase:1,pass,nolog,t:none,t:urlDecodeUni,t:lowercase,setvar:tx.sg_sb_nocount=1"';
+        $r[] = '    # A script name with a path after it (/shell.php/x.css runs shell.php) always counts.';
+        $r[] = '    SecRule REQUEST_FILENAME "@rx ' . self::STATIC_RX . '" "id:30134,phase:1,pass,nolog,t:none,t:urlDecodeUni,t:lowercase,chain"';
+        $r[] = '        SecRule REQUEST_FILENAME "!@rx ' . self::SCRIPT_PI_RX . '" "t:none,t:urlDecodeUni,t:lowercase,setvar:tx.sg_sb_nocount=1"';
         $r[] = '    SecRule REQUEST_HEADERS:User-Agent "@rx ' . self::CRAWLER_RX . '" "id:30135,phase:1,pass,nolog,t:none,t:lowercase,chain"';
-        $r[] = '        SecRule REQUEST_FILENAME "!@rx ' . self::SCRIPT_RX . '" "t:none,t:urlDecodeUni,t:lowercase,setvar:tx.sg_sb_nocount=1"';
+        $r[] = '        SecRule REQUEST_FILENAME "!@rx ' . self::SCRIPT_RX . '" "t:none,t:urlDecodeUni,t:lowercase,chain"';
+        $r[] = '        SecRule REQUEST_FILENAME "!@rx ' . self::SCRIPT_PI_RX . '" "t:none,t:urlDecodeUni,t:lowercase,setvar:tx.sg_sb_nocount=1"';
+        $r[] = '    # The same missing page again from the same address, straight after: people behind';
+        $r[] = '    # one office or carrier address following one dead link. A scanner never repeats.';
+        // Kept from phase 1: by phase 5 WordPress's rewrite has made it index.php.
+        $r[] = '    SecAction "id:30137,phase:1,pass,nolog,setvar:tx.sg_sb_path=%{REQUEST_FILENAME}"';
+        $r[] = '    SecRule USER:LAST404 "@streq %{TX.SG_SB_PATH}" "id:30136,phase:1,pass,nolog,t:none,setvar:tx.sg_sb_nocount=1"';
         $r[] = '    # Counting, after the response (phase 5). The window is set when a counter is';
         $r[] = '    # created and never renewed: it does not slide.';
         $r[] = '    SecRule &TX:SG_SB_ALLOW "@eq 0" "id:30127,phase:5,pass,nolog,t:none,chain"';
@@ -218,7 +246,8 @@ class WAFScanBlock
         $r[] = '        SecRule &RESOURCE:N404 "@eq 0" "setvar:resource.n404=0,expirevar:resource.n404=' . $W . '"';
         $r[] = '    SecRule &TX:SG_SB_ALLOW "@eq 0" "id:30128,phase:5,pass,nolog,t:none,chain"';
         $r[] = '        SecRule &TX:SG_SB_NOCOUNT "@eq 0" "chain"';
-        $r[] = '        SecRule RESPONSE_STATUS "@streq 404" "setvar:user.n404=+1,setvar:resource.n404=+1,setvar:user.n404net=+1,expirevar:user.n404net=' . $W . '"';
+        $r[] = '        SecRule RESPONSE_STATUS "@streq 404" "setvar:user.n404=+1,setvar:resource.n404=+1,setvar:user.n404net=+1,expirevar:user.n404net=' . $W
+             . ',setvar:user.last404=%{TX.SG_SB_PATH},expirevar:user.last404=' . $W . '"';
         $r[] = '    SecRule USER:N404 "@gt ' . $L . '" "id:30130,phase:5,pass,log,auditlog,t:none,msg:\'ServerScrub: more than ' . $L
              . ' missing pages in ' . $W . ' s from one address; refused for ' . $B . ' s\',setvar:user.block=1,expirevar:user.block=' . $B . ',setvar:user.n404=0"';
         if ($N > 0) {

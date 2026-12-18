@@ -1419,7 +1419,7 @@ function routePrevent(string $action, string $method, array $body, array $q, ?ar
             ]];
         case 'undo':
             if ($method !== 'POST') { return ['success' => false, 'code' => 405]; }
-            $r = Prevent::undo((int) ($body['id'] ?? 0), 'panel:' . (string) ($user['username'] ?? 'admin'));
+            $r = Prevent::undo((int) ($body['id'] ?? 0), 'panel:' . (string) ($user['username'] ?? $user['sub'] ?? 'admin'));
             return !empty($r['success']) ? ['success' => true] : ['success' => false, 'error' => $r['error'] ?? 'undo failed'];
         default: return ['success' => false, 'error' => 'Not found', 'code' => 404];
     }
@@ -1918,7 +1918,7 @@ function routeVerdicts(string $action, string $method, array $body, array $q, ?a
                       return Verdicts::clearThreat(
                           $id,
                           (string)($body['note'] ?? ''),
-                          (string)($user['username'] ?? '')
+                          (string)($user['username'] ?? $user['sub'] ?? '')
                       );
                   })()
                 : ['success' => false, 'code' => 405];
@@ -1944,7 +1944,7 @@ function routeVerdicts(string $action, string $method, array $body, array $q, ?a
                       return Verdicts::clearMany(
                           $ids,
                           (string)($body['note'] ?? ''),
-                          (string)($user['username'] ?? '')
+                          (string)($user['username'] ?? $user['sub'] ?? '')
                       );
                   })()
                 : ['success' => false, 'code' => 405];
@@ -1954,6 +1954,21 @@ function routeVerdicts(string $action, string $method, array $body, array $q, ?a
                 ? (function () use ($body, $user) {
                       Auth::requireRole('admin', $user);
                       return Verdicts::revoke((int)($body['id'] ?? 0));
+                  })()
+                : ['success' => false, 'code' => 405];
+        // Several at once: 143 verdicts given in one go were undone by hand.
+        case 'revoke-many':
+            return $method === 'POST'
+                ? (function () use ($body, $user) {
+                      Auth::requireRole('admin', $user);
+                      $ids = $body['ids'] ?? [];
+                      if (!is_array($ids) || !$ids) {
+                          return ['success' => false, 'error' => 'No verdicts given', 'code' => 400];
+                      }
+                      if (count($ids) > Verdicts::REVOKE_MAX) {
+                          return ['success' => false, 'error' => 'Too many at once (max ' . Verdicts::REVOKE_MAX . ')', 'code' => 400];
+                      }
+                      return Verdicts::revokeMany($ids);
                   })()
                 : ['success' => false, 'code' => 405];
         case 'prune':
@@ -2153,7 +2168,7 @@ function routeMailGuard(string $action, string $method, array $body, array $q, ?
             return ['success' => true,
                        'data' => MailGuard::messageView(
                            (string)($q['id'] ?? ''),
-                           (string)($user['username'] ?? ''))];
+                           (string)($user['username'] ?? $user['sub'] ?? ''))];
         // An operator judging an attachment malicious. Recorded with its
         // sha256 so the malware scanner can recognise the same bytes on disk.
         case 'flag-attachment':
@@ -2167,7 +2182,7 @@ function routeMailGuard(string $action, string $method, array $body, array $q, ?
                           (string)($body['content_type'] ?? ''),
                           (int)($body['bytes'] ?? 0),
                           (string)($body['note'] ?? ''),
-                          (string)($user['username'] ?? ''));
+                          (string)($user['username'] ?? $user['sub'] ?? ''));
                   })()
                 : ['success' => false, 'code' => 405];
         case 'unflag-attachment':

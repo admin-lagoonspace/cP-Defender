@@ -51,23 +51,30 @@ t_eq(0, $s['net_limit'], 'the /24 counter is off by default: a CDN or NAT /24 mu
 foreach (['detectiononly', 'on'] as $mode) {
     WAFInstaller::setMode($mode);
     $c = $conf();
-    foreach ([30120, 30121, 30122, 30123, 30124, 30125, 30126, 30127, 30128, 30129, 30130, 30133, 30134, 30135] as $id) { t_ok(strpos($c, 'id:' . $id . ',') !== false, "$mode: rule $id is in the config"); }
+    foreach ([30120, 30121, 30122, 30123, 30124, 30125, 30126, 30127, 30128, 30129, 30130, 30132, 30133, 30134, 30135] as $id) { t_ok(strpos($c, 'id:' . $id . ',') !== false, "$mode: rule $id is in the config"); }
     t_ok(strpos($c, 'id:30131,') === false, "$mode: 30131, the /24 counter, is not written while it is off");
     t_ok(strpos($c, '"@ipMatch 127.0.0.1,::1,' . $selfList . '"') !== false, "$mode: every address of this server is exempt, not only loopback (wp-cron, Site Health, link checkers)");
     t_ok(strpos($c, '"@streq %{SERVER_ADDR}" "id:30133,') !== false, "$mode: and so is a request from the very address it was sent to");
-    t_ok(preg_match('/id:30134,phase:1,[^"]*setvar:tx\.sg_sb_nocount=1/', $c) === 1 && strpos($c, '\.(?:jpe?g|png|gif|webp') !== false,
+    // Changed on purpose (17 Dec): the setvar moved to the last link of a chain
+    // that first rules out a script name with PATH_INFO (/x.php/x.css).
+    t_ok(preg_match('/id:30134,phase:1,[^"]*chain"\s*\n\s*SecRule REQUEST_FILENAME "!@rx [^"]*php[^"]*\/"[^\n]*sg_sb_nocount=1/', $c) === 1 && strpos($c, '\.(?:jpe?g|png|gif|webp') !== false,
          "$mode: missing images, styles, scripts and fonts are marked not counted on the request as sent (one shop page with 70 dead thumbnails refused its shopper)");
-    t_ok(preg_match('/id:30135,phase:1,[^"]*chain"\s*\n\s*SecRule REQUEST_FILENAME "!@rx [^"]*php[^"]*"[^\n]*sg_sb_nocount=1/', $c) === 1,
+    t_ok(preg_match('/id:30135,phase:1,[^"]*chain"\s*\n\s*SecRule REQUEST_FILENAME "!@rx [^"]*php[^"]*\$"[^\n]*chain"\s*\n\s*SecRule REQUEST_FILENAME "!@rx [^"]*php[^"]*\/"[^\n]*sg_sb_nocount=1/', $c) === 1,
          "$mode: a self-declared crawler is counted for scripts only (Googlebot re-checking 75 dead permalinks was refused)");
+    t_ok(strpos($c, 'ahrefsbot|semrushbot') !== false, "$mode: SEO crawlers are crawlers (AhrefsBot re-checking 75 dead links was refused for 10 min)");
+    t_ok(strpos($c, 'id:30137,phase:1,pass,nolog,setvar:tx.sg_sb_path=%{REQUEST_FILENAME}') !== false
+         && preg_match('/SecRule USER:LAST404 "@streq %\{TX\.SG_SB_PATH\}" "id:30136,phase:1,[^"]*setvar:tx\.sg_sb_nocount=1"/', $c) === 1
+         && strpos($c, 'setvar:user.last404=%{TX.SG_SB_PATH},expirevar:user.last404=') !== false,
+         "$mode: the same dead page again from one address does not count (65 clicks behind one office address refused every site)");
     t_eq(3, preg_match_all('/SecRule &TX:SG_SB_NOCOUNT "@eq 0" "chain"/', $c), "$mode: all three counting rules skip what is not counted");
-    foreach ([30123, 30124, 30125, 30126] as $id) {
+    foreach ([30123, 30124, 30125, 30126, 30132] as $id) {
         t_ok(preg_match('/"id:' . $id . ',phase:1,deny,status:403,[^"]*chain"/', $c) === 1,
              "$mode: rule $id refuses in phase 1, before WordPress");
         t_ok(preg_match('/"id:' . $id . ',[^"]*setenv/', $c) === 0,
              "$mode: rule $id sets nothing on its first link: ModSecurity runs those actions when that link alone matches, and in Docker every request was then marked refused and the error-page guard turned all of WordPress into 403s");
     }
-    t_eq(4, preg_match_all('/^\s+SecRule [^\n]+"[^"]*setenv:SG_WAF_DENIED=1,ctl:ruleEngine=On"\s*$/m', $c),
-         "$mode: the four refusals mark the request and switch the engine on in the LAST link only, so Detection only still blocks them and nothing else");
+    t_eq(5, preg_match_all('/^\s+SecRule [^\n]+"[^"]*setenv:SG_WAF_DENIED=1,ctl:ruleEngine=On"\s*$/m', $c),
+         "$mode: the five refusals (4.41.2 added 30132, X/X/cache.php) mark the request and switch the engine on in the LAST link only, so Detection only still blocks them and nothing else");
     t_ok(strpos($c, '"@streq Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"') !== false, "$mode: the cut-off user agent is matched exactly, never a real Chrome");
     t_ok(preg_match('/"@ipMatch 127\.0\.0\.1,::1[",]/', $c) === 1, "$mode: this server itself is always exempt (the WAF self-test, cPanel's own checks)");
     t_ok(preg_match('/initcol:user=sgip_%\{REMOTE_ADDR\}/', $c) && preg_match('/initcol:resource=sgnet_%\{TX\.1\}/', $c),
@@ -111,3 +118,7 @@ t_ok(preg_match("#^require_once __DIR__ \. '/WAFScanBlock\.php';#m", $ins) === 1
 // or Apache refuses the config while the hand file is still there.
 WAFInstaller::setMode('on');
 t_eq(0, preg_match_all('/id:390(?:0\d|1[01]),/', $conf()), 'no id of the hand rules (39000-39011) is reused, so both can be loaded during the switch');
+
+// 4.41.2: the X/X/cache.php probe of the twin-folder back doors (prod, 16 Dec 2026).
+WAFInstaller::setMode('on');
+t_ok(preg_match('#"@rx \(\?:\^\|/\)\(\[\^/\]\+\)/\\\\1/cache\\\\\.php\$"#', $conf()) === 1, 'requests for <seg>/<seg>/cache.php are refused (images/images, cgi-bin/cgi-bin, colors/ocean/ocean)');

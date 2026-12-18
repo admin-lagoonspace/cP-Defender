@@ -13,6 +13,10 @@ require_once __DIR__ . '/PhpFlow.php';
 require_once __DIR__ . '/WeakPatterns.php';
 require_once __DIR__ . '/CoreReleaseData.php';
 require_once __DIR__ . '/GenuineFiles.php';
+// Only inside the product: it pulls in libraries that refuse to load without
+// SG_ROOT, and the monitor parity tests load Heuristics alone. Without it the
+// twin-folder rule's package question is "unknown" (rule 1.5d).
+if (defined('SG_ROOT')) { require_once __DIR__ . '/OfficialChecksums.php'; }
 
 /**
  * ServerScrub — Heuristic rule engine
@@ -129,7 +133,93 @@ class Heuristics
         // cPanel's own vendored third-party code, which it manages and
         // replaces on every update.
         '#^/usr/local/cpanel/3rdparty/#',
+
+        // An account's logs and statistics: data, outside the web root, and
+        // full of attack strings because they record attacks. The daily scan
+        // quarantined logs/modsec2_*.gz, tmp/awstats/*.txt and
+        // tmp/analog/*/cache (prod, 16 Dec 2026). Kept in step with monitor.py.
+        '#^/home\d*/[^/]+/(?:logs|access-logs|tmp/(?:awstats|analog|webalizer|webalizerftp))/#',
     ];
+
+    /**
+     * A folder holding this file is never walked, by any engine (17 Dec 2026:
+     * the daily scan took 21,621 files of an operator's incident-response
+     * folder, ServerScrub's own quarantine backups among them).
+     */
+    public const NOSCAN_MARKER = '.serverscrub-noscan';
+
+    /**
+     * Is this folder marked never to be scanned?
+     *
+     * Gabbar, 18 Dec 2026 (stopped 4.41.2): the first cut honoured the file
+     * wherever it was, so anybody who could write to a site could drop it in
+     * public_html and hide the site from every scan. It counts only when
+     *   - the marker is a regular file, not a link, owned by root and not
+     *     group- or other-writable;
+     *   - the folder and every folder above it, up to /, are owned by root
+     *     and not group- or other-writable;
+     *   - the folder is not inside, and does not contain, any account's home
+     *     (/etc/passwd, uid > 0) or any web root cPanel knows
+     *     (/var/cpanel/userdata/<user>/<domain>: documentroot).
+     * Not on Windows (no owners to check). Answers are cached per folder.
+     */
+    public static function markedNoScan(string $dir): bool
+    {
+        if (PHP_OS_FAMILY === 'Windows' || !function_exists('posix_getuid')) { return false; }
+        $d = @realpath($dir);
+        if ($d === false) { return false; }
+        if (isset(self::$noscan[$d])) { return self::$noscan[$d]; }
+        $ok = self::noScanTrusted($d);
+        if (count(self::$noscan) > 2000) { self::$noscan = []; }
+        return self::$noscan[$d] = $ok;
+    }
+
+    /** @var array<string,bool> */
+    private static array $noscan = [];
+    /** @var string[]|null account homes and web roots */
+    private static ?array $accountRoots = null;
+
+    private static function noScanTrusted(string $d): bool
+    {
+        $m = $d . '/' . self::NOSCAN_MARKER;
+        clearstatcache(true, $m);
+        if (!file_exists($m) || is_link($m) || !is_file($m)) { return false; }
+        $rootOnly = function (string $p): bool {
+            $o = @fileowner($p); $mode = @fileperms($p);
+            return $o === 0 && $mode !== false && ($mode & 0022) === 0;
+        };
+        if (!$rootOnly($m)) { return false; }
+        for ($p = $d; ; $p = dirname($p)) {
+            if (is_link($p) || !$rootOnly($p)) { return false; }
+            if ($p === '/' || dirname($p) === $p) { break; }
+        }
+        foreach (self::accountRoots() as $r) {
+            if (strpos($d . '/', $r . '/') === 0 || strpos($r . '/', $d . '/') === 0) { return false; }
+        }
+        return true;
+    }
+
+    /** Every account home (/etc/passwd, uid > 0) and cPanel document root. Read once. */
+    public static function accountRoots(): array
+    {
+        if (self::$accountRoots !== null) { return self::$accountRoots; }
+        $out = [];
+        foreach ((array) @file(getenv('SG_NOSCAN_PASSWD') ?: '/etc/passwd', FILE_IGNORE_NEW_LINES) as $l) {
+            $f = explode(':', (string) $l);
+            if (count($f) >= 6 && (int) $f[2] > 0 && strlen($f[5]) > 1 && $f[5][0] === '/') { $out[] = rtrim($f[5], '/'); }
+        }
+        $ud = getenv('SG_NOSCAN_USERDATA') ?: '/var/cpanel/userdata';
+        $n = 0;
+        foreach ((array) @glob($ud . '/*/*', GLOB_NOSORT) as $f) {
+            if (!is_string($f) || ++$n > 20000 || !is_file($f) || strpos(basename($f), '.') === false || @filesize($f) > 65536) { continue; }
+            if (preg_match('/^documentroot:\s*(\S+)/m', (string) @file_get_contents($f), $mm) && $mm[1][0] === '/') { $out[] = rtrim($mm[1], '/'); }
+        }
+        // A home that is / or /root would refuse everything or nothing useful; / is never a root here.
+        return self::$accountRoots = array_values(array_unique(array_filter($out, function ($r) { return $r !== '' && $r !== '/'; })));
+    }
+
+    /** Tests only: forget cached answers. */
+    public static function resetNoScan(): void { self::$noscan = []; self::$accountRoots = null; }
 
     /** Settings key holding the operator's own exclusions. */
     public const SETTING = 'scan_exclusions';
@@ -754,6 +844,10 @@ class Heuristics
                 'why'      => 'Executable PHP inside wp-content/uploads — WordPress never '
                             . 'puts code there, and the directory is web-reachable',
                 'path'     => '#/wp-content/uploads/#',
+                // WP-Optimize (htaccess-capability-tester, before 3.2.17) left
+                // uploads/wpo/server-signature/{on,off}/test.php: this whole
+                // file, nothing else (17 Dec 2026).
+                'none'     => [self::WPO_SIGNATURE_TEST],
                 'any'      => [
                     '/\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\s*\[/',
                     '/\b(?:eval|assert|system|exec|passthru|shell_exec|popen|proc_open)\s*\(/i',
@@ -1029,6 +1123,11 @@ class Heuristics
           . 'assumption',
             '/home/virtfs and other bind-mounted copies (.snapshot, .zfs, '
           . '.cagefs), which would otherwise be walked once per account',
+            "An account's logs and statistics (logs, access-logs, tmp/awstats, "
+          . 'tmp/analog, tmp/webalizer): they record attacks, nothing in them runs',
+            'A folder outside every account and web root holding a file named ' . self::NOSCAN_MARKER
+          . ' that root owns (an incident-response or evidence folder: the file, the folder and every '
+          . 'folder above it owned by root and writable by root alone; nothing below it is scanned, by any engine)',
         ];
     }
 
@@ -1142,6 +1241,14 @@ class Heuristics
                 $hits[] = ['name' => 'eval_in_repeated_dir', 'severity' => 'critical',
                            'why'  => 'Decodes hidden code and runs it, in a folder nested three times inside itself '
                                    . '(images/images/images) - where a web-shell kit puts its copies'];
+            }
+            // A shell stash in a random folder at the top of a site (17 Dec 2026):
+            // reported for three days as eval_decoded_payload, never moved.
+            if (self::isPhpName($path) && strpos($lower, '<?') !== false
+                && $try('shell_stash_dir', function () use ($path, $content) { return self::shellStash($path, $content); })) {
+                $hits[] = ['name' => 'shell_stash_dir', 'severity' => 'critical',
+                           'why'  => 'A shell stash in a folder at the top of the site: hex-named PHP that decodes hidden code '
+                                   . '(base64 or rot13) and runs it with what a visitor sends, or the uploader beside them'];
             }
             $up = !self::isPhpName($path) ? null : $try('open_upload_page', function () use ($path, $content, $lower) {
                 return self::openUploadPage($path, $content, $lower);
@@ -1291,7 +1398,10 @@ class Heuristics
     /** Rules whose files are quarantined with a copy, never deleted, whatever policy_high_action says. */
     public const QUARANTINE_ONLY = ['goto_flattened_dropper', 'pear_installer_write', 'standalone_file_manager', 'key_gated_uploader', 'eval_by_variable_name', 'php_in_core_assets',
                                     'one_time_admin_creator', 'open_upload_page', 'php_disguised', 'eval_in_repeated_dir',
-                                    'attack_toolkit_file', 'copied_site_config', 'shell_behind_login', 'packed_loader', 'login_password_stealer'];
+                                    'attack_toolkit_file', 'copied_site_config', 'shell_behind_login', 'packed_loader', 'login_password_stealer',
+                                    'php_in_core_twin_dir', 'vault_kit_manifest', 'vault_kit_file', 'vault_kit_payload', 'vault_kit_snapshot',
+                                    'php_in_twin_dir', 'eval_layered_decode', 'one_variable_obfuscation',
+                                    'entry_registry', 'entry_registry_shell', 'entry_registry_file', 'shell_stash_dir'];
 
     /**
      * Acted on for WHERE they are, so their bytes must never become a
@@ -1300,7 +1410,12 @@ class Heuristics
      * changed login page must come back under its own rule, which knows what
      * to do with a file the site needs.
      */
-    public const NEVER_LEARN = ['attack_toolkit_file', 'copied_site_config', 'login_password_stealer'];
+    public const NEVER_LEARN = ['attack_toolkit_file', 'copied_site_config', 'login_password_stealer',
+                                // A vault-kit snapshot is a copy of the customer's site; its LATEST
+                                // and manifest are data. Acted on for where they are, never learned.
+                                'vault_kit_manifest', 'vault_kit_file', 'vault_kit_payload', 'vault_kit_snapshot',
+                                // The registry is data; the backups beside it are the customer's files.
+                                'entry_registry', 'entry_registry_file'];
 
     /** php.ini and .htaccess are read for the kit rules only, never above this. */
     public const KIT_CONFIG_MAX = 1048576;
@@ -1695,14 +1810,18 @@ class Heuristics
                                   'sql_admin_creator', 'packed_web_shell', 'open_upload_page', 'php_disguised',
                                   'eval_in_repeated_dir', 'attack_toolkit_file', 'copied_site_config', 'standalone_file_manager',
                                   'eval_by_variable_name', 'php_in_core_assets', 'one_time_admin_creator', 'shell_behind_login', 'packed_loader',
-                                  'login_password_stealer'];
+                                  'login_password_stealer', 'php_in_core_twin_dir',
+                                  'vault_kit_manifest', 'vault_kit_file', 'vault_kit_payload', 'vault_kit_snapshot',
+                                  'php_in_twin_dir', 'eval_layered_decode', 'one_variable_obfuscation',
+                                  'entry_registry', 'entry_registry_shell', 'entry_registry_file', 'shell_stash_dir'];
 
     /** Rules that only report. Kept in step with monitor.py REPORT_ONLY. */
-    public const PREVENT_REPORT = ['product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'softaculous_signon_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'site_redirect_away', 'seo_gambling_hidden_links',
+    public const PREVENT_REPORT = ['php_in_twin_dir_review', 'product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'softaculous_signon_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'site_redirect_away', 'seo_gambling_hidden_links',
                                    'sql_admin_creator_review', 'one_time_admin_creator_review', 'packed_code_review', 'foreign_owner_php',
                                    'open_upload_page_review', 'php_disguised_review', 'attack_toolkit_dir', 'login_password_stealer_review',
                                    'standalone_file_manager_review', 'hidden_code_in_data',
-                                   'eval_by_variable_name_review', 'php_in_core_assets_review'];
+                                   'eval_by_variable_name_review', 'php_in_core_assets_review',
+                                   'entry_registry_target', 'entry_registry_log'];
 
     /** @return string[] every rule whose findings a person must judge, whichever table it is in */
     public static function reportOnlyRules(): array
@@ -1770,6 +1889,60 @@ class Heuristics
     }
 
     /** @return array<int,array<string,mixed>> */
+    /** A folder named like its parent anywhere inside a plugin or theme (rule 1.5d). */
+    public static function packageTwinDir(string $path): bool
+    {
+        return (bool) preg_match('#/wp-content/(?:plugins|themes)/(?:[^/]+/)*?([^/]+)/\1/[^/]+$#', str_replace('\\', '/', $path));
+    }
+
+    /** Variable names that legitimately fill a generated file (language arrays, templates). */
+    private const COMMON_VARS = ['this', 'lang', 'l10n', 'data', 'html', 'output', 'out', 'str', 'string', 'text', 'txt',
+                                 'options', 'args', 'arr', 'array', 'list', 'items', 'item', 'result', 'return', 'rows',
+                                 'row', 'sql', 'query', 'config', 'settings', 'vars', 'content', 'buffer', 'tmp', 'value', 'values'];
+
+    /**
+     * Rule 1.5e (prod, 16 Dec 2026), two shapes the scan missed:
+     *  - eval_layered_decode: three or more eval( with base64_decode, hex2bin
+     *    and str_rot13 in one file, in a line longer than 1,000 characters
+     *    (3.4 KB, one line, four evals);
+     *  - one_variable_obfuscation: one variable name is 60% or more of every
+     *    variable written, at least 200 times, the file declares no function
+     *    or class, and it calls something computed (15 KB, 817 lines, one
+     *    random name ~800 times).
+     * Both act; neither looks at the path. 256 KB at most.
+     */
+    public static function obfuscationShape(string $content, ?string $lower = null): ?array
+    {
+        if (strlen($content) > 262144) { return null; }
+        $lower = $lower ?? strtolower($content);
+        if (strpos($lower, 'str_rot13') !== false && strpos($lower, 'hex2bin') !== false && strpos($lower, 'base64_decode') !== false
+            && preg_match_all('/(?<![\w$>:])eval\s*\(/i', $content) >= 3 && preg_match('/[^\n]{1000}/', $content)) {
+            return ['name' => 'eval_layered_decode', 'severity' => 'critical',
+                    'why'  => 'Runs code with eval three or more times, decoding it through base64, hex and rot13 in one long line - a back door'];
+        }
+        if (substr_count($content, '$') < 200) { return null; }
+        if (preg_match('/\bfunction\s+&?[A-Za-z_]\w*\s*\(|\bclass\s+[A-Za-z_]/i', $content)) { return null; }
+        preg_match_all('/\$([A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*)/', $content, $m);
+        $n = count($m[1]);
+        if ($n < 200) { return null; }
+        $c = array_count_values($m[1]);
+        arsort($c);
+        $top = (string) key($c);
+        if ($c[$top] < 200 || $c[$top] < 0.6 * $n || strlen($top) < 5 || in_array(strtolower($top), self::COMMON_VARS, true)) { return null; }
+        if (!preg_match('/(?<![\w$>:])(?:eval|assert|create_function)\s*\(|\$[A-Za-z_\x80-\xff][\w\x80-\xff]*(?:\s*\[[^\]]{1,80}\])*\s*\(/i', $content)) { return null; }
+        return ['name' => 'one_variable_obfuscation', 'severity' => 'high',
+                'why'  => 'Built almost entirely from one variable (' . $c[$top] . ' times), with no function of its own, and runs '
+                        . 'what it builds - an obfuscated back door'];
+    }
+
+    /** A folder named like its parent under wp-admin/ or wp-includes/ (rule 1.5c). */
+    public static function coreTwinDir(string $path): bool
+    {
+        $p = str_replace('\\', '/', $path);
+        return strpos($p, '/wp-content/') === false
+            && (bool) preg_match('#/wp-(?:admin|includes)/(?:[^/]+/)*?([^/]+)/\1/#', $p);
+    }
+
     public static function preventHits(string $path, string $content, ?string $lower = null): array
     {
         $lower = $lower ?? strtolower($content);
@@ -1863,6 +2036,44 @@ class Heuristics
                            'why'  => 'A hidden PHP file named only with digits, the name the spam '
                                    . 'mailers used; it does not send mail itself, so it is left for review'];
             }
+        }
+
+        // 1.5c PHP code in a folder named like its own parent inside wp-admin or
+        // wp-includes (wp-admin/css/colors/ocean/ocean/, wp-includes/js/jcrop/
+        // jcrop/), any extension. Prod, 16 Dec 2026: PHP with old mtimes moved
+        // into such twins as .wmv, .mp3, .svg, .fla. No WordPress release has
+        // one (7.0 and 7.2 core, 5 builds, 0 twins); plugins do, so never
+        // outside wp-admin/wp-includes.
+        // 1.5d The same family inside a plugin or theme: index.php in
+        // wpforms-lite/includes/includes/, twentytwentyfive/twentytwentyfive/,
+        // one-click-demo-import/assets/assets/ (prod, 16 Dec 2026, mtime of
+        // the kit). Plugins DO ship such folders (guzzle/guzzle, phpseclib/
+        // phpseclib, Elementor atomic-list/atomic-list), so only a file the
+        // official package of the installed version does not list acts; with
+        // no list to ask (premium plugin, other theme) only an index.php there
+        // is left for review -- all three were index.php, and none of the 63
+        // gated plugins or core ships one in such a folder, while their
+        // vendor twins (Telemetry/Telemetry/Telemetry.php) are many.
+        if ($php && $open && self::packageTwinDir($p)) {
+            $in = class_exists('OfficialChecksums', false) ? OfficialChecksums::inPackage($p) : null;
+            if ($in === false) {
+                $hits[] = ['name' => 'php_in_twin_dir', 'severity' => 'high',
+                           'why'  => 'PHP in a folder named like its own parent inside a plugin or theme, and the '
+                                   . 'official package of the installed version has no such file - where this kit hides its back doors'];
+            } elseif ($in === null && strtolower(basename($p)) === 'index.php') {
+                $hits[] = ['name' => 'php_in_twin_dir_review', 'severity' => 'medium', 'report_only' => true,
+                           'why'  => 'Suspected: PHP in a folder named like its own parent inside a plugin or theme. '
+                                   . 'There is no official file list for it to compare against, so it is left for review'];
+            }
+        }
+
+        // 1.5e Two shapes of the same back doors, by what they are made of.
+        if ($php && $open && ($ob = self::obfuscationShape($content, $lower)) !== null) { $hits[] = $ob; }
+
+        if ($open && self::coreTwinDir($p)) {
+            $hits[] = ['name' => 'php_in_core_twin_dir', 'severity' => 'high',
+                       'why'  => 'PHP code inside a folder named like its own parent in wp-admin or '
+                               . 'wp-includes - WordPress has no such folder; a kit made it to hide files'];
         }
 
         // 1.5 PHP directly inside br<hex>/x<hex> under wp-content or wp-includes.
@@ -2441,6 +2652,14 @@ class Heuristics
                     'why'  => 'PHP code hidden in a file named .' . $ext . '. It runs, decodes, loads, writes or '
                             . 'fetches something, or reads what a visitor sends' . $next];
         }
+        // Rule 1.5c, for the disguised names: PHP in a folder named like its
+        // parent inside wp-admin/wp-includes acts even when nothing harmful is
+        // seen in it (prod, 16 Dec 2026: .wmv/.mp3/.svg/.fla in ocean/ocean/).
+        if (self::coreTwinDir($path)) {
+            return ['name' => 'php_in_core_twin_dir', 'severity' => 'high',
+                    'why'  => 'PHP code in a file named .' . $ext . ', inside a folder named like its own parent in '
+                            . 'wp-admin or wp-includes - WordPress has no such folder' . $next];
+        }
         // A backup or a generated stylesheet: ordinary PHP under such a name says nothing.
         if (!$never) { return null; }
         return ['name' => 'php_disguised_review', 'severity' => 'medium', 'report_only' => true,
@@ -2472,6 +2691,53 @@ class Heuristics
         // in a docblock, and was reported. A comment runs nothing.
         $mk = PhpFlow::masks($c);
         return $mk === null || self::evalSeen($mk[0]);
+    }
+
+    // ── shell_stash_dir ─────────────────────────────────────────────────────
+    // docroot/<random>/ held several 40-330 KB PHP files with 8-hex names, each
+    // eval + base64 + str_rot13 + $_POST/$_REQUEST, and a 17 KB index.php
+    // uploader (40 $_GET, 18 $_POST). Only a folder one level below a site
+    // root (public_html, or a folder in it), never a wp-* folder. A hex-named
+    // file acts on its own content; index.php only as an uploader beside two
+    // hex-named files that do. Mirrors shell_stash() in monitor.py.
+    public const WPO_SIGNATURE_TEST = '/\A<\?php\s+if\s*\(\s*isset\s*\(\s*\$_SERVER\[\'SERVER_SIGNATURE\'\]\s*\)\s*&&\s*'
+        . '\(\s*\$_SERVER\[\'SERVER_SIGNATURE\'\]\s*!=\s*\'\'\s*\)\s*\)\s*\{\s*echo\s+[01]\s*;\s*\}\s*else\s*\{\s*echo\s+[01]\s*;\s*\}\s*(?:\?>\s*)?\z/';
+    public const STASH_READ = 524288;  // bytes read of each hex-named neighbour
+    public const STASH_SIBS = 8;       // hex-named neighbours read at most
+    private const STASH_PLACE = '#/public_html/(?:(?!wp-)[^/]+/)?(?!wp-|cgi-bin/|\.)[^/]+/([^/]+)$#';
+    private const STASH_HEX = '/^[0-9a-f]{8}\.php$/';
+    private const STASH_UP = '/(?<![\w$>:])(?:move_uploaded_file|file_put_contents|fwrite|copy)\s*\(/i';
+    /** @var array<string,bool> folder => holds two stash files */
+    private static array $stashDirs = [];
+
+    /** The stash file's own shape: decodes and runs, with what a visitor posts. */
+    private static function stashShape(string $c): bool
+    {
+        return preg_match('/\$_(?:POST|REQUEST)\b/', $c) === 1
+            && preg_match('/(?<![\w$>:])(?:str_rot13|base64_decode)\s*\(/i', $c) === 1
+            && self::evalHidden($c);
+    }
+
+    public static function shellStash(string $path, string $c): bool
+    {
+        $p = str_replace('\\', '/', $path);
+        if (!preg_match(self::STASH_PLACE, $p, $m)) { return false; }
+        if (preg_match(self::STASH_HEX, $m[1])) { return self::stashShape($c); }
+        if (strtolower($m[1]) !== 'index.php') { return false; }
+        $t = PhpFlow::masks($c)[0] ?? $c;
+        if (!preg_match(self::STASH_UP, $t) || preg_match_all('/\$_(?:GET|POST|REQUEST|FILES)\s*\[/', $t) < 3) { return false; }
+        $d = dirname($p);
+        if (!array_key_exists($d, self::$stashDirs)) {
+            $n = 0; $asked = 0;
+            foreach ((array) @scandir($d) as $e) {
+                if (!is_string($e) || !preg_match(self::STASH_HEX, $e) || is_link("$d/$e") || !is_file("$d/$e")) { continue; }
+                if (++$asked > self::STASH_SIBS || $n >= 2) { break; }
+                if (self::stashShape((string) @file_get_contents("$d/$e", false, null, 0, self::STASH_READ))) { $n++; }
+            }
+            self::$stashDirs[$d] = $n >= 2;
+            if (count(self::$stashDirs) > 1000) { self::$stashDirs = array_slice(self::$stashDirs, -500, null, true); }
+        }
+        return self::$stashDirs[$d];
     }
 
     // ── key_gated_uploader ──────────────────────────────────────────────────

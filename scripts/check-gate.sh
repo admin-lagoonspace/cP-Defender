@@ -33,6 +33,21 @@ cd "$(dirname "$0")/.."
 TARGET=$(git rev-parse --verify -q "${REV}^{commit}") || { echo "check-gate: no such commit: $REV" >&2; exit 2; }
 GD="$(cd "$(git rev-parse --git-common-dir)" && pwd)/serverscrub-gate"
 ALLOWED='^(VERSION|latest\.json|dist/.*|docs/findings/.*)$'
+# A stamp is signed by run.sh with a key kept outside the repository and its
+# git directory (4.41.2; Shakaal: a stamp listing every row as PASS could be
+# written by hand). HMAC-SHA256 over every line but the signature. Whoever can
+# read the key can still sign: this stops a stamp typed or copied in, not a
+# deliberate forgery by someone on this machine.
+KEY_FILE="${SG_GATE_KEY_FILE:-$HOME/.serverscrub/gate.key}"
+_hmac() {  # _hmac KEYFILE < data: HMAC-SHA256 hex (openssl, else python3, else php)
+  local k; k=$(tr -d '\r\n' < "$1")
+  if command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 -hmac "$k" -r | cut -d' ' -f1
+  elif command -v python3 >/dev/null 2>&1; then SGK="$k" python3 -c 'import hmac,hashlib,os,sys;print(hmac.new(os.environ["SGK"].encode(),sys.stdin.buffer.read(),hashlib.sha256).hexdigest())'
+  elif command -v php >/dev/null 2>&1; then SGK="$k" php -r 'echo hash_hmac("sha256", stream_get_contents(STDIN), getenv("SGK")), "\n";'
+  else return 1; fi
+}
+sig_of() { grep -v '^signature ' "$1" | _hmac "$KEY_FILE"; }
+signed() { local s; [[ -s $KEY_FILE ]] && s=$(sig_of "$1") && [[ -n $s ]] && [[ $(sed -n 's/^signature hmac-sha256 //p' "$1" | head -1) == "$s" ]]; }
 VERSION_ONLY='^(backend/config/config\.php|frontend/index\.html)$'
 
 # Every changed line of $3 between $1 and $2 is an old line with the old
@@ -75,6 +90,7 @@ if [[ -d $GD ]]; then
     c=$(field commit "$f")
     [[ $c =~ ^[0-9a-f]{40}$ && $(basename "$f" .txt) == "$c" ]] || continue
     git cat-file -e "${c}^{commit}" 2>/dev/null || continue
+    if ! signed "$f"; then why="${why}  ${c:0:7}: not signed by run.sh with this machine's gate key ($KEY_FILE)"$'\n'; continue; fi
     if [[ $(field tier "$f") != gate || $(field result "$f") != GREEN || $(field exit "$f") != 0 || $(field incomplete "$f") != false ]]; then
       why="${why}  ${c:0:7}: $(field result "$f") (exit $(field exit "$f"))"$'\n'; continue
     fi
