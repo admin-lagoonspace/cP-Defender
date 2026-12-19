@@ -58,7 +58,7 @@
         </ul>
       </li>
       <li class="row">Root shell access</li>
-      <li class="row">No licence key needed to start: a first install runs for 3 days without one</li>
+      <li class="row">No licence key needed to start: a first install runs for 14 days without one</li>
     </ul>
   </div>
 </section>
@@ -91,18 +91,18 @@ curl -fsSL https://serverscrub.com/releases/get.sh | bash -s -- --mode standalon
           <li>PHP 7.4 or newer is needed. A server with no PHP gets one. A server whose
               PHP is older is left alone, because its websites may use it, and the
               installer says what to do.</li>
-          <li>On a system outside the tested eight it asks before it goes on. Without a
+          <li>On a system outside the supported eight it asks before it goes on. Without a
               terminal it stops and changes nothing; <code>--any-os</code> installs anyway.</li>
         </ul>
       </li>
       <li>
-        <h3>Open it in WHM, and add a licence key within 3 days</h3>
+        <h3>Open it in WHM, and add a licence key within 14 days</h3>
         <p>When it finishes, open WHM, then Plugins, then ServerScrub. No feature needs a
-           key for 3 days from installation. To keep it running, order a licence and enter
+           key for 14 days from installation. To keep it running, order a licence and enter
            the key in Settings, or run
            <code>serverscrub license activate &lt;your-key&gt;</code>. Entering a key, even a
            wrong one, ends the trial, so wait until you have the one from your order.</p>
-        <h3>Open the panel through SSH, and add a licence key within 3 days</h3>
+        <h3>Open the panel through SSH, and add a licence key within 14 days</h3>
         <p>The panel answers on the server only, on 127.0.0.1 port 31150, and the
            installer opens no firewall port for it. <code>serverscrub panel</code> prints the SSH
            command; from your own machine it is:</p>
@@ -157,9 +157,10 @@ php /usr/local/serverscrub/backend/cron/scheduler.php --status</code></pre>
         <p>Before the database goes, it writes the original path of every quarantined
            file, its quarantined copy, the detection and when it was taken to
            <code>/root/serverscrub-quarantine-originals-&lt;date-time&gt;.tsv</code>, readable by root
-           only, with a copy in the quarantine folder. That list needs the <code>sqlite3</code>
-           command on the server. With the database gone, ServerScrub itself can no
+           only, with a copy in the quarantine folder. If the database cannot be read,
+           uninstall says so. With the database gone, ServerScrub itself can no
            longer restore those files; the list is what tells you where they belong.</p>
+        <p>If anything is left behind, uninstall says "NOT fully removed" and exits 1.</p>
         <p>With CSF, ServerScrub's <code>csf.deny</code> entries stay: <code>grep ServerScrub
            /etc/csf/csf.deny</code> lists them and <code>csf -dr &lt;ip&gt;</code> removes one.</p>
       </div>

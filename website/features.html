@@ -70,6 +70,21 @@
           <li>A verdict can be withdrawn one at a time or in bulk: tick the ones to undo, or tick
               all, up to 500 at once. Those files are reported again if they still match</li>
           <li>Scans are bounded</li>
+          <li>Quick scan reads the whole account home, <code>public_html</code> first and mail
+              last. From mail it reads only messages with an attachment that can run code. A
+              finished scan lists what it did not read</li>
+          <li>An incomplete scan says how many files were not checked, and why, per account</li>
+          <li>Finds pages that show search engines a different page from visitors, and small
+              pages that download code and run it, by what they do rather than by name</li>
+          <li>Finds a hidden PHP daemon restarted by cron. Under a hidden hex name, or when cron
+              runs it, the file is quarantined with a copy while "Stop reinfection automatically"
+              or auto-quarantine is on; otherwise it is reported. The crontab line and the running
+              process are reported, never edited or stopped. Note: on Debian and Ubuntu user
+              crontabs are not read yet</li>
+          <li>A file with two independent signs, one of them about what its code does, can be
+              quarantined with a copy. One sign alone is only reported, and the finding lists
+              its signs. Note: moved only while auto-quarantine is on (off by default) or, for
+              some of these files, while "Stop reinfection automatically" is on</li>
         </ul>
       </div>
       <div class="row">
@@ -170,6 +185,8 @@
         <p>Checks addresses against public blocklists before they become a problem, and
            checks your own server's addresses too, so you find out that your IP has been
            listed from your dashboard, not from a customer whose mail stopped arriving.</p>
+        <p>An address's country comes from a database on the server (DB-IP, CC BY 4.0),
+           updated monthly over HTTPS.</p>
       </div>
     </div>
   </div>
@@ -187,6 +204,9 @@
         <p>A full view of the exim queue: who is sending, to whom, what the subject is,
            and why a message is frozen. Search it, read a message, deliver what is stuck
            and remove what should never have been accepted.</p>
+        <p>Deleting stuck queued mail is off on a new install. Mail &gt; Settings has the
+           switch and the age, from 24 hours to a year. A server that already had it on
+           keeps it on.</p>
       </div>
       <div class="row">
         <h3>Spam monitor</h3>
@@ -211,12 +231,28 @@
         <p>Reviews the PHP configuration for the settings that turn a small bug into a
            compromised server, such as dangerous functions left enabled or directory
            traversal left open, and tells you what to change, with the reason for each.</p>
+        <p>It also says whether one site can read another's database password: whether
+           Apache follows links between accounts, and which <code>wp-config.php</code> files
+           another account can read. Advice only: nothing is changed. Checked daily, at most
+           5,000 sites and 60 seconds a check, the rest counted.</p>
+        <p>Note: without cPanel only the <code>wp-config.php</code> list applies. The link check
+           reads cPanel's Apache setting only, and no file mode is advised.</p>
       </div>
       <div class="row">
         <h3>Real-time monitoring</h3>
         <p>A lightweight daemon watching for files appearing and changing where they
            should not, between scheduled scans. It pauses while a JetBackup or rsync job is
            running.</p>
+      </div>
+      <div class="row">
+        <h3>Reinfection</h3>
+        <p>When an attacker's PHP lock is added to a site's own <code>.htaccess</code>, only the
+           lock is removed and every other line stays. The site is checked before and after,
+           and the file is put back if it answers worse. The cleaning can be undone.</p>
+        <p>An <code>.htaccess</code> cleaned three times in 30 days, or a WordPress core file repaired
+           three times in 24 hours, is left alone after that, with one critical alert. No process
+           is stopped automatically.</p>
+        <p>Note: only while "Stop reinfection automatically" is on</p>
       </div>
       <div class="row">
         <h3>Log analyser</h3>
@@ -249,12 +285,7 @@
     <div class="sheet-head">
       <h2>Without cPanel</h2>
       <p>What runs on a plain Linux server, and what does not.</p>
-      <p>Tested on: AlmaLinux 8 and 9, Rocky Linux 8 and 9, Debian 12 and 13, Ubuntu
-         22.04 and 24.04. Before each release, a clean container of each of the eight
-         installs it, checks that it detects a test virus and a web shell and leaves a
-         genuine plugin file alone, and uninstalls it. Containers have no systemd, so
-         the panel and monitor services are not part of that check. On any other system the installer says it is not
-         tested and asks before it goes on.</p>
+      <p>Supported Linux OS: AlmaLinux 8 and 9, Rocky Linux 8 and 9, Debian 12 and 13, Ubuntu 22.04 and 24.04.</p>
     </div>
     <div class="rows two">
       <div class="row">
@@ -275,7 +306,7 @@
       </div>
       <div class="row">
         <h3>Brute force protection</h3>
-        <p>SSH from /var/log/secure or /var/log/auth.log. Mail from Exim and Dovecot lines in /var/log/exim_mainlog or /var/log/maillog; Debian and Ubuntu's /var/log/mail.log is not read. FTP: pure-ftpd only, from /var/log/messages or /var/log/syslog. A server that logs only to the systemd journal gives it nothing to read</p>
+        <p>SSH from /var/log/secure or /var/log/auth.log. Mail from /var/log/exim_mainlog, /var/log/maillog or /var/log/mail.log, including postfix SASL failures. FTP: pure-ftpd, vsftpd and proFTPD. Any other FTP server is shown as not watched. A server that logs only to the systemd journal gives it nothing to read</p>
       </div>
       <div class="row">
         <h3>Web application firewall</h3>
@@ -283,7 +314,7 @@
       </div>
       <div class="row">
         <h3>Bot shield</h3>
-        <p>Reads Apache's log in /var/log/apache2 or Nginx's in /var/log/nginx. It does not read Apache's log on AlmaLinux and Rocky (/var/log/httpd) yet, so there it sees nothing</p>
+        <p>Reads Apache's log in /var/log/httpd or /var/log/apache2, or Nginx's in /var/log/nginx. With no readable log the panel shows "No log" and says bots are not watched</p>
       </div>
       <div class="row">
         <h3>Mail queue, spam monitor</h3>
