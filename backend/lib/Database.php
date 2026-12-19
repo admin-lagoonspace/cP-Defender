@@ -719,6 +719,10 @@ class Database {
         if (!in_array('files_unscanned', $jobCols)) {
             $db->exec("ALTER TABLE scan_jobs ADD COLUMN files_unscanned INTEGER NOT NULL DEFAULT 0");
         }
+        // What a finished scan left unread, by kind, as JSON (SERV-129 R8). NULL: not recorded.
+        if (!in_array('not_scanned', $jobCols)) {
+            $db->exec("ALTER TABLE scan_jobs ADD COLUMN not_scanned TEXT");
+        }
         // What a disabled file's permissions were before we took them away.
         // Without it, "disable" is a one-way door: nobody can put a false
         // positive back the way they found it, which makes the safe action
@@ -869,8 +873,14 @@ class Database {
         // pruneStale() clamps the age to at least 24 hours whatever is set
         // here: the setting is in HOURS and a '1' meant as "one day" would
         // otherwise delete an hour-old queue.
+        //
+        // OFF FOR NEW INSTALLS (SERV-101). Deleting queued mail cannot be
+        // undone, and on a host that has never looked at its queue the first
+        // hourly pass ran within minutes of installing. Mail Settings has the
+        // switch. INSERT OR IGNORE: a server that already has the row keeps
+        // whatever it has, so one that asked for the clean-up still gets it.
         $db->exec("INSERT OR IGNORE INTO settings (key, value)
-                   VALUES ('mq_autodelete', '1')");
+                   VALUES ('mq_autodelete', '0')");
         $db->exec("INSERT OR IGNORE INTO settings (key, value)
                    VALUES ('mq_max_age_hours', '72')");
         // Per run, and MailGuard::deleteMessages() refuses more than 500 in
@@ -1033,6 +1043,22 @@ class Database {
         }
 
         // From when the grace for files already in quarantine is counted.
+        // SERV-133: 4.41.2's twin-folder rule took genuine library files
+        // (vendor/phpstan/phpstan/bootstrap.php on prod). Listed once, for the
+        // operator to check and restore; nothing is restored automatically.
+        self::once($db, 'twin_dir_taken_4413', function (PDO $db) {
+            $rows = $db->query("SELECT id, file_path FROM threats WHERE status='quarantined'
+                                AND (threat_name='SG.WP.php_in_twin_dir' OR threat_name='SG.WP.php_in_twin_dir.recurring')
+                                ORDER BY id LIMIT 500")->fetchAll(PDO::FETCH_ASSOC);
+            if (!$rows) { return; }
+            $list = implode("\n", array_map(function ($r) { return '#' . $r['id'] . ' ' . $r['file_path']; }, $rows));
+            $db->prepare("INSERT INTO security_events (type, severity, source_ip, target, description, raw_data, timestamp)
+                          VALUES ('twin_dir_taken_review', 'high', '', '', ?, ?, strftime('%s','now'))")
+               ->execute([count($rows) . (count($rows) >= 500 ? '+' : '') . ' file(s) were quarantined by the look-alike folder rule of 4.41.2, '
+                          . 'which also took genuine library files. Check each in Quarantine and restore the genuine ones; '
+                          . 'nothing was restored automatically', $list]);
+        });
+
         self::once($db, 'quarantine_records_v1', function (PDO $db) {
             $db->exec("INSERT OR IGNORE INTO settings (key,value)
                        VALUES ('quarantine_upgrade_at', CAST(strftime('%s','now') AS TEXT))");

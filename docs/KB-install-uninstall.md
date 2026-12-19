@@ -5,7 +5,7 @@ Linux servers. It installs with a single command and brings its own firewall,
 malware scanner, rootkit detection and web application firewall — there is
 nothing to download or configure beforehand.
 
-Every installation includes a 3-day trial with full protection active.
+Every installation includes a 14-day trial with full protection active.
 
 > **Previously known as Sentinel Gate.** If you have an older install under
 > `/usr/local/sentinel-gate`, the installer migrates it in place — your
@@ -71,9 +71,9 @@ If the checksum does not match, the installer stops rather than continuing.
 
 ---
 
-## Your 3-day trial
+## Your 14-day trial
 
-Full protection is active immediately after installation for three days. The
+Full protection is active immediately after installation for 14 days. The
 dashboard shows the days remaining.
 
 To keep protection running after the trial, activate a licence:

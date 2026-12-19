@@ -144,7 +144,12 @@ $readByDaemon = [
 foreach ($readByDaemon as $key => $proof) {
     t_contains($py, $proof,
          "load_profile() reads $key");
-    t_contains($saver, $key . ':',
+    // SERV-87: the folder limit is sent only when edited, through
+    // watchPayload(), which writes payload.rt_max_watches.
+    $written = $key === 'rt_max_watches'
+        ? (strpos($saver, "watchPayload('mon-res-watches'") !== false && strpos($js, 'payload.rt_max_watches =') !== false)
+        : strpos($saver, $key . ':') !== false;
+    t_ok($written,
          "THE KEY THE DAEMON READS IS THE KEY THE CARD WRITES: $key — a "
        . 'mistyped setting name saves successfully and does nothing');
 }
@@ -163,7 +168,8 @@ $clamps = [
     'mon-res-fps'      => ['num(\'rt_max_files_per_sec\', 25,  1, 1000)', 1, 1000],
     'mon-res-maxmb'    => ['num(\'rt_max_file_size_mb\',  16,  1, 512)',  1, 512],
     'mon-res-nice'     => ['num(\'rt_nice\',              10,  0, 19)',   0, 19],
-    'mon-res-watches'  => ['num(\'rt_max_watches\',    20000, 100, 500000)', 100, 500000],
+    // SERV-87: 5,000,000, from WATCH_BOUND (tests/test_watch_limit.php).
+    'mon-res-watches'  => ['num(\'rt_max_watches\',    20000, WATCH_MIN, WATCH_BOUND)', 100, 5000000],
     'mon-res-poll'     => ['num(\'rt_poll_interval\',    300, 10, 86400)', 10, 86400],
     'mon-res-debounce' => ['num(\'rt_debounce_seconds\',   5,  0, 3600)',  0, 3600],
 ];

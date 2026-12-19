@@ -32,7 +32,13 @@ foreach ($samples as $name => [$rel, $c, $sev]) {
     t_eq([$name, $sev], [$h['name'] ?? null, $h['severity'] ?? null], "$name: found without ClamAV");
     $k = Heuristics::evaluate($path, $c, true);
     t_eq([$name, $sev], [$k['name'] ?? null, $k['severity'] ?? null], "$name: found, and named the same, with ClamAV");
-    $acts = in_array($name, ['kit_upload_stub', 'goto_flattened_dropper', 'dropin_decrypt_eval', 'blockchain_payload_eval', 'key_gated_uploader'], true);
+    // Changed on purpose (SERV-86, 543bb1c): a TwoSigns rule acts in every
+    // engine, the ClamAV scan included, when its two signs are there; the
+    // samples of request_to_exec_oneliner, remote_code_loader and
+    // eval_decoded_payload have them. Before, every rule outside the list
+    // below only reported with ClamAV.
+    $acts = in_array($name, ['kit_upload_stub', 'goto_flattened_dropper', 'dropin_decrypt_eval', 'blockchain_payload_eval', 'key_gated_uploader'], true)
+         || (TwoSigns::applies($name) && TwoSigns::decide($path, $c)['act']);
     t_eq(!$acts, $k['report_only'] ?? null, "$name: " . ($acts ? 'acts' : 'only reports') . ' in a scan with ClamAV');
     $cases[] = [$path, base64_encode($c), $name, $sev];
 }

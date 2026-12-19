@@ -46,9 +46,11 @@ t_eq(null, Heuristics::obfuscationShape("<?php\n" . str_repeat("\$lang['k'] = 'v
 t_eq(null, Heuristics::obfuscationShape(str_replace('str_rot13', 'strrev', $layered)), 'without all three decoders it is not the layered rule');
 
 $cases = [
-    "$pl/includes/includes/index.php" => [$plain, 'php_in_twin_dir', 'not in wpforms-lite 1.9.2: acts, even with harmless code'],
+    "$pl/includes/includes/index.php" => [$plain, 'php_in_twin_dir', 'not in wpforms-lite 1.9.2: found (SERV-133: acts only with a second sign in the code)'],
     "$pl/vendor/guzzle/guzzle/phar-stub.php" => [$plain, null, 'guzzle/guzzle is in the package: nothing'],
-    "$site/wp-content/plugins/premium-x/assets/assets/index.php" => [$plain, 'php_in_twin_dir_review', 'no official list (premium): review only'],
+    // Changed on purpose, SERV-132 (18 Dec 2026): a comment-only guard is no
+    // longer left for review, so this case now holds code that runs something.
+    "$site/wp-content/plugins/premium-x/assets/assets/index.php" => ["<?php\ninclude __DIR__ . '/x.php';\n", 'php_in_twin_dir_review', 'no official list (premium): review only'],
     "$site/wp-content/plugins/premium-x/src/Telemetry/Telemetry/Telemetry.php" => [$plain, null, 'no list, not index.php: nothing (the gate found the-events-calendar\'s Telemetry/Telemetry and phpseclib/phpseclib reported)'],
     "$pl/includes/index.php" => [$plain, null, 'the plugin\'s own includes/index.php, not a twin: nothing'],
 ];

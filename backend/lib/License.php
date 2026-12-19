@@ -69,8 +69,12 @@ class License
      * Applies ONLY to an install that has never had a key entered. If it applied
      * to any not-valid state, a customer whose licence expired could delete the
      * key and be handed a fresh trial, repeatedly and indefinitely.
+     *
+     * 14 since 4.41.3 (SERV-99, decided 14 Dec 2026; was 3). Counted from the
+     * first install, so an install under 14 days old with no key, whose
+     * 3-day trial had ended, runs again until day 14; older ones do not.
      */
-    const TRIAL_DAYS = 3;
+    const TRIAL_DAYS = 14;
 
     /**
      * Install timestamp is written here as well as to the database.

@@ -84,6 +84,7 @@ major	unit	login_stealer_variants
 major	unit	mail_storage_skip	mdbox mail storage made scans crawl
 major	unit	mailguard	
 major	unit	mailqueue_filter	
+major	unit	mailqueue_autodelete_switch	queue clean-up on for every new install, no switch (SERV-101)
 major	unit	mailqueue_prune	
 critical	unit	mass_bound_lever	Apr 2026 ransomware notes
 critical	unit	mass_detection_bound	Apr 2026 ransomware: qTox README notes, scan halted at 500
@@ -205,6 +206,7 @@ major	unit	shell_php
 critical	unit	sign_in	
 major	unit	signature_feeds	
 major	unit	signature_store	
+major	unit	sql_through_php_wrapper	uninstall wrote no original-path list through cPanel's php wrapper (finding 32)
 major	unit	signature_suppression	
 critical	unit	signin_limit	4.41.0 cand.: sign-in limit locked the owner out
 critical	unit	signin_owner_floods	4.41.0 cand.: one bot kept the owner out for 30+ min
@@ -299,4 +301,38 @@ critical	docker	waf-scanblock-shapes	17 Dec 2026: .php/x.css probes uncounted; N
 major	docker	firewalld-unsaved	16 Dec 2026 (Shakaal): operator unsaved firewalld rule dropped by our reload
 major	unit	verdict_bulk_undo	17 Dec 2026: 143 not-malware verdicts undone one at a time by hand
 major	docker	selfcheck-update	prod 16-17 Dec: self-check inside the update said FAIL 8 on a healthy server
+major	docker	waf-scanblock-gaming	4.41.2 repeat-404 skip: scanner patterns still refused, one dead link served
 critical	unit	noscan_marker_trusted	18 Dec 2026 (Gabbar): any account could drop .serverscrub-noscan and hide its site from every scan
+critical	unit	cron_php_daemon	18 Dec 2026 prod: cron-restarted hidden hex PHP daemon in home, ~/.cache, /tmp, 0 records
+critical	unit	cron_php_daemon_monitor	18 Dec 2026 prod: the monitor never opened the extension-less hex daemon file
+major	unit	quick_scan_every_home_file	18 Dec 2026: quick skipped ~/.trash and programs in logs/stats; mail used the bound first
+major	unit	backwpup_stub_and_sso	17-18 Dec 2026: BackWPup restore 404 stub quarantined; GoDaddy sso.php reported critical
+major	unit	walk_swap_race	18 Dec 2026 finding 22/23: folder/link swap hid a folder in 327/400 walks; marker at /
+critical	unit	two_signs	SERV-86: confirmed malware reported but left; genuine plugins reported by the same rules
+critical	unit	remote_eval_loader	9-10 Dec 2026 prod: 1.6 KB pages eval a downloaded variable, missed by scan and monitor
+critical	unit	core_rewrite_loop	12 Dec 2026 prod: core index.php repaired 94 and 62 times, reinfected within 24 s each time
+critical	unit	lock_htaccess_owner_rules	4.40.1: owner .htaccess with lock + rewrites/410/IP limit quarantined whole
+major	unit	uninstall_reads_db_without_sqlite3	4.41.2: no sqlite3 CLI, uninstall skipped quarantine origin list and said DB lists none
+major	unit	botshield_log_paths	18 Dec 2026: bot shield read no log on AlmaLinux/Rocky (/var/log/httpd), showed 0
+major	unit	bruteforce_other_distros	18 Dec 2026: mail.log, vsftpd and proFTPD failures unread, panel looked clean
+major	unit	goto_cloaker	4.40.1 missed two goto-flattened cloaking index.php pages (8/22 KB)
+major	unit	f10_archives_inside	SERV-56 decision 18 Dec 2026: clamd reads archives; archive matches report only
+major	unit	incomplete_scan_card	SERV-55 decision 18 Dec 2026: incomplete is amber with N files not checked and why
+major	unit	trial_fourteen_days	SERV-99 decision 14 Dec 2026: 14-day trial, code still 3
+cosmetic	unit	trial_days_text	installer and docs said 3-day trial after it became 14 (finding 35)
+major	unit	geo_country_local	SERV-100: ip-api.com free tier (no commercial use), plain HTTP with visitor IPs
+major	unit	twin_dir_inert_guard	18 Dec 2026 prod: 7 revslider/Redux guard index.php flagged by php_in_twin_dir_review (4.41.2)
+critical	unit	two_signs_cases	SERV-86 cases 2 and 5: payloads and self-restoring pairs left behind
+major	unit	htaccess_clean	SERV-81: site .htaccess with the lock beside owner rules moved whole or left blocked
+critical	unit	twin_dir_composer_vendor	SERV-133 18 Dec 2026 prod: 4.41.2 quarantined genuine vendor/phpstan/phpstan/bootstrap.php
+critical	unit	twin_dir_composer_vendor_monitor	SERV-133 monitor: left-over vendor twin reported, php_in_twin_dir decided by TwoSigns
+major	unit	cross_account	SERV-90
+major	unit	watch_limit	SERV-87 AC1-AC3: 4.40.2 panel reset the limit to the profile number
+major	unit	watch_limit_guard	SERV-87 AC5: a setting above the guard switched the memory guard off
+critical	unit	cross_account_acl	SERV-90 f40/41: "protected by its folder" for wp-config another account read
+critical	unit	tiers_known_names	finding 43: cross_account_acl tiered "blocker" was never run by any gate
+critical	unit	kit_chain_order	kit shell missed when its php.ini was read and deleted first (XFS order)
+major	unit	preflight_private_temp	concurrent preflights overwrote one shared lib-load probe and failed working libs at random
+critical	unit	uninstall_stops_scheduler	finding 52: a scheduler.php cron started survived uninstall and made the install folder again
+critical	unit	scheduler_refuses_uninstall	finding 52: scheduler and Logger ran on, and recreated the folder, during an uninstall
+major	unit	uninstall_waits_for_pids	Shakaal 1 #25: uninstall left the install dir under load and returned rc 0

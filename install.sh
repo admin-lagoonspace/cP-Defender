@@ -697,11 +697,33 @@ done
 
 # What is configured right now, if anything.
 _SG_QUAR_SET=""
+# Reads the database through PHP's SQLite, which ServerScrub already needs:
+# the sqlite3 command is not installed by install.sh and is missing on many
+# servers (SERV-124). Rows tab-separated; status 3 when it cannot be read.
+_sg_sql() {  # _sg_sql DB SQL
+    [[ -f "$1" ]] || return 3
+    # The script goes in on STDIN, never as an argument (finding 32): on cPanel
+    # `php` on PATH is often the ea_php_cli Perl wrapper, which dies on any
+    # argument containing a newline -- and a multi-line `php -r` made every
+    # read look like an unreadable database. And the PHP is one that answered
+    # "cli", not whatever `php` is.
+    local _SG_SQL_PHP="${SG_PHP:-}"
+    if [[ -z "${_SG_SQL_PHP}" ]]; then _sg_find_php && _SG_SQL_PHP="${SG_PHP}" || return 3; fi
+    "${_SG_SQL_PHP}" -d display_errors=stderr -- "$1" "$2" <<'SGSQL'
+<?php
+        try {
+            $d = new PDO("sqlite:" . $argv[1], null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+            $d->exec("PRAGMA busy_timeout=5000");
+            $s = $d->query($argv[2]);
+            foreach ($s->fetchAll(PDO::FETCH_NUM) as $r) {
+                echo implode("\t", array_map(function ($v) { return str_replace(["\t", "\n", "\r"], " ", (string) $v); }, $r)), "\n";
+            }
+        // No STDERR constant for a script read from stdin: it is opened.
+        } catch (Throwable $e) { fwrite(fopen("php://stderr", "w"), $e->getMessage() . "\n"); exit(3); }
+SGSQL
+}
 _SG_QUAR_DB="${INSTALL_DIR}/database/serverscrub.db"
-if [[ -f "$_SG_QUAR_DB" ]] && command -v sqlite3 >/dev/null 2>&1; then
-  _SG_QUAR_SET="$(sqlite3 "$_SG_QUAR_DB" \
-    "SELECT value FROM settings WHERE key='quarantine_dir';" 2>/dev/null || true)"
-fi
+_SG_QUAR_SET="$(_sg_sql "$_SG_QUAR_DB" "SELECT value FROM settings WHERE key='quarantine_dir';" 2>/dev/null || true)"
 
 _SG_QUAR_NEW="$_SG_QUAR_AUTO"
 _SG_QUAR_RECORD=true
@@ -762,8 +784,8 @@ if [[ -n "$_SG_QUAR_NEW" ]]; then
   # Record the location so the app writes there from now on -- but only when
   # the value is not one somebody chose on purpose. See the note above.
   if $_SG_QUAR_RECORD \
-     && [[ -f "$_SG_QUAR_DB" ]] && command -v sqlite3 >/dev/null 2>&1; then
-    sqlite3 "$_SG_QUAR_DB" \
+     && [[ -f "$_SG_QUAR_DB" ]]; then
+    _sg_sql "$_SG_QUAR_DB" \
       "INSERT INTO settings(key,value,updated_at) VALUES('quarantine_dir','${_SG_QUAR_NEW}',strftime('%s','now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at;" \
       2>/dev/null && ok "  Quarantine directory set to ${_SG_QUAR_NEW}"
   fi
@@ -885,7 +907,7 @@ _sg_withdraw_learned
 # INSTALLED (old) update.sh, so a step added there would first run one release
 # after it was written. install.sh --register-only is the new copy.
 if [[ -x "$(command -v php 2>/dev/null)" && -f "${INSTALL_DIR}/backend/cli/serverscrub.php" ]]; then
-  _SG_ACTIVE=$(sqlite3 "${INSTALL_DIR}/database/serverscrub.db" \
+  _SG_ACTIVE=$(_sg_sql "${INSTALL_DIR}/database/serverscrub.db" \
       "SELECT COUNT(*) FROM threats WHERE status='active';" 2>/dev/null || echo 0)
   if [[ "${_SG_ACTIVE:-0}" -gt 0 ]]; then
     info "Applying containment policy to ${_SG_ACTIVE} finding(s) left Active…"
@@ -1030,6 +1052,9 @@ section "Installing files"
 # carried on -- but it printed three copy errors during every single update,
 # which is exactly the kind of noise that trains an operator to ignore the
 # output of an updater.
+# Left by an uninstall that failed half way (finding 52): it would keep the
+# scheduler and the log from ever running again.
+rm -f "$INSTALL_DIR/.uninstalling" 2>/dev/null || true
 if [[ "$(readlink -f "${SCRIPT_DIR}" 2>/dev/null)" != "$(readlink -f "${INSTALL_DIR}" 2>/dev/null)" ]]; then
   cp -r "${SCRIPT_DIR}/backend"  "$INSTALL_DIR/"
   cp -r "${SCRIPT_DIR}/frontend" "$INSTALL_DIR/"
@@ -1304,18 +1329,42 @@ fi
 # monitor.py watches the filesystem via inotify. The default per-user watch
 # limit (often 8192) is far too low for a busy hosting server — the monitor
 # silently stops receiving events once it's exhausted. Raise it persistently.
+#
+# SERV-87: never LOWER it. This wrote 1,048,576 on every run, so a server
+# whose administrator had set 8,000,000 was cut back by an install. Now:
+# what the monitor's memory guard allows (10% of RAM at ~1,324 bytes a
+# folder: kernel ~1 KB + the monitor's own ~300 B), up to its 5,000,000
+# bound plus the 8,192 headroom, never below 1,048,576, never below what the
+# kernel already has. The numbers match monitor.py's WATCH_* constants.
 section "Kernel tuning (inotify watch limit)"
 SYSCTL_CONF="/etc/sysctl.d/60-serverscrub.conf"
+_sg_watch_target() {
+  local P="${SG_PROC_ROOT:-}" cur mem_kb want floor=1048576 top=$((5000000 + 8192))
+  cur=$(cat "$P/proc/sys/fs/inotify/max_user_watches" 2>/dev/null || echo 0)
+  [[ "$cur" =~ ^[0-9]+$ ]] || cur=0
+  mem_kb=$(awk '/^MemTotal:/ {print $2; exit}' "$P/proc/meminfo" 2>/dev/null || echo 0)
+  [[ "$mem_kb" =~ ^[0-9]+$ ]] || mem_kb=0
+  want=$(( mem_kb * 1024 / 10 / 1324 + 8192 ))
+  (( want > top )) && want=$top
+  (( want < floor )) && want=$floor
+  (( want < cur )) && want=$cur
+  echo "$want"
+}
+SG_WATCHES=$(_sg_watch_target)
+SG_INSTANCES=$(cat /proc/sys/fs/inotify/max_user_instances 2>/dev/null || echo 0)
+[[ "$SG_INSTANCES" =~ ^[0-9]+$ ]] || SG_INSTANCES=0
+(( SG_INSTANCES < 1024 )) && SG_INSTANCES=1024
 cat > "${SYSCTL_CONF}" << SYSCTLEOF
-# ServerScrub — raise inotify limits for the real-time file monitor
-fs.inotify.max_user_watches = 1048576
-fs.inotify.max_user_instances = 1024
+# ServerScrub — raise inotify limits for the real-time file monitor.
+# Written by install.sh: never lower than the value the kernel already had.
+fs.inotify.max_user_watches = ${SG_WATCHES}
+fs.inotify.max_user_instances = ${SG_INSTANCES}
 SYSCTLEOF
 chmod 644 "${SYSCTL_CONF}"
 if command -v sysctl >/dev/null 2>&1; then
   sysctl -p "${SYSCTL_CONF}" >/dev/null 2>&1 && \
-    ok "inotify limits raised (max_user_watches=1048576)" || \
-    warn "sysctl reload failed — limits apply after next reboot"
+    ok "inotify limits set (max_user_watches=${SG_WATCHES}, never lowered)" || \
+    warn "sysctl reload failed — limits apply after next reboot; the monitor's panel shows the kernel as the limit until then"
 else
   warn "sysctl not found — ${SYSCTL_CONF} written, applies after reboot"
 fi
@@ -3035,8 +3084,18 @@ if [[ $TEST_EXIT -eq 0 ]]; then
   # Activation is the required next step, and without saying so the operator
   # opens the dashboard, finds every feature refused, and reasonably concludes
   # the install failed.
-  echo -e "  ${YELLOW}${BOLD}┌─ 3-DAY TRIAL ACTIVE ───────────────────────────────────┐${NC}"
-  echo -e "  ${YELLOW}${BOLD}│${NC}  Full protection is running for the next 3 days."
+  #
+  # The length is License::TRIAL_DAYS, read from the file just installed, so
+  # this cannot say 3 days while the product gives 14 (finding 35). If it
+  # cannot be read, no number is given rather than a wrong one.
+  _SG_TRIAL_DAYS=$(sed -n 's/^[[:space:]]*const TRIAL_DAYS[[:space:]]*=[[:space:]]*\([0-9][0-9]*\);.*/\1/p' \
+                     "${INSTALL_DIR}/backend/lib/License.php" 2>/dev/null | head -1)
+  echo -e "  ${YELLOW}${BOLD}┌─ TRIAL ACTIVE ─────────────────────────────────────────┐${NC}"
+  if [[ -n "${_SG_TRIAL_DAYS}" ]]; then
+    echo -e "  ${YELLOW}${BOLD}│${NC}  Full protection is running for the next ${_SG_TRIAL_DAYS} days."
+  else
+    echo -e "  ${YELLOW}${BOLD}│${NC}  Full protection is running for the trial period."
+  fi
   echo -e "  ${YELLOW}${BOLD}│${NC}  Activate a licence before then to keep it running."
   echo -e "  ${YELLOW}${BOLD}│${NC}"
   echo -e "  ${YELLOW}${BOLD}│${NC}  From the dashboard: an activation screen is shown on"

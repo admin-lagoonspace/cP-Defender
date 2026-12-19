@@ -1271,8 +1271,8 @@
     "path": "wp-content/uploads/wpforms/cache/index.php (written by wpforms_create_index_php_file())",
     "sha256": "76e7cd6781911a19d14c02f36b30ef35ebf891c9bcff7bdce70b366f66d06c6f",
     "exempt": "none",
-    "place": "#/wp-content/uploads/wpforms/(?:[^/]+/)*index\\.php$#",
-    "why": "the 404 stub WPForms writes into its upload folders (4.40.3 quarantined it on four sites)"
+    "place": "#/wp-content/uploads/(?:wpforms/(?:[^/]+/)*|backwpup-restore/)index\\.php$#",
+    "why": "the 404 stub WPForms writes into its upload folders (4.40.3 quarantined it on four sites); BackWPup 5.7.9 writes the same bytes into uploads/backwpup-restore/ (WorkingDirectoryProtector; quarantined on a production site 17 Dec 2026)"
    }
   ]
  },
@@ -1287,6 +1287,15 @@
     "exempt": "report",
     "place": "#/wp-content/mu-plugins/wp-toolkit/Login/LoginProcessor\\.php$#",
     "why": "WP Toolkit's own one-click sign-in, installed by the hosting panel (4.40.3 quarantined it on six sites). Read it, then decide"
+   },
+   {
+    "product": "GoDaddy managed WordPress",
+    "version": "as shipped in 2026",
+    "path": "wp-content/mu-plugins/sso.php",
+    "sha256": "5189fd1ef9d519d2c1e8a1118e81a093147c767e3773b6ec5fd860b0afd50c7d",
+    "exempt": "none",
+    "place": "#/wp-content/mu-plugins/sso\\.php$#",
+    "why": "GoDaddy's single sign-on mu-plugin, installed by the host, reported critical on every site without a verdict (finding 19). One changed byte is judged as any file is"
    }
   ]
  }

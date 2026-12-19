@@ -201,8 +201,10 @@ foreach (['frontend/js/app.js', 'frontend/index.html', 'backend/cli/serverscrub.
     t_ok(stripos(file_get_contents($repo . '/' . $f), 'web roots') === false,
         "$f no longer describes quick as web roots");
 }
+// Changed on purpose, SERV-129 (18 Dec 2026): quick no longer reads every
+// mail message, only mail that can run code, so "including mail" became untrue.
 t_contains(file_get_contents($repo . '/frontend/index.html'),
-    'all account home directories, including mail',
+    'every file in every account home (not only public_html);',
     'the Settings page says what quick now scans');
 t_contains(t_js($repo . '/frontend/js/app.js'), "incomplete: 'var(--amber)'",
     'an incomplete scan is amber in the scan log, not green');

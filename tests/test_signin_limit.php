@@ -132,11 +132,40 @@ if (!is_file($repo . '/backend/lib/SignInLimit.php')) {
     t_ok(SignInLimit::claim('198.51.100.61', 'boss') > 0, 'while it still holds the name for other addresses outside');
     SignInLimit::clear();
     t_eq(0, (int) Database::fetchOne('SELECT COUNT(*) AS c FROM signin_limits')['c'], 'cleared');
+
+    // ── The database is locked: a try that cannot be counted is refused ─────
+    // Finding 48 (Shakaal 1, 4.41.3 gate): another connection held the panel
+    // database past the busy timeout; claim() logged "could not be counted",
+    // returned 0 and wrote nothing. Every address got free, uncounted guesses
+    // for as long as a migration, a scan's writes or a prune held the file.
+    $dbFile = Database::get()->query('PRAGMA database_list')->fetch()['file'];
+    Database::get()->exec('PRAGMA busy_timeout=200');
+    $holder = new PDO('sqlite:' . $dbFile);
+    $holder->exec('BEGIN EXCLUSIVE');
+    $r = [SignInLimit::claim('203.0.113.9', 'boss'), SignInLimit::uncounted() !== ''];
+    t_ok($r[0] > 0 && $r[1], 'FAIL CLOSED: from an address outside, a try that cannot be counted is refused, not let through: ' . json_encode($r));
+    t_ok(SignInLimit::claim('203.0.113.9', 'boss') > 0, 'and so is the next one: no free guesses while the lock lasts');
+    t_eq(0, SignInLimit::claim('uid:0', 'boss'), 'the owner through the SSH tunnel still gets his try (slowed, not shut)');
+    $holder->exec('COMMIT');
+    $holder = null;
+    Database::get()->exec('PRAGMA busy_timeout=10000');
+    t_eq(0, (int) (Database::fetchOne("SELECT COUNT(*) AS c FROM signin_limits WHERE who = 'address:203.0.113.9'")['c'] ?? 0),
+         'a refused try is not a counted failure');
+    t_eq([0, 0, 0], [SignInLimit::claim('203.0.113.9', 'boss'), SignInLimit::claim('203.0.113.9', 'boss'), SignInLimit::claim('203.0.113.9', 'boss')],
+         'so once the database answers, the address has its three tries: the lock locked nobody out');
+    t_eq('', SignInLimit::uncounted(), 'and nothing is reported uncounted');
+    $api = (string) file_get_contents($repo . '/backend/api/index.php');
+    $sil = t_fn_body($api, 'signInLocal', 'php');
+    t_ok(strpos($sil, 'SignInLimit::uncounted()') !== false && strpos($sil, "'code' => 503") !== false
+         && strpos($sil, 'SignInLimit::uncounted()') < strpos($sil, 'Auth::validateLocal('),
+         'the panel answers 503 with Retry-After before the password is looked at');
+    SignInLimit::clear();
     SignInLimit::$clock = null;
 }
 
 if (DIRECTORY_SEPARATOR !== '/') { echo "the API is started on POSIX only\n"; return; }
 
+require_once $repo . '/backend/lib/PanelAccessGate.php';
 // ── The panel itself ────────────────────────────────────────────────────────
 $root = "$sandbox/alone";
 foreach (['database', 'logs', 'frontend'] as $d) { mkdir("$root/$d", 0700, true); }
@@ -161,11 +190,27 @@ $down = function () use (&$p): void {
 };
 register_shutdown_function($down);
 $up();
+// Finding 49: on Linux a connection from 127.0.0.x is looked up in
+// /proc/net/tcp and becomes the tunnel (uid:0, the test runs as root), so the
+// cases that mean "someone on the network" got tunnel behaviour and the
+// counted-row check read an empty address row. They now connect from this
+// box's own network address, which who() takes as it is. No product switch.
+$nets = array_values(array_filter(preg_split('/\s+/', trim((string) shell_exec('hostname -I 2>/dev/null'))), function ($a) {
+    return filter_var($a, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && !PanelAccessGate::isLoopback($a);
+}));
+$net = $nets[0] ?? '';
+$net24 = function (string $a): string { return implode('.', array_slice(explode('.', $a), 0, 3)); };
+$net2 = '';
+foreach (array_slice($nets, 1) as $a) { if ($net24($a) === $net24($net)) { $net2 = $a; break; } }
+t_ok($net !== '', 'there is a network address to send from: without one the network cases would run as the tunnel');
+if ($net === '') { $net = '127.0.0.1'; }
 /** Sent together, read afterwards. @return array<int,array{0:int,1:array,2:string}> */
-$send = function (array $bodies, string $from = '127.0.0.1', array $headers = []) use ($port): array {
+$send = function (array $bodies, string $from = '', array $headers = []) use ($port, $net): array {
     $c = [];
+    if ($from === '') { $from = $net; }
+    $to = PanelAccessGate::isLoopback($from) ? '127.0.0.1' : $from;
     foreach ($bodies as $k => $b) {
-        $c[$k] = stream_socket_client("tcp://127.0.0.1:$port", $e, $m, 30, STREAM_CLIENT_CONNECT, stream_context_create(['socket' => ['bindto' => "$from:0"]]));
+        $c[$k] = stream_socket_client("tcp://$to:$port", $e, $m, 30, STREAM_CLIENT_CONNECT, stream_context_create(['socket' => ['bindto' => "$from:0"]]));
         stream_set_timeout($c[$k], 60);
     }
     foreach ($bodies as $k => $b) {
@@ -201,15 +246,34 @@ unset($one[1]['ms'], $two[1]['ms']);
 t_eq([401, $one[1]], [$two[0], $two[1]], 'a wrong name and a wrong password get the same answer');
 
 $clear();
+// Changed on purpose (finding 47): this counted 401s against a fixed 6, which
+// a loaded machine broke by taking seconds over the burst, so the 1 s and 2 s
+// waits ran out inside it. Now the bound follows the time the burst took
+// (3 free, then waits of 1, 2, 4... s), and every try that got an answer
+// about the password must have been counted.
+$t0 = microtime(true);
 $r = $code($send(array_fill(0, 16, $wrong)));
-t_ok(count(array_keys($r, 401)) <= 6 && count(array_keys($r, 429)) >= 10, 'sixteen at once get no sixteen tries: ' . json_encode(array_count_values($r)));
+$took = microtime(true) - $t0;
+$allowed = 4 + (int) floor(log(max(1.0, $took + 1), 2));
+$counted = (int) ($pdo->query("SELECT fails FROM signin_limits WHERE who = " . $pdo->quote("address:$net"))->fetchColumn() ?: 0);
+t_ok(count(array_keys($r, 401)) <= $allowed && count(array_keys($r, 429)) >= 16 - $allowed,
+     sprintf('sixteen at once get no sixteen tries (%.1f s, at most %d): %s', $took, $allowed, json_encode(array_count_values($r))));
+t_eq(count(array_keys($r, 401)), $counted, 'every try that reached the password check was counted (none uncounted)');
 $longer = function () use ($pdo): void { $pdo->exec('UPDATE signin_limits SET until = MAX(until, ' . time() . ') + 25 WHERE fails > 0'); };
 $longer();                                             // so that a slow machine does not sit the wait out
 $w = $send([$wrong])[0];
 t_ok($w[0] === 429 && ($w[1]['retry_after'] ?? 0) > 0 && strpos($w[2], 'Retry-After: ' . $w[1]['retry_after']) !== false && ($w[1]['success'] ?? null) === false, 'the answer says how long to wait');
 t_eq(429, $send([['username' => 'boss', 'password' => $good]])[0][0], 'and during it the right password is not looked at: it would tell');
-t_eq(429, $send([$wrong], '127.0.0.1', ['X-Forwarded-For: 203.0.113.5', 'X-Real-IP: 203.0.113.5', 'Client-IP: 203.0.113.5'])[0][0], 'a header with another address changes nothing');
-t_eq(429, $send([$wrong], '127.0.0.5')[0][0], 'another address, the same name: slowed as well');
+t_eq(429, $send([$wrong], $net, ['X-Forwarded-For: 203.0.113.5', 'X-Real-IP: 203.0.113.5', 'Client-IP: 203.0.113.5'])[0][0], 'a header with another address changes nothing');
+// Changed on purpose (finding 49): this sent from 127.0.0.5, which on Linux
+// is the tunnel again, not a second address. It needs a second address of
+// this box in the same /24; a container has one. The /24 rule is unit tested
+// above ('many addresses in one /24 are slowed together').
+if ($net2 !== '') {
+    t_eq(429, $send([$wrong], $net2)[0][0], 'another address in the same network, the same name: slowed as well');
+} else {
+    echo "  skipped: no second address in $net/24 here; the /24 rule is covered by the unit case\n";
+}
 $down(); $up();
 t_eq(429, $send([$wrong])[0][0], 'a restart does not clear it');
 
@@ -228,10 +292,25 @@ $cli = (string) shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg("$r
 t_contains($cli, 'cleared', 'root clears it');
 t_eq(200, $send([['username' => 'boss', 'password' => $good]])[0][0], 'and signs in at once');
 
-// When the limit cannot be kept, the owner is not shut out by that.
+// When the limit cannot be kept, no try goes uncounted over the network.
+// Changed on purpose (finding 48): was [200, 401], the right password let in
+// over HTTP with nothing counted. Now both are refused (503) before the
+// password is looked at; the owner's way in is the SSH tunnel (uid:N), unit
+// tested above. Dropping the trigger lets him straight back in.
 $pdo->exec("CREATE TRIGGER full BEFORE INSERT ON signin_limits BEGIN SELECT RAISE(ABORT, 'disk full'); END");
-t_eq([200, 401], [$send([['username' => 'boss', 'password' => $good]])[0][0], $send([$wrong])[0][0]], 'a table that cannot be written locks nobody out and lets nobody in');
+$f1 = $send([['username' => 'boss', 'password' => $good]])[0];
+$f2 = $send([$wrong])[0];
+t_eq([503, 503], [$f1[0], $f2[0]], 'a table that cannot be written lets nobody try over the network: refused, not let through');
+t_ok(strpos($f1[2], 'Retry-After: ') !== false && empty($f1[1]['token']), 'with Retry-After, and no session');
+// Finding 49: the owner's way in during it. 127.0.0.1 from root is the SSH
+// tunnel (uid:0): let in, but only after the uncounted pause.
+$t0 = microtime(true);
+$f3 = $send([['username' => 'boss', 'password' => $good]], '127.0.0.1')[0];
+$took = microtime(true) - $t0;
+t_ok($f3[0] === 200 && !empty($f3[1]['token']), 'the owner through the tunnel still gets in while nothing can be counted: ' . $f3[0]);
+t_ok($took >= 1.0, sprintf('but slowed, so the tunnel is no free run of tries (%.2f s)', $took));
 $pdo->exec('DROP TRIGGER full');
+t_eq(200, $send([['username' => 'boss', 'password' => $good]])[0][0], 'and the refusals counted against nobody: the owner signs in at once after');
 $clear();
 
 // The log.

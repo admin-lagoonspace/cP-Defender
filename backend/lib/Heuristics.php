@@ -13,6 +13,8 @@ require_once __DIR__ . '/PhpFlow.php';
 require_once __DIR__ . '/WeakPatterns.php';
 require_once __DIR__ . '/CoreReleaseData.php';
 require_once __DIR__ . '/GenuineFiles.php';
+require_once __DIR__ . '/CronDaemon.php';
+require_once __DIR__ . '/TwoSigns.php';
 // Only inside the product: it pulls in libraries that refuse to load without
 // SG_ROOT, and the monitor parity tests load Heuristics alone. Without it the
 // twin-folder rule's package question is "unknown" (rule 1.5d).
@@ -134,12 +136,58 @@ class Heuristics
         // replaces on every update.
         '#^/usr/local/cpanel/3rdparty/#',
 
-        // An account's logs and statistics: data, outside the web root, and
-        // full of attack strings because they record attacks. The daily scan
-        // quarantined logs/modsec2_*.gz, tmp/awstats/*.txt and
-        // tmp/analog/*/cache (prod, 16 Dec 2026). Kept in step with monitor.py.
-        '#^/home\d*/[^/]+/(?:logs|access-logs|tmp/(?:awstats|analog|webalizer|webalizerftp))/#',
+        // An account's logs and statistics: see STATS_RX and statsData().
     ];
+
+    /**
+     * An account's logs and statistics: data, outside the web root, and full
+     * of attack strings because they record attacks. The daily scan
+     * quarantined logs/modsec2_*.gz, tmp/awstats/*.txt and tmp/analog/<n>/cache
+     * (prod, 16 Dec 2026), so they were excluded outright -- and a PHP shell
+     * or an ELF dropped in ~/tmp/awstats/ was then never examined by anything
+     * (SERV-129). Their data is still skipped; a file shaped like a program is
+     * scanned, and a hit there is only reported (Scanner::placeLeftInPlace).
+     * The monitor still skips these folders outright (monitor.py BUILTIN_SKIP).
+     */
+    public const STATS_RX = '#^/home\d*/[^/]+/(?:logs|access-logs|tmp/(?:awstats|analog|webalizer|webalizerftp))/#';
+    /** The same folders relative to a home the caller names (an account under any root). */
+    public const STATS_REL = '#^(?:logs|access-logs|tmp/(?:awstats|analog|webalizer|webalizerftp))/#';
+
+    /** Names that are programs wherever they are (SERV-129): scanned even in logs/stats folders. */
+    public const RUNNABLE_EXT = ['php', 'php3', 'php4', 'php5', 'php7', 'php8', 'phtml', 'pht', 'phar', 'phps',
+                                 'sh', 'bash', 'pl', 'py', 'cgi', 'so'];
+
+    /** A program by its name, or by its first bytes: an ELF header or a #! line. Reads 4 bytes of an extension-less file. */
+    public static function runnableShape(string $path): bool
+    {
+        $b = basename(str_replace('\\', '/', $path));
+        $dot = strrpos($b, '.');
+        if ($dot !== false && $dot > 0) {
+            $ext = strtolower(substr($b, $dot + 1));
+            if (in_array($ext, self::RUNNABLE_EXT, true) || preg_match('/^php\d*$/', $ext)) { return true; }
+            return false;
+        }
+        if (!@is_file($path) || @is_link($path)) { return false; }
+        $h = (string) @file_get_contents($path, false, null, 0, 4);
+        return $h === "\x7fELF" || strncmp($h, '#!', 2) === 0;
+    }
+
+    /** Is this under an account's logs or stats folders? $home: the account home, when the caller knows it. */
+    public static function inStats(string $path, string $home = ''): bool
+    {
+        $p = str_replace('\\', '/', $path);
+        $h = rtrim(str_replace('\\', '/', $home), '/');
+        if ($h !== '' && strpos($p, $h . '/') === 0) { return preg_match(self::STATS_REL, substr($p, strlen($h) + 1)) === 1; }
+        return preg_match(self::STATS_RX, $p) === 1;
+    }
+
+    /** Ordinary log or stats data, skipped by every scan. A folder is never: it is walked for programs. */
+    public static function statsData(string $path, string $home = ''): bool
+    {
+        $p = str_replace('\\', '/', $path);
+        if (substr($p, -1) === '/' || !self::inStats($p, $home)) { return false; }
+        return !self::runnableShape($p);
+    }
 
     /**
      * A folder holding this file is never walked, by any engine (17 Dec 2026:
@@ -168,6 +216,10 @@ class Heuristics
         if (PHP_OS_FAMILY === 'Windows' || !function_exists('posix_getuid')) { return false; }
         $d = @realpath($dir);
         if ($d === false) { return false; }
+        // SERV-128 (finding 22): asked by a path that is, or passes through, a
+        // link -- a folder an account swaps for a link into the evidence
+        // folder -- the answer is no. Only the folder's own path counts.
+        if ($d !== '/' . trim(str_replace('\\', '/', $dir), '/')) { return false; }
         if (isset(self::$noscan[$d])) { return self::$noscan[$d]; }
         $ok = self::noScanTrusted($d);
         if (count(self::$noscan) > 2000) { self::$noscan = []; }
@@ -193,8 +245,10 @@ class Heuristics
             if (is_link($p) || !$rootOnly($p)) { return false; }
             if ($p === '/' || dirname($p) === $p) { break; }
         }
+        // rtrim: for '/' the old test compared against '//' and passed (finding 23).
+        $dd = rtrim($d, '/') . '/';
         foreach (self::accountRoots() as $r) {
-            if (strpos($d . '/', $r . '/') === 0 || strpos($r . '/', $d . '/') === 0) { return false; }
+            if (strpos($dd, $r . '/') === 0 || strpos($r . '/', $dd) === 0) { return false; }
         }
         return true;
     }
@@ -365,12 +419,28 @@ class Heuristics
                 'severity' => 'critical',
                 'why'      => 'Downloads PHP from a remote server and runs it - '
                             . 'the attacker can change what this file does at any time',
-                'all'      => ['/eval\s*\(\s*[\'"]\?>[\'"]\s*\./i'],
+                // SERV-64: also eval of a variable that holds a download
+                // (1.6 KB loader pages dropped at site roots, 9-10 Dec 2026).
+                'all'      => ['/eval\s*\(\s*[\'"]\?>[\'"]\s*\.|\$(\w+)\s*=\s*@?(?:curl_exec\s*\(|file_get_contents\s*\(|stream_get_contents\s*\()[\s\S]{0,4000}?(?<![\w$>:])(?:eval|assert)\s*\(\s*(?:[\'"]\?>[\'"]\s*\.\s*)?\$\1\b/i'],
                 'any'      => [
                     '/curl_exec\s*\(/i',
                     '/file_get_contents\s*\(\s*[\'"]?https?:/i',
                     '/fopen\s*\(\s*[\'"]https?:/i',
+                    '/(?:file_get_contents|fopen)\s*\(\s*\$\w+\s*[,)][\s\S]{0,2000}?https?:\/\/|https?:\/\/[\s\S]{0,2000}?(?:file_get_contents|fopen)\s*\(\s*\$/i',
                 ],
+            ],
+            [
+                // SERV-71: replaced index.php pages (8 and 22 KB, Dec 2026)
+                // that showed visitors an empty page and search engines a
+                // full one: goto-scrambled control flow, a remote fetch,
+                // decoding and the request in one file. Five gotos at least:
+                // hand-written PHP almost never has one.
+                'name'     => 'goto_cloaker',
+                'pre'      => ['goto'],
+                'severity' => 'critical',
+                'why'      => 'Scrambled with goto jumps, fetches a page from another server and decides by the '
+                            . 'request what to show: search-engine cloaking that replaced this page',
+                'all'      => ['/\bgoto\s+[A-Za-z_]\w*\s*;(?:[\s\S]{0,20000}?\bgoto\s+[A-Za-z_]\w*\s*;){4}/', '/(?:curl_exec|file_get_contents)\s*\(/i', '/base64_decode\s*\(/i', '/\$_(?:GET|REQUEST)\b|\$_SERVER\s*\[\s*[\'\"](?:QUERY_STRING|REQUEST_URI|HTTP_USER_AGENT|HTTP_REFERER)/i'],
             ],
             [
                 'name'     => 'eval_encoded_close_tag',
@@ -999,6 +1069,7 @@ class Heuristics
         foreach (self::BUILTIN_SKIP as $re) {
             if (preg_match($re, $p)) return true;
         }
+        if (self::statsData($p)) { return true; }
         foreach (self::userExclusions() as $rule) {
             if (self::pathMatches($p, $rule)) return true;
         }
@@ -1015,6 +1086,7 @@ class Heuristics
         foreach (self::BUILTIN_SKIP as $re) {
             if (preg_match($re, $p)) return 'built-in';
         }
+        if (self::statsData($p)) { return 'built-in'; }
         foreach (self::userExclusions() as $rule) {
             if (self::pathMatches($p, $rule)) return $rule;
         }
@@ -1116,15 +1188,15 @@ class Heuristics
             'Imunify360, ai-bolit and CloudLinux (/opt/alt, /usr/share/imunify360)',
             'Other scanners: maldet, cPGuard, ClamAV and rkhunter databases',
             "cPanel's own bundled third-party code (/usr/local/cpanel/3rdparty)",
-            'node_modules and vendor dependency trees, at any depth',
-            'Any directory named cache or .cache, at any depth -- INCLUDING '
-          . 'inside an account home. Malware has been found in .cache on this '
-          . 'kind of server, so this is a known blind spot, not a safe '
-          . 'assumption',
             '/home/virtfs and other bind-mounted copies (.snapshot, .zfs, '
           . '.cagefs), which would otherwise be walked once per account',
-            "An account's logs and statistics (logs, access-logs, tmp/awstats, "
-          . 'tmp/analog, tmp/webalizer): they record attacks, nothing in them runs',
+            "The data in an account's logs and statistics (logs, access-logs, tmp/awstats, "
+          . 'tmp/analog, tmp/webalizer): they record attacks. Programs there (PHP, scripts, ELF) '
+          . 'are scanned and only reported',
+            "A folder named .trash anywhere but the top of an account home. The account's own "
+          . '~/.trash is scanned and only reported',
+            'Quick scan: mail messages without an attachment that can run code, and messages over '
+          . '25 MB (counted). Full scan reads mail as before (scan_mail_storage)',
             'A folder outside every account and web root holding a file named ' . self::NOSCAN_MARKER
           . ' that root owns (an incident-response or evidence folder: the file, the folder and every '
           . 'folder above it owned by root and writable by root alone; nothing below it is scanned, by any engine)',
@@ -1176,7 +1248,8 @@ class Heuristics
                 if ($try($rule['name'], function () use ($rule, $path, $content, $lower) {
                     return self::matches($rule, $path, $content, $lower);
                 })) {
-                    if ($clamWalk && empty($rule['report_only']) && !in_array($rule['name'], self::CLAM_ACTING, true)) {
+                    if ($clamWalk && empty($rule['report_only']) && !in_array($rule['name'], self::CLAM_ACTING, true)
+                        && !in_array($rule['name'], TwoSigns::RULES, true)) {
                         $rule['report_only'] = true;
                         $rule['why'] .= '. Scans that use ClamAV only report this rule for now';
                     }
@@ -1241,6 +1314,19 @@ class Heuristics
                 $hits[] = ['name' => 'eval_in_repeated_dir', 'severity' => 'critical',
                            'why'  => 'Decodes hidden code and runs it, in a folder nested three times inside itself '
                                    . '(images/images/images) - where a web-shell kit puts its copies'];
+            } elseif (self::isPhpName($path) && preg_match('#/([^/]+)/\\1/(?:[^/]+/)*[^/]+$#i', str_replace('\\', '/', $path))
+                && strpos($lower, '<?') !== false
+                && $try('eval_in_twin_dir', function () use ($content) { return self::evalHidden($content); })) {
+                // SERV-86: x/x once is a place sign only; TwoSigns decides.
+                $hits[] = ['name' => 'eval_in_twin_dir', 'severity' => 'high',
+                           'why'  => 'Decodes hidden code and runs it, in a folder nested inside itself (x/x)'];
+            }
+            // SERV-126: the cron daemon's shape in a PHP-named file, nothing else
+            // known about it: reported. Under a hidden hex name, or run by a
+            // crontab line, the scanner's own hook acts on it (CronDaemon).
+            if (strlen($content) >= CronDaemon::SHAPE_MIN && self::isPhpName($path) && CronDaemon::shape($content)) {
+                $hits[] = ['name' => 'cron_php_daemon_review', 'severity' => 'high', 'report_only' => true,
+                           'why'  => 'Suspected: a PHP daemon on one line that forks, detaches and runs commands. Left for review'];
             }
             // A shell stash in a random folder at the top of a site (17 Dec 2026):
             // reported for three days as eval_decoded_payload, never moved.
@@ -1336,6 +1422,14 @@ class Heuristics
         }
         if (!$hits) return null;
 
+        // SERV-86: these rules act only with two independent signs, one of
+        // them about what the code does; every engine, the same answer.
+        foreach ($hits as $i => $h) {
+            if (!in_array($h['name'], TwoSigns::RULES, true)) { continue; }
+            $d = TwoSigns::decide($path, $whole);
+            $hits[$i]['report_only'] = !$d['act'];
+            $hits[$i]['why'] = rtrim($h['why'], '. ') . '. ' . ($d['act'] ? 'Acted on: ' : 'Left for review: ') . $d['why'];
+        }
         // A rule that acts beats one that only reports, so a report-only match
         // never hides an actionable one; then the highest severity.
         // The broadest rule there is: it speaks only for a file no other rule names.
@@ -1401,7 +1495,8 @@ class Heuristics
                                     'attack_toolkit_file', 'copied_site_config', 'shell_behind_login', 'packed_loader', 'login_password_stealer',
                                     'php_in_core_twin_dir', 'vault_kit_manifest', 'vault_kit_file', 'vault_kit_payload', 'vault_kit_snapshot',
                                     'php_in_twin_dir', 'eval_layered_decode', 'one_variable_obfuscation',
-                                    'entry_registry', 'entry_registry_shell', 'entry_registry_file', 'shell_stash_dir'];
+                                    'entry_registry', 'entry_registry_shell', 'entry_registry_file', 'shell_stash_dir',
+                                    'cron_php_daemon'];
 
     /**
      * Acted on for WHERE they are, so their bytes must never become a
@@ -1473,6 +1568,7 @@ class Heuristics
         if (self::kitConfigName($path) === 'php.ini') {
             $ini = self::kitPhpIni($content);
             if ($ini === null) return [];
+            self::noteKitDir($path);
             return [[
                 'name'     => 'kit_php_ini',
                 'severity' => 'high',
@@ -1483,6 +1579,7 @@ class Heuristics
             ]];
         }
         $h = self::kitHtaccess($content, $path);
+        if ($h === 'kit_htaccess' || $h === 'lock_htaccess') { self::noteKitDir($path); }
         if ($h === 'kit_htaccess') {
             return [[
                 'name'     => 'kit_htaccess',
@@ -1726,7 +1823,14 @@ class Heuristics
             // (php|PHP|Php...) is written to beat a case-sensitive match, which
             // no plugin's own rule needs, and it denies PHP where the site runs
             // PHP. Only there: a data folder's deny is the customer's.
-            if ($codeDir && $denied && self::phpCaseForms($pat) >= 3) $lockDeny = true;
+            // SERV-49: and only with a sign of the kit beside it -- py or exe
+            // in the same list. php|PHP|Php|pHp|phtml alone is ordinary
+            // hardening a plugin ships (4.40.0 quarantined it in a plugin
+            // folder); it locks nothing in, since no PHP there can run.
+            if ($codeDir && $denied && self::phpCaseForms($pat) >= 3
+                && (isset($ext['py']) || isset($ext['exe']))) {
+                $lockDeny = true;
+            }
             if (strtolower(preg_replace('/[\s^$()\\\\]/', '', $pat)) === 'index.php' && ($allowAll || $granted)) {
                 $indexOnly = true;
             }
@@ -1789,6 +1893,13 @@ class Heuristics
             }
             // Require valid-user / user / group is Directory Privacy, not the kit.
             if (preg_match('/^Require\s+(?:valid-user|user|group|ip|host|env)\b/i', $l)) return false;
+            // SERV-81: the kit's access lines say "all" and its rewrites are
+            // its own three. An address limit (an owner's on wp-login.php),
+            // WordPress's rewrites without markers or an owner's 410 rule
+            // make the file the owner's too: it stays.
+            if (preg_match('/^(?:Allow|Deny)\s+from\s+(?!all\s*$)/i', $l)) return false;
+            if (preg_match('/^Rewrite/i', $l)
+                && !preg_match('/^(?:RewriteEngine\s+On|RewriteBase\s+\/|RewriteRule\s+\^index\\\.php\$\s+-\s+\[L\])\s*$/i', $l)) return false;
         }
         return true;
     }
@@ -1813,15 +1924,17 @@ class Heuristics
                                   'login_password_stealer', 'php_in_core_twin_dir',
                                   'vault_kit_manifest', 'vault_kit_file', 'vault_kit_payload', 'vault_kit_snapshot',
                                   'php_in_twin_dir', 'eval_layered_decode', 'one_variable_obfuscation',
-                                  'entry_registry', 'entry_registry_shell', 'entry_registry_file', 'shell_stash_dir'];
+                                  'entry_registry', 'entry_registry_shell', 'entry_registry_file', 'shell_stash_dir',
+                                  'cron_php_daemon'];
 
     /** Rules that only report. Kept in step with monitor.py REPORT_ONLY. */
-    public const PREVENT_REPORT = ['php_in_twin_dir_review', 'product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'softaculous_signon_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'site_redirect_away', 'seo_gambling_hidden_links',
+    public const PREVENT_REPORT = ['php_in_twin_dir_review', 'php_in_twin_dir_leftover', 'product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'softaculous_signon_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'site_redirect_away', 'seo_gambling_hidden_links',
                                    'sql_admin_creator_review', 'one_time_admin_creator_review', 'packed_code_review', 'foreign_owner_php',
                                    'open_upload_page_review', 'php_disguised_review', 'attack_toolkit_dir', 'login_password_stealer_review',
                                    'standalone_file_manager_review', 'hidden_code_in_data',
                                    'eval_by_variable_name_review', 'php_in_core_assets_review',
-                                   'entry_registry_target', 'entry_registry_log'];
+                                   'entry_registry_target', 'entry_registry_log',
+                                   'cron_php_daemon_review', 'cron_php_daemon_cron', 'cron_php_daemon_process'];
 
     /** @return string[] every rule whose findings a person must judge, whichever table it is in */
     public static function reportOnlyRules(): array
@@ -1854,6 +1967,9 @@ class Heuristics
     }
 
     /** Every file name WordPress 6.0 to 7.2 ships in a site root that starts with "wp". */
+    /** The file names WordPress ships at a site root. */
+    public static function rootCoreNames(): array { return self::WP_ROOT_CORE; }
+
     public const WP_ROOT_CORE = ['wp-activate.php', 'wp-blog-header.php', 'wp-comments-post.php',
         'wp-config-sample.php', 'wp-cron.php', 'wp-links-opml.php', 'wp-load.php', 'wp-login.php',
         'wp-mail.php', 'wp-settings.php', 'wp-signup.php', 'wp-trackback.php', 'wp-config.php'];
@@ -1890,6 +2006,74 @@ class Heuristics
 
     /** @return array<int,array<string,mixed>> */
     /** A folder named like its parent anywhere inside a plugin or theme (rule 1.5d). */
+    /**
+     * A guard file that runs nothing (SERV-132): at most 1 KB of an open tag,
+     * comments and whitespace, and at most a header() with a 403/404 literal
+     * and a single exit/die with a literal. Plugins ship these as index.php
+     * ("Silence is golden"); revslider's assets/assets and Redux's
+     * extensions/X/X/ ones were flagged in twin folders. Judged by content
+     * only: no folder, name or plugin excuses a file. Mirrored by
+     * monitor.py inert_guard().
+     */
+    public const GUARD_MAX = 1024;
+    private const GUARD_TOK = '/\G(?:(\s+|\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)|(\'(?:[^\'\\\\]|\\\\.)*\'|"(?:[^"\\\\$]|\\\\.)*")|([A-Za-z_]\w*)|(\d+)|([();,])|(\?>\s*$))/';
+
+    public static function inertGuard(string $content): bool
+    {
+        if (strlen($content) > self::GUARD_MAX) { return false; }
+        if (strncmp($content, "\xEF\xBB\xBF", 3) === 0) { $content = substr($content, 3); }
+        if (!preg_match('/^<\?php\s/i', $content . "\n")) { return false; }
+        $c = substr($content, 5);
+        /* A // or # comment ends at the closing tag (Shakaal 2 #31): a guard
+           comment followed by the closing tag, a new opening tag and an
+           include of a cookie value runs the include. Anything after the
+           closing tag is not a guard. */
+        $close = strpos($c, '?>');
+        if ($close !== false && trim(substr($c, $close + 2)) !== '') { return false; }
+        $t = [];
+        for ($i = 0, $n = strlen($c); $i < $n;) {
+            if (!preg_match(self::GUARD_TOK, $c, $m, 0, $i) || $m[0] === '') { return false; }
+            $i += strlen($m[0]);
+            if (($m[1] ?? '') !== '' || ($m[6] ?? '') !== '') { continue; }
+            if (($m[2] ?? '') !== '') { $t[] = ['s', $m[2]]; }
+            elseif (($m[3] ?? '') !== '') { $t[] = ['w', strtolower($m[3])]; }
+            elseif (($m[4] ?? '') !== '') { $t[] = ['n', $m[4]]; }
+            else { $t[] = ['p', $m[5]]; }
+        }
+        return self::guardSeq($t);
+    }
+
+    /** [header('... 403|404 ...'[, bool[, 403|404]]);] [exit|die[(literal)][;]] and nothing else. */
+    private static function guardSeq(array $t): bool
+    {
+        $k = 0;
+        $is = function (string $type, ?string $v = null) use (&$t, &$k): bool {
+            if (!isset($t[$k]) || $t[$k][0] !== $type || ($v !== null && $t[$k][1] !== $v)) { return false; }
+            $k++;
+            return true;
+        };
+        if (isset($t[0]) && $t[0] === ['w', 'header']) {
+            $k = 1;
+            if (!$is('p', '(') || !isset($t[$k]) || $t[$k][0] !== 's' || !preg_match('/\b40[34]\b/', $t[$k][1])) { return false; }
+            $k++;
+            if ($is('p', ',')) {
+                if (!isset($t[$k]) || $t[$k][0] !== 'w' || !in_array($t[$k][1], ['true', 'false'], true)) { return false; }
+                $k++;
+                if ($is('p', ',') && !(isset($t[$k]) && $t[$k][0] === 'n' && in_array($t[$k++][1], ['403', '404'], true))) { return false; }
+            }
+            if (!$is('p', ')') || !$is('p', ';')) { return false; }
+        }
+        if (isset($t[$k]) && $t[$k][0] === 'w' && in_array($t[$k][1], ['exit', 'die'], true)) {
+            $k++;
+            if ($is('p', '(')) {
+                if (isset($t[$k]) && in_array($t[$k][0], ['s', 'n'], true)) { $k++; }
+                if (!$is('p', ')')) { return false; }
+            }
+            $is('p', ';');
+        }
+        return $k === count($t);
+    }
+
     public static function packageTwinDir(string $path): bool
     {
         return (bool) preg_match('#/wp-content/(?:plugins|themes)/(?:[^/]+/)*?([^/]+)/\1/[^/]+$#', str_replace('\\', '/', $path));
@@ -2056,11 +2240,26 @@ class Heuristics
         // vendor twins (Telemetry/Telemetry/Telemetry.php) are many.
         if ($php && $open && self::packageTwinDir($p)) {
             $in = class_exists('OfficialChecksums', false) ? OfficialChecksums::inPackage($p) : null;
-            if ($in === false) {
+            // SERV-133: "not in this version's list" is one sign, not a verdict.
+            // A file an earlier version shipped is left over from an update
+            // (creative-mail 1.6.0 vendor/phpstan/phpstan/bootstrap.php,
+            // quarantined by 4.41.2 on prod): reported, low, never taken.
+            // Otherwise php_in_twin_dir is a TwoSigns rule: it acts only with
+            // a sign in the code itself. A composer.json beside it excuses
+            // nothing: an attacker can drop one.
+            $old = $in === false && class_exists('OfficialChecksums', false) ? OfficialChecksums::inEarlierPackage($p) : null;
+            if ($old !== null) {
+                $hits[] = ['name' => 'php_in_twin_dir_leftover', 'severity' => 'low', 'report_only' => true,
+                           'why'  => 'Left over from an older version: version ' . $old . ' of this plugin shipped this file; '
+                                   . 'the installed version does not. Usually harmless; delete it after checking'];
+            } elseif ($in === false) {
                 $hits[] = ['name' => 'php_in_twin_dir', 'severity' => 'high',
                            'why'  => 'PHP in a folder named like its own parent inside a plugin or theme, and the '
                                    . 'official package of the installed version has no such file - where this kit hides its back doors'];
-            } elseif ($in === null && strtolower(basename($p)) === 'index.php') {
+            } elseif ($in === null && strtolower(basename($p)) === 'index.php' && !self::inertGuard($content)) {
+                // A guard that runs nothing is not left for review (SERV-132).
+                // Where the official list says the file does not belong, it
+                // still acts, guard or not: that is the kit's place.
                 $hits[] = ['name' => 'php_in_twin_dir_review', 'severity' => 'medium', 'report_only' => true,
                            'why'  => 'Suspected: PHP in a folder named like its own parent inside a plugin or theme. '
                                    . 'There is no official file list for it to compare against, so it is left for review'];
@@ -3690,6 +3889,18 @@ class Heuristics
     private static function mixedName(string $d): bool
     {
         return preg_match('/[a-z]/', $d) === 1 && preg_match('/[0-9]/', $d) === 1;
+    }
+
+    /**
+     * This file was found to be kit config: its folder holds kit config for
+     * the rest of the job. The high policy may delete it before the shell
+     * beside it is read, and a check that only read the disk then missed the
+     * shell (the walk order decides which comes first).
+     */
+    private static function noteKitDir(string $path): void
+    {
+        if (count(self::$kitDirs) >= self::KIT_DIR_CACHE_MAX) self::$kitDirs = [];
+        self::$kitDirs[dirname(str_replace('\\', '/', $path))] = true;
     }
 
     /** Is the kit's php.ini or .htaccess in this directory? Cached per job. */

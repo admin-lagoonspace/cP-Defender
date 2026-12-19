@@ -67,6 +67,7 @@ require_once __DIR__ . '/../lib/HttpFlood.php';
 require_once __DIR__ . '/../lib/RootkitScanner.php';
 require_once __DIR__ . '/../lib/FileIntegrity.php';
 require_once __DIR__ . '/../lib/PHPHardening.php';
+require_once __DIR__ . '/../lib/CrossAccount.php';
 require_once __DIR__ . '/../lib/UpdateChecker.php';
 require_once __DIR__ . '/../lib/License.php';
 require_once __DIR__ . '/../lib/FirewallEngine.php';
@@ -357,6 +358,12 @@ function signInLocal(string &$user, string $password)
     $from = PanelAccessGate::who((string) ($_SERVER['REMOTE_ADDR'] ?? ''), (int) ($_SERVER['REMOTE_PORT'] ?? 0),
                                  (int) ($_SERVER['SERVER_PORT'] ?? 0), (string) ($_SERVER['SERVER_ADDR'] ?? ''));
     $wait = SignInLimit::claim($from, $user);
+    if ($wait > 0 && SignInLimit::uncounted() !== '') {
+        // Not counted, so not tried: never a free guess at the password.
+        header('Retry-After: ' . $wait);
+        return ['success' => false, 'code' => 503, 'retry_after' => $wait,
+                'error' => "Sign-in is busy. Try again in $wait seconds."];
+    }
     if ($wait > 0) {
         header('Retry-After: ' . $wait);
         return ['success' => false, 'code' => 429, 'retry_after' => $wait,
@@ -760,10 +767,18 @@ function routeScanner(string $action, string $method, array $body, array $q, ?st
                 $items = Database::fetchAll(
                     "SELECT id, scan_type, status, scan_path, started_at, finished_at,
                             files_scanned, threats_found, files_unscanned, requested_by, ignore_backup,
-                            stop_reason
+                            stop_reason, not_scanned
                        FROM scan_jobs
                       ORDER BY COALESCE(started_at, created_at) DESC
                       LIMIT {$limit} OFFSET {$offset}");
+                // SERV-129 R8: a finished quick or full scan names what it did not read.
+                foreach ($items as &$it) {
+                    $done = !in_array($it['status'], ['running', 'pending', 'cancelling', 'skipped'], true);
+                    $it['not_scanned_list'] = $done && in_array($it['scan_type'], ['quick', 'full'], true)
+                        ? Scanner::notScannedList($it['not_scanned'] ?? null) : [];
+                    unset($it['not_scanned']);
+                }
+                unset($it);
 
                 return ['success' => true, 'data' => [
                     'items'  => $items,
@@ -1369,9 +1384,23 @@ function routeSettings(string $action, string $method, array $body, ?array $user
             })();
         case 'set':
             return $method === 'POST'
-                ? (function() use ($body) {
+                ? (function() use ($body, $user) {
                     if (($why = sg_retention_problem($body)) !== '') {
                         return ['success' => false, 'error' => $why, 'code' => 400];
+                    }
+                    // SERV-87: the folder-watch limit is checked before
+                    // anything in the request is stored, and every change is
+                    // logged with both numbers and who made it.
+                    if (array_key_exists('rt_max_watches', $body)) {
+                        if (($why = RealTimeMonitor::watchLimitProblem($body['rt_max_watches'])) !== '') {
+                            return ['success' => false, 'error' => $why, 'code' => 400];
+                        }
+                        $body['rt_max_watches'] = (string) (int) trim((string) $body['rt_max_watches']);
+                        $old = (string) (Database::setting('rt_max_watches', '') ?? '');
+                        if ($old !== $body['rt_max_watches']) {
+                            Logger::info('Folder-watch limit changed from ' . ($old === '' ? '(unset)' : $old) . ' to '
+                                . $body['rt_max_watches'] . ' by ' . (string) ($user['username'] ?? $user['sub'] ?? 'unknown'));
+                        }
                     }
                     foreach ($body as $k => $v) {
                         if (preg_match('/^[a-z_]+$/', $k)) {
@@ -1774,9 +1803,10 @@ function routeBotShield(string $action, string $method, array $body, array $q, ?
                 : ['success' => false, 'code' => 405];
         case 'scan':
         case 'analyze':
-            return $method === 'POST'
-                ? ['success' => true, 'data' => $bs->runAnalysis()]
-                : ['success' => false, 'code' => 405];
+            if ($method !== 'POST') { return ['success' => false, 'code' => 405]; }
+            $r = $bs->runAnalysis();
+            // No log read is not "0 bots found" (SERV-118).
+            return isset($r['error']) ? ['success' => false, 'error' => $r['error'], 'data' => $r] : ['success' => true, 'data' => $r];
         default: return ['success' => false, 'error' => 'Not found', 'code' => 404];
     }
 }
@@ -2482,6 +2512,20 @@ function routePHPHard(string $action, string $method, array $body, array $q, ?ar
             return $method === 'POST'
                 ? ['success' => true, 'data' => $ph->applyHardening($body['settings'] ?? [])]
                 : ['success' => false, 'code' => 405];
+        // SERV-90: links between accounts and wp-config.php readable by other
+        // accounts. Advice only: nothing here changes Apache or a permission.
+        case 'cross-account':
+            return ['success' => true, 'data' => CrossAccount::last()];
+        case 'cross-account-check':
+            return $method === 'POST'
+                ? ['success' => true, 'data' => CrossAccount::check()]
+                : ['success' => false, 'code' => 405];
+        case 'cross-account-accept':
+            if ($method !== 'POST') { return ['success' => false, 'code' => 405]; }
+            Auth::requireRole('admin', $user);
+            return CrossAccount::accept((string) ($body['path'] ?? ''))
+                ? ['success' => true, 'data' => CrossAccount::check()]
+                : ['success' => false, 'error' => 'That file is not in the last check\'s list; press Check again first.'];
         case 'apply-account':
             return $method === 'POST'
                 ? (function() use ($ph, $body) {

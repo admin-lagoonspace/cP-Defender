@@ -49,6 +49,10 @@ require_once __DIR__ . '/OwnClamd.php';
 require_once __DIR__ . '/ServerSweep.php';
 require_once __DIR__ . '/GenuineFiles.php';
 require_once __DIR__ . '/VaultKit.php';
+require_once __DIR__ . '/CronDaemon.php';
+require_once __DIR__ . '/GuardedDirIterator.php';
+require_once __DIR__ . '/TwoSigns.php';
+require_once __DIR__ . '/HtaccessClean.php';
 
 class Scanner {
 
@@ -2921,6 +2925,14 @@ class Scanner {
         $this->unscannedFiles = 0;
         $this->slowKnown = null;
         self::$speed = [];
+        $this->jobType = $type;
+        $this->notScanned = ['stats' => 0, 'mail_skipped' => 0, 'mail_big' => 0, 'mail_code' => 0, 'mail_head_only' => 0];
+        $this->mailForce = [];
+
+        // SERV-126: crontab lines and detached php processes, once per job,
+        // before the walk, so the walk knows which files cron runs.
+        $short = array_merge($short, $this->cronDaemonSweep($paths, $jobId, $threats));
+        self::withdrawInertGuards();
 
         try {
         foreach ($paths as $i => $one) {
@@ -2966,6 +2978,7 @@ class Scanner {
             $this->toolkitJob = $jobId;
             $this->toolkitNew = [];
             $this->links = 0;
+            GuardedDirIterator::reset();
             try {
                 // A scan of the folder itself, or of something in it.
                 if (ToolkitFolder::of($one) !== null) { $this->toolkitSeen((string) ToolkitFolder::of($one)); }
@@ -2981,9 +2994,17 @@ class Scanner {
                 $this->anomCut   = '';
                 $this->anomSkip  = '';
                 $this->walkRootIsHome = false;
+                $this->walkPass  = 0;
             }
             if ($this->links > LinkWatch::MAX_LINKS) {
                 $short[] = $acct . ': ' . ($this->links - LinkWatch::MAX_LINKS) . ' link(s) not checked, more than ' . LinkWatch::MAX_LINKS . ' in this account';
+            }
+            $gf = GuardedDirIterator::failures();
+            if ($gf['count'] > 0) {
+                $names = array_slice(array_keys($gf['named']), 0, 2);
+                $short[] = $acct . ': ' . $gf['count'] . ' folder(s) not walked (' . implode(', ', $names)
+                         . ($gf['count'] > count($names) ? ', ...' : '') . '): changed or unreadable during the scan';
+                foreach ($gf['named'] as $dir => $why) { Logger::warn("Scan job {$jobId}: {$dir} not walked: {$why}"); }
             }
             if ($this->boundHit !== '') {
                 $short[] = $acct . ': ' . $this->boundHit;
@@ -3036,6 +3057,7 @@ class Scanner {
         if ($this->waiting) { Logger::info('Scan job ' . $jobId . ': ' . count($this->waiting) . ' finding(s) in packages being unpacked wait for them'); }
         [$late, $left] = $this->judgeWaiting($jobId);
         if ($left > 0) { $short[] = $left . ' file(s) of a plugin or theme being unpacked were not judged'; }
+        self::saveNotScanned($jobId, $this->notScanned);
         return ['threats' => array_merge($threats, $late), 'incomplete' => $short];
     }
 
@@ -3112,7 +3134,10 @@ class Scanner {
         if (is_file($path)) { yield $path; return; }
         if (!is_dir($path)) { return; }
 
-        $dirIt = new RecursiveDirectoryIterator(
+        // SERV-128: a folder swapped for a link while it is opened is opened
+        // again, and one that cannot be is named, never silently skipped.
+        GuardedDirIterator::begin($path);
+        $dirIt = new GuardedDirIterator(
             $path,
             FilesystemIterator::SKIP_DOTS | FilesystemIterator::CURRENT_AS_FILEINFO
         );
@@ -3128,10 +3153,12 @@ class Scanner {
         // and a quarantine that grows every night.
         $quarReal = @realpath(Database::storagePath('quarantine'));
 
-        $filter = new RecursiveCallbackFilterIterator($dirIt, function ($current) use ($quarReal) {
-            if ($current->isLink()) { $this->linkSeen($current->getPathname()); return false; }   // symlink loops
+        $cb = function ($current) use ($quarReal, $path) {
+            if (!$this->inPass($current, $path)) { return false; }
+            // A link, unless it is a folder being swapped with one (SERV-128).
+            if ($current->isLink() && !GuardedDirIterator::flickers($current->getPathname())) { $this->linkSeen($current->getPathname()); return false; }   // symlink loops
             if ($current->isDir()) {
-                if (in_array(strtolower($current->getFilename()), self::SCAN_SKIP_DIRS, true)) {
+                if ($this->prunedName($current->getPathname())) {
                     return false;
                 }
                 if ($this->boundPrunesDir($current->getPathname())) { return false; }
@@ -3153,22 +3180,209 @@ class Scanner {
             // A .quarantine file outside the directory is still ours, and
             // re-detecting it helps nobody.
             if (substr($current->getFilename(), -11) === '.quarantine') { return false; }
+            if (Heuristics::statsData($current->getPathname(), $this->walkRootIsHome ? $this->walkRoot : '')) {
+                $this->notScanned['stats']++;
+                return false;
+            }
             if (Heuristics::isExcluded($current->getPathname())) { return false; }
             return $this->anomalyAdmits($current);
-        });
+        };
+        $filter = new RecursiveCallbackFilterIterator($dirIt, $cb);
         $this->anomalyBegin($path);
 
         $n = 0;
-        foreach (new RecursiveIteratorIterator($filter, RecursiveIteratorIterator::LEAVES_ONLY) as $file) {
-            if (!$file->isFile()) { continue; }
+        foreach ($this->passes($path) as $pass) {
+        $this->walkPass = $pass;
+        if ($pass > 1) {
+            $filter = new RecursiveCallbackFilterIterator(new GuardedDirIterator(
+                $path, FilesystemIterator::SKIP_DOTS | FilesystemIterator::CURRENT_AS_FILEINFO), $cb);
+        }
+        foreach (new RecursiveIteratorIterator($filter, RecursiveIteratorIterator::LEAVES_ONLY,
+                                               RecursiveIteratorIterator::CATCH_GET_CHILD) as $file) {
+            $fp = $file->getPathname();
+            // Listed, so it was there: checked by name, which a swap can defeat once (SERV-128).
+            if (!GuardedDirIterator::settle($fp, function () use ($fp) { return @is_file($fp); })) { continue; }
             // A quick scan's per-account bound. Stops the walk, and the hit is
             // recorded so the account is reported incomplete, not clean.
-            if (!$this->boundAllowsAnother($n)) { return; }
+            if (!$this->boundAllowsAnother($n)) { $this->boundInMail(); return; }
             $n++;
+            if ($this->quickMailSkips($file->getPathname())) { continue; }
             if ($this->vaultFileSeen($file->getPathname())) { continue; }
-            if (!AccountRead::inTree($file->getPathname())) { $this->outOfTree($file->getPathname()); continue; }
-            yield $file->getPathname();
+            if (!GuardedDirIterator::settle($fp, function () use ($fp) { return AccountRead::inTree($fp); })) { $this->outOfTree($fp); continue; }
+            yield $fp;
         }
+        }
+        $this->walkPass = 0;
+    }
+
+    /* SERV-129: WHAT A WALK OF AN ACCOUNT HOME TAKES, AND IN WHAT ORDER.
+     *
+     * The user asked that quick "check every single file within each cpanel
+     * account and not just public html". It already walked whole homes; what
+     * it did not do was look in ~/.trash (pruned by name), at programs in the
+     * logs and stats folders (excluded outright since 16 Dec), or reach
+     * ~/ root folders before a mail-heavy account used up the file bound. */
+
+    /** 0: one pass. 1 public_html, 2 the rest of ~, 3 ~/mail -- when the walk is of an account home. */
+    private $walkPass = 0;
+    /** @var array{stats:int,mail_skipped:int,mail_big:int,mail_code:int} what this job left unread, by kind */
+    private $notScanned = ['stats' => 0, 'mail_skipped' => 0, 'mail_big' => 0, 'mail_code' => 0, 'mail_head_only' => 0];
+    /** @var array<string,bool> mail files that go to the engine although mail storage is skipped */
+    private $mailForce = [];
+
+    /** @return int[] */
+    private function passes(string $path): array
+    {
+        return $this->walkRootIsHome && $this->walkRoot !== ''
+            && rtrim(str_replace(DIRECTORY_SEPARATOR, '/', $path), '/') === $this->walkRoot ? [1, 2, 3] : [0];
+    }
+
+    /** Does this entry belong to the current pass? Only the top level of the home is sorted. */
+    private function inPass(SplFileInfo $c, string $root): bool
+    {
+        if ($this->walkPass === 0) { return true; }
+        $p = str_replace(DIRECTORY_SEPARATOR, '/', $c->getPathname());
+        if (substr($p, 0, strrpos($p, '/')) !== rtrim(str_replace(DIRECTORY_SEPARATOR, '/', $root), '/')) { return true; }
+        $n = $c->getFilename();
+        return ($n === 'public_html' ? 1 : ($n === 'mail' ? 3 : 2)) === $this->walkPass;
+    }
+
+    /** The bound was hit in the mail pass: say so, mail being what went unread. */
+    private function boundInMail(): void
+    {
+        if ($this->walkPass === 3 && $this->boundHit !== '' && strpos($this->boundHit, 'mail attachments') === false) {
+            $this->boundHit .= ' (mail attachments not fully checked)';
+        }
+    }
+
+    /**
+     * A folder pruned by name. ~/.trash is not: cPanel File Manager's trash
+     * is where a deleted shell goes, and it is walked, report only. A .trash
+     * anywhere else still is.
+     */
+    private function prunedName(string $dir): bool
+    {
+        $d = str_replace(DIRECTORY_SEPARATOR, '/', $dir);
+        if (!in_array(strtolower(basename($d)), self::SCAN_SKIP_DIRS, true)) { return false; }
+        return !($this->walkRootIsHome && $this->walkRoot !== '' && $d === $this->walkRoot . '/.trash');
+    }
+
+    /** Extensions that run (SERV-129 R4a): Windows, Office macros, server. Last extension, case-insensitive. */
+    public const MAIL_CODE_EXT = ['exe', 'scr', 'com', 'bat', 'cmd', 'pif', 'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'hta',
+        'ps1', 'psm1', 'msi', 'msp', 'jar', 'lnk', 'cpl', 'dll', 'reg', 'docm', 'xlsm', 'pptm', 'dotm', 'xltm',
+        'php', 'php3', 'php4', 'php5', 'php7', 'phtml', 'pht', 'phar', 'sh', 'bash', 'pl', 'py', 'cgi', 'so',
+        // Containers and pages that carry code or phishing (Shakaal 30).
+        'zip', 'rar', '7z', 'iso', 'img', 'vhd', 'vhdx', 'html', 'htm', 'shtml', 'xhtml', 'svg', 'one', 'chm'];
+    /** Attachment names are looked for in this much of a message (was 64 KB: a 70 KB part first hid them). */
+    public const MAIL_HEAD = 1048576;
+    public const MAIL_MAX  = 26214400;
+
+    /**
+     * Quick only (R4a): mail is out, except code. A message goes to the engine
+     * when its first 64 KB name an attachment on MAIL_CODE_EXT; a message over
+     * 25 MB is counted as not examined; any other file under ~/mail goes by
+     * its name, or by an ELF or #! start when it has no extension. True: skip.
+     */
+    private function quickMailSkips(string $file): bool
+    {
+        if ($this->walkBound === null || !$this->walkRootIsHome || $this->walkRoot === '') { return false; }
+        $p = str_replace(DIRECTORY_SEPARATOR, '/', $file);
+        if (strpos($p, $this->walkRoot . '/mail/') !== 0) { return false; }
+        $b = basename($p);
+        $dot = strrpos($b, '.');
+        // A name that runs code is read wherever it sits under ~/mail: no message is called x.php.
+        if ($dot !== false && $dot > 0 && in_array(strtolower(substr($b, $dot + 1)), self::MAIL_CODE_EXT, true)) { return false; }
+        if (in_array(basename(dirname($p)), ['cur', 'new', 'tmp'], true) || self::isMailStorage($p)) {
+            $sz = (int) @filesize($p);
+            if ($sz > self::MAIL_MAX) { $this->notScanned['mail_big']++; return true; }
+            $head = (string) @file_get_contents($p, false, null, 0, self::MAIL_HEAD);
+            if ($sz > self::MAIL_HEAD) { $this->notScanned['mail_head_only']++; }
+            if (self::mailCodeAttachment($head) !== null) {
+                $this->mailForce[$p] = true;
+                $this->notScanned['mail_code']++;
+                return false;
+            }
+            $this->notScanned['mail_skipped']++;
+            return true;
+        }
+        if (($dot === false || $dot === 0) && Heuristics::runnableShape($p)) { return false; }
+        $this->notScanned['mail_skipped']++;
+        return true;
+    }
+
+    /** RFC 2047 encoded words (=?UTF-8?B?...?= and ?Q?) decoded, the rest kept (Shakaal 30). */
+    public static function mimeWords(string $s): string
+    {
+        return (string) preg_replace_callback('/=\?[^?\s]+\?([BQ])\?([^?\s]*)\?=/i', function ($m) {
+            if (strtoupper($m[1]) === 'B') { $d = base64_decode($m[2], true); return $d === false ? $m[0] : $d; }
+            return quoted_printable_decode(str_replace('_', ' ', $m[2]));
+        }, preg_replace('/\?=\s+=\?/', '?==?', $s));
+    }
+
+    /** The first attachment name in a message head whose last extension runs code, or null. */
+    public static function mailCodeAttachment(string $head): ?string
+    {
+        if (!preg_match_all('/\b(?:file)?name\*?(?:\d\*?)?\s*=\s*(?:"([^"\r\n]{1,255})"|([^\s;"]{1,255}))/i', $head, $m, PREG_SET_ORDER)) { return null; }
+        foreach ($m as $one) {
+            $n = trim(($one[1] ?? '') !== '' ? $one[1] : ($one[2] ?? ''));
+            if (preg_match('/^[\w-]+\'[\w-]*\'/', $n)) { $n = rawurldecode((string) preg_replace('/^[\w-]+\'[\w-]*\'/', '', $n)); }   // RFC 2231 charset'lang'
+            $n = self::mimeWords($n);
+            $dot = strrpos($n, '.');
+            if ($dot !== false && in_array(strtolower(rtrim(substr($n, $dot + 1), '?= ')), self::MAIL_CODE_EXT, true)) { return $n; }
+        }
+        return null;
+    }
+
+    /**
+     * Why a finding at this place is reported and not acted on, or null
+     * (SERV-129): ~/.trash, programs in the logs and stats folders, and, in
+     * a quick scan, mail.
+     */
+    public function placeLeftInPlace(string $path): ?string
+    {
+        $p = str_replace(DIRECTORY_SEPARATOR, '/', $path);
+        // Relative to the home being walked when there is one; else by /home*/<user>/.
+        $rel = $this->walkRootIsHome && $this->walkRoot !== '' && strpos($p, $this->walkRoot . '/') === 0
+             ? substr($p, strlen($this->walkRoot) + 1)
+             : (preg_match('#^/home\d*/[^/]+/(.*)$#', $p, $r) ? $r[1] : null);
+        if ($rel === null) { return null; }
+        if (strpos($rel, '.trash/') === 0) { return "in the account's trash"; }
+        if (preg_match(Heuristics::STATS_REL, $rel)) { return 'found in a logs/stats folder'; }
+        if ($this->jobType === 'quick' && preg_match('#^mail/(?:([^/.][^/]*)/([^/.][^/]*)/)?#', $rel, $m)) {
+            return 'mail attachment, mailbox ' . (isset($m[2]) && $m[2] !== '' ? $m[2] . '@' . $m[1] : 'of the account');
+        }
+        return null;
+    }
+
+    /** The scan type of the job this instance runs. */
+    private $jobType = '';
+
+    /** Store what the job left unread, by kind, for the panel's "Not scanned" list (R8). */
+    private static function saveNotScanned(int $jobId, array $n): void
+    {
+        if ($jobId <= 0) { return; }
+        try {
+            Database::query('UPDATE scan_jobs SET not_scanned=? WHERE id=?', [json_encode($n), $jobId]);
+        } catch (\Throwable $e) {
+            Logger::warn('Scan job ' . $jobId . ': could not store what was not scanned: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * The "Not scanned" list of a finished job: the built-in exclusions, then
+     * what this job counted. Lines, in the panel's words.
+     * @return string[]
+     */
+    public static function notScannedList(?string $json): array
+    {
+        $out = Heuristics::builtinExclusions();
+        $n = json_decode((string) $json, true);
+        if (!is_array($n)) { return $out; }
+        if (($n['stats'] ?? 0) > 0) { $out[] = (int) $n['stats'] . ' log or stats file(s) skipped as data'; }
+        if (($n['mail_skipped'] ?? 0) > 0) { $out[] = (int) $n['mail_skipped'] . ' mail file(s) without an attachment that can run code (quick)'; }
+        if (($n['mail_big'] ?? 0) > 0) { $out[] = (int) $n['mail_big'] . ' mail message(s) over 25 MB not examined (quick)'; }
+        if (($n['mail_head_only'] ?? 0) > 0) { $out[] = (int) $n['mail_head_only'] . ' mail message(s) over 1 MB: attachments looked for in the first 1 MB only (quick)'; }
+        return $out;
     }
 
     /**
@@ -4052,7 +4266,7 @@ class Scanner {
                 $threats[] = $k;
                 if (!is_file($file)) { continue; }   // removed: nothing left for clamscan
             }
-            if (!$mailToo && self::isMailStorage($file)) {
+            if (!$mailToo && self::isMailStorage($file) && !isset($this->mailForce[str_replace(DIRECTORY_SEPARATOR, '/', $file)])) {
                 $this->mailSkipped['files']++;
                 $this->mailSkipped['bytes'] += (int) @filesize($file);
                 continue;
@@ -4569,6 +4783,7 @@ class Scanner {
         if (isset($this->vaultFiles[$p])) { return true; }
         try {
             $j = VaultKit::judge($p);
+            if ($j === null && CronDaemon::isHexDot($p)) { $j = CronDaemon::judge($p); }
             if ($j === null) { return false; }
             $all = [['file' => $p] + $j];
             if ($j['name'] === 'vault_kit_manifest') { $all = array_merge($all, VaultKit::related($p)); }
@@ -4584,6 +4799,68 @@ class Scanner {
 
     /** @var array<string,bool> kit files recorded in this job */
     private array $vaultFiles = [];
+
+    /**
+     * SERV-126: report the crontab lines that run php on a hidden hex file and
+     * the detached php processes running one; never edited, never killed.
+     * Only the crontabs of the accounts scanned, when every path is a home.
+     * @return string[] lines for the job's "incomplete" reason
+     */
+    /**
+     * Open twin-folder reviews of guard files that run nothing are withdrawn
+     * (SERV-132): 4.41.2 flagged revslider's and Redux's "Silence is golden"
+     * index.php files, and the rule no longer does. Judged on the file as it
+     * is now; up to 500 a scan. Returns how many.
+     */
+    public static function withdrawInertGuards(): int
+    {
+        $n = 0;
+        foreach (Database::fetchAll("SELECT id, file_path FROM threats WHERE status='active'
+                                       AND threat_name LIKE '%php_in_twin_dir_review' ORDER BY id LIMIT 500") as $r) {
+            $p = (string) $r['file_path'];
+            if (!is_file($p) || is_link($p) || (int) @filesize($p) > Heuristics::GUARD_MAX) { continue; }
+            $c = AccountRead::contents($p);
+            if (!is_string($c) || !Heuristics::inertGuard($c)) { continue; }
+            Database::query("UPDATE threats SET status='resolved', resolved_at=?, action_taken=?, detail=? WHERE id=?",
+                            [time(), 'withdrawn', 'Withdrawn: a guard file that runs nothing (comments and at most exit), not a review case', (int) $r['id']]);
+            $n++;
+        }
+        return $n;
+    }
+
+    private function cronDaemonSweep(array $paths, int $jobId, array &$threats): array
+    {
+        $users = [];
+        foreach ($paths as $p) {
+            if (!preg_match('#^/home\d*/([^/]+)/?$#', str_replace('\\', '/', (string) $p), $m)) { $users = null; break; }
+            $users[] = $m[1];
+        }
+        $short = [];
+        $c = CronDaemon::crontabs($users);
+        if (!$c['checked']) { $short[] = 'crontabs: not checked (spool unreadable)'; }
+        foreach ($c['hits'] as $h) {
+            $t = $this->recordReportOnly($h['crontab'], ['name' => 'cron_php_daemon_cron', 'severity' => 'high',
+                'why' => 'The crontab of ' . $h['user'] . ' runs PHP on a hidden hex-named file every time it fires: "' . $h['line']
+                       . '". Runs ' . $h['target'] . '. Remove the line together with every copy of the file; the line was not changed'], $jobId);
+            if ($t !== null) { $threats[] = $t; }
+        }
+        $pr = CronDaemon::processes();
+        if (!$pr['checked']) { $short[] = 'processes: not checked (/proc unreadable)'; }
+        foreach ($pr['hits'] as $h) {
+            $mine = $users === null;
+            foreach ((array) $users as $u) { if (strpos($h['target'], "/$u/") !== false) { $mine = true; } }
+            $own = function_exists('posix_getpwuid') ? (posix_getpwuid($h['uid'])['name'] ?? (string) $h['uid']) : (string) $h['uid'];
+            if (!$mine && ($users === null || !in_array($own, $users, true))) { continue; }
+            $t = $this->recordReportOnly($h['target'], ['name' => 'cron_php_daemon_process', 'severity' => 'high',
+                'why' => !empty($h['renamed'])
+                    ? 'A PHP process, PID ' . $h['pid'] . ' (owner ' . $own . '), detached to PID 1 and running under a changed name ("'
+                      . $h['title'] . '"), working in this folder. Not stopped: find its file and crontab line first'
+                    : 'PHP is running this hidden hex-named file as PID ' . $h['pid'] . ' (owner ' . $own
+                       . '), detached to PID 1. Not stopped: stop it after removing its crontab line and copies'], $jobId);
+            if ($t !== null) { $threats[] = $t; }
+        }
+        return $short;
+    }
 
     /** Record (and so act on) every vault-kit file under one uploads folder. */
     public function vaultCheck(string $uploads, int $jobId = 0): array
@@ -4604,7 +4881,7 @@ class Scanner {
                                            : $this->recordHeuristic($f['file'], $h, $jobId);
             if ($t !== null) { $out[] = $t; }
         }
-        if ($out) {
+        if ($out && strpos((string) $found[0]['name'], 'vault_kit') === 0) {
             $where = dirname((string) $found[0]['file']);
             Logger::event('vault_kit', 'critical', '', $where, 'The "vault" attack kit found near ' . $where
                           . ': ' . count($out) . ' file(s). Its own files are quarantined with a copy kept; files it changed are listed for review.');
@@ -4773,6 +5050,7 @@ class Scanner {
         if ($this->hold($file, 'SG.WP.' . $h['name'], function () use ($file, $h, $jobId) {
             return $this->recordReportOnly($file, $h, $jobId);
         })) { return null; }
+        if (($place = $this->placeLeftInPlace($file)) !== null) { $h['why'] = 'Left in place (' . $place . '): ' . $h['why']; }
         $threatId = ThreatStore::record([
             'scan_job_id' => $jobId ?: null,
             'file_path'   => $file,
@@ -4893,19 +5171,22 @@ class Scanner {
         $prune = '#(?:^|/)(?:'
                . implode('|', array_map(
                      static function (string $d): string { return preg_quote($d, '#'); },
-                     self::SCAN_SKIP_DIRS))
+                     array_diff(self::SCAN_SKIP_DIRS, ['.trash'])))
                . ')(?:/|$)#i';
         try {
             // Depth is pruned here, not filtered after the fact, so a quick
             // scan's depth bound actually saves the walk.
+            GuardedDirIterator::begin($path);
             $dirs = new RecursiveCallbackFilterIterator(
-                new RecursiveDirectoryIterator(
+                new GuardedDirIterator(
                     $path,
                     FilesystemIterator::SKIP_DOTS | FilesystemIterator::CURRENT_AS_FILEINFO
                 ),
-                function ($current) {
+                $cb = function ($current) use ($path) {
+                    if (!$this->inPass($current, $path)) { return false; }
                     if ($current->isDir() && !$current->isLink()
-                        && ($this->boundPrunesDir($current->getPathname()) || Heuristics::markedNoScan($current->getPathname()))) {
+                        && ($this->boundPrunesDir($current->getPathname()) || Heuristics::markedNoScan($current->getPathname())
+                            || (strcasecmp($current->getFilename(), '.trash') === 0 && $this->prunedName($current->getPathname())))) {
                         return false;
                     }
                     if ($current->isDir() && !$current->isLink()
@@ -4919,35 +5200,43 @@ class Scanner {
             );
             if (!$this->rootInTree($path)) { return; }
             $this->anomalyBegin($path);
+            $n = 0;
+            foreach ($this->passes($path) as $pass) {
+            $this->walkPass = $pass;
             $it = new RecursiveIteratorIterator(
-                $dirs,
+                $pass > 1 ? new RecursiveCallbackFilterIterator(new GuardedDirIterator($path,
+                    FilesystemIterator::SKIP_DOTS | FilesystemIterator::CURRENT_AS_FILEINFO), $cb) : $dirs,
                 RecursiveIteratorIterator::LEAVES_ONLY,
                 RecursiveIteratorIterator::CATCH_GET_CHILD
             );
-            $n = 0;
             foreach ($it as $file) {
                 $p = str_replace(DIRECTORY_SEPARATOR, '/', $file->getPathname());
                 if (preg_match($prune, $p)) continue;
                 if ($file->isLink()) { $this->linkSeen($p); continue; }
-                if (!$file->isFile()) continue;
+                if (!GuardedDirIterator::settle($p, function () use ($p) { return @is_file($p) && !@is_link($p); })) continue;
                 // Counted as walked, not as inspected: the walk is the cost.
-                if (!$this->boundAllowsAnother($n)) { return; }
+                if (!$this->boundAllowsAnother($n)) { $this->boundInMail(); $this->walkPass = 0; return; }
                 $n++;
+                if (Heuristics::statsData($p, $this->walkRootIsHome ? $this->walkRoot : '')) { $this->notScanned['stats']++; continue; }
+                if ($this->quickMailSkips($p)) { continue; }
                 // The kit is taken out here, mid-walk: a file it moved has no
                 // size any more, and getSize() would throw and end the walk.
                 if ($this->vaultFileSeen($p)) { continue; }
 
                 // Extensionless files ride along for the exact fingerprint
                 // only (SERV-45 R1.1); runPatternScan() routes them there.
-                $sz = (int)$file->getSize();
+                $sz = (int) @filesize($p);   // by name: getSize() throws on a file a swap hid
                 if (Heuristics::shouldInspect($p, $sz) || Heuristics::exactOnlyName($p, $sz)
                     || ($sz > 0 && Heuristics::disguiseName($p))) {
-                    if (!AccountRead::inTree($p)) { $this->outOfTree($p); continue; }
+                    if (!GuardedDirIterator::settle($p, function () use ($p) { return AccountRead::inTree($p); })) { $this->outOfTree($p); continue; }
                     yield $p;
                 }
             }
+            }
         } catch (Exception $e) {
             Logger::error("Scanner: cannot read $path - " . $e->getMessage());
+        } finally {
+            $this->walkPass = 0;
         }
     }
 
@@ -5459,13 +5748,20 @@ class Scanner {
         $name = $threatName !== '' ? $threatName
               : (string) (Database::fetchOne('SELECT threat_name FROM threats WHERE id=?',
                                              [$threatId])['threat_name'] ?? '');
-        if (($ro = self::reportOnlyFinding($name, $filePath) ?? self::reviewOnlyFinding($name)) !== null) {
+        if (($ro = self::reportOnlyFinding($name, $filePath) ?? (TwoSigns::applies($name) ? null : self::reviewOnlyFinding($name))) !== null) {
             if (strpos($name, LearnedSignatures::ADDRESS) === 0) {
                 Database::query('UPDATE threats SET action_taken=? WHERE id=?', [self::FLAGGED_ONLY, $threatId]);
             }
             return ['action' => 'flagged', 'report_only' => true, 'reason' => $ro];
         }
         $threatName = $name;
+        // SERV-129: trash, logs/stats and (quick) mail are reported, never moved.
+        if (($place = $this->placeLeftInPlace($filePath)) !== null) {
+            $d = (string) (Database::fetchOne('SELECT detail FROM threats WHERE id=?', [$threatId])['detail'] ?? '');
+            Database::query('UPDATE threats SET action_taken=?, detail=? WHERE id=?',
+                [self::FLAGGED_ONLY, 'Left in place (' . $place . ')' . ($d !== '' ? ': ' . $d : ''), $threatId]);
+            return ['action' => 'flagged', 'report_only' => true, 'reason' => 'report only: ' . $place];
+        }
         // A product's own file at its own place, found by any engine, now or
         // before this build. Byte for byte (GenuineFiles), and any learned fingerprint on those
         // bytes: 4.40.3 learned WP Toolkit's sign-in and went on taking it as
@@ -5486,6 +5782,46 @@ class Scanner {
                     [self::FLAGGED_ONLY, 'Left in place: an operator marked these bytes not malware (verdict #' . (int) $v['id'] . ')', $threatId]);
                 return ['action' => 'none', 'report_only' => true, 'reason' => 'marked not malware by an operator'];
             }
+        }
+        // SERV-86: one sign reports, two act -- judged here on the file as it
+        // is now, so the scans and the monitor (apply-policy) agree.
+        if (TwoSigns::applies($name)) {
+            $d = TwoSigns::decide($filePath);
+            if (!$d['act']) {
+                // SERV-133: the monitor's twin-folder find, when an earlier
+                // official version shipped the file, says so (the scan names it
+                // php_in_twin_dir_leftover itself).
+                $old = preg_replace('/^SG\.WP\.|\.recurring$/', '', $name) === 'php_in_twin_dir'
+                    ? OfficialChecksums::inEarlierPackage($filePath) : null;
+                if ($old !== null) {
+                    $d['why'] = 'left over from an older version: version ' . $old . ' of this plugin shipped this file. ' . $d['why'];
+                    Database::query("UPDATE threats SET severity='low' WHERE id=?", [$threatId]);
+                }
+                Database::query('UPDATE threats SET action_taken=?, detail=? WHERE id=?',
+                    [self::FLAGGED_ONLY, 'Left in place: ' . $d['why'], $threatId]);
+                return ['action' => 'flagged', 'report_only' => true, 'reason' => 'report only: ' . $d['why']];
+            }
+            Database::query('UPDATE threats SET detail=? WHERE id=?', ['Signs: ' . $d['why'], $threatId]);
+            // Requirement 21: a list-only run moves nothing and lists what it would act on.
+            if ((string) (Database::setting('two_signs_list_only', '0') ?? '0') === '1') {
+                Database::query('UPDATE threats SET action_taken=?, detail=? WHERE id=?',
+                    [self::FLAGGED_ONLY, 'List only, not moved: would act. Signs: ' . $d['why'], $threatId]);
+                return ['action' => 'flagged', 'report_only' => true, 'reason' => 'list only: would act'];
+            }
+            // Case 5: a theme's functions.php in the pair is never moved (the
+            // site goes down) and repairing it from the official theme is not
+            // built: neither half is touched, one critical alert names both.
+            $pair = $d['partner'] ?? null;
+            if ($pair !== null && (TwoSigns::themeFunctions($filePath) || TwoSigns::themeFunctions($pair))) {
+                $why = 'Left in place: ' . $filePath . ' and ' . $pair . ' rewrite each other. Cleaning one half only brings it back, '
+                     . 'and a theme\'s functions.php cannot be moved without taking the site down. Repair both by hand. Signs: ' . $d['why'];
+                Database::query('UPDATE threats SET action_taken=?, detail=? WHERE id=?', [self::FLAGGED_ONLY, $why, $threatId]);
+                if (!Database::fetchOne("SELECT id FROM security_events WHERE type='self_restoring_pair' AND target=? AND timestamp>?", [$filePath, time() - 86400])) {
+                    Logger::event('self_restoring_pair', 'critical', '', $filePath, $why);
+                }
+                return ['action' => 'flagged', 'report_only' => true, 'reason' => 'report only: files that restore each other, alert sent'];
+            }
+            $two = $d;
         }
         // A whole archive is never moved for something inside it: cPanel's
         // backup-*.tar.gz holds a customer's entire account, and the daily
@@ -5633,7 +5969,7 @@ class Scanner {
         // "Delete" needs proof, and no rule is proof: a genuine login page with
         // a captcha check was deleted for good. Everything else is taken away
         // with a copy, whatever the severity says and however often it returns.
-        if ($days === 0 && ($htaccess || !self::confirmedMalware($filePath, $threatName))) {
+        if ($days === 0 && ($htaccess || TwoSigns::applies($threatName) || !self::confirmedMalware($filePath, $threatName))) {
             $days = max(1, self::policyClamp('policy_medium_days', 5));
         }
 
@@ -5689,9 +6025,42 @@ class Scanner {
             self::restoreMode($filePath, $mode);
             return ['action' => 'failed', 'error' => $r['error'] ?? 'quarantine failed'];
         }
+        if (isset($two)) { $this->moveCompanions($filePath, $threatId, $severity, $two); }
         if ($this->loginGone !== null) { Database::query('UPDATE threats SET detail=? WHERE id=?', [$this->loginGone, $threatId]); }
         // expires_at is null when retention is 0 or unusable: kept.
         return ['action' => 'quarantined', 'days' => $days, 'expires_at' => $r['expires_at'] ?? null];
+    }
+
+    /**
+     * SERV-86 cases 2 and 5: the loader's payload, or the other half of a
+     * pair that restores itself, goes with the file just quarantined: its own
+     * finding, a recoverable copy, never deleted. What is not moved is said
+     * on the loader's finding.
+     */
+    private function moveCompanions(string $filePath, int $threatId, string $severity, array $two): void
+    {
+        $note = [];
+        $go = [];
+        $pl = $two['payload'] ?? null;
+        if (is_array($pl)) {
+            if ($pl['state'] === 'found') { $go[] = [$pl['path'], 'SG.WP.loader_payload', 'the payload loaded by ' . $filePath]; }
+            else { $note[] = $pl['why']; }
+        }
+        if (!empty($two['partner'])) { $go[] = [$two['partner'], 'SG.WP.self_restoring_pair', 'the other half of a pair with ' . $filePath . ': they rewrite each other']; }
+        foreach ($go as [$p, $rule, $what]) {
+            if (!is_file($p) || is_link($p)) { $note[] = basename($p) . ' was gone before it could be moved'; continue; }
+            $tid = ThreatStore::record(['scan_job_id' => null, 'file_path' => $p, 'threat_name' => $rule, 'threat_type' => 'backdoor',
+                'severity' => $severity, 'hash' => AccountRead::sha256($p) ?: null, 'size' => (int) @filesize($p), 'status' => 'active',
+                'cpanel_user' => Prevent::account($p), 'detail' => ucfirst($what) . ' (finding #' . $threatId . ')']);
+            if ($tid === null) { $note[] = basename($p) . ' was marked not malware by an operator: left'; continue; }
+            $q = $this->quarantine($p, (int) $tid, $severity);
+            $note[] = !empty($q['success']) ? basename($p) . ' moved with it (finding #' . (int) $tid . ')'
+                                            : basename($p) . ' was NOT moved: ' . ($q['error'] ?? 'quarantine failed');
+        }
+        if ($note) {
+            $row = Database::fetchOne('SELECT detail FROM threats WHERE id=?', [$threatId]);
+            Database::query('UPDATE threats SET detail=? WHERE id=?', [trim((string) ($row['detail'] ?? '') . '. ' . implode('; ', $note)), $threatId]);
+        }
     }
 
     /** What to say when the ordinary policy takes the login page away. */
@@ -5822,6 +6191,12 @@ class Scanner {
         if (HtaccessGuard::covers($filePath)) {
             $row  = Database::fetchOne('SELECT hash FROM threats WHERE id=?', [$threatId]);
             $keep = Prevent::htaccessKeep($filePath, $rule, strtolower(trim((string) ($row['hash'] ?? ''))));
+            // SERV-81: the lock beside the owner's rules: remove only the lock.
+            if ($keep !== null && $rule === 'lock_htaccess' && strpos($keep, 'also holds rules') !== false
+                && ($c = HtaccessClean::handle($filePath, $threatId, $jobId)) !== null) {
+                if (($c['action'] ?? '') === 'cleaned') { return $c; }
+                $keep .= '. ' . $c['reason'];
+            }
             if ($keep !== null) {
                 Logger::event('malware_detected', 'high', '', $filePath,
                     'Malware detected: ' . $threatName . ' - .htaccess left in place (' . $keep . ')');
@@ -5943,7 +6318,12 @@ class Scanner {
         }
         if ($autoSeverity !== null && $threatId > 0) {
             $row = Database::fetchOne('SELECT threat_name FROM threats WHERE id=?', [$threatId]);
-            if (($ro = self::reviewOnlyFinding((string) ($row['threat_name'] ?? '')) ?? self::flaggedOnly($threatId)) !== null) {
+            $rn = (string) ($row['threat_name'] ?? '');
+            // SERV-86: these rules are judged by their signs, not by name.
+            $ro = TwoSigns::applies($rn)
+                ? (TwoSigns::decide($filePath)['act'] ? null : 'report only: one sign is not enough to act on')
+                : self::reviewOnlyFinding($rn);
+            if (($ro = $ro ?? self::flaggedOnly($threatId)) !== null) {
                 return ['success' => false, 'report_only' => true, 'error' => 'Not quarantined: ' . $ro];
             }
             // Not asked for an operator's own Quarantine button.
@@ -7216,6 +7596,8 @@ class Scanner {
                 // Files examined that produced no finding in THAT scan. Not
                 // "clean files on the server": nothing here knows that.
                 'clean'         => max(0, $files - $found),
+                // Files it did not reach are in no figure; the tile says so.
+                'incomplete'    => (string) ($lastEnded['status'] ?? '') === 'incomplete',
                 'quarantined'   => $c('quarantined'),
                 'deleted'       => $c('deleted'),
                 'still_active'  => $c('active'),
@@ -7391,10 +7773,15 @@ class Scanner {
 
         $fStatus = (string) ($lastFinished['status'] ?? '');
         if ($fStatus === 'incomplete') {
+            // SERV-55, decided 18 Dec 2026: amber, never green (clean) or red
+            // (failed), with how many files and why.
+            [$n, $why, $floor] = self::incompleteSummary((string) ($lastFinished['stop_reason'] ?? ''));
             return $out('partial', 'Last scan incomplete',
-                        'The last scan hit a per-account limit and did not examine every '
-                        . 'file. See the Scan Log for which accounts.',
-                        'Last scan incomplete', 'Incomplete');
+                        'Not every file was checked, so this is neither clean nor a failure. '
+                        . ($why !== '' ? 'Why: ' . $why . '. ' : '') . 'The Scan Log lists each account.',
+                        $n > 0 ? 'Incomplete: ' . ($floor ? 'at least ' : '') . $n . ' file'
+                                 . ($n > 1 ? 's' : '') . ' not checked'
+                               : 'Incomplete: not every file checked', 'Incomplete');
         }
 
         // A future or unparsable finished_at does not count as recent.
@@ -7444,6 +7831,27 @@ class Scanner {
         return $out('partial', 'No complete server scan',
                     'Only scans of part of the server have finished. ' . $lastComplete,
                     'No complete server scan', 'Partial');
+    }
+
+    /**
+     * Files counted as not checked in an incomplete job's stop_reason, the
+     * reason in short, and whether the count is only a floor. Caps, time
+     * limits, depth and links have no count, so when any account's reason
+     * has none the number is "at least" (finding 34: "file limit 50000
+     * reached; beta: 3 file(s)" read as "3 files not checked").
+     * @return array{0:int,1:string,2:bool}
+     */
+    public static function incompleteSummary(string $reason): array
+    {
+        $n = 0;
+        if (preg_match_all('/(\d+) file\(s\)/', $reason, $m)) { $n = (int) array_sum(array_map('intval', $m[1])); }
+        $why = trim((string) preg_replace('/^\d+ of \d+ home dir\(s\) incomplete:\s*/', '', $reason));
+        $floor = false;
+        foreach (preg_split('/;\s*/', $why) ?: [] as $part) {
+            if (trim($part) !== '' && !preg_match('/\d+ file\(s\)/', $part)) { $floor = true; }
+        }
+        if (strlen($why) > 300) { $why = substr($why, 0, 297) . '...'; }
+        return [$n, $why, $floor];
     }
 
     private static function ageText(int $secs): string

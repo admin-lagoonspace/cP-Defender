@@ -29,11 +29,15 @@ section() { echo -e "\n${BOLD}${BLUE}▶ $*${NC}"; }
 
 usage() {
   cat <<'USAGE'
-Usage: sudo bash uninstall.sh
+Usage: sudo bash uninstall.sh [--keep-quarantine | --delete-quarantine]
 
 Removes ServerScrub completely: services, cron, Apache and WHM/cPanel
-registration, the database, logs, quarantine and the install directory.
-It takes no options. -h, --help: show this and exit; nothing is removed.
+registration, the database, logs and the install directory.
+  --keep-quarantine    keep quarantined files (the default without a terminal)
+  --delete-quarantine  delete them too
+Without either, it asks. Either way the original path of every quarantined
+file is written down first.
+  -h, --help           show this and exit; nothing is removed.
 USAGE
 }
 
@@ -43,6 +47,9 @@ USAGE
 for _sg_arg in "$@"; do
   case "$_sg_arg" in
     -h|--help) usage; exit 0 ;;
+    # Documented (usage, INSTALL.md) and read further down; refused here
+    # since 4.40.4 until finding 38.
+    --keep-quarantine|--delete-quarantine) ;;
     *) echo "uninstall.sh: unknown option: ${_sg_arg} (nothing was removed)" >&2; usage >&2; exit 2 ;;
   esac
 done
@@ -91,6 +98,7 @@ MONITOR_SERVICE="/etc/systemd/system/serverscrub-monitor.service"
 WEB_SERVICE="/etc/systemd/system/serverscrub-web.service"
 SCANS_SERVICE="/etc/systemd/system/serverscrub-scans.service"
 WEB_PID_FILE=""
+SG_INCOMPLETE=false   # set when the install directory could not be removed
 FIREWALL_TOOL=""
 SOURCE_DIR=""
 SG_ETC="/etc/serverscrub"
@@ -152,6 +160,25 @@ info "Uninstalling ServerScrub v${INSTALL_VERSION} (${INSTALL_MODE} mode)"
 info "Install dir: ${INSTALL_DIR}"
 echo ""
 
+# ── 0. Nothing new may start (finding 52) ────────────────────────────────────
+# cron's */15 tick could start scheduler.php just before an uninstall. Cron
+# was removed in step 2, after the services, and nothing stopped the copy
+# already running: it went on against the deleted tree, its Logger made
+# ${INSTALL_DIR}/logs again, and uninstall said rc 0. So: mark the install as
+# going (scheduler.php and Logger read the marker and stop), remove every
+# trigger first, and kill whatever still runs from ${INSTALL_DIR} below.
+section "Stopping scheduled work"
+[[ -d "${INSTALL_DIR}" ]] && { : > "${INSTALL_DIR}/.uninstalling"; } 2>/dev/null || true
+for _CRON in "${CRON_FILE}" /etc/cron.d/serverscrub "${CRON_FILE}".* /etc/cron.d/serverscrub.*; do
+    [[ -f "${_CRON}" ]] && rm -f "${_CRON}" && ok "Removed ${_CRON}" || true
+done
+if command -v systemctl >/dev/null 2>&1; then
+    for _TMR in $(systemctl list-units --all --plain --no-legend 'serverscrub*.timer' 2>/dev/null | awk '{print $1}'); do
+        systemctl stop "${_TMR}" 2>/dev/null; systemctl disable "${_TMR}" 2>/dev/null
+        ok "Stopped timer ${_TMR}"
+    done
+fi
+
 # ── 1. Stop and disable services ───────────────────────────────────────────────
 section "Stopping services"
 
@@ -182,14 +209,122 @@ stop_service "serverscrub-scans"   "${SCANS_SERVICE}"
 stop_service "serverscrub-scanav"  ""
 command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload 2>/dev/null || true
 
-# Kill any PID-file processes
+# Kill any PID-file processes, and wait for them to be gone (Shakaal 1,
+# finding 25): a process still exiting wrote into ${INSTALL_DIR} after the
+# rm -rf below, so the folder was left behind while uninstall said rc 0.
+_SG_KILLED=()
 for PID_FILE in "${WEB_PID_FILE}" "${INSTALL_DIR}/web.pid" "${INSTALL_DIR}/helper.pid" \
                 "${INSTALL_DIR}/monitor.pid" "/var/run/serverscrub-monitor.pid"; do
     [[ -z "${PID_FILE}" || ! -f "${PID_FILE}" ]] && continue
-    PID=$(cat "${PID_FILE}" 2>/dev/null); [[ -z "$PID" ]] && continue
-    kill "${PID}" 2>/dev/null && ok "Killed process PID ${PID}" || true
+    PID=$(cat "${PID_FILE}" 2>/dev/null); [[ "$PID" =~ ^[0-9]+$ ]] || continue
+    kill "${PID}" 2>/dev/null && { ok "Killed process PID ${PID}"; _SG_KILLED+=("${PID}"); } || true
     rm -f "${PID_FILE}" 2>/dev/null || true
 done
+# Alive: /proc/PID exists and it is not a zombie.
+_sg_alive() { [[ -e "/proc/$1" ]] && ! grep -q ') Z ' "/proc/$1/stat" 2>/dev/null; }
+_sg_wait_gone() {   # at most $1 tenths of a second; prints what is left
+    local n=0 p left
+    while :; do
+        left=""
+        for p in "${_SG_KILLED[@]}"; do _sg_alive "$p" && left="${left} ${p}"; done
+        [[ -z "$left" || $n -ge $1 ]] && { echo "${left# }"; return 0; }
+        sleep 0.1; n=$((n + 1))
+    done
+}
+if [[ ${#_SG_KILLED[@]} -gt 0 ]]; then
+    _SG_LEFT=$(_sg_wait_gone 100)
+    if [[ -n "${_SG_LEFT}" ]]; then
+        for p in ${_SG_LEFT}; do kill -KILL "$p" 2>/dev/null || true; done
+        _SG_LEFT=$(_sg_wait_gone 30)
+        [[ -n "${_SG_LEFT}" ]] && warn "Still running after SIGKILL: PID ${_SG_LEFT}" || ok "Stopped after SIGKILL"
+    fi
+fi
+# Every program of ours still running from ${INSTALL_DIR}: a scheduler.php
+# cron started before its file was removed, and what it started (finding 52).
+# Matched by what the process RUNS: its executable, or the script its
+# interpreter was given, read with that interpreter's own options and
+# resolved against its working folder. Never by an argument that only
+# mentions the path (finding 54: an operator's rsync of the folder, a tail -f
+# of its log and a customer's process were killed). Only root's processes.
+# Never this uninstall or the processes it runs under (its PPid chain). Not
+# its whole session: a "php ... &" from the same shell survived that
+# (finding 55). Its own "| tee <install>/logs/x" is safe because tee is not a
+# program of ours (finding 53).
+_sg_undel() { local x=$1; echo "${x% (deleted)}"; }   # /proc shows a removed path with this suffix (finding 56)
+_sg_ours() {   # 0 when PID $1 runs a program from ${INSTALL_DIR}
+    local d="/proc/$1" exe a cwd kind script="" want="" first=true
+    exe=$(_sg_undel "$(readlink "$d/exe" 2>/dev/null)")
+    [[ -n "$exe" ]] || return 1
+    [[ "$exe" == "${INSTALL_DIR}/"* ]] && return 0
+    case "${exe##*/}" in
+        *php*)             kind=php ;;
+        *python*)          kind=python ;;     # platform-python on EL8
+        bash|sh|dash|ksh)  kind=sh ;;
+        *)                 return 1 ;;
+    esac
+    while IFS= read -r -d '' a; do
+        $first && { first=false; continue; }                  # argv[0]
+        if [[ -n "$want" ]]; then                              # the value of an option
+            [[ "$want" == script ]] && { script=$a; break; }
+            want=""; continue
+        fi
+        [[ "$a" == "--" ]] && { IFS= read -r -d '' script; break; }
+        case "$kind:$a" in
+            php:-f)                         want=script ;;
+            php:-f?*)                       script=${a#-f}; break ;;
+            php:-r*|php:-B*|php:-R*|php:-F*|php:-E*|php:-a)
+                                            return 1 ;;          # code, not a script file
+            php:-c|php:-d|php:-z|php:-t|php:-S)  want=value ;;   # -S host:port, then the router script
+            python:-[A-Za-z]*[cm]*|python:-)  return 1 ;;          # a command or a module, not a file
+            python:-W|python:-X|python:-Q)  want=value ;;
+            sh:-[A-Za-z]*c*)                return 1 ;;          # a command string
+            sh:-o|sh:+o|sh:-O|sh:+O)        want=value ;;
+            *:-*|*:+*)                      ;;                   # a flag without a value
+            *)                              script=$a; break ;;
+        esac
+    done < "$d/cmdline"
+    [[ -n "$script" ]] || return 1
+    if [[ "$script" != /* ]]; then
+        cwd=$(_sg_undel "$(readlink "$d/cwd" 2>/dev/null)")
+        [[ -n "$cwd" ]] || return 1
+        script="${cwd%/}/${script}"
+    fi
+    [[ "$script" == "${INSTALL_DIR}/"* ]]
+}
+_sg_from_install() {
+    local self=" " p d s
+    p=${BASHPID:-$$}
+    while [[ "$p" =~ ^[0-9]+$ && "$p" -gt 1 ]]; do            # this uninstall and what runs it
+        self="${self}${p} "
+        s=$(cat "/proc/$p/stat" 2>/dev/null) || break
+        s=${s##*) }; set -- $s; p=$2
+    done
+    for d in /proc/[0-9]*; do
+        p=${d#/proc/}
+        [[ "$self" == *" $p "* ]] && continue
+        [[ "$(stat -c %u "$d" 2>/dev/null)" == 0 ]] || continue
+        _sg_ours "$p" && echo "$p"
+    done
+}
+_sg_stop_install_procs() {   # TERM, wait 10 s, KILL, wait 3 s; marks the run incomplete if any stays
+    local p left
+    _SG_KILLED=()
+    for p in $(_sg_from_install); do
+        kill "$p" 2>/dev/null && _SG_KILLED+=("$p")
+    done
+    [[ ${#_SG_KILLED[@]} -eq 0 ]] && return 0
+    ok "Stopped ${#_SG_KILLED[@]} process(es) running from ${INSTALL_DIR}"
+    left=$(_sg_wait_gone 100)
+    if [[ -n "$left" ]]; then
+        for p in $left; do kill -KILL "$p" 2>/dev/null || true; done
+        left=$(_sg_wait_gone 30)
+    fi
+    if [[ -n "$left" ]]; then
+        fail "Still running from ${INSTALL_DIR}: PID ${left}"
+        SG_INCOMPLETE=true
+    fi
+}
+_sg_stop_install_procs
 rm -rf /usr/local/lib/serverscrub-panel 2>/dev/null || true
 rm -f /run/serverscrub/helper.sock 2>/dev/null || true
 rmdir /run/serverscrub 2>/dev/null || true
@@ -607,11 +742,40 @@ section "Quarantine"
 # Where quarantined files can be: the configured directory, every directory it
 # has been in (quarantine_known_dirs), and the defaults by volume.
 QUAR_DB="${INSTALL_DIR}/database/serverscrub.db"
-_sg_db() {  # _sg_db SQL -> rows, tab separated; empty when it cannot be read
-    [[ -f "${QUAR_DB}" ]] || return 0
-    if command -v sqlite3 >/dev/null 2>&1; then
-        sqlite3 -separator $'\t' "${QUAR_DB}" "$1" 2>/dev/null || true
-    fi
+# Reads the database through PHP's SQLite, which ServerScrub already needs:
+# the sqlite3 command is not installed by install.sh and is missing on many
+# servers (SERV-124). Rows tab-separated; status 3 when it cannot be read.
+_sg_sql() {  # _sg_sql DB SQL
+    [[ -f "$1" ]] || return 3
+    # The script goes in on STDIN, never as an argument (finding 32): on cPanel
+    # `php` on PATH is often the ea_php_cli Perl wrapper, which dies on any
+    # argument containing a newline -- and a multi-line `php -r` made every
+    # read look like an unreadable database. And the PHP is one that answered
+    # "cli", not whatever `php` is.
+    # Found once and kept: every read asks, and the answer does not change.
+    local _c
+    [[ -n "${_SG_SQL_PHP:-}" ]] || for _c in "$(command -v php 2>/dev/null)" /usr/local/cpanel/3rdparty/bin/php \
+              /opt/cpanel/ea-php83/root/usr/bin/php /opt/cpanel/ea-php82/root/usr/bin/php \
+              /opt/cpanel/ea-php81/root/usr/bin/php /usr/local/bin/php /usr/bin/php; do
+        [[ -n "$_c" && -x "$_c" ]] || continue
+        if [[ "$("$_c" -r 'echo PHP_SAPI;' 2>/dev/null)" == "cli" ]]; then _SG_SQL_PHP="$_c"; break; fi
+    done
+    [[ -n "${_SG_SQL_PHP}" ]] || return 3
+    "${_SG_SQL_PHP}" -d display_errors=stderr -- "$1" "$2" <<'SGSQL'
+<?php
+        try {
+            $d = new PDO("sqlite:" . $argv[1], null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+            $d->exec("PRAGMA busy_timeout=5000");
+            $s = $d->query($argv[2]);
+            foreach ($s->fetchAll(PDO::FETCH_NUM) as $r) {
+                echo implode("\t", array_map(function ($v) { return str_replace(["\t", "\n", "\r"], " ", (string) $v); }, $r)), "\n";
+            }
+        // No STDERR constant for a script read from stdin: it is opened.
+        } catch (Throwable $e) { fwrite(fopen("php://stderr", "w"), $e->getMessage() . "\n"); exit(3); }
+SGSQL
+}
+_sg_db() {  # _sg_db SQL -> rows, tab separated; status 3 when it cannot be read
+    _sg_sql "${QUAR_DB}" "$1" 2>/dev/null
 }
 declare -a QUAR_DIRS=()
 _sg_add_qdir() {
@@ -644,12 +808,17 @@ QUAR_DIRS=( "${_QFULL[@]}" )
 # The list of original paths, written while the database still exists: once
 # the install directory is gone, the quarantined files are only hashes.
 QUAR_LIST="/root/serverscrub-quarantine-originals-$(date +%Y%m%d-%H%M%S).tsv"
-_ROWS="$(_sg_db "SELECT file_path, IFNULL(quarantine_path,''), IFNULL(threat_name,''), IFNULL(datetime(quarantined_at,'unixepoch'),'') FROM threats WHERE status='quarantined' ORDER BY id")"
+_DBRC=0
+_ROWS="$(_sg_db "SELECT file_path, IFNULL(quarantine_path,''), IFNULL(threat_name,''), IFNULL(datetime(quarantined_at,'unixepoch'),'') FROM threats WHERE status='quarantined' ORDER BY id")" || _DBRC=$?
 if [[ -n "$_ROWS" ]]; then
     { printf 'original_path\tquarantined_copy\tthreat\tquarantined_at_utc\n'; printf '%s\n' "$_ROWS"; } > "${QUAR_LIST}"
     chmod 600 "${QUAR_LIST}"
     ok "List of original paths: ${QUAR_LIST} ($(printf '%s\n' "$_ROWS" | wc -l) files)"
     for _QD in "${QUAR_DIRS[@]}"; do cp -p "${QUAR_LIST}" "${_QD}/quarantine-originals.tsv" 2>/dev/null || true; done
+elif [[ ${_DBRC} -ne 0 && ${QUAR_FILES} -gt 0 ]]; then
+    # Never "lists none" about a database that was not read.
+    warn "The database could not be read, so no list of original paths was written; ${QUAR_FILES} files are in quarantine"
+    QUAR_LIST=""
 elif [[ ${QUAR_FILES} -gt 0 ]]; then
     warn "The database lists no quarantined files, but ${QUAR_FILES} files are in quarantine"
     QUAR_LIST=""
@@ -692,15 +861,22 @@ if command -v semanage >/dev/null 2>&1 && semanage fcontext -l -C 2>/dev/null | 
 fi
 
 section "Removing install directory"
+_sg_stop_install_procs   # once more: nothing may write into it while it goes (finding 52)
 if [[ -d "${INSTALL_DIR}" ]] && $QUAR_KEPT && [[ -d "${INSTALL_DIR}/quarantine" ]]; then
     # An old install kept its quarantine inside the install directory.
     find "${INSTALL_DIR}" -mindepth 1 -maxdepth 1 ! -name quarantine -exec rm -rf {} +
     ok "Removed: ${INSTALL_DIR} (except the kept ${INSTALL_DIR}/quarantine)"
 elif [[ -d "${INSTALL_DIR}" ]]; then
-    rm -rf "${INSTALL_DIR}"
-    [[ -d "${INSTALL_DIR}" ]] && \
-        fail "Still present: ${INSTALL_DIR} — remove manually: rm -rf ${INSTALL_DIR}" || \
+    rm -rf "${INSTALL_DIR}" 2>/dev/null || true
+    # Once more after a pause: a file written by a process that was still
+    # exiting makes the first rm leave the folder (finding 25).
+    [[ -d "${INSTALL_DIR}" ]] && { sleep 2; rm -rf "${INSTALL_DIR}" 2>/dev/null || true; }
+    if [[ -d "${INSTALL_DIR}" ]]; then
+        fail "Still present: ${INSTALL_DIR} — remove manually: rm -rf ${INSTALL_DIR}"
+        SG_INCOMPLETE=true
+    else
         ok "Removed: ${INSTALL_DIR}"
+    fi
 else
     info "${INSTALL_DIR} not found — already removed"
 fi
@@ -751,6 +927,12 @@ if ! $NET_OK; then
     fail "before it is fixed. If it cannot be fixed live, a reboot may be needed."
 fi
 echo ""
+if $SG_INCOMPLETE; then
+    # Not "fully removed", and not rc 0: the caller (a person or a script)
+    # must see that the folder is still there (finding 25).
+    echo -e "${BOLD}${RED}ServerScrub was NOT fully removed:${NC} ${INSTALL_DIR} is still present."
+    exit 1
+fi
 if $QUAR_KEPT; then
     echo -e "${BOLD}${GREEN}ServerScrub removed.${NC} ${YELLOW}Quarantine kept:${NC} ${QUAR_DIRS[*]}"
     [[ -n "${QUAR_LIST}" ]] && echo -e "Original paths: ${QUAR_LIST}"

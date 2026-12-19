@@ -23,6 +23,13 @@
  *     cache or backup folder, akismet's own file -- produce no finding and
  *     are byte-for-byte unchanged;
  *  4. the live monitor reaches the same verdict on each of them.
+ *
+ * SERV-49: 4.40.0 shipped with 13 of 14 legitimate fixtures untouched. The
+ * 14th -- php|PHP|Php|pHp|phtml denied, nothing allowed -- was quarantined
+ * by both the scan and the monitor once it sat in a plugin folder, because
+ * "php spelt three ways in a code folder" was read as the lock without
+ * "suspected". It locks nothing in: no PHP there can run. The lock's own
+ * list carries py and exe, so that is now required beside the spellings.
  */
 
 require_once __DIR__ . '/assert.php';
@@ -112,6 +119,11 @@ $legit += [
     'WPvivid backup rewrite deny'    => $put("$G/wp-content/wpvividbackups/.htaccess", $fx('backup-wpvivid')),
     'plugin php|PHP hardening'       => $put("$G/wp-content/plugins/demo-hard/.htaccess", $fx('plugin-hardening')),
     'W3TC block in a theme'          => $put("$G/wp-content/themes/demo-theme/.htaccess", $fx('w3tc')),
+    // SERV-49: the same deny-only file where a plugin or theme ships it.
+    'plugin deny-only php spellings' => $put("$G/wp-content/plugins/demo-deny/.htaccess", $fx('data-casevariant-deny')),
+    'plugin subfolder deny-only'     => $put("$G/wp-content/plugins/demo-deny/includes/.htaccess", $fx('data-casevariant-deny')),
+    'theme deny-only php spellings'  => $put("$G/wp-content/themes/demo-deny/.htaccess", $fx('data-casevariant-deny')),
+    'wp-includes deny-only'          => $put("$G/wp-includes/demo-deny/.htaccess", $fx('data-casevariant-deny')),
 ];
 $before = array_map(function ($p) { return hash_file('sha256', $p); }, $legit);
 $jg = $job("$R/gacct");

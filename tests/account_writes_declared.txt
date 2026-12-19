@@ -38,6 +38,7 @@ backend/daemon/monitor.py	_read_json_list	1
 backend/daemon/monitor.py	_weak_names	1
 backend/daemon/monitor.py	account_open	1
 backend/daemon/monitor.py	core_release	1
+backend/daemon/monitor.py	cron_daemon_sweep	3
 backend/daemon/monitor.py	account_domains	1
 backend/daemon/monitor.py	find_running	2
 backend/daemon/monitor.py	known_official	1
@@ -99,6 +100,12 @@ backend/lib/Firewall.php	setGeoBlock	1
 backend/lib/FirewallEngine.php	initialise	1
 backend/lib/FirewallEngine.php	persist	1
 backend/lib/FirewallEngine.php	teardown	2
+backend/lib/GeoCountry.php	build	7
+backend/lib/GeoCountry.php	dir	1
+backend/lib/GeoCountry.php	fetch	2
+backend/lib/GeoCountry.php	lookup	1
+backend/lib/GeoCountry.php	update	2
+backend/lib/HtaccessClean.php	fetch	1
 backend/lib/HttpFlood.php	tail	1
 backend/lib/LearnedSignatures.php	update	5
 backend/lib/License.php	installedAt	4
@@ -117,6 +124,7 @@ backend/lib/OfficialChecksums.php	latest	2
 backend/lib/OfficialChecksums.php	listed	1
 backend/lib/OfficialChecksums.php	officialBytes	2
 backend/lib/OfficialChecksums.php	pluginList	4
+backend/lib/OfficialChecksums.php	releases	2
 backend/lib/OwnClamd.php	acquire	1
 backend/lib/OwnClamd.php	privateDir	2
 backend/lib/OwnClamd.php	reapIdle	1

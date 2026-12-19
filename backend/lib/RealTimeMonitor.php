@@ -18,6 +18,25 @@ require_once __DIR__ . '/Scanner.php';
 
 class RealTimeMonitor {
 
+    /**
+     * The folder-watch limit's accepted range (SERV-87). The SAME numbers are
+     * WATCH_MIN/WATCH_BOUND in monitor.py and min=/max= on both panel fields;
+     * tests/test_watch_limit.php fails if they differ.
+     */
+    public const WATCH_MIN = 100;
+    public const WATCH_MAX = 5000000;
+
+    /** '' when $v is an acceptable rt_max_watches, else the message giving the range. */
+    public static function watchLimitProblem($v): string
+    {
+        $s = is_int($v) ? (string) $v : (is_string($v) ? trim($v) : '');
+        if ($s === '' || !preg_match('/^\d{1,9}$/', $s) || (int) $s < self::WATCH_MIN || (int) $s > self::WATCH_MAX) {
+            return 'The folder-watch limit must be a whole number from ' . number_format(self::WATCH_MIN)
+                 . ' to ' . number_format(self::WATCH_MAX) . '. Nothing was saved.';
+        }
+        return '';
+    }
+
     private string $daemonScript;
     private string $pidFile;
     private string $logFile;
@@ -232,6 +251,14 @@ class RealTimeMonitor {
             //   'kernel'  -- the host's fs.inotify.max_user_watches; raising
             //                ours changes nothing at all
             'watch_cap_reason'  => (string) (Database::setting('rt_watch_cap_reason', '') ?? ''),
+            // SERV-87: what decides the limit in use -- setting | profile |
+            // autosize | kernel | memory | bound | unknown -- and the figure
+            // behind it ('max_user_watches N', 'RAM x GB').
+            'watch_limit_reason'=> (string) (Database::setting('rt_watch_ceiling_reason', '') ?? ''),
+            'watch_limit_detail'=> (string) (Database::setting('rt_watch_ceiling_detail', '') ?? ''),
+            'watch_total_more'  => Database::setting('rt_watch_total_more', '0') === '1',
+            'watch_limit_max'   => self::WATCH_MAX,
+            'watch_limit_stored'=> (int) (Database::setting('rt_max_watches', '0') ?? 0),
             // A crash loop is the state that looked like success. Report it.
             'restarts'          => $detail['restarts'],
             'crash_looping'     => $detail['sub'] === 'auto-restart',

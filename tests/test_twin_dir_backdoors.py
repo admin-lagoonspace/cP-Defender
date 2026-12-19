@@ -45,10 +45,14 @@ put(pr + '/premium-x.php', '<?php\n/*\nPlugin Name: P\nVersion: 2.0\n*/\n')
 put(root + '/sums/wpforms-lite/1.9.2.json', json.dumps({'wpforms-lite.php': ['0' * 64], 'includes/index.php': ['1' * 64],
                                                         'vendor/guzzle/guzzle/phar-stub.php': ['2' * 64]}))
 plain = b'<?php\n// Silence is golden.\n'
+# Changed on purpose, SERV-132 (18 Dec 2026): a comment-only guard is no longer
+# left for review, so the review case now holds code that runs something.
+runs = b"<?php\ninclude __DIR__ . '/x.php';\n"
 for f, want in ((pl + '/includes/includes/index.php', 'php_in_twin_dir'), (pl + '/vendor/guzzle/guzzle/phar-stub.php', None),
                 (pr + '/assets/assets/index.php', 'php_in_twin_dir_review'), (pr + '/src/T/T/T.php', None), (pl + '/includes/index.php', None)):
-    put(f, plain)
-    names = [h[0] for h in mon.prevent_hits(f, plain) if h[0].startswith('php_in_twin_dir')]
+    body = runs if '/assets/assets/' in f else plain
+    put(f, body)
+    names = [h[0] for h in mon.prevent_hits(f, body) if h[0].startswith('php_in_twin_dir')]
     ok((names[0] if names else None) == want, f.split('/plugins/')[1] + ': ' + str(want))
 e = 'ev' + 'al'
 layered = ('<?php ' + ('$zq = "' + 'A' * 250 + '"; ') * 4 + "%s(str_rot13('rpub 1;')); %s(hex2bin('6563686f20313b')); "

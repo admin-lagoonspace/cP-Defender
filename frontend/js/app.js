@@ -1086,6 +1086,15 @@ async function refreshDashboard() {
   const total = ls ? ls.files_scanned : (Number.isFinite(sc?.files_scanned) ? sc.files_scanned : null);
   dash('fs-scanned', total);
   dash('fs-clean',   ls ? ls.clean : null);
+  // Finding 34: after an incomplete scan "Clean" is only the files it read.
+  // Amber and said so, so files a cap stopped it reaching are not read as clean.
+  const fsClean = document.getElementById('fs-clean');
+  if (fsClean) {
+    fsClean.style.color = ls && ls.incomplete ? 'var(--amber)' : 'var(--green)';
+    fsClean.title = ls && ls.incomplete
+      ? 'Files the last scan read with no finding. It was incomplete: files it did not reach are not counted here.'
+      : '';
+  }
   dash('fs-quar',    ls ? ls.quarantined : null);
   dash('fs-del',     ls ? ls.deleted : null);
 
@@ -1661,8 +1670,16 @@ function startScanFromPicker() {
 }
 
 // Choosing Custom opens the dialog; choosing anything else is a plain scan.
+// SERV-129 R7: one line under the selector says what each type covers.
+const SCAN_TYPE_HINT = {
+  quick:  'Every file in every account home (not only public_html). Mail: only attachments that can run code. Limits: 1,000,000 files / 60 min per account. Logs, stats and trash: report only.',
+  full:   'Every scan path, no limits; mail as set in Settings. Logs, stats and trash: report only.',
+  custom: 'The accounts you choose, with the quick limits.'
+};
 function onScanTypeChange() {
   const type = g('scan-type-sel')?.value || 'quick';
+  const h = g('scan-type-hint');
+  if (h) h.textContent = SCAN_TYPE_HINT[type] || '';
   if (type === 'custom') openScanAccounts();
 }
 
@@ -2040,7 +2057,7 @@ async function loadScanJobs() {
     return '<tr>' +
       '<td class="dim">' + esc(reltime(started)) + '</td>' +
       '<td style="color:' + esc(whoColor) + '">' + esc(who) + '</td>' +
-      '<td>' + esc(j.scan_type || '') + '</td>' +
+      '<td>' + esc(j.scan_type || '') + notScannedDetails(j) + '</td>' +
       '<td class="mono" title="' + esc(path) + '">' + esc(scope) + '</td>' +
       // "cancelled" with nothing behind it is unreadable: our own updater
       // stops every running scan, and that looked identical to an operator
@@ -2057,6 +2074,14 @@ async function loadScanJobs() {
       '<td class="dim">' + esc(took) + '</td>' +
       '</tr>';
   }).join('');
+}
+
+// SERV-129 R8: what a finished quick or full scan did not read, collapsed.
+function notScannedDetails(j) {
+  const l = Array.isArray(j.not_scanned_list) ? j.not_scanned_list : [];
+  if (!l.length) return '';
+  return '<details style="font-size:.72rem"><summary class="dim">Not scanned</summary><ul style="margin:.2rem 0 0 1rem;padding:0">' +
+    l.map(function (s) { return '<li>' + esc(String(s)) + '</li>'; }).join('') + '</ul></details>';
 }
 
 // Paging for the Detected Threats table.
@@ -3461,9 +3486,11 @@ async function loadBruteForce() {
           <span style="width:16px;color:${v.log_found ? 'var(--ok)' : 'var(--amber)'}">
             ${v.log_found ? '\u2713' : '\u2717'}</span>
           <span style="min-width:150px">${esc(v.label)}</span>
-          <span class="mono dim" style="flex:1">${esc(v.log_path || 'no readable log found')}</span>
-          <span class="dim">${fmtNum(v.attempts_24h || 0)} in 24h</span>
+          <span class="mono dim" style="flex:1">${esc(v.log_path || v.not_watched || 'not watched: no readable log found')}</span>
+          <span class="dim">${v.log_found ? fmtNum(v.attempts_24h || 0) + ' in 24h' : '\u2014'}</span>
         </div>`).join('');
+      // Finding 37: a source that is not watched has no count. "0 in 24h"
+      // beside "not watched" read as a source checked and quiet.
     }
   }
 
@@ -4753,6 +4780,7 @@ async function checkIP() {
         <div><span class="dim">ASN: </span>${esc(d.asn || '—')}</div>
         <div><span class="dim">RBL Hits: </span>${esc(d.rbl_hits?.join(', ') || 'None')}</div>
       </div>
+      <div class="dim" style="font-size:.7rem;margin-top:8px">Country: <a href="https://db-ip.com" target="_blank" rel="noopener">IP Geolocation by DB-IP</a> (CC BY 4.0)</div>
       <div style="display:flex;gap:8px;margin-top:14px">
         <button class="btn btn-danger btn-sm" onclick="blockIPDirect(${jsArg(d.ip)})">Block this IP</button>
       </div>
@@ -4989,8 +5017,13 @@ async function loadSettings() {
       }}
     : await API.getSettings();
 
-  if (!res?.success) return;
+  if (!res?.success) {
+    watchLoadFailed('set-rt-watches', 'rt-save-btn', res?.error || 'no answer from the server');
+    return;
+  }
   const d = res.data;
+  const rsb = document.getElementById('rt-save-btn');
+  if (rsb) { rsb.disabled = false; rsb.title = ''; }
 
   const set = (id, val) => { const el = document.getElementById(id); if (el) el.value = val || ''; };
   const chk = (id, val) => { const el = document.getElementById(id); if (el) el.checked = val === '1' || val === true; };
@@ -5011,11 +5044,13 @@ async function loadSettings() {
   loadQuarantineInfo();
 
   // Real-time monitor resource profile
-  selectRtProfile(d.rt_profile || 'balanced');
+  selectRtProfile(d.rt_profile || 'balanced', true);
   set('set-rt-fps',      d.rt_max_files_per_sec || '25');
   set('set-rt-maxmb',    d.rt_max_file_size_mb  || '16');
   set('set-rt-nice',     d.rt_nice              || '10');
-  set('set-rt-watches',  d.rt_max_watches       || '20000');
+  // The stored number, or empty: never a default that a save would store.
+  watchFieldLoad('set-rt-watches', d.rt_max_watches, d.rt_profile || 'balanced');
+  watchCoverageNote(['set-rt-watches-cov']);
   set('set-rt-debounce', d.rt_debounce_seconds  || '5');
   set('set-rt-excludes', d.rt_exclude_dirs      || '');
 
@@ -5130,7 +5165,6 @@ async function saveSettings() {
     rt_max_files_per_sec:  g('set-rt-fps')?.value      || '25',
     rt_max_file_size_mb:   g('set-rt-maxmb')?.value    || '16',
     rt_nice:               g('set-rt-nice')?.value     || '10',
-    rt_max_watches:        g('set-rt-watches')?.value  || '20000',
     rt_debounce_seconds:   g('set-rt-debounce')?.value || '5',
     rt_exclude_dirs:       g('set-rt-excludes')?.value || '',
     auto_quarantine:    g('set-auto-quar')?.checked ? '1' : '0',
@@ -5149,9 +5183,10 @@ async function saveSettings() {
     rt_poll_interval:   document.querySelector('input[name="rt_poll_interval"]:checked')?.value || '300',
   };
 
+  watchPayload('set-rt-watches', data);
   const res = Demo.active ? { success: true } : await API.saveSettings(data);
   if (res?.success) toast('Settings saved', 'success');
-  else toast('Failed to save', 'error');
+  else toast('Failed to save' + (res?.error ? ': ' + res.error : ''), 'error');
 }
 
 
@@ -5619,6 +5654,10 @@ function renderMonResources(d) {
                 + 'directories are NOT being watched. Raising the ceiling on this '
                 + 'page will not help: fs.inotify.max_user_watches has to go up on '
                 + 'the server, or the watch paths have to be narrower.');
+      } else if (d.watch_cap_reason === 'memory') {
+        bits.push('The monitor stopped adding watches to keep memory free (10% of RAM '
+                + 'for watches, or less than 5% available), so some directories are NOT '
+                + 'being watched. Raising the limit here will not help.');
       } else if (d.watch_cap_reason === 'ceiling') {
         bits.push('The watch ceiling set here was reached, so some directories are '
                 + 'NOT being watched. Raise "Maximum inotify watches" below and save '
@@ -5778,14 +5817,19 @@ async function loadMonResourceValues(force) {
   _monResLoaded = true;
 
   const res = Demo.active ? null : await API.getSettings();
-  if (!res?.success) return;
+  if (!res?.success) {
+    _monResLoaded = false;
+    if (!Demo.active) watchLoadFailed('mon-res-watches', 'mon-res-save-btn', res?.error || 'no answer from the server');
+    return;
+  }
   const d = res.data || {};
   const put = (id, v) => { const e = document.getElementById(id); if (e && v != null) e.value = v; };
+  const sb = document.getElementById('mon-res-save-btn');
+  if (sb) { sb.disabled = false; sb.title = ''; }
 
   put('mon-res-fps',      d.rt_max_files_per_sec);
   put('mon-res-maxmb',    d.rt_max_file_size_mb);
   put('mon-res-nice',     d.rt_nice);
-  put('mon-res-watches',  d.rt_max_watches);
   put('mon-res-poll',     d.rt_poll_interval);
   put('mon-res-debounce', d.rt_debounce_seconds);
   put('mon-res-excludes', d.rt_exclude_dirs);
@@ -5793,10 +5837,115 @@ async function loadMonResourceValues(force) {
   setText('mon-res-cpu-val', d.cpu_limit_percent || '50');
 
   selectMonResProfile(d.rt_profile || 'balanced', true);
+  // After the profile, so the profile's number never lands in the field.
+  watchFieldLoad('mon-res-watches', d.rt_max_watches, d.rt_profile || 'balanced');
+  watchCoverageNote(['mon-res-watches-cov']);
+}
+
+// ── SERV-87: the folder-watch limit ──────────────────────────────────────────
+// 4.40.2 reset it silently: opening the Monitor page wrote the profile's number
+// (Thorough: 100,000) over the stored one, and "Apply Limits" stored that.
+// Rules now: opening a page never changes the number; a save sends it only if
+// the operator edited it; a profile that would lower it asks first; if the
+// settings did not load the field is empty and saving it is disabled.
+// WATCH_LIMIT_MAX is the same number as RealTimeMonitor::WATCH_MAX and
+// monitor.py's WATCH_BOUND (tests/test_watch_limit.php).
+const WATCH_LIMIT_MIN = 100;
+const WATCH_LIMIT_MAX = 5000000;
+const _watchStored = { value: null, loaded: false };
+
+/** Show the stored limit. Never a profile's number, never a default. */
+function watchFieldLoad(id, stored, profile) {
+  const e = document.getElementById(id);
+  _watchStored.loaded = true;
+  _watchStored.value = (stored == null || stored === '') ? null : Number(stored);
+  if (!e) return;
+  e.value = _watchStored.value == null ? '' : String(_watchStored.value);
+  e.dataset.edited = '';
+  e.disabled = false;
+  watchProfileLabel(id, profile);
+}
+
+/** The settings could not be read: nothing to show, nothing to save. */
+function watchLoadFailed(id, btnId, why) {
+  _watchStored.loaded = false;
+  const e = document.getElementById(id);
+  if (e) { e.value = ''; e.dataset.edited = ''; e.disabled = true; }
+  const b = document.getElementById(btnId);
+  if (b) { b.disabled = true; b.title = 'Settings could not be loaded: ' + why; }
+  const n = document.getElementById(id + '-label');
+  if (n) n.textContent = 'Settings could not be loaded (' + why + '), so saving is disabled. Reload the page.';
+}
+
+function watchFieldEdited(el) { if (el) el.dataset.edited = '1'; }
+
+/** Put the limit in a save request only when the operator changed it. */
+function watchPayload(id, payload) {
+  const e = document.getElementById(id);
+  if (e && e.dataset.edited === '1' && !e.disabled) payload.rt_max_watches = e.value.trim();
+  return payload;
+}
+
+/** "not used with this profile" under the field when the profile ignores it. */
+function watchProfileLabel(id, profile) {
+  const n = document.getElementById(id + '-label');
+  if (!n || !_watchStored.loaded) return;
+  const p = MON_RES_PRESETS[profile];
+  n.textContent = (p && profile !== 'custom')
+    ? 'Not used with this profile: it uses ' + fmtNum(p.watches) + ' (automatic sizing may raise it).'
+    : '';
+}
+
+/**
+ * A profile was clicked. Returns false when the operator declined to lower the
+ * limit: the caller then switches to Custom and the number stays.
+ */
+function watchProfileChosen(id, profile) {
+  const p = MON_RES_PRESETS[profile];
+  const e = document.getElementById(id);
+  if (!p || !e || e.disabled) { watchProfileLabel(id, profile); return true; }
+  const cur = e.value === '' ? null : Number(e.value);
+  if (cur != null && p.watches < cur) {
+    if (!confirm('This lowers the folder limit from ' + fmtNum(cur) + ' to ' + fmtNum(p.watches) + '.')) return false;
+    e.value = String(p.watches);
+    e.dataset.edited = '1';
+  }
+  watchProfileLabel(id, profile);
+  return true;
+}
+
+/** "Watching X of Y folders", the limit in use and what decides it. */
+function watchCoverageText(d) {
+  if (!d) return '';
+  if (!d.running) return 'The monitor is stopped: nothing is being watched now.';
+  const n = d.watch_count || 0, tot = d.watch_total_dirs || 0, lim = d.effective_watch_max || 0;
+  if (!tot) return 'Watching ' + fmtNum(n) + ' folders; the total is not known yet (still counting, or not counted).';
+  const why = {
+    setting:  'your setting',
+    profile:  'the profile',
+    autosize: 'automatic sizing',
+    kernel:   "the server's kernel limit" + (d.watch_limit_detail ? ' (' + d.watch_limit_detail + ')' : ''),
+    memory:   'memory' + (d.watch_limit_detail ? ' (' + d.watch_limit_detail + ', 10% for watches)' : ''),
+    bound:    'the highest limit, ' + fmtNum(WATCH_LIMIT_MAX),
+    unknown:  'a safe maximum, because ' + (d.watch_limit_detail || 'memory or the kernel limit could not be read'),
+  }[d.watch_limit_reason] || 'not reported yet';
+  let t = 'Watching ' + fmtNum(n) + ' of ' + (d.watch_total_more ? 'more than ' : '') + fmtNum(tot) + ' folders. '
+        + 'Limit in use: ' + fmtNum(lim) + ', decided by ' + why + '.';
+  if (n < tot) t += ' ' + fmtNum(tot - n) + (d.watch_total_more ? '+' : '') + ' folders are left out.';
+  else t += ' Everything is watched: raising the limit changes nothing.';
+  return t;
+}
+async function watchCoverageNote(ids, d) {
+  if (!d) { const r = Demo.active ? null : await API.monitorStatus(); d = r?.success ? r.data : null; }
+  const t = d ? watchCoverageText(d) : 'Monitor status could not be read.';
+  ids.forEach(id => { const e = document.getElementById(id); if (e) e.textContent = t; });
 }
 
 /** Highlight a profile and show the numbers it stands for. */
 function selectMonResProfile(name, quiet) {
+  // A click that would lower the folder limit asks first; declining keeps
+  // the number and means Custom (SERV-87).
+  if (!quiet && !watchProfileChosen('mon-res-watches', name)) { selectMonResProfile('custom', true); return; }
   const hidden = document.getElementById('mon-res-profile');
   if (hidden) hidden.value = name;
 
@@ -5815,7 +5964,7 @@ function selectMonResProfile(name, quiet) {
     put('mon-res-fps', preset.fps);
     put('mon-res-maxmb', preset.mb);
     put('mon-res-nice', preset.nice);
-    put('mon-res-watches', preset.watches);
+    // Not the folder limit: watchProfileChosen() owns it (SERV-87).
     put('mon-res-poll', preset.poll);
     put('mon-res-debounce', preset.debounce);
   } else if (!quiet) {
@@ -5880,7 +6029,6 @@ async function saveMonitorResources() {
     rt_max_files_per_sec: g('mon-res-fps')?.value       || '25',
     rt_max_file_size_mb:  g('mon-res-maxmb')?.value     || '16',
     rt_nice:              g('mon-res-nice')?.value      || '10',
-    rt_max_watches:       g('mon-res-watches')?.value   || '20000',
     rt_poll_interval:     g('mon-res-poll')?.value      || '300',
     rt_debounce_seconds:  g('mon-res-debounce')?.value  || '5',
     rt_exclude_dirs:      g('mon-res-excludes')?.value  || '',
@@ -5892,6 +6040,8 @@ async function saveMonitorResources() {
     // that has since been given systemd or cpulimit.
     scan_cpu_cap_probe:   '',
   };
+
+  watchPayload('mon-res-watches', payload);
 
   if (btn) { btn.disabled = true; btn.textContent = 'Applying\u2026'; }
   if (status) { status.textContent = ''; status.style.color = 'var(--txt3)'; }
@@ -6403,7 +6553,17 @@ async function loadBotShield() {
     document.getElementById('bot-stat-today').textContent    = fmtNum(d?.bots_blocked_today || 0);
     document.getElementById('bot-stat-total').textContent    = fmtNum(d?.total_blocked || 0);
     document.getElementById('bot-stat-white').textContent    = fmtNum(d?.whitelisted || 0);
-    document.getElementById('bot-stat-analyzed').textContent = fmtNum(d?.requests_analyzed || 0);
+    const an = document.getElementById('bot-stat-analyzed');
+    // SERV-118: with no readable access log, 0 means "not watched", never "no bots".
+    // Finding 36: a log that held nothing is amber, not a green zero.
+    an.textContent = d?.log_missing ? 'No log' : fmtNum(d?.requests_analyzed || 0);
+    const sub = an.parentElement?.querySelector('.stat-sub');
+    if (sub) {
+      sub.textContent = d?.log_missing ? 'No access log readable: bots are not watched'
+                      : d?.log_empty   ? 'No log entries read: ' + (d.log_file || 'the log') + ' is empty'
+                      : 'Log entries scanned';
+      sub.style.color = d?.log_missing ? 'var(--red)' : d?.log_empty ? 'var(--amber)' : 'var(--green)';
+    }
   }
   renderBotWhitelist(whiteRes?.data || []);
   await Promise.all([loadBotBlocked(), loadBotEvents()]);
@@ -6423,11 +6583,16 @@ function renderBotWhitelist(items) {
 async function runBotScan() {
   toast('Analyzing access logs for bots...', 'info');
   const res = Demo.active
-    ? { success: true, data: { bots_found: 23, bots_blocked: 18, duration_ms: 1240 } }
+    ? { success: true, data: { requests_analyzed: 284901, findings: 23, newly_blocked: 18 } }
     : await API.botScan();
   if (res?.success) {
     const d = res.data || {};
-    toast(`Analysis done - ${d.bots_found||0} bots found, ${d.bots_blocked||0} blocked`, 'success');
+    if (!(d.requests_analyzed > 0)) {
+      // Nothing read is not a clean result (finding 36).
+      toast('No log entries read' + (d.log_file ? ' from ' + d.log_file : '') + ': no bots were checked', 'warning', 9000);
+    } else {
+      toast(`Analysis done - ${fmtNum(d.requests_analyzed)} log entries read, ${d.findings||0} bot requests found, ${d.newly_blocked||0} newly blocked`, 'success');
+    }
     loadBotShield();
   } else toast(res?.error || 'Analysis failed', 'error');
 }
@@ -6824,6 +6989,90 @@ async function loadPHPHardening() {
           '</tr>').join('')
       : '<tr><td colspan="4" style="text-align:center;color:var(--txt3);padding:20px">No accounts found</td></tr>';
   }
+  loadCrossAccount();
+}
+
+// ── SERV-90: can one site read another customer's database password? ────────
+// Advice only: the product changes no Apache setting and no permission here.
+let _xacctRows = [];
+const XACCT_LINK = {
+  on:      ['badge-green', 'On'],
+  off:     ['badge-amber', 'Off'],
+  other:   ['badge-green', 'Protected another way'],
+  na:      ['badge-gray',  'Does not apply'],
+  unknown: ['badge-gray',  'Could not be determined'],
+};
+function renderCrossAccount(d) {
+  const el = document.getElementById('php-xacct-body');
+  const when = document.getElementById('php-xacct-when');
+  if (!el) return;
+  if (!d) {
+    el.innerHTML = '<div style="padding:16px;color:var(--txt3)">Not checked yet. Press Check again; it also runs daily.</div>';
+    if (when) when.textContent = 'never checked';
+    return;
+  }
+  if (when) when.textContent = 'last checked ' + new Date((d.checked_at || 0) * 1000).toLocaleString();
+  const L = d.link || {}, W = d.wp || {};
+  const lb = XACCT_LINK[L.state] || XACCT_LINK.unknown;
+  let h = '';
+  if (d.severity) {
+    h += '<div style="padding:10px 16px;border-bottom:1px solid var(--border);background:' + (d.severity === 'high' ? 'var(--bad-bg)' : 'var(--warn-bg, var(--bad-bg))') + '">' +
+      '<span class="badge ' + (d.severity === 'high' ? 'badge-red' : 'badge-amber') + '">' + (d.severity === 'high' ? 'HIGH' : 'MEDIUM') + '</span> ' +
+      (d.severity === 'high'
+        ? 'Both are open: a hacked site can follow a link into another account and read its database password.'
+        : 'One of the two is open. Either alone is a risk; together they let one site read another\'s database password.') +
+      '</div>';
+  }
+  h += '<div style="padding:12px 16px;border-bottom:1px solid var(--border)">' +
+    '<div style="font-weight:700;font-size:.82rem">Link protection between accounts: <span class="badge ' + lb[0] + '">' + esc(lb[1]) + '</span></div>' +
+    '<div style="font-size:.75rem;color:var(--txt2);margin-top:4px">' + esc(L.detail || '') + '</div>';
+  if (L.state === 'off') {
+    h += '<div style="font-size:.75rem;color:var(--txt2);margin-top:6px">Apache will follow a link one account makes to another account\'s files, so a hacked site can read files it should never see. ' +
+      'Switching it on stops that.<br>Where: WHM, Apache Configuration, Global Configuration, "Symlink Protection", then rebuild and restart Apache. ' +
+      'Sites that use links between accounts may stop working. ServerScrub does not change this or restart Apache.</div>';
+  }
+  h += '</div>';
+  _xacctRows = W.readable || [];
+  h += '<div style="padding:12px 16px;font-weight:700;font-size:.82rem">wp-config.php readable by other accounts: ' + (W.error ? 'could not be determined' : _xacctRows.length) + '</div>';
+  if (W.error) h += '<div style="padding:0 16px 12px;font-size:.75rem;color:var(--amber)">' + esc(W.error) + '</div>';
+  if (W.cut) h += '<div style="padding:0 16px 12px;font-size:.75rem;color:var(--amber)">' + Number(W.cut) + ' of ' + Number(W.sites) + ' sites were not checked (limit ' + 'reached). They are not known to be safe.</div>';
+  if (_xacctRows.length) {
+    h += '<table class="table"><thead><tr><th>Site</th><th>Mode</th><th>Who can read it</th><th>Advice</th><th></th></tr></thead><tbody>' +
+      _xacctRows.map((r, i) => '<tr>' +
+        '<td class="mono">' + esc(r.site) + '<div style="font-size:.7rem;color:var(--txt3)">' + esc(r.path) + '</div></td>' +
+        '<td class="mono">' + esc(r.mode) + ' ' + esc(r.owner) + ':' + esc(r.group) + '</td>' +
+        '<td style="font-size:.75rem">' + esc(r.who || '') + ' by ' + esc((r.how || []).join(', ')) + '</td>' +
+        '<td style="font-size:.75rem">' + (r.advise ? '<b>Set ' + esc(r.advise) + '</b>. ' : '<b>No mode advised.</b> ') + esc(r.advice || '') + '</td>' +
+        '<td><button class="btn btn-ghost btn-xs" onclick="acceptCrossAccount(' + Number(i) + ')">Accept</button></td>' +
+        '</tr>').join('') + '</tbody></table>';
+  }
+  const fo = W.folder || [], un = W.unknown || [];
+  if (fo.length) h += '<div style="padding:8px 16px;font-size:.75rem;color:var(--txt2)">Protected by their folder (readable by mode, but other accounts cannot reach them): ' + fo.length + '</div>';
+  if (un.length) h += '<div style="padding:8px 16px;font-size:.75rem;color:var(--amber)">Could not be determined: ' + un.length + ' (' + esc(un.slice(0, 3).map(u => u.path + ': ' + u.why).join('; ')) + ')</div>';
+  if (!W.error && W.acl_checked === false) h += '<div style="padding:8px 16px;font-size:.75rem;color:var(--amber)">Access lists were not checked: getfacl is not installed. A file opened only by an access list would not be listed.</div>';
+  if (W.accepted) h += '<div style="padding:8px 16px;font-size:.75rem;color:var(--txt3)">Accepted and hidden: ' + Number(W.accepted) + ' (shown again if their mode lets more in)</div>';
+  h += '<div style="padding:8px 16px;font-size:.7rem;color:var(--txt3)">Checked ' + Number(W.checked || 0) + ' WordPress sites. Advice only: no permission is changed.</div>';
+  el.innerHTML = h;
+}
+async function loadCrossAccount() {
+  if (Demo.active) { renderCrossAccount(null); return; }
+  const r = await API.xacct();
+  if (r?.success) renderCrossAccount(r.data);
+  else { const el = document.getElementById('php-xacct-body'); if (el) el.textContent = 'Could not load: ' + (r?.error || 'no answer'); }
+}
+async function checkCrossAccount(btn) {
+  if (btn) btn.disabled = true;
+  const r = await API.xacctCheck();
+  if (btn) btn.disabled = false;
+  if (r?.success) { renderCrossAccount(r.data); toast('Checked', 'success'); }
+  else toast('Check failed: ' + (r?.error || 'no answer'), 'error');
+}
+async function acceptCrossAccount(i) {
+  const row = _xacctRows[i];
+  if (!row || !confirm('Accept ' + row.path + ' at mode ' + row.mode + '? It is hidden until its mode lets more in.')) return;
+  const r = await API.xacctAccept(row.path);
+  if (r?.success) renderCrossAccount(r.data);
+  else toast(r?.error || 'Could not accept', 'error');
 }
 
 async function applyPHPSetting(setting, value) {
@@ -7689,7 +7938,10 @@ function showTrialBanner(daysLeft) {
  * to someone who picked "Light" invites them to change one and wonder why the
  * profile no longer matches what it says.
  */
-function selectRtProfile(name) {
+function selectRtProfile(name, fromLoad) {
+  // SERV-87: a click that would lower the folder limit asks first.
+  if (!fromLoad && name !== 'custom' && !watchProfileChosen('set-rt-watches', name)) { selectRtProfile('custom', true); return; }
+  if (fromLoad || name === 'custom') watchProfileLabel('set-rt-watches', name);
   const hidden = document.getElementById('set-rt-profile');
   if (hidden) hidden.value = name;
 
@@ -7723,7 +7975,7 @@ function selectRtProfile(name) {
     put('set-rt-fps', preset.fps);
     put('set-rt-maxmb', preset.mb);
     put('set-rt-nice', preset.nice);
-    put('set-rt-watches', preset.watches);
+    // Not the folder limit: watchProfileChosen() owns it (SERV-87).
     put('set-rt-debounce', preset.debounce);
   }
 }
@@ -7761,7 +8013,6 @@ async function saveMonitorSettings() {
     rt_max_files_per_sec:  g('set-rt-fps')?.value      || '25',
     rt_max_file_size_mb:   g('set-rt-maxmb')?.value    || '16',
     rt_nice:               g('set-rt-nice')?.value     || '10',
-    rt_max_watches:        g('set-rt-watches')?.value  || '20000',
     rt_debounce_seconds:   g('set-rt-debounce')?.value || '5',
     rt_exclude_dirs:       g('set-rt-excludes')?.value || '',
     cpu_limit_percent:     g('set-cpu-limit')?.value   || '50',
@@ -7777,6 +8028,8 @@ async function saveMonitorSettings() {
     rt_backup_max_suspend_secs:  g('set-rt-backup-max')?.value    || '14400',
     rt_autostart_after_backup:   g('set-rt-autostart')?.checked ? '1' : '0',
   };
+
+  watchPayload('set-rt-watches', payload);
 
   if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
   if (status) { status.textContent = ''; status.style.color = 'var(--txt3)'; }
@@ -7800,7 +8053,7 @@ async function saveMonitorSettings() {
     if (g('set-rt-fps'))      g('set-rt-fps').value      = d.rt_max_files_per_sec || payload.rt_max_files_per_sec;
     if (g('set-rt-maxmb'))    g('set-rt-maxmb').value    = d.rt_max_file_size_mb  || payload.rt_max_file_size_mb;
     if (g('set-rt-nice'))     g('set-rt-nice').value     = d.rt_nice              || payload.rt_nice;
-    if (g('set-rt-watches'))  g('set-rt-watches').value  = d.rt_max_watches       || payload.rt_max_watches;
+    watchFieldLoad('set-rt-watches', d.rt_max_watches, d.rt_profile || payload.rt_profile);
     if (g('set-rt-debounce')) g('set-rt-debounce').value = d.rt_debounce_seconds  || payload.rt_debounce_seconds;
   }
 
@@ -8340,6 +8593,8 @@ async function loadMailSettings() {
 
   const on = g('mg-set-enabled');
   if (on) on.checked = !!d.enabled;
+  const mq = g('mg-set-mq-autodelete');
+  if (mq) mq.checked = !!d.queue_autodelete;
 
   const put = (id, val) => { const el = g(id); if (el) el.value = val ?? ''; };
   put('mg-set-hourly', d.hourly);
@@ -8347,6 +8602,7 @@ async function loadMailSettings() {
   put('mg-set-frozen', d.frozen);
   put('mg-set-retain', d.retain_days);
   put('mg-set-exempt', d.exempt);
+  put('mg-set-mq-age', d.queue_max_age_hours);
 
   const hint = (id, key, suffix) => {
     const el = g(id);
@@ -8362,6 +8618,8 @@ async function loadMailSettings() {
   hint('mg-hint-frozen', 'frozen',
        '\u2014 a spike usually means deliveries are being refused');
   hint('mg-hint-retain', 'retain_days', '');
+  hint('mg-hint-mq-age', 'queue_max_age_hours',
+       '— a message queued for 3 days (72) is almost never delivered');
 }
 
 async function saveMailSettings() {
@@ -8379,6 +8637,11 @@ async function saveMailSettings() {
     frozen:      num('mg-set-frozen'),
     retain_days: num('mg-set-retain'),
     exempt:      g('mg-set-exempt') ? g('mg-set-exempt').value : '',
+    // undefined (not false) when the field is missing, so a page without the
+    // switch can never turn the clean-up off -- or on -- by accident.
+    queue_autodelete: g('mg-set-mq-autodelete')
+                        ? g('mg-set-mq-autodelete').checked : undefined,
+    queue_max_age_hours: num('mg-set-mq-age'),
   };
   Object.keys(payload).forEach(k => {
     if (payload[k] === undefined) delete payload[k];

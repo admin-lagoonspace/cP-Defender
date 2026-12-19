@@ -141,12 +141,21 @@ DEFAULT_PROFILE = 'balanced'
 
 # The highest watch cap anything may set. Production has 639,742 folders under
 # /home/*/public_html; the old bound of 500,000 could not cover them even when
-# the kernel and memory could.
-WATCH_BOUND = 2000000
+# the kernel and memory could. SERV-87: 5,000,000, asked for. The SAME number
+# is RealTimeMonitor::WATCH_MAX (settings API) and max= on both panel fields;
+# tests/test_watch_limit.php fails if they differ.
+WATCH_BOUND = 5000000
+WATCH_MIN = 100
 WATCH_BYTES = 1024          # kernel memory per watch, roughly
+# The monitor's own memory per watched folder: the wd -> path map (203 bytes a
+# folder measured over 200,000 typical paths, 18 Dec 2026) plus the walk's
+# set. Not measured at 5,000,000 folders (SERV-87 AC8).
+WATCH_PY_BYTES = 300
 WATCH_RAM_SHARE = 0.10      # never more than this share of RAM on watches
 WATCH_KERNEL_HEADROOM = 8192  # left for other inotify users running as root
-WATCH_COUNT_MAX = 5000000   # folders counted for coverage, at most
+WATCH_COUNT_MAX = 6000000   # folders counted for coverage, at most
+WATCH_UNKNOWN_CAP = 2000000  # memory or kernel limit unreadable: at most this
+WATCH_LOW_MEM = 0.05        # stop adding watches below this share of RAM free
 _autosize = [0]             # the cap auto-sizing settled on, 0 = none yet
 _ceiling = [0]              # kernel/memory ceiling found at startup
 _cov = {'total': 0}         # folders known: set-up walk, + created, - deleted
@@ -172,15 +181,18 @@ def load_profile(conn):
         fps      = num('rt_max_files_per_sec', 25,  1, 1000)
         mb       = num('rt_max_file_size_mb',  16,  1, 512)
         poll     = num('rt_poll_interval',    300, 10, 86400)
-        watches  = num('rt_max_watches',    20000, 100, WATCH_BOUND)
+        watches  = num('rt_max_watches',    20000, WATCH_MIN, WATCH_BOUND)
         debounce = num('rt_debounce_seconds',   5,  0, 3600)
+    # What set the number before the guards: the operator's Custom value or
+    # the profile's own (a stored limit is not used with a preset profile).
+    src = 'setting' if name == 'custom' else 'profile'
 
     # Auto-sizing (on unless set to '0'): the cap found at startup -- the
     # folder count plus 20%, inside what the kernel and memory allow -- is
     # kept across reloads, or the 60-second reload would shrink it again.
     autosize = (db_get(conn, 'rt_watch_autosize', '1') or '1').strip() != '0'
-    if autosize and _autosize[0]:
-        watches = max(watches, _autosize[0])
+    if autosize and _autosize[0] > watches:
+        watches, src = _autosize[0], 'autosize'
 
     extra = db_get(conn, 'rt_exclude_dirs', '') or ''
     excludes = set(DEFAULT_EXCLUDES)
@@ -193,6 +205,7 @@ def load_profile(conn):
         'max_file_size': mb * 1024 * 1024,
         'poll_interval': poll,
         'max_watches': watches,
+        'watch_src': src,
         'autosize': autosize,
         'debounce': debounce,
         'excludes': excludes,
@@ -1242,10 +1255,18 @@ HEUR = [
      [re.compile(rb'\(\s*\$\w+\s*\(\s*__FILE__\s*\)\s*,\s*-\d+\s*\)', re.I),
       re.compile(rb'eval\s*\(', re.I)], [], [], None),
     ('remote_code_loader', 'critical',
-     [re.compile(rb'eval\s*\(\s*[\'"]\?>[\'"]\s*\.', re.I)],
+     # Heuristics.php: also eval of a variable that holds a download (SERV-64).
+     [re.compile(rb'eval\s*\(\s*[\'"]\?>[\'"]\s*\.|\$(\w+)\s*=\s*@?(?:curl_exec\s*\(|file_get_contents\s*\(|stream_get_contents\s*\()'
+                 rb'[\s\S]{0,4000}?(?<![\w$>:])(?:eval|assert)\s*\(\s*(?:[\'"]\?>[\'"]\s*\.\s*)?\$\1\b', re.I)],
      [re.compile(rb'curl_exec\s*\(', re.I),
       re.compile(rb'file_get_contents\s*\(\s*[\'"]?https?:', re.I),
-      re.compile(rb'fopen\s*\(\s*[\'"]https?:', re.I)], [], None),
+      re.compile(rb'fopen\s*\(\s*[\'"]https?:', re.I),
+      re.compile(rb'(?:file_get_contents|fopen)\s*\(\s*\$\w+\s*[,)][\s\S]{0,2000}?https?://|https?://[\s\S]{0,2000}?(?:file_get_contents|fopen)\s*\(\s*\$', re.I)], [], None),
+    # Heuristics.php goto_cloaker (SERV-71).
+    ('goto_cloaker', 'critical',
+     [re.compile(rb'\bgoto\s+[A-Za-z_]\w*\s*;(?:[\s\S]{0,20000}?\bgoto\s+[A-Za-z_]\w*\s*;){4}'), re.compile(rb'(?:curl_exec|file_get_contents)\s*\(', re.I),
+      re.compile(rb'base64_decode\s*\(', re.I),
+      re.compile(rb'\$_(?:GET|REQUEST)\b|\$_SERVER\s*\[\s*[\'\"](?:QUERY_STRING|REQUEST_URI|HTTP_USER_AGENT|HTTP_REFERER)', re.I)], [], [], None),
     ('eval_encoded_close_tag', 'critical',
      [re.compile(rb'eval\s*\(\s*"(?:\\77\\x3e|\\x3f\\76|\\x3f\\x3e|\\77\\76)"', re.I)], [], [], None),
     ('goto_flattened_dropper', 'critical',
@@ -2269,6 +2290,9 @@ def interesting(path):
         return False
     if _PHP_NAME.search(low) or disguise_name(low):
         return True
+    # SERV-126: the cron daemon's hidden hex-named file, no extension.
+    if CRON_HEXDOT.match(os.path.basename(low)):
+        return True
     # The kit's php.ini and .htaccess, for the kit rules only; see scan().
     if kit_config_name(low):
         return True
@@ -2305,6 +2329,7 @@ HEUR_PRE = {
     'seo_cloaking': (b'http_user_agent',),
     'shell_self_tail_decompress': (b'__file__',),
     'remote_code_loader': (b'eval',),
+    'goto_cloaker': (b'goto',),
     'eval_encoded_close_tag': (b'eval',),
     'goto_flattened_dropper': (b'goto',),
     'xncrypt_packed': (b'xncrypt',),
@@ -2393,6 +2418,9 @@ def heuristic(path, data):
     hits.extend(prevent_hits(path, data))
     if _PHP_NAME.search(low) and _REPEATED.search(low) and b'<?' in ldata and eval_hidden(data):
         hits.append(('eval_in_repeated_dir', 'critical'))
+    elif _PHP_NAME.search(low) and _TWIN_DIR.search(low) and b'<?' in ldata and eval_hidden(data):
+        # SERV-86: x/x is enough for a place sign; apply-policy (TwoSigns.php) decides.
+        hits.append(('eval_in_twin_dir', 'high'))
     if _PHP_NAME.search(low) and b'<?' in ldata and shell_stash(low, data):
         hits.append(('shell_stash_dir', 'critical'))
     try:
@@ -2693,7 +2721,10 @@ def kit_htaccess(data, path=''):
         if 'php' in ext and 'suspected' in ext and denied:
             lock_deny = True
         # php spelt three or more ways, denied where the site runs PHP.
-        if code_dir and denied and len(set(_P_PHPFORM.findall(pat))) >= 3:
+        # SERV-49: only with py or exe beside it; php spellings (+ phtml)
+        # alone are a plugin's own hardening.
+        if code_dir and denied and len(set(_P_PHPFORM.findall(pat))) >= 3 \
+                and ext & {'py', 'exe'}:
             lock_deny = True
         if re.sub(r'[\s^$()\\]', '', pat).lower() == 'index.php' and (allow_all or granted):
             index_only = True
@@ -2740,8 +2771,14 @@ PREVENT_RULES = {'alfa_web_shell', 'file_manager_shell', 'fake_plugin_dropper',
                  'login_password_stealer', 'php_in_core_twin_dir',
                  'vault_kit_manifest', 'vault_kit_file', 'vault_kit_payload', 'vault_kit_snapshot',
                  'php_in_twin_dir', 'eval_layered_decode', 'one_variable_obfuscation',
-                 'entry_registry', 'entry_registry_shell', 'entry_registry_file', 'shell_stash_dir'}
-PREVENT_REPORT = {'entry_registry_target', 'entry_registry_log','php_in_twin_dir_review', 'product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'softaculous_signon_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'site_redirect_away', 'seo_gambling_hidden_links', 'sql_admin_creator_review', 'one_time_admin_creator_review',
+                 'entry_registry', 'entry_registry_shell', 'entry_registry_file', 'shell_stash_dir',
+                 'cron_php_daemon'}
+# TwoSigns::RULES (SERV-86): handed to apply-policy, which decides.
+TWO_SIGN_RULES = {'request_to_exec_oneliner', 'php_in_uploads', 'eval_in_repeated_dir', 'eval_in_twin_dir',
+                  'remote_code_loader', 'packed_code_review', 'eval_decoded_payload',
+                  'shell_self_tail_decompress', 'wp_root_typosquat', 'php_in_twin_dir'}
+PREVENT_REPORT = {'entry_registry_target', 'entry_registry_log',
+                  'cron_php_daemon_review', 'cron_php_daemon_cron', 'cron_php_daemon_process','php_in_twin_dir_review', 'php_in_twin_dir_leftover', 'product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'softaculous_signon_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'site_redirect_away', 'seo_gambling_hidden_links', 'sql_admin_creator_review', 'one_time_admin_creator_review',
                   'packed_code_review', 'foreign_owner_php', 'open_upload_page_review',
                   'php_disguised_review', 'attack_toolkit_dir', 'standalone_file_manager_review',
                   'hidden_code_in_data', 'eval_by_variable_name_review', 'php_in_core_assets_review', 'login_password_stealer_review'}
@@ -4292,6 +4329,7 @@ def core_asset_php(path, data):
     return 'act' if (_DISGUISE_DOES.search(code.encode('latin-1')) and v
                      and v.group(1).decode('latin-1') in _core_rel['v']) else 'report'
 
+_TWIN_DIR = re.compile(r'/([^/]+)/\1/(?:[^/]+/)*[^/]+\Z', re.I)   # SERV-86: x/x
 
 # -- php_disguised (SERV-75): Heuristics::disguisedPhp() and disguiseHit() ----
 _MEDIA_NAME = re.compile(r'\.(?:gif|png|jpe?g|ico|webp|bmp|tiff?|avif|ttf|otf|woff2?|eot|mp[34]|m4[av]|mov|avi|webm|og[gv]|wav|flv|wmv)\Z', re.I)      # Heuristics::MEDIA_NAME
@@ -4366,6 +4404,73 @@ _OB_RUN = re.compile(rb'(?<![\w$>:])(?:eval|assert|create_function)\s*\(|\$[A-Za
 _OB_COMMON = {b'this', b'lang', b'l10n', b'data', b'html', b'output', b'out', b'str', b'string', b'text', b'txt',
               b'options', b'args', b'arr', b'array', b'list', b'items', b'item', b'result', b'return', b'rows',
               b'row', b'sql', b'query', b'config', b'settings', b'vars', b'content', b'buffer', b'tmp', b'value', b'values'}
+
+
+# Heuristics::inertGuard() (SERV-132): a guard file that runs nothing.
+_GUARD_TOK = re.compile(rb'(\s+|//[^\n]*|#[^\n]*|/\*[\s\S]*?\*/)|(\'(?:[^\'\\]|\\.)*\'|"(?:[^"\\$]|\\.)*")|([A-Za-z_]\w*)|(\d+)|([();,])|(\?>\s*$)')
+_GUARD_40X = re.compile(rb'\b40[34]\b')
+
+
+def inert_guard(data):
+    if len(data) > 1024:
+        return False
+    if data.startswith(b'\xef\xbb\xbf'):
+        data = data[3:]
+    if not re.match(rb'<\?php\s', data + b'\n', re.I):
+        return False
+    c, i, t = data[5:], 0, []
+    # A comment ends at ?> (Shakaal 2 #31): anything after a ?> is not a guard.
+    close = c.find(b'?>')
+    if close >= 0 and c[close + 2:].strip():
+        return False
+    while i < len(c):
+        m = _GUARD_TOK.match(c, i)
+        if not m or m.end() == i:
+            return False
+        i = m.end()
+        if m.group(1) is not None or m.group(6) is not None:
+            continue
+        if m.group(2) is not None:
+            t.append(('s', m.group(2)))
+        elif m.group(3) is not None:
+            t.append(('w', m.group(3).lower()))
+        elif m.group(4) is not None:
+            t.append(('n', m.group(4)))
+        else:
+            t.append(('p', m.group(5)))
+    k = [0]
+
+    def at(typ, v=None):
+        if k[0] < len(t) and t[k[0]][0] == typ and (v is None or t[k[0]][1] == v):
+            k[0] += 1
+            return True
+        return False
+    if t and t[0] == ('w', b'header'):
+        k[0] = 1
+        if not at('p', b'('):
+            return False
+        if not (k[0] < len(t) and t[k[0]][0] == 's' and _GUARD_40X.search(t[k[0]][1])):
+            return False
+        k[0] += 1
+        if at('p', b','):
+            if not (k[0] < len(t) and t[k[0]][0] == 'w' and t[k[0]][1] in (b'true', b'false')):
+                return False
+            k[0] += 1
+            if at('p', b','):
+                if not (k[0] < len(t) and t[k[0]][0] == 'n' and t[k[0]][1] in (b'403', b'404')):
+                    return False
+                k[0] += 1
+        if not (at('p', b')') and at('p', b';')):
+            return False
+    if k[0] < len(t) and t[k[0]][0] == 'w' and t[k[0]][1] in (b'exit', b'die'):
+        k[0] += 1
+        if at('p', b'('):
+            if k[0] < len(t) and t[k[0]][0] in ('s', 'n'):
+                k[0] += 1
+            if not at('p', b')'):
+                return False
+        at('p', b';')
+    return k[0] == len(t)
 
 
 def in_package(p):
@@ -4452,9 +4557,11 @@ def prevent_hits(path, data):
             hits.append(('hidden_numeric_php', 'medium'))
     if php and opn and _P_PKG_TWIN.search(p):
         inp = in_package(p)
-        if inp is False:
+        if inp is False and in_earlier_cached(p):
+            hits.append(('php_in_twin_dir_leftover', 'low'))
+        elif inp is False:
             hits.append(('php_in_twin_dir', 'high'))
-        elif inp is None and p.lower().endswith('/index.php'):
+        elif inp is None and p.lower().endswith('/index.php') and not inert_guard(data):
             hits.append(('php_in_twin_dir_review', 'medium'))
     if php and opn:
         ob = obfuscation_shape(data)
@@ -4885,6 +4992,39 @@ def _fetch_text(url):
         return None, e.code
     except Exception:
         return None, 0
+
+
+def _vkey(v):
+    return tuple(int(x) for x in re.findall(r'\d+', v)[:6])
+
+
+def in_earlier_cached(p):
+    """SERV-133, OfficialChecksums::inEarlierPackage() without asking: an older
+    version whose cached official list has p, or None. Up to 40 cached lists."""
+    m = _P_PLUGIN.match(p)
+    if not m or '/../' in p:
+        return None
+    inst = _plugin_version(m.group(1) + m.group(2), m.group(2))
+    if not inst:
+        return None
+    try:
+        names = sorted(os.listdir(os.path.join(PLUGIN_SUMS_DIR, m.group(2))))[:200]
+    except OSError:
+        return None
+    n = 0
+    for f in names:
+        if not f.endswith('.json'):
+            continue
+        v = f[:-5]
+        if v == inst or not _vkey(v) or _vkey(v) >= _vkey(inst):
+            continue
+        n += 1
+        if n > 40:
+            break
+        lst = _plugin_list(m.group(2), v)
+        if lst is not None and m.group(3) in lst:
+            return v
+    return None
 
 
 def _plugin_list(slug, version):
@@ -5538,6 +5678,10 @@ def scan(path, max_size=None):
         vk = vault_kit(path) if vault_kit_maybe(path) else None
         if vk:
             return ('SG.WP.' + vk[0], vk[1])
+        if CRON_HEXDOT.match(os.path.basename(path.replace('\\', '/'))):
+            cd = cron_daemon_file(path)
+            if cd:
+                return ('SG.WP.' + cd[0], cd[1])
         # A .json is asked for the registry only, as before this rule (and
         # in a dot-folder, the vault manifest above).
         if path.lower().endswith('.json') and '/.' not in path.replace('\\', '/'):
@@ -5718,15 +5862,22 @@ def judge(conn, path, hit, full=False):
     log.warning('THREAT %s -> %s (id=%s sev=%s)', path, t, tid, sev)
     db_event(conn, 'realtime_threat', '%s in %s' % (t, path))
     rr = t.replace('.recurring', '').split('.')[-1]
+    if t.split('.')[-1] in REPORT_ONLY:
+        # Content rules (injected SEO): alert only, same as the scanner.
+        # eval_decoded_payload is also a TwoSigns rule: apply-policy decides.
+        if rr not in TWO_SIGN_RULES:
+            log.warning('THREAT id=%s LEFT IN PLACE at %s: report-only rule, review it', tid, path)
+            return
+    if rr in TWO_SIGN_RULES and not (full or address or genuine):
+        # SERV-86: TwoSigns.php decides, in apply-policy, for every engine:
+        # two independent signs act, one reports.
+        apply_policy(conn, path, tid, sev)
+        return
     if rr in PREVENT_REPORT:
         # SERV-45 name-or-folder-only rules: the name is not proof (R1.4).
         log.warning('THREAT id=%s LEFT IN PLACE at %s: report-only rule, review it', tid, path)
         prevent_record(conn, 'quarantine', path, rr, 'left in place', 'report',
                        'report-only rule: left for review', tid)
-        return
-    if t.split('.')[-1] in REPORT_ONLY:
-        # Content rules (injected SEO): alert only, same as the scanner.
-        log.warning('THREAT id=%s LEFT IN PLACE at %s: report-only rule, review it', tid, path)
         return
     if (rr in MONITOR_REPORT or full or address or genuine
             or (weak and _WFLOGS.search(path.replace('\\', '/')))):
@@ -6478,6 +6629,7 @@ def publish_accounts(conn, wds, paths):
 # from a hidden /etc/cron.d dotfile, encoded crontab lines and a systemd unit.
 # Looked for once a minute; reading a few small files and /proc links only.
 _last_sweep = 0
+_last_cron_sweep = 0
 _swept = set()
 SWEEP_EXE = re.compile(r'^(?:/dev/shm/|/tmp/|/var/tmp/|/usr/lib/\.)')
 # A customer's own ~/.local holds real programs, and upgrading one in place
@@ -6485,6 +6637,115 @@ SWEEP_EXE = re.compile(r'^(?:/dev/shm/|/tmp/|/var/tmp/|/usr/lib/\.)')
 SWEEP_LOCAL = re.compile(r'^/home/[^/]+/\.local/.* \(deleted\)$')
 SWEEP_CRON = re.compile(rb'base64\s+-d\s*\|\s*(?:ba)?sh|/dev/shm/', re.I)
 SWEEP_UNIT = re.compile(rb'mount\s+--bind\s+/proc/', re.I)
+
+# SERV-126 (CronDaemon.php): a php daemon that a user crontab restarts every
+# minute from a hidden hex-named file in a home, /tmp or /var/tmp.
+CRON_HEXDOT = re.compile(r'^\.[0-9a-f]{16,}$', re.I)
+CRON_PLACE = re.compile(r'^(?:/home\d*/[^/]+/|/tmp/|/var/tmp/|/dev/shm/|/run/shm/)(?:[^/]+/)*\.[0-9a-f]{16,}$', re.I)
+CRON_LINE = re.compile(r'\bphp(?:-cli)?[\d.]*\b[^\n]*?[\'"]?((?:/[^\s\'"/]+)*/\.[0-9a-f]{16,})[\'"]?', re.I)
+CRON_REL = re.compile(r'(?:\bcd\s+[\'"]?([^\s\'";&|]+)[\'"]?\s*(?:&&|;)[^\n]*?)?\bphp(?:-cli)?[\d.]*\b[^\n]*?(?<=\s)[\'"]?((?:[^\s\'"/]+/)*\.[0-9a-f]{16,})[\'"]?(?=\s|$|;|&|>|\|)', re.I)
+CRON_PHP_EXE = re.compile(r'^(?:php|php-cli|php\d[\d.]*|ea-php\d+|lsphp)$', re.I)
+CRON_SHAPE_MIN = 51200      # CronDaemon::SHAPE_MIN
+CRON_SHAPE_LINES = 50       # CronDaemon::SHAPE_LINES
+_cron_targets = {}
+
+
+def cron_daemon_shape(c):
+    """CronDaemon::shape(): a few lines of PHP over 50 KB with fork, setsid and a command runner."""
+    if len(c) < CRON_SHAPE_MIN or b'<?' not in c or c.rstrip(b'\r\n').count(b'\n') > CRON_SHAPE_LINES:
+        return False
+    low = c.lower()
+    return b'pcntl_fork' in low and b'posix_setsid' in low and (b'proc_open' in low or b'shell_exec' in low)
+
+
+def cron_daemon_file(path):
+    """CronDaemon::judge() for a hidden hex-named file: (rule, severity) or None."""
+    if os.path.islink(path) or not os.path.isfile(path):
+        return None
+    try:
+        if os.path.getsize(path) < CRON_SHAPE_MIN:
+            return None
+        with account_open(path) as fh:
+            c = fh.read(1048576)
+    except Exception:
+        return None
+    return ('cron_php_daemon', 'critical') if cron_daemon_shape(c) else None
+
+
+def cron_daemon_sweep(root=''):
+    """CronDaemon::crontabs() and ::processes(): [(kind, what)]; ('not_checked', where) when unreadable."""
+    out = []
+    # No spool at all is no crontab to find; one that cannot be listed is not checked.
+    try:
+        names = os.listdir(root + '/var/spool/cron') if os.path.exists(root + '/var/spool/cron') else []
+    except OSError:
+        names = None
+        out.append(('not_checked', '/var/spool/cron'))
+    for n in (names or [])[:1000]:
+        f = root + '/var/spool/cron/' + n
+        if os.path.islink(f) or not os.path.isfile(f):
+            continue
+        try:
+            with open(f, 'rb') as fh:
+                txt = fh.read(65536).decode('utf-8', 'replace')
+        except OSError:
+            continue
+        for line in txt.splitlines():
+            t = line.strip()
+            if not t or t.startswith('#'):
+                continue
+            m = CRON_LINE.search(t)
+            target = ''
+            if m and CRON_PLACE.match(m.group(1)):
+                target = m.group(1)
+            else:
+                r = CRON_REL.search(t)
+                if r:
+                    home = '/home/' + n
+                    d = r.group(1) or '~'
+                    d = home if d in ('~', '$HOME') else (home + d[1:] if d.startswith('~/') else (d if d.startswith('/') else home + '/' + d))
+                    cand = d.rstrip('/') + '/' + r.group(2)
+                    if CRON_PLACE.match(cand):
+                        target = cand
+            if target:
+                _cron_targets[target] = t[:300]
+                out.append(('cron_php_daemon_cron', '/var/spool/cron/%s: %s' % (n, t[:300])))
+    try:
+        pids = [d for d in os.listdir(root + '/proc') if d.isdigit()] if os.path.exists(root + '/proc') else []
+    except OSError:
+        pids = []
+        out.append(('not_checked', '/proc'))
+    for d in pids:
+        try:
+            with open(root + '/proc/%s/cmdline' % d, 'rb') as fh:
+                argv = fh.read(4096).rstrip(b'\0').split(b'\0')
+            t = ''
+            if len(argv) >= 2 and b'php' in os.path.basename(argv[0]).lower():
+                t = next((a.decode('utf-8', 'replace') for a in argv[1:5] if CRON_PLACE.match(a.decode('utf-8', 'replace'))), '')
+            elif b'php' not in os.path.basename(argv[0]).lower():
+                # A changed process title hides the file; the binary still shows (Shakaal 27).
+                try:
+                    exe = os.path.basename(os.readlink(root + '/proc/%s/exe' % d))
+                except OSError:
+                    exe = ''
+                if CRON_PHP_EXE.match(exe):
+                    try:
+                        t = 'a renamed PHP process in ' + os.readlink(root + '/proc/%s/cwd' % d)
+                    except OSError:
+                        t = 'a renamed PHP process'
+            if not t:
+                continue
+            with open(root + '/proc/%s/stat' % d, 'rb') as fh:
+                st = fh.read(1024)
+            f = st[st.rfind(b')') + 1:].split()
+            if len(f) < 2 or f[1] != b'1':
+                continue
+            out.append(('cron_php_daemon_process', 'PID %s runs %s' % (d, t)))
+        except (OSError, ValueError):
+            continue
+    if len(_cron_targets) > 5000:
+        _cron_targets.clear()
+    return out
 
 
 def system_sweep(conn, now=None, root=''):
@@ -6538,10 +6799,19 @@ def system_sweep(conn, now=None, root=''):
             if (SWEEP_UNIT if unit else SWEEP_CRON).search(data):
                 found.append(('unit_hides_process' if unit else 'cron_decode_run',
                               base + '/' + n, None, False))
+    # SERV-126, hourly: reported, never edited or killed.
+    global _last_cron_sweep
+    if now - _last_cron_sweep >= 3600:
+        _last_cron_sweep = now
+        for kind, what in cron_daemon_sweep(root):
+            found.append((kind, what, None, False))
     for kind, what, pid, deleted in found:
         if (kind, what) in _swept:
             continue
         _swept.add((kind, what))
+        if kind == 'not_checked':
+            log.warning('SYSTEM SWEEP: %s not checked (unreadable)', what)
+            continue
         log.critical('SYSTEM SWEEP %s: %s', kind, what)
         db_event(conn, 'system_compromise', '%s: %s' % (kind, what), 'critical')
         # Paused, never killed: a program that deleted itself and runs from a
@@ -6944,7 +7214,7 @@ def add_watch_tree(conn, ino, wds, root, fl, limits, limiter, debouncer, enqueue
         # every December drop (wp-content/<hex>/, wp-includes/<hex>/), so the
         # new folder itself may go past the soft cap, up to what the kernel
         # and memory allow. Its subfolders may not: that is the git-clone case.
-        lim = limits['max_watches']
+        lim = min(limits['max_watches'], _ceiling[0] or limits['max_watches'])
         if r == root:
             lim = max(lim, _ceiling[0])
         if len(wds) >= lim:
@@ -6991,6 +7261,19 @@ def add_watch_tree(conn, ino, wds, root, fl, limits, limiter, debouncer, enqueue
     return added
 
 
+def publish_watch_limit(conn, limits):
+    """The watch limit in use, what decides it, and the figure behind that.
+
+    rt_watch_ceiling_reason: setting | profile | autosize | kernel | memory |
+    bound | unknown. rt_watch_ceiling_detail: 'max_user_watches N', 'RAM x GB'.
+    """
+    n, why, detail = limit_in_use(limits)
+    db_set(conn, 'rt_effective_max_watches', str(n))
+    db_set(conn, 'rt_watch_ceiling_reason', why)
+    db_set(conn, 'rt_watch_ceiling_detail', detail)
+    return n
+
+
 def publish_effective(conn, limits):
     """Publish what is ACTUALLY in effect, so the panel reports enforcement.
 
@@ -7004,7 +7287,7 @@ def publish_effective(conn, limits):
     db_set(conn, 'rt_effective_files_per_sec', str(limits['files_per_sec']))
     db_set(conn, 'rt_effective_poll_interval', str(limits['poll_interval']))
     db_set(conn, 'rt_effective_nice',          str(limits['nice']))
-    db_set(conn, 'rt_effective_max_watches',   str(limits['max_watches']))
+    publish_watch_limit(conn, limits)
     db_set(conn, 'rt_effective_max_file_mb',   str(limits['max_file_size'] // (1024*1024)))
     db_set(conn, 'rt_effective_debounce',      str(limits['debounce']))
 
@@ -7051,6 +7334,9 @@ def rewatch_to_cap(conn, ino, wds, paths, fl, limits):
     added = 0
     capped = False
     reason = ''
+    # SERV-87: a raised setting is taken up only as far as the guard allows.
+    lim, lwhy, _d = limit_in_use(limits)
+    publish_watch_limit(conn, limits)
 
     for base in paths:
         cutter = AnomalyCut(base)
@@ -7062,9 +7348,14 @@ def rewatch_to_cap(conn, ino, wds, paths, fl, limits):
             dirs[:] = [d for d in dirs
                        if d not in limits['excludes'] and not d.startswith('.')
                        and not BUILTIN_SKIP.search(os.path.join(root, d))]
-            if len(wds) >= limits['max_watches']:
+            if len(wds) >= lim:
                 capped = True
-                reason = 'ceiling'
+                reason = 'ceiling' if lwhy in ('setting', 'profile', 'autosize') else lwhy
+                break
+            if added and added % 5000 == 0 and memory_low():
+                log.error('inotify: less than %d%% of memory available; not adding more',
+                          int(WATCH_LOW_MEM * 100))
+                capped, reason = True, 'memory'
                 break
             if root in have:
                 continue
@@ -7120,26 +7411,59 @@ def _read_int(path, rx=None):
 PROC_ROOT = os.environ.get('SG_PROC_ROOT', '')
 
 
-def watch_ceiling(limits, root=None):
-    """(ceiling, reason): the most watches auto-sizing may use, and what binds it.
+def watch_guard(root=None):
+    """(most, reason, detail): what the kernel and memory allow, ALWAYS applied.
 
-    The lowest of: WATCH_BOUND; the kernel's max_user_watches less headroom
-    for other root inotify users; and 10% of RAM at about 1 KB a watch.
+    SERV-87: the lowest of WATCH_BOUND; the kernel's max_user_watches less
+    headroom for other root inotify users; and 10% of RAM at the kernel's
+    ~1 KB plus the monitor's own WATCH_PY_BYTES a folder. A setting never
+    lifts it (4.40.2 returned any setting above it as 'setting', which
+    switched the memory guard off). Unreadable kernel or memory figure: at
+    most WATCH_UNKNOWN_CAP, reason 'unknown'.
     """
     root = PROC_ROOT if root is None else root
-    if not limits.get('autosize', True):
-        return limits['max_watches'], 'setting'
-    cands = [(WATCH_BOUND, 'bound')]
+    cands = [(WATCH_BOUND, 'bound', '')]
     k = _read_int(root + '/proc/sys/fs/inotify/max_user_watches')
     if k is not None:
-        cands.append((max(100, k - WATCH_KERNEL_HEADROOM), 'kernel'))
+        cands.append((max(WATCH_MIN, k - WATCH_KERNEL_HEADROOM), 'kernel', 'max_user_watches %d' % k))
     mem_kb = _read_int(root + '/proc/meminfo', r'MemTotal:\s+(\d+)\s*kB')
     if mem_kb is not None:
-        cands.append((int(mem_kb * 1024 * WATCH_RAM_SHARE / WATCH_BYTES), 'memory'))
-    c, why = min(cands)
-    if limits['max_watches'] >= c:
-        return limits['max_watches'], 'setting'
-    return c, why
+        cands.append((int(mem_kb * 1024 * WATCH_RAM_SHARE / (WATCH_BYTES + WATCH_PY_BYTES)), 'memory',
+                      'RAM %.1f GB' % (mem_kb / 1048576.0)))
+    if k is None or mem_kb is None:
+        cands.append((WATCH_UNKNOWN_CAP, 'unknown',
+                      ('kernel limit' if k is None else 'memory') + ' could not be read'))
+    return min(cands, key=lambda c: c[0])
+
+
+def watch_ceiling(limits, root=None):
+    """(ceiling, reason): the most watches the walk may use, and what binds it.
+
+    Auto-sizing on: the guard (the walk then sizes the cap to the tree).
+    Off: the setting, unless the guard is lower. Either way the guard holds.
+    """
+    g, why, _d = watch_guard(root)
+    if limits.get('autosize', True):
+        return g, why
+    if limits['max_watches'] <= g:
+        return limits['max_watches'], limits.get('watch_src', 'setting')
+    return g, why
+
+
+def limit_in_use(limits, root=None):
+    """(n, reason, detail): the watch limit actually applied, never above the guard."""
+    g, why, detail = watch_guard(root)
+    if limits['max_watches'] <= g:
+        return limits['max_watches'], limits.get('watch_src', 'setting'), ''
+    return g, why, detail
+
+
+def memory_low(root=None):
+    """True when less than WATCH_LOW_MEM of RAM is available: stop adding watches."""
+    root = PROC_ROOT if root is None else root
+    tot = _read_int(root + '/proc/meminfo', r'MemTotal:\s+(\d+)\s*kB')
+    av = _read_int(root + '/proc/meminfo', r'MemAvailable:\s+(\d+)\s*kB')
+    return bool(tot and av is not None and av < tot * WATCH_LOW_MEM)
 
 
 def userdata_docroots(paths):
@@ -7232,15 +7556,23 @@ def plan_and_watch(conn, ino, wds, paths, fl, limits):
     Returns (capped, reason).
     """
     ceiling, why = watch_ceiling(limits)
-    _ceiling[0] = ceiling
+    _ceiling[0] = watch_guard()[0]
     cap = ceiling
     capped, reason = False, ''
     have = set(wds.values())
+    tick = [0]
 
     def watch(d):
         if not watch_in_tree(d):
             log.warning('inotify: not watching %s: it leads out of its tree through a link', d)
             return ''
+        # SERV-87: the monitor must never be the cause of an out-of-memory
+        # kill. Below 5% of RAM available, stop adding and keep running.
+        tick[0] += 1
+        if tick[0] % 5000 == 0 and memory_low():
+            log.error('inotify: less than %d%% of memory available at %d watches; '
+                      'not adding more', int(WATCH_LOW_MEM * 100), len(wds))
+            return 'memory'
         try:
             wd = ino.add_watch(d, fl | IN_DONT_FOLLOW)
             wds[wd] = d
@@ -7257,7 +7589,7 @@ def plan_and_watch(conn, ino, wds, paths, fl, limits):
     hr_ok = 0
     for d in hr:
         if len(wds) >= cap:
-            capped, reason = True, ('ceiling' if why == 'setting' else why)
+            capped, reason = True, ('ceiling' if why in ('setting', 'profile', 'autosize') else why)
             break
         r = watch(d)
         if r:
@@ -7289,7 +7621,7 @@ def plan_and_watch(conn, ino, wds, paths, fl, limits):
             if capped or root in have:
                 continue
             if len(wds) >= cap:
-                capped, reason = True, ('ceiling' if why == 'setting' else why)
+                capped, reason = True, ('ceiling' if why in ('setting', 'profile', 'autosize') else why)
                 continue
             r = watch(root)
             if r:
@@ -7299,14 +7631,18 @@ def plan_and_watch(conn, ino, wds, paths, fl, limits):
     total = max(total + len(hr) - hr_walked, len(wds))
 
     if limits.get('autosize', True):
-        sized = max(limits['max_watches'], min(ceiling, int(total * 1.2)))
+        # Inside the guard, always (SERV-87): a setting above it no longer
+        # lifts the cap past what the kernel and memory allow.
+        sized = min(_ceiling[0], max(limits['max_watches'], int(total * 1.2)))
+        if sized > limits['max_watches']:
+            limits['watch_src'] = 'autosize'
         _autosize[0] = sized
         limits['max_watches'] = sized
     _cov['total'] = total
     db_set(conn, 'rt_watch_total_dirs', str(total))
+    db_set(conn, 'rt_watch_total_more', '1' if total >= WATCH_COUNT_MAX else '0')
     db_set(conn, 'rt_watch_highrisk', '%d/%d' % (hr_ok, len(hr)))
-    db_set(conn, 'rt_watch_ceiling_reason', why)
-    db_set(conn, 'rt_effective_max_watches', str(limits['max_watches']))
+    publish_watch_limit(conn, limits)
     log.info('inotify: %d of %d folders watched (%d/%d high-risk), cap %d (bound by %s)%s',
              len(wds), total, hr_ok, len(hr), limits['max_watches'], why,
              ' - CAPPED by ' + reason if capped else '')

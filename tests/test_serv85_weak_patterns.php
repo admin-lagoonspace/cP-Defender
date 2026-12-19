@@ -63,7 +63,10 @@ $F = [
     'uploads/data.php'            => [$w . $data, null, null, true],
     'wflogs/rules.php'            => ["<?php\nif (!defined('WFWAF_VERSION')) { die; }\n\$this->x = '$b64';\n", 'SG.RT.long_b64', 'SG.PHP.long_base64', true],
     'uploads/weak.php'            => ["<?php\n\$x = '$b64';\n", 'SG.RT.long_b64', 'SG.PHP.long_base64', false],
-    'gallery/both.php'            => ["<?php\n\$x = '$b64';\n@ev" . "al(base64_" . "decode(\$x));\n", 'SG.RT.eval_base64', 'SG.PHP.eval_base64', false],
+    // Changed on purpose, SERV-86 (18 Dec 2026): eval_decoded_payload now acts
+    // with two signs (B: decoded code run; G: nothing else in the file), so the
+    // scan names it by that rule, with its signs; it was SG.PHP.eval_base64.
+    'gallery/both.php'            => ["<?php\n\$x = '$b64';\n@ev" . "al(base64_" . "decode(\$x));\n", 'SG.RT.eval_base64', 'SG.WP.eval_decoded_payload', false],
     'plugins/zz/load1.php'        => [$load('wflogs/attack-data.php'), 'SG.WP.eval_decoded_payload', 'SG.WP.eval_decoded_payload', true],
     'plugins/zz/load2.php'        => [$load('uploads/d.php'), 'SG.WP.eval_decoded_payload', 'SG.WP.eval_decoded_payload', true],
     'plugins/zz/module.php'       => ["<?php\n\$x = '$b64'; \$y = gzinflate(base64_" . "decode(\$x)); ev" . "al(\$y);\n", 'SG.WP.eval_decoded_payload', 'SG.WP.eval_decoded_payload', true],

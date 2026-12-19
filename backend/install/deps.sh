@@ -39,7 +39,10 @@ SS_PHP_REQUIRED_EXTS="pdo_sqlite mbstring json posix ctype curl zip"
 
 # Commands the scripts call, by name.
 # rsync: update.sh copies every directory with it.
-SS_REQUIRED_CMDS="sqlite3 python3 crontab unzip rsync"
+# Not sqlite3 (finding 38): install and uninstall read the database through
+# PHP's SQLite since SERV-124 and nothing else runs the command, so a server
+# without a package for it was refused an install for nothing.
+SS_REQUIRED_CMDS="python3 crontab unzip rsync"
 
 # EL 8 ships PHP 7.2 as its default module stream. 8.2 is the newest stream
 # both AlmaLinux 8 and Rocky 8 carry, and is supported upstream to 2026-12.

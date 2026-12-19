@@ -312,6 +312,47 @@ try {
         break;
     }
 
+    // SERV-86 requirement 21: list before acting. `two-signs-list on`, run
+    // a full scan, then `two-signs-list` prints every file it WOULD have
+    // acted on with its signs; `two-signs-list off` returns to acting.
+    // Reading the list is a person's job: one genuine file in it blocks the release.
+    case 'two-signs-list': {
+        $m = $rest[0] ?? '';
+        if ($m === 'on' || $m === 'off') {
+            need_root();
+            Database::setSetting('two_signs_list_only', $m === 'on' ? '1' : '0');
+            out(['two_signs_list_only' => $m]);
+            break;
+        }
+        $rows = Database::fetchAll("SELECT id, file_path, threat_name, detail FROM threats
+                                     WHERE detail LIKE 'List only, not moved: would act%' ORDER BY id LIMIT 100000");
+        foreach ($rows as $r) {
+            echo $r['id'], "\t", $r['file_path'], "\t", $r['threat_name'], "\t", substr((string) $r['detail'], 37), "\n";
+        }
+        fwrite(STDERR, count($rows) . " file(s) would be acted on; list-only is "
+               . ((string) Database::setting('two_signs_list_only', '0') === '1' ? 'on' : 'off') . "\n");
+        break;
+    }
+
+    // SERV-81: `htaccess-clean now <path>` ("Clean now"/"Clean anyway": also
+    // with the setting off, in a billing folder, or held), `htaccess-clean
+    // start-again <path>` (after three strikes), `htaccess-clean plan <path>`
+    // (what would be removed; nothing written).
+    case 'htaccess-clean': {
+        $sub = $rest[0] ?? ''; $p = (string) ($rest[1] ?? '');
+        if ($p === '' || !in_array($sub, ['now', 'start-again', 'plan'], true)) { fail('usage: serverscrub htaccess-clean now|start-again|plan <path>'); }
+        if ($sub === 'plan') { $c = @file_get_contents($p); out($c === false ? ['error' => 'unreadable'] : HtaccessClean::plan($c)); break; }
+        need_root();
+        if ($sub === 'start-again') {
+            Database::query("UPDATE prevent_actions SET reverted_at=? WHERE kind='htaccess_clean_stop' AND path=? AND reverted_at IS NULL", [time(), $p]);
+            out(['started_again' => $p]);
+            break;
+        }
+        $t = Database::fetchOne("SELECT id FROM threats WHERE file_path=? AND status='active' ORDER BY id DESC LIMIT 1", [$p]);
+        out(HtaccessClean::clean($p, (int) ($t['id'] ?? 0), true));
+        break;
+    }
+
     case 'reputation': {
         License::requireValid('IP reputation lookup');
         $ip = $rest[0] ?? ''; if (!valid_ip($ip)) fail('usage: serverscrub reputation <ip>');

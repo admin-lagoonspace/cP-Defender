@@ -776,7 +776,10 @@ $renderScanCard = function () use ($srOn, $srQueued, $srWait, $sr, $reqAt,
           <button class="btn" type="submit" name="scan_now" value="1">Scan my account</button>
         </form>
         <div class="foot" style="margin-top:7px">
-          Checks the files in your home directory for malware. It starts within a
+          Checks every file in your home directory for malware, not only your
+          website: mail only for attachments that can run code, and up to
+          1,000,000 files or 60 minutes. What it finds in your logs, statistics
+          or File Manager trash is shown to you, never moved. It starts within a
           minute and runs in the background; you do not need to keep this page open.
           <?php if ($srUsed > 0): ?>
             You have <?= (int) $srLeft ?> of <?= (int) $srPer ?> scans left for the

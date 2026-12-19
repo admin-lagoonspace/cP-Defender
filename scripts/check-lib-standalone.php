@@ -28,12 +28,27 @@
 $slash = static function (string $p): string { return str_replace('\\', '/', $p); };
 
 $ROOT = $slash(dirname(__DIR__));
-$TMP  = $slash(sys_get_temp_dir()) . '/sg-libload';
-@mkdir($TMP, 0777, true);
+// One folder per run. A fixed %TEMP%/sg-libload/probe.php was shared by
+// every preflight on the machine: with several running at once, one run's
+// probe was overwritten by another's between write and exec, and libs that
+// load fine were reported as broken at random.
+$TMP = '';
+for ($i = 0; $i < 20 && $TMP === ''; $i++) {
+    $try = $slash(sys_get_temp_dir()) . '/sg-libload-' . getmypid() . '-' . bin2hex(random_bytes(6));
+    if (@mkdir($try, 0700)) { $TMP = $try; }
+}
+if ($TMP === '') {
+    echo "  [x] could not create a private temp folder under " . sys_get_temp_dir() . "\n";
+    exit(1);
+}
+register_shutdown_function(static function () use ($TMP) {
+    foreach (glob($TMP . '/*') ?: [] as $f) { @unlink($f); }
+    @rmdir($TMP);
+});
 
 $header = '<?php
 define("SG_ROOT","' . $ROOT . '");
-define("SG_DB",SG_ROOT."/database/check-libload.db");
+define("SG_DB","' . $TMP . '/check-libload.db");
 define("SG_LOGS",SG_ROOT."/logs"); define("SG_TMP",sys_get_temp_dir());
 define("CPANEL_BASE","/usr/local/cpanel"); define("CPANEL_USER","root");
 define("SCAN_MAX_SIZE",52428800); define("SIG_DIR",SG_ROOT."/backend/signatures");

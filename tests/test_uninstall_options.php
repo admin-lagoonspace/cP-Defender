@@ -31,6 +31,15 @@ foreach (['--bogus', '--purge', 'yes'] as $a) {
     t_contains($out, 'nothing was removed', "uninstall.sh $a says nothing was removed");
     t_ok(strpos($out, 'Uninstaller') === false, "uninstall.sh $a stops before the uninstall starts");
 }
+// Finding 38: the documented quarantine flags were refused as unknown (exit 2)
+// since 4.40.4. With --help after them nothing runs, so this is safe as root.
+foreach (['--keep-quarantine', '--delete-quarantine'] as $a) {
+    $o = []; $rc = 0;
+    exec(escapeshellarg($bash) . ' ' . escapeshellarg(str_replace('\\', '/', $sh)) . ' ' . escapeshellarg($a) . ' --help 2>&1', $o, $rc);
+    $out = implode("\n", $o);
+    t_eq(0, $rc, "uninstall.sh $a is accepted, not refused as an unknown option");
+    t_contains($out, $a, "and the usage lists $a");
+}
 // Where the check sits: before the root check and the first removal.
 $src = str_replace("\r\n", "\n", (string) file_get_contents($sh));
 $loop = strpos($src, 'for _sg_arg in "$@"');

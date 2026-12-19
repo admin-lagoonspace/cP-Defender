@@ -50,6 +50,14 @@
  *   - AhrefsBot re-checking 75 dead links was refused: the SEO crawlers
  *     (AhrefsBot, SemrushBot, MJ12bot, DotBot, PetalBot, SeznamBot) are
  *     treated as the search crawlers above, scripts still counted.
+ * Shakaal, 17 Dec 2026 (4.41.2 gaming run), fixed in 4.41.3:
+ *   - Q1: /old-shop/?id=1..70 was one path repeated, so never counted. The
+ *     repeat is now the whole request URI, query string included;
+ *   - Q2: wpscan-style /wp-content/plugins/<slug>/readme.txt ended in .txt and
+ *     never counted. readme/changelog/license files count (README_RX);
+ *   - R4: two dead newsletter links clicked alternately refused an office.
+ *     The last TWO missing pages of an address are remembered; scripts are
+ *     never a repeat, so two shell names alternated (Q4) still count.
  * Every value written into the
  * Apache config is validated here: numbers are clamped, the allow-list keeps
  * IP addresses and CIDR networks only.
@@ -66,6 +74,8 @@ class WAFScanBlock
     public const SCRIPT_RX = '\.(?:php\d?|phtml|phar|asp|aspx|jsp|cgi|pl|py|sh|env|sql|zip|bak|old|tar|gz|rar|7z)$';
     public const CRAWLER_RX = '(?:googlebot|bingbot|applebot|duckduckbot|yandexbot|baiduspider|google-inspectiontool|adsbot-google|mediapartners-google|ahrefsbot|semrushbot|mj12bot|dotbot|petalbot|seznambot)';
     /** A script name with PATH_INFO after it: /shell.php/x.css runs shell.php. */
+    /** Plugin/theme enumeration reads these; a browser never asks for them. */
+    public const README_RX = '/(?:readme|changelog|license)\.(?:txt|md|html?)$';
     public const SCRIPT_PI_RX = '\.(?:php\d?|phtml|phar|pht|phps|cgi|pl|py|asp|aspx|jsp)/';
     /** Server addresses written into the config, at most. */
     public const SELF_MAX = 256;
@@ -225,15 +235,22 @@ class WAFScanBlock
         $r[] = '    # font or media file never; for a self-declared search crawler, anything but scripts.';
         $r[] = '    # A script name with a path after it (/shell.php/x.css runs shell.php) always counts.';
         $r[] = '    SecRule REQUEST_FILENAME "@rx ' . self::STATIC_RX . '" "id:30134,phase:1,pass,nolog,t:none,t:urlDecodeUni,t:lowercase,chain"';
-        $r[] = '        SecRule REQUEST_FILENAME "!@rx ' . self::SCRIPT_PI_RX . '" "t:none,t:urlDecodeUni,t:lowercase,setvar:tx.sg_sb_nocount=1"';
+        $r[] = '        SecRule REQUEST_FILENAME "!@rx ' . self::SCRIPT_PI_RX . '" "t:none,t:urlDecodeUni,t:lowercase,chain"';
+        $r[] = '        SecRule REQUEST_FILENAME "!@rx ' . self::README_RX . '" "t:none,t:urlDecodeUni,t:lowercase,setvar:tx.sg_sb_nocount=1"';
         $r[] = '    SecRule REQUEST_HEADERS:User-Agent "@rx ' . self::CRAWLER_RX . '" "id:30135,phase:1,pass,nolog,t:none,t:lowercase,chain"';
         $r[] = '        SecRule REQUEST_FILENAME "!@rx ' . self::SCRIPT_RX . '" "t:none,t:urlDecodeUni,t:lowercase,chain"';
         $r[] = '        SecRule REQUEST_FILENAME "!@rx ' . self::SCRIPT_PI_RX . '" "t:none,t:urlDecodeUni,t:lowercase,setvar:tx.sg_sb_nocount=1"';
         $r[] = '    # The same missing page again from the same address, straight after: people behind';
         $r[] = '    # one office or carrier address following one dead link. A scanner never repeats.';
         // Kept from phase 1: by phase 5 WordPress's rewrite has made it index.php.
-        $r[] = '    SecAction "id:30137,phase:1,pass,nolog,setvar:tx.sg_sb_path=%{REQUEST_FILENAME}"';
-        $r[] = '    SecRule USER:LAST404 "@streq %{TX.SG_SB_PATH}" "id:30136,phase:1,pass,nolog,t:none,setvar:tx.sg_sb_nocount=1"';
+        // The whole URI: /old-shop/?id=N is a different page every time (Q1).
+        $r[] = '    SecAction "id:30137,phase:1,pass,nolog,setvar:tx.sg_sb_path=%{REQUEST_URI}"';
+        // One of the last two missing pages again, never a script (R4 vs Q4).
+        foreach (['30136' => 'LAST404', '30138' => 'PREV404'] as $id => $var) {
+            $r[] = '    SecRule USER:' . $var . ' "@streq %{TX.SG_SB_PATH}" "id:' . $id . ',phase:1,pass,nolog,t:none,chain"';
+            $r[] = '        SecRule REQUEST_FILENAME "!@rx ' . self::SCRIPT_RX . '" "t:none,t:urlDecodeUni,t:lowercase,chain"';
+            $r[] = '        SecRule REQUEST_FILENAME "!@rx ' . self::SCRIPT_PI_RX . '" "t:none,t:urlDecodeUni,t:lowercase,setvar:tx.sg_sb_nocount=1"';
+        }
         $r[] = '    # Counting, after the response (phase 5). The window is set when a counter is';
         $r[] = '    # created and never renewed: it does not slide.';
         $r[] = '    SecRule &TX:SG_SB_ALLOW "@eq 0" "id:30127,phase:5,pass,nolog,t:none,chain"';
@@ -247,6 +264,7 @@ class WAFScanBlock
         $r[] = '    SecRule &TX:SG_SB_ALLOW "@eq 0" "id:30128,phase:5,pass,nolog,t:none,chain"';
         $r[] = '        SecRule &TX:SG_SB_NOCOUNT "@eq 0" "chain"';
         $r[] = '        SecRule RESPONSE_STATUS "@streq 404" "setvar:user.n404=+1,setvar:resource.n404=+1,setvar:user.n404net=+1,expirevar:user.n404net=' . $W
+             . ',setvar:user.prev404=%{USER.LAST404},expirevar:user.prev404=' . $W
              . ',setvar:user.last404=%{TX.SG_SB_PATH},expirevar:user.last404=' . $W . '"';
         $r[] = '    SecRule USER:N404 "@gt ' . $L . '" "id:30130,phase:5,pass,log,auditlog,t:none,msg:\'ServerScrub: more than ' . $L
              . ' missing pages in ' . $W . ' s from one address; refused for ' . $B . ' s\',setvar:user.block=1,expirevar:user.block=' . $B . ',setvar:user.n404=0"';

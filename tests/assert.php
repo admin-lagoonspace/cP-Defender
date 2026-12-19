@@ -232,6 +232,19 @@ function t_fn_body(string $src, string $name, string $lang = 'js'): string {
  *
  * Do not "improve" this back into something realistic.
  */
+/**
+ * Bytes an antivirus treats as a back door are written to disk only on Linux
+ * (the Docker step). On Windows, Defender flagged the stand-ins the tests
+ * wrote to %TEMP% (18 Dec 2026); the policy is never to touch Defender, so
+ * those cases are not run here and say so. True = skip.
+ */
+function t_hostile_skip(string $what): bool
+{
+    if (PHP_OS_FAMILY !== 'Windows') { return false; }
+    echo "NEEDS-LINUX $what: a back-door stand-in is written only inside Docker\n";
+    return true;
+}
+
 function t_inert_payload(string $note = 'stands in for a malicious file'): string
 {
     return "<?php\n// INERT TEST FIXTURE - " . $note . "\n"

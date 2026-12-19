@@ -20,7 +20,8 @@ What is asserted:
   3. Auto-sizing: with kernel and memory room, the cap becomes the folder
      count plus 20%, and everything is watched; it is bounded by the
      kernel's max_user_watches and by 10% of RAM at 1 KB a watch.
-  4. The upper bound is 2,000,000, not 500,000.
+  4. The upper bound is 5,000,000 (SERV-87; it was 2,000,000, and 500,000
+     before that).
   5. A folder created while running is watched even at the soft cap.
 
 SG_WATCH_TREE_DIRS sizes the filler (default 3,000 so the suite stays fast).
@@ -226,10 +227,12 @@ eq((4000, 'kernel'), (c, why), 'auto-sizing never asks for more than the kernel 
 # Memory binds: 1 GiB RAM -> 10% / 1 KB = 104,857 watches.
 mon.PROC_ROOT = fake_proc(8192 * 1024, 1024 * 1024)
 c, why = mon.watch_ceiling(limits(max_watches=100, autosize=True))
-eq((104857, 'memory'), (c, why), 'auto-sizing spends at most 10% of RAM on watches')
+# SERV-87: the guard counts the monitor's own memory per folder too
+# (1,024 + 300 bytes), so 1 GiB now allows 81,098, not 104,857.
+eq((81098, 'memory'), (c, why), 'auto-sizing spends at most 10% of RAM on watches, kernel and monitor memory together')
 mon.PROC_ROOT = fake_proc(100000000, 1024 * 1024 * 1024)
 c, why = mon.watch_ceiling(limits(max_watches=100, autosize=True))
-eq((2000000, 'bound'), (c, why), 'nothing sizes past 2,000,000 watches')
+eq((5000000, 'bound'), (c, why), 'nothing sizes past 5,000,000 watches (SERV-87)')
 c, why = mon.watch_ceiling(limits(max_watches=5000, autosize=False))
 eq((5000, 'setting'), (c, why), 'with auto-sizing off the operator\'s number is the cap')
 
@@ -244,9 +247,9 @@ eq([], [d for d in high if d not in set(wds.values())][:5],
    'a kernel refusal after the high-risk pass loses ordinary folders only')
 
 # -- 4. The settable bound -----------------------------------------------------
-eq(2000000, mon.WATCH_BOUND, 'rt_max_watches may be set up to 2,000,000 (production needs ~770,000)')
+eq(5000000, mon.WATCH_BOUND, 'rt_max_watches may be set up to 5,000,000 (SERV-87; production needs ~770,000)')
 src = open(DAEMON, encoding='utf-8').read()
-ok("num('rt_max_watches',    20000, 100, WATCH_BOUND)" in src,
+ok("num('rt_max_watches',    20000, WATCH_MIN, WATCH_BOUND)" in src,
    'the custom-profile reader clamps rt_max_watches to WATCH_BOUND, not 500,000')
 
 # -- 5. A folder made while running is watched at the soft cap -----------------

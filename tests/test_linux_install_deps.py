@@ -20,6 +20,7 @@ sources it with a real os-release per supported system and pins what comes
 out, so a wrong name fails here and not on a customer's first install.
 """
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -145,7 +146,8 @@ for key, rel in OS.items():
     ok(tested == '1', '%s is one of the 8 tested systems: installs without asking' % key)
 
     # rsync: update.sh copies every directory with it (15 Dec: without it an update did nothing and said success).
-    want_cmds = ['sqlite', 'python3', 'cronie', 'unzip', 'rsync'] if rhel else ['sqlite3', 'python3', 'cron', 'unzip', 'rsync']
+    # No sqlite: nothing runs the command since SERV-124 (finding 38).
+    want_cmds = ['python3', 'cronie', 'unzip', 'rsync'] if rhel else ['python3', 'cron', 'unzip', 'rsync']
     ok(words(cmds) == want_cmds,
        '%s: the tools come from %s -- on RHEL family "sqlite3" is not a package, and one '
        'unknown name made dnf install nothing at all (got %s)' % (key, ' '.join(want_cmds), cmds))
@@ -286,5 +288,11 @@ ok('quarantine-originals' in UN,
 ok('--delete-quarantine' in UN,
    'deleting the quarantine is an explicit choice, never a side effect')
 ok('ufw' in UN, 'the panel port rule is also removed where ufw manages the firewall')
+
+# Finding 38: install refused ("Commands not found: sqlite3") on a server
+# with no package for a command nothing runs.
+REQ = re.search(r'^SS_REQUIRED_CMDS="([^"]*)"', read('backend/install/deps.sh'), re.M)
+ok(REQ is not None and 'sqlite3' not in REQ.group(1).split(),
+   'sqlite3 is not a required command: install and uninstall read the database through PHP')
 
 sys.exit(1 if _failed else 0)

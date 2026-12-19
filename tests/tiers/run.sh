@@ -41,6 +41,11 @@ trap _cleanup EXIT
 trap '_cleanup; trap - EXIT; echo "RESULT: INTERRUPTED (no verdict, no stamp)"; exit 130' INT
 trap '_cleanup; trap - EXIT; echo "RESULT: INTERRUPTED (no verdict, no stamp)"; exit 143' TERM
 tr -d '\r' < "$TSV" | awk -F'\t' 'NR>1 && NF>=3' > "$WORK/tsv"
+# A row with a tier this script does not run is never run and never
+# required: cross_account_acl, tiered "blocker", was skipped by every gate
+# (finding 43). Refuse the file instead of skipping the row.
+bad=$(awk -F'\t' '$1!="critical" && $1!="major" && $1!="cosmetic" {print "row "$3": tier "$1}' "$WORK/tsv")
+if [[ -n $bad ]]; then echo "tiers.tsv: unknown tier name (use critical, major or cosmetic):"; echo "$bad"; exit 2; fi
 
 # ── the gate stamp: which commit this run judged ─────────────────────────────
 # A full `gate` run on a clean tree leaves its result in the repository's

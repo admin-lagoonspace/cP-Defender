@@ -504,6 +504,10 @@ async function req(method, path, data = null, opts2 = {}) {
     phpAccountSettings:(acct)       => req('GET',  `phphard/account-settings?account=${encodeURIComponent(acct)}`),
     phpApply:          (settings)   => req('POST', 'phphard/apply',         { settings }),
     phpApplyAccount:   (acct, sets) => req('POST', 'phphard/apply-account', { account: acct, settings: sets }),
+    // SERV-90: links between accounts, wp-config.php readable by other accounts (advice only)
+    xacct:             ()           => req('GET',  'phphard/cross-account'),
+    xacctCheck:        ()           => req('POST', 'phphard/cross-account-check', {}),
+    xacctAccept:       (path)       => req('POST', 'phphard/cross-account-accept', { path }),
 
     // Log Analyzer
     // The `logs` module has existed server-side all along; there was simply no

@@ -19,6 +19,7 @@ $S = [
     'remote_code_loader' => [$u . 'r.php', '<?php if (false) { ev~al("?>" . curl_ex~ec($c)); }', 'critical'],
     'eval_encoded_close_tag' => [$u . 'e.php', '<?php if (false) { ev~al("\\77\\x3e" . $x); }', 'critical'],
     'goto_flattened_dropper' => [$u . 'g.php', '<?php goto Xa1b2; Xa1b2: $u = "http://x.invalid/a"; goto Qz9; Qz9: $u = "";', 'critical'],
+    'goto_cloaker' => [$u . 'gc.php', '<?php goto a1; a1: $q = $_SERVER["HTTP_USER_AGENT"]; goto a2; a2: $k = base64_decode("eA=="); goto a3; a3: $r = file_get_contents("http://x.invalid/" . $k); goto a4; a4: $z = 1; goto a5; a5: if (false) { echo $r; }', 'critical'],
     'xncrypt_packed' => [$u . 'x.php', '<?php /* Protection by xNc~rypt */ echo 1;', 'critical'],
     'eval_decoded_payload' => [$u . 'v.php', '<?php if (false) { ev~al(base64~_decode("eA==")); }', 'high'],
     'kit_upload_stub' => [$u . 'k.php', '<?php if (trim($_GET["f"]) == "f") { $n = "../" . $_FILES["u"]["name"]; move_uploaded~_file("", $n); }', 'high'],

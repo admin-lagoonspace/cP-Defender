@@ -168,6 +168,11 @@ class ServerSweep
         if (strpos($r, 'request') !== false || ($st === 'cancelled' && $r === '')) { return 'by request'; }
         if ($st === 'interrupted') { return 'interrupted'; }
         if ($st === 'error') { return 'failed'; }
+        // Finding 34: an incomplete job's stop_reason starts with its own
+        // count ("2 of 2 home dir(s) incomplete: ..."), which after the
+        // summary's count read "stopped: 1 2 of 2 home dir(s)". The files and
+        // the reason are on the Incomplete card.
+        if ($st === 'incomplete') { return 'with files not checked'; }
         return $r !== '' ? $r : $st;
     }
 
@@ -208,7 +213,8 @@ class ServerSweep
             $by = [];
             foreach ($stopped as $s) { $by[$s['reason']] = ($by[$s['reason']] ?? 0) + 1; }
             $parts = [];
-            foreach ($by as $why => $n) { $parts[] = $n . ' ' . $why; }
+            // One scan, one reason: no count in front of it.
+            foreach ($by as $why => $n) { $parts[] = count($stopped) === 1 ? $why : $n . ' ' . $why; }
             $n = count($stopped);
             $summary = ($n === 1 ? 'The last whole-server scan was ' : 'The last ' . $n . ' whole-server scans were ')
                      . (count($by) === 1 && $n > 1 ? 'all ' : '') . 'stopped: ' . implode(', ', $parts) . '.'

@@ -65,8 +65,11 @@ class BruteForce
             ],
             'mail' => [
                 'label' => 'Mail (Exim / Dovecot)',
-                'paths' => ['/var/log/exim_mainlog', '/var/log/maillog'],
+                // mail.log: Debian/Ubuntu (SERV-121).
+                'paths' => ['/var/log/exim_mainlog', '/var/log/maillog', '/var/log/mail.log'],
                 'patterns' => [
+                    // postfix: warning: unknown[IP]: SASL LOGIN authentication failed
+                    '/\[(?P<ip>[0-9a-fA-F:.]+)\]: SASL \S+ authentication failed/i',
                     // dovecot_login authenticator failed for (x) [IP]: 535 ...
                     '/authenticator failed for[^\[]*\[(?P<ip>[0-9a-fA-F:.]+)\][^\n]*535/i',
                     // dovecot: auth: ... rip=IP ... (auth failed)
@@ -75,10 +78,15 @@ class BruteForce
             ],
             'ftp' => [
                 'label' => 'FTP',
+                // Narrowed to the FTP server found: see ftpServer() (SERV-122).
                 'paths' => ['/var/log/messages', '/var/log/syslog'],
                 'patterns' => [
                     // pure-ftpd: (?@IP) [WARNING] Authentication failed for user [x]
                     '/pure-ftpd:\s*\(\?@(?P<ip>[0-9a-fA-F:.]+)\)[^\n]*Authentication failed/i',
+                    // vsftpd: [pid n] [user] FAIL LOGIN: Client "::ffff:IP"
+                    '/\[(?P<user>[^\]\s]+)\] FAIL LOGIN: Client "(?:::ffff:)?(?P<ip>[0-9a-fA-F:.]+)"/',
+                    // proFTPD: proftpd[n] host (name[IP]) - USER x (Login failed): ...
+                    '/proftpd\[\d+\][^\n]*\[(?P<ip>[0-9a-fA-F:.]+)\]\)[^\n]*USER (?P<user>\S+)(?::[^\n]*no such user| \(Login failed\))/i',
                 ],
             ],
         ];
@@ -236,13 +244,42 @@ class BruteForce
 
     // ── Reading the logs ─────────────────────────────────────────────────────
 
+    /** FTP servers whose failed logins are understood: name => [config files, own logs]. */
+    public const FTP_SERVERS = [
+        'pure-ftpd' => [['/etc/pure-ftpd.conf', '/etc/pure-ftpd/pure-ftpd.conf', '/usr/sbin/pure-ftpd'], []],
+        'vsftpd'    => [['/etc/vsftpd.conf', '/etc/vsftpd/vsftpd.conf'], ['/var/log/vsftpd.log']],
+        'proftpd'   => [['/etc/proftpd.conf', '/etc/proftpd/proftpd.conf'], ['/var/log/proftpd/proftpd.log']],
+    ];
+
+    /**
+     * The FTP server installed, if it is one we understand; null otherwise.
+     * Then the FTP source is "not watched", never "no failures" (SERV-122).
+     * SG_SYS_ROOT prefixes the paths in tests.
+     */
+    public static function ftpServer(): ?string
+    {
+        $root = rtrim((string) getenv('SG_SYS_ROOT'), '/');
+        foreach (self::FTP_SERVERS as $name => [$marks]) {
+            foreach ($marks as $m) { if (file_exists($root . $m)) { return $name; } }
+        }
+        return null;
+    }
+
     /** The readable path for a source, or null. */
     public static function sourcePath(string $key): ?string
     {
         $src = self::sources()[$key] ?? null;
         if ($src === null) { return null; }
-
         $override = (string) (Database::setting('bf_log_' . $key, '') ?? '');
+        // An operator's own path (bf_log_ftp) is read as given. Otherwise only
+        // the FTP server found decides where to look.
+        if ($key === 'ftp' && $override === '') {
+            $srv = self::ftpServer();
+            if ($srv === null) { return null; }
+            $root = rtrim((string) getenv('SG_SYS_ROOT'), '/');
+            $src['paths'] = array_map(function ($p) use ($root) { return $root . $p; },
+                                      array_merge(self::FTP_SERVERS[$srv][1], $src['paths']));
+        }
         $paths    = $override !== '' ? array_merge([$override], $src['paths']) : $src['paths'];
 
         foreach ($paths as $p) {
@@ -668,6 +705,11 @@ class BruteForce
                 'label'     => $src['label'],
                 'log_found' => $path !== null,
                 'log_path'  => $path,
+                // Why nothing is read, when nothing is.
+                'not_watched' => $path !== null ? null
+                    : ($key === 'ftp' && self::ftpServer() === null && (string) (Database::setting('bf_log_ftp', '') ?? '') === ''
+                        ? 'not watched: no FTP server this version understands (pure-ftpd, vsftpd, proFTPD)'
+                        : 'not watched: no readable log found'),
                 'attempts_24h' => (int) (Database::fetchOne(
                     'SELECT COUNT(*) c FROM brute_force_attempts WHERE service=? AND attempted_at >= ?',
                     [$key, $day])['c'] ?? 0),

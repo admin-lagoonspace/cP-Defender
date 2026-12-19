@@ -57,13 +57,20 @@ foreach (['detectiononly', 'on'] as $mode) {
     t_ok(strpos($c, '"@streq %{SERVER_ADDR}" "id:30133,') !== false, "$mode: and so is a request from the very address it was sent to");
     // Changed on purpose (17 Dec): the setvar moved to the last link of a chain
     // that first rules out a script name with PATH_INFO (/x.php/x.css).
-    t_ok(preg_match('/id:30134,phase:1,[^"]*chain"\s*\n\s*SecRule REQUEST_FILENAME "!@rx [^"]*php[^"]*\/"[^\n]*sg_sb_nocount=1/', $c) === 1 && strpos($c, '\.(?:jpe?g|png|gif|webp') !== false,
+    // Changed on purpose again (4.41.3): a third link keeps readme/changelog
+    // files counted (wpscan's plugin enumeration, Shakaal Q2).
+    t_ok(preg_match('/id:30134,phase:1,[^"]*chain"\s*\n\s*SecRule REQUEST_FILENAME "!@rx [^"]*php[^"]*\/"[^\n]*chain"\s*\n\s*SecRule REQUEST_FILENAME "!@rx [^"]*readme[^"]*"[^\n]*sg_sb_nocount=1/', $c) === 1 && strpos($c, '\.(?:jpe?g|png|gif|webp') !== false,
          "$mode: missing images, styles, scripts and fonts are marked not counted on the request as sent (one shop page with 70 dead thumbnails refused its shopper)");
     t_ok(preg_match('/id:30135,phase:1,[^"]*chain"\s*\n\s*SecRule REQUEST_FILENAME "!@rx [^"]*php[^"]*\$"[^\n]*chain"\s*\n\s*SecRule REQUEST_FILENAME "!@rx [^"]*php[^"]*\/"[^\n]*sg_sb_nocount=1/', $c) === 1,
          "$mode: a self-declared crawler is counted for scripts only (Googlebot re-checking 75 dead permalinks was refused)");
     t_ok(strpos($c, 'ahrefsbot|semrushbot') !== false, "$mode: SEO crawlers are crawlers (AhrefsBot re-checking 75 dead links was refused for 10 min)");
-    t_ok(strpos($c, 'id:30137,phase:1,pass,nolog,setvar:tx.sg_sb_path=%{REQUEST_FILENAME}') !== false
-         && preg_match('/SecRule USER:LAST404 "@streq %\{TX\.SG_SB_PATH\}" "id:30136,phase:1,[^"]*setvar:tx\.sg_sb_nocount=1"/', $c) === 1
+    // Changed on purpose (4.41.3): the repeat is the whole URI, the last two
+    // are remembered, and a script is never a repeat (Shakaal Q1, R4, Q4).
+    t_ok(strpos($c, 'id:30137,phase:1,pass,nolog,setvar:tx.sg_sb_path=%{REQUEST_URI}') !== false
+         && preg_match('/SecRule USER:LAST404 "@streq %\{TX\.SG_SB_PATH\}" "id:30136,phase:1,[^"]*chain"\s*\n\s*SecRule REQUEST_FILENAME "!@rx [^"]*php[^"]*\$"[^\n]*chain"\s*\n\s*SecRule REQUEST_FILENAME "!@rx [^"]*php[^"]*\/"[^\n]*sg_sb_nocount=1/', $c) === 1
+         && strpos($c, 'SecRule USER:PREV404 "@streq %{TX.SG_SB_PATH}" "id:30138,') !== false
+         && strpos($c, 'setvar:user.prev404=%{USER.LAST404},expirevar:user.prev404=') !== false
+         && strpos($c, '(?:readme|changelog|license)') !== false
          && strpos($c, 'setvar:user.last404=%{TX.SG_SB_PATH},expirevar:user.last404=') !== false,
          "$mode: the same dead page again from one address does not count (65 clicks behind one office address refused every site)");
     t_eq(3, preg_match_all('/SecRule &TX:SG_SB_NOCOUNT "@eq 0" "chain"/', $c), "$mode: all three counting rules skip what is not counted");

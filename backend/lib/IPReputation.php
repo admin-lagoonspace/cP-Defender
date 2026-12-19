@@ -6,6 +6,7 @@
  * because writeAll() catches Throwable per account. require_once is
  * idempotent and safe across the cycles these classes form. */
 require_once __DIR__ . '/Database.php';
+require_once __DIR__ . '/GeoCountry.php';
 
 /**
  * ServerScrub — IP Reputation & RBL Checker
@@ -95,24 +96,21 @@ class IPReputation {
         return (int) ($data['data']['abuseConfidenceScore'] ?? 0);
     }
 
+    /**
+     * From the local DB-IP table (SERV-100). It asked ip-api.com, over plain
+     * HTTP with the visitor's address, on terms that forbid commercial use.
+     * 'XX' when unknown, as before.
+     */
     private function getCountry(string $ip): string {
-        // Use GeoIP if available (MaxMind or ip-api free)
-        $ctx = stream_context_create(['http' => ['timeout' => 3]]);
-        $resp = @file_get_contents("http://ip-api.com/json/$ip?fields=countryCode", false, $ctx);
-        if ($resp) {
-            $d = json_decode($resp, true);
-            return $d['countryCode'] ?? 'XX';
-        }
-        return 'XX';
+        $cc = GeoCountry::lookup($ip);
+        return $cc !== '' ? $cc : 'XX';
     }
 
+    /**
+     * Not looked up any more: it came from the same ip-api.com request, and
+     * no local ASN table ships yet. '' is shown as a dash.
+     */
     private function getASN(string $ip): string {
-        $ctx = stream_context_create(['http' => ['timeout' => 3]]);
-        $resp = @file_get_contents("http://ip-api.com/json/$ip?fields=as", false, $ctx);
-        if ($resp) {
-            $d = json_decode($resp, true);
-            return $d['as'] ?? '';
-        }
         return '';
     }
 

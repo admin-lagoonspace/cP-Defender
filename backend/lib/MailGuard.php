@@ -982,6 +982,31 @@ class MailGuard
             }
         }
 
+        // The stale-queue clean-up (MailQueue::pruneStale). Off for new
+        // installs (SERV-101); this is the switch, and the age it deletes at.
+        if (array_key_exists('queue_autodelete', $in)) {
+            $v = !empty($in['queue_autodelete']) ? '1' : '0';
+            Database::setSetting('mq_autodelete', $v);
+            $saved['queue_autodelete'] = $v;
+        }
+        if (array_key_exists('queue_max_age_hours', $in)) {
+            $raw = $in['queue_max_age_hours'];
+            if (!is_numeric($raw)) {
+                $rejected['queue_max_age_hours'] = 'not a number';
+            } else {
+                $asked   = (int)$raw;
+                // Same clamp pruneStale() applies, so the panel shows the age
+                // that will actually be used.
+                $clamped = max(24, min(8760, $asked));
+                Database::setSetting('mq_max_age_hours', (string)$clamped);
+                $saved['queue_max_age_hours'] = (string)$clamped;
+                if ($clamped !== $asked) {
+                    $rejected['queue_max_age_hours'] = sprintf(
+                        'adjusted from %d to %d hours', $asked, $clamped);
+                }
+            }
+        }
+
         if (array_key_exists('exempt', $in)) {
             // Account names only. An unchecked string here would end up in the
             // exemption list, and an exemption that matches more than intended
@@ -1028,6 +1053,10 @@ class MailGuard
             'frozen'      => self::frozenThreshold(),
             'exempt'      => implode(', ', self::exemptAccounts()),
             'retain_days' => max(7, min(365, (int)Database::setting('mg_retain_days', '60'))),
+            // Missing row is OFF, as in pruneStale() and the scheduler.
+            'queue_autodelete'    => (Database::setting('mq_autodelete', '0') ?? '0') === '1',
+            'queue_max_age_hours' => max(24, min(8760,
+                (int)(Database::setting('mq_max_age_hours', '72') ?? 72))),
             // Shown next to each field so the clamps are visible BEFORE a value
             // is rejected, not after.
             'ranges'      => [
@@ -1035,6 +1064,7 @@ class MailGuard
                 'queue'       => [100, 1000000],
                 'frozen'      => [10, 100000],
                 'retain_days' => [7, 365],
+                'queue_max_age_hours' => [24, 8760],
             ],
         ];
     }

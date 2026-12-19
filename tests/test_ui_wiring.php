@@ -85,10 +85,13 @@ t_contains($app, 'function saveMonitorSettings', 'saveMonitorSettings() exists')
 
 // It must send every limit, or a field silently does nothing.
 foreach (['rt_profile', 'rt_max_files_per_sec', 'rt_max_file_size_mb', 'rt_nice',
-          'rt_max_watches', 'rt_debounce_seconds', 'rt_exclude_dirs',
+          'rt_debounce_seconds', 'rt_exclude_dirs',
           'cpu_limit_percent', 'rt_poll_interval'] as $key) {
     t_contains($app, $key . ':', "saveMonitorSettings() sends {$key}");
 }
+// SERV-87: the folder limit only when the operator edited it.
+t_contains($app, "watchPayload('set-rt-watches', payload)", 'saveMonitorSettings() sends rt_max_watches when it was edited');
+t_contains($app, 'payload.rt_max_watches =', 'under the key the daemon reads');
 
 // Failure must be visible in the section, not just swallowed.
 t_contains($app, "'Not saved — '", 'a failed save is reported in place');

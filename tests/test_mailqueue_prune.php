@@ -81,8 +81,12 @@ t_eq(72, MailQueue::pruneStale(72)['max_age_hours'],
 $dbsrc = (string) file_get_contents($repo . '/backend/lib/Database.php');
 t_contains($dbsrc, "'mq_max_age_hours', '72'",
      'and 72 hours is what a server gets without being configured');
-t_contains($dbsrc, "'mq_autodelete', '1'",
-     'switched on, or none of this happens');
+// SERV-101 reversed the default: seeded OFF for new installs, switched on from
+// Mail Settings. A server that already has the row keeps it (INSERT OR IGNORE);
+// test_mailqueue_autodelete_switch.php covers both.
+t_contains($dbsrc, "'mq_autodelete', '0'",
+     'seeded OFF for new installs -- deleting mail is opt-in, never a side '
+   . 'effect of installing');
 
 // ── Selection: what would be deleted, from a real queue listing ────────────
 //

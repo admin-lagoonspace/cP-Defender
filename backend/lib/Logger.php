@@ -17,6 +17,9 @@ class Logger {
         $ts   = date('Y-m-d H:i:s');
         $line = "[$ts] [$level] $msg\n";
         $file = SG_LOGS . '/' . date('Y-m-d') . '.log';
+        // Finding 52: a process outliving an uninstall made the install
+        // folder again by making its logs folder. Not once it is going.
+        if (defined('SG_ROOT') && (is_file(SG_ROOT . '/.uninstalling') || !is_dir(SG_ROOT))) return;
         if (!is_dir(SG_LOGS)) mkdir(SG_LOGS, 0750, true);
         file_put_contents($file, $line, FILE_APPEND | LOCK_EX);
     }

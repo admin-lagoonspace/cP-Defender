@@ -46,8 +46,7 @@
   <div class="plate price-plate">
     <div>
       <p class="price">$10 CAD</p>
-      <p class="price-unit">per server, per month. Unlimited accounts and sites on it,
-        with or without cPanel.</p>
+      <p class="price-unit">per server, per month. Unlimited cPanel accounts on it.</p>
       <a class="btn btn-signal btn-lg" href="https://clientarea.lagoonspace.net/cart.php?a=add&amp;pid=29">Order now</a>
       <p class="fine">Billed monthly. One licence per server. A first install runs for
         3 days without a licence key.</p>
@@ -55,15 +54,14 @@
     <div>
       <h2>Included</h2>
       <ul class="included">
-        <li><span class="led"></span>Unlimited cPanel accounts, or sites on a plain
-          Linux server</li>
+        <li><span class="led"></span>Unlimited cPanel accounts on that server</li>
         <li><span class="led"></span>Malware scanning, quarantine and verdicts</li>
         <li><span class="led"></span>Firewall with CSF integration</li>
         <li><span class="led"></span>Brute force protection and bot shield</li>
         <li><span class="led"></span>Web application firewall (OWASP CRS)</li>
         <li><span class="led"></span>Mail queue and outbound spam monitoring</li>
         <li><span class="led"></span>Rootkit, file integrity and CMS version checks</li>
-        <li><span class="led"></span>A security page for every cPanel user (cPanel servers)</li>
+        <li><span class="led"></span>A security page for every cPanel user</li>
         <li><span class="led"></span>Updates in place, settings preserved</li>
       </ul>
     </div>
@@ -94,19 +92,12 @@
       </div>
       <div class="row">
         <h3>What do I need on the server?</h3>
-        <p>Either cPanel or WHM on AlmaLinux, Rocky, CloudLinux or CentOS, or a Linux
-           server without cPanel: AlmaLinux 8 or 9, Rocky Linux 8 or 9, Debian 12 or 13,
-           Ubuntu 22.04 or 24.04. On cPanel, if CSF is installed ServerScrub uses it; if
-           not, the installer adds cPanel's <code>cpanel-csf</code>, left in CSF's TESTING mode,
-           where blocks are not enforced, until you review it and switch it live. Pass
-           <code>--no-csf</code> and ServerScrub manages nftables, firewalld or iptables itself.
-           Without cPanel it uses CSF if you already run it and never installs it.</p>
-      </div>
-      <div class="row">
-        <h3>Does it cost the same without cPanel?</h3>
-        <p>Yes. The same $10 CAD per server per month, the same 3-day first install
-           without a key, and the same licence. Some modules need cPanel, Apache or Exim;
-           the Features page lists them.</p>
+        <p>cPanel or WHM on a RHEL-family system: AlmaLinux, Rocky, CloudLinux or
+           CentOS. If CSF is installed, ServerScrub uses it. If not, the installer adds
+           cPanel's <code>cpanel-csf</code>, left in CSF's TESTING mode, where blocks are
+           not enforced, until you review it and switch it live. Pass
+           <code>--no-csf</code> and ServerScrub manages nftables, firewalld or iptables
+           itself.</p>
       </div>
       <div class="row">
         <h3>Will it fight my existing setup?</h3>
@@ -134,11 +125,15 @@
       </div>
       <div class="row">
         <h3>How do I remove it?</h3>
-        <p><code>uninstall.sh</code> removes the application, its database, its cron entries and
-           its WHM and cPanel registrations. It keeps the quarantine unless you tell it
-           to delete it, and writes a list of where each quarantined file came from to
-           <code>/root</code> before the database goes. With CSF, its <code>csf.deny</code> entries are left
-           in place too.</p>
+        <p><code>uninstall.sh</code> removes the application, its database, its cron
+           entries and its WHM and cPanel registrations. The quarantine is left on disk when
+           it is outside <code>/usr/local/serverscrub</code>, which is the default, because
+           deleting the evidence of a compromise on the way out is not a decision an
+           uninstaller should make for you. With the database gone, ServerScrub can no longer
+           restore those files or say where they came from, so back up the database and the
+           quarantine before you uninstall; <code>serverscrub quarantine status</code> shows
+           where yours is. With CSF, its <code>csf.deny</code> entries are left in place
+           too.</p>
       </div>
     </div>
   </div>
@@ -161,7 +156,7 @@
     <div class="foot-grid">
       <div class="foot-brand">
         <img src="/assets/img/logo.svg?v=f397e2a1" alt="ServerScrub" width="228" height="40">
-        <p>Server security for cPanel and plain Linux. One agent, one licence per server.</p>
+        <p>Server security for cPanel and WHM. One agent, one licence per server.</p>
       </div>
       <nav aria-label="Product">
         <p class="foot-h">Product</p>

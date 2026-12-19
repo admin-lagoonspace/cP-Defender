@@ -407,7 +407,7 @@ class Prevent
         } else {
             $tid = (int) ($a['threat_id'] ?? 0);
             if ($tid <= 0) { return ['success' => false, 'error' => 'this action kept no copy'];  }
-            if (in_array($a['kind'], ['core_restore', 'wpconfig_repair', 'official_restore'], true)) {
+            if (in_array($a['kind'], ['core_restore', 'wpconfig_repair', 'official_restore', 'htaccess_clean'], true)) {
                 $now = is_file($path) ? AccountRead::sha256($path) : false;
                 if ($now === false || !hash_equals((string) $a['new_hash'], $now)) {
                     return ['success' => false, 'error' => 'the file has changed since the repair; restore the backup by hand (finding #' . $tid . ')'];

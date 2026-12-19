@@ -151,14 +151,24 @@ for p in paths:
     out[p] = {'threat_name': r[0], 'status': r[1]} if r else None
 # A file that was removed before and is back: the name gains '.recurring'.
 calls = []
-m.apply_policy = lambda *a: calls.append(a[3])
+real = m.apply_policy
+m.apply_policy = lambda *a: calls.append(a[1])
 m._seen_before = lambda p: True
 back = [p for p in paths if out[p] and m.heuristic(p, open(p, 'rb').read() if os.path.exists(p) else b'')
         and m.heuristic(p, open(p, 'rb').read())[0] in m.REPORT_RULES]
 for p in back:
     m.handle(c, p)
 m.packages_due(c, None, time.time() + 1000)
-out['back'] = [len(back), len(calls), len(m._prevent_pending)]
+# SERV-86: TwoSigns rules go to apply-policy by design; only those may.
+two = [p for p in back if m.heuristic(p, open(p, 'rb').read())[0] in m.TWO_SIGN_RULES]
+out['back'] = [len(back), len(m._prevent_pending)]
+out['handed'] = [sorted(set(calls)) == sorted(two), len(calls), len(two)]
+# End to end: the real policy, on the files that came back, leaves every one.
+m.apply_policy = real
+for p in back:
+    m.handle(c, p)
+m.prevent_flush(c)
+out['back_left'] = [p for p in back if not os.path.exists(p)]
 print(json.dumps(out))
 PY
 );
@@ -170,6 +180,12 @@ $theirs = json_decode((string) end($lines), true);
 t_ok(is_array($theirs), 'the monitor ran every case' . (is_array($theirs) ? '' : ': ' . substr((string) @file_get_contents("$root/err"), -600)));
 if (is_array($theirs)) {
     $left = count(array_filter($CASES, function ($c) { return $c[3] === 'left'; }));
-    t_eq([$left, 0, 0], $theirs['back'], 'a review finding on a file that came back is still not handed to the policy');
+    // Changed on purpose (Shakaal 2 #33, SERV-86): was [$left, 0, 0]. The
+    // monitor hands the TwoSigns rules to apply-policy, which judges them;
+    // every other review finding is still not handed over, and the real
+    // policy leaves all of them in place.
+    t_eq([$left, 0], $theirs['back'], 'every review finding that came back is seen, and none waits to be taken');
+    t_ok(($theirs['handed'][0] ?? false) === true, 'only TwoSigns rules are handed to the policy (' . ($theirs['handed'][1] ?? '?') . ' calls, ' . ($theirs['handed'][2] ?? '?') . ' TwoSigns files)');
+    t_eq([], $theirs['back_left'] ?? null, 'and the real policy leaves every file that came back in place');
     $judge('the monitor:', $paths, function (string $p) use ($theirs) { return $theirs[$p] ?? null; });
 }

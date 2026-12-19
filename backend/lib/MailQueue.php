@@ -519,7 +519,8 @@ class MailQueue
      */
     public static function pruneStale(?int $maxAgeHours = null, ?int $cap = null): array
     {
-        $enabled = (Database::setting('mq_autodelete', '1') ?? '1') === '1';
+        // Missing row reads as OFF, matching the seed (SERV-101).
+        $enabled = (Database::setting('mq_autodelete', '0') ?? '0') === '1';
 
         $hours = $maxAgeHours !== null
             ? $maxAgeHours

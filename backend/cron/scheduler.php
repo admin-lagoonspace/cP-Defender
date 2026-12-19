@@ -27,6 +27,15 @@
  */
 
 if (PHP_SAPI !== 'cli') { fwrite(STDERR, "scheduler: CLI only\n"); exit(2); }
+// Finding 52: a tick that starts while ServerScrub is uninstalled must not run.
+// Uninstall writes this marker before it removes anything; a tree that is
+// already gone is the same answer.
+function sgUninstalling(): bool
+{
+    $root = dirname(__DIR__, 2);
+    return is_file($root . '/.uninstalling') || !is_file($root . '/backend/config/config.php');
+}
+if (sgUninstalling()) { fwrite(STDERR, "scheduler: ServerScrub is being uninstalled; not running\n"); exit(3); }
 
 require_once __DIR__ . '/../config/config.php';
 require_once SG_ROOT . '/backend/lib/Database.php';
@@ -37,6 +46,8 @@ require_once SG_ROOT . '/backend/lib/Updater.php';
 require_once SG_ROOT . '/backend/lib/PanelAccess.php';
 require_once SG_ROOT . '/backend/lib/Scanner.php';
 require_once SG_ROOT . '/backend/lib/IPReputation.php';
+require_once SG_ROOT . '/backend/lib/GeoCountry.php';
+require_once SG_ROOT . '/backend/lib/HtaccessClean.php';
 // Used by the iprep task to check this server's own addresses. Calling a
 // class the scheduler never required is a fatal error at 03:00, in cron,
 // where nobody is looking.
@@ -84,6 +95,8 @@ require_once SG_ROOT . '/backend/lib/Prevent.php';
 require_once SG_ROOT . '/backend/lib/CoreIntegrity.php';
 require_once SG_ROOT . '/backend/lib/WpConfigRepair.php';
 require_once SG_ROOT . '/backend/lib/PreventReport.php';
+// Links between accounts and readable wp-config.php, daily advice (SERV-90).
+require_once SG_ROOT . '/backend/lib/CrossAccount.php';
 
 $force  = null;
 $dryRun = false;
@@ -284,6 +297,9 @@ $tasks = [
             // Re-check the addresses that have actually attacked this server
             // recently. Re-checking the whole historical table would grow
             // without bound and mostly re-confirm stale entries.
+            // The local country table (SERV-100): refreshed monthly, here,
+            // never per lookup.
+            slog('  country database: ' . GeoCountry::refreshIfStale());
             $rep  = new IPReputation();
             $rows = Database::fetchAll(
                 "SELECT DISTINCT source_ip FROM security_events
@@ -833,7 +849,7 @@ $tasks = [
         'time'     => '00:00',
         'day'      => 0,
         'run'      => function () {
-            if ((string) setting('mq_autodelete', '1') !== '1') {
+            if ((string) setting('mq_autodelete', '0') !== '1') {
                 return true;   // off by configuration; nothing to retry
             }
 
@@ -894,6 +910,23 @@ $tasks = [
                 // emitted first.
                 slog('  (could not record the event: ' . $e->getMessage() . ')');
             }
+            return true;
+        },
+    ],
+
+    // SERV-90: can one hacked site read another customer's database
+    // password? Apache following links between accounts plus a wp-config.php
+    // other accounts can read. Advice only, kept for the PHP Hardening page;
+    // bounded by CrossAccount (5,000 sites, 60 s, sites from discovery).
+    'xacct' => [
+        'schedule' => 'daily',
+        'time'     => '05:10',
+        'day'      => 0,
+        'run'      => function () {
+            $r = CrossAccount::check();
+            slog('  cross-account: link protection ' . $r['link']['state'] . ', '
+               . count($r['wp']['readable']) . ' wp-config.php readable by other accounts'
+               . ($r['wp']['cut'] ? ', ' . $r['wp']['cut'] . ' sites not checked' : ''));
             return true;
         },
     ],
@@ -969,6 +1002,18 @@ $tasks = [
             if ($r['checked'] || $r['requeued']) {
                 slog('  core queue: ' . $r['checked'] . ' checked, ' . $r['requeued'] . ' file(s) looked at again');
             }
+        },
+    ],
+
+    // .htaccess files waiting to have the attacker's lock removed (SERV-81).
+    // The monitor only queues them, so it is never kept waiting on the site check.
+    'htclean' => [
+        'schedule' => 'every',
+        'time'     => '00:00',
+        'day'      => 0,
+        'run'      => function () {
+            $r = HtaccessClean::runQueue();
+            if ($r['cleaned'] || $r['other']) { slog('  .htaccess cleaning: ' . $r['cleaned'] . ' cleaned, ' . $r['other'] . ' held or waiting'); }
         },
     ],
 
@@ -1142,6 +1187,7 @@ if (!$dryRun) {
 }
 
 foreach ($tasks as $name => $t) {
+    if (sgUninstalling()) { fwrite(STDERR, "scheduler: uninstall started; stopping before $name\n"); break; }
     $due = $force === $name
         ? true
         : ($force === null && isDue($name, $t['schedule'], $now, $t['time'], $t['day']));

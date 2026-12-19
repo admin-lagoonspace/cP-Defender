@@ -529,6 +529,65 @@ class OfficialChecksums
         return null;
     }
 
+    /** Earlier versions asked about per plugin (SERV-133). */
+    public const EARLIER_MAX = 5;
+    /** How long the list of a plugin's versions is kept: a day. */
+    public const VERSIONS_TTL = 86400;
+
+    /**
+     * SERV-133: the earlier version of this plugin whose official list has
+     * this path (any content), or null. A file a plugin shipped before and
+     * dropped is left behind whenever the plugin is updated by copying over
+     * it -- creative-mail 1.6.0 shipped vendor/phpstan/phpstan/bootstrap.php,
+     * 1.6.9 does not, and 4.41.2 quarantined the copy left on a site.
+     * Lists already cached are read first (no request); then at most
+     * EARLIER_MAX versions below the installed one, newest first, inside the
+     * same daily wordpress.org limit. Unreachable: null (unknown).
+     */
+    public static function inEarlierPackage(string $path): ?string
+    {
+        $p = str_replace('\\', '/', $path);
+        if (strpos($p, '/../') !== false || !preg_match(self::PLUGIN_FILE, $p, $m)) { return null; }
+        $slug = $m[2]; $rel = $m[3];
+        if (!preg_match('/^[A-Za-z0-9._-]+$/D', $slug)) { return null; }
+        $installed = self::pluginVersion($m[1] . $m[2], $slug);
+        if ($installed === null) { return null; }
+        $older = function (string $v) use ($installed): bool { return $v !== $installed && version_compare($v, $installed, '<'); };
+        foreach ((array) @glob(self::cacheDir() . '/' . $slug . '/*.json') as $f) {
+            $v = basename((string) $f, '.json');
+            if ($older($v) && isset(self::pluginList($slug, $v)[$rel])) { return $v; }
+        }
+        $vs = array_values(array_filter(self::releases($slug), $older));
+        usort($vs, function ($a, $b) { return version_compare($b, $a); });
+        foreach (array_slice($vs, 0, self::EARLIER_MAX) as $v) {
+            if (isset(self::pluginList($slug, $v)[$rel])) { return $v; }
+        }
+        return null;
+    }
+
+    /** Version numbers wordpress.org lists for a plugin (cached a day); [] when unknown. @return string[] */
+    private static function releases(string $slug): array
+    {
+        $f = self::cacheDir() . '/' . $slug . '/versions';
+        if (is_file($f) && time() - (int) @filemtime($f) < self::VERSIONS_TTL) {
+            return array_values(array_filter(explode("\n", (string) @file_get_contents($f))));
+        }
+        if (self::$runReqs >= self::REQ_PER_RUN) { return []; }
+        self::$runReqs++;
+        $base = rtrim(getenv('SG_WPORG_API') ?: 'https://api.wordpress.org', '/');
+        $r = CoreIntegrity::fetch($base . '/plugins/info/1.0/' . rawurlencode($slug) . '.json', 'plugin_sums_http', self::REQ_PER_DAY);
+        $j = $r['body'] === null ? null : json_decode($r['body'], true);
+        if (!is_array($j) || ($j['slug'] ?? null) !== $slug) { return []; }
+        $out = [];
+        foreach (array_keys((array) ($j['versions'] ?? [])) as $v) {
+            if (is_string($v) && $v !== 'trunk' && preg_match('/^[0-9A-Za-z._-]{1,32}$/D', $v)) { $out[] = $v; }
+            if (count($out) >= 2000) { break; }
+        }
+        if (!is_dir(dirname($f))) { @mkdir(dirname($f), 0700, true); }
+        @file_put_contents($f, implode("\n", $out));
+        return $out;
+    }
+
     /** ['version'=>..., 'sums'=>rel=>md5] for a WordPress root, or null. */
     private static function coreList(string $root): ?array
     {

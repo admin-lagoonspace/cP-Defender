@@ -27,12 +27,23 @@ class BotShield {
         '/Googlebot|Bingbot|Slurp|DuckDuckBot|Baiduspider|YandexBot|facebot|ia_archiver|Twitterbot/i',
     ];
 
-    /** Access log locations to try, in order */
-    private array $logPaths = [
-        '/var/log/apache2/access.log',
+    /**
+     * Access log locations to try, in order. /var/log/httpd is plain Apache on
+     * AlmaLinux/Rocky/RHEL (SERV-118): without it bot shield read nothing there.
+     * SG_BOT_LOGS (comma-separated) replaces the list in tests.
+     */
+    public const LOG_PATHS = [
         '/usr/local/apache/logs/access_log',
+        '/var/log/httpd/access_log',
+        '/var/log/apache2/access.log',
         '/var/log/nginx/access.log',
     ];
+
+    public static function logPaths(): array
+    {
+        $e = getenv('SG_BOT_LOGS');
+        return $e !== false && $e !== '' ? explode(',', $e) : self::LOG_PATHS;
+    }
 
     public function __construct() {
         $this->ensureSchema();
@@ -74,12 +85,22 @@ class BotShield {
         )['c'];
         $whitelisted   = Database::fetchOne("SELECT COUNT(*) as c FROM bot_whitelist")['c'];
         $lastParse     = Database::setting('bot_last_requests_analyzed', '0');
+        $log           = (string) Database::setting('bot_log_file', '');
 
         return [
             'bots_blocked_today'  => (int) $blockedToday,
             'total_blocked'       => (int) $totalBlocked,
             'whitelisted'         => (int) $whitelisted,
             'requests_analyzed'   => (int) $lastParse,
+            // '' = never looked; 'none' = no access log readable, so the zero
+            // above means nothing was read, not that no bots came.
+            'log_file'            => $log === 'none' ? null : ($log !== '' ? $log : null),
+            'log_missing'         => $log === 'none',
+            // A log was found but held nothing (finding 36): on cPanel traffic
+            // goes to the domlogs and Apache's own access_log is often 0 bytes.
+            // Read nothing is not "no bots".
+            'log_empty'           => $log !== '' && $log !== 'none' && (int) $lastParse === 0,
+            'log_tried'           => self::logPaths(),
         ];
     }
 
@@ -169,7 +190,7 @@ class BotShield {
 
     public function analyzeLogs(): array {
         $logFile = null;
-        foreach ($this->logPaths as $path) {
+        foreach (self::logPaths() as $path) {
             if (file_exists($path) && is_readable($path)) {
                 $logFile = $path;
                 break;
@@ -178,7 +199,10 @@ class BotShield {
 
         if ($logFile === null) {
             Logger::error('BotShield: no accessible access log found');
-            return ['error' => 'No access log found', 'findings' => []];
+            Database::setSetting('bot_log_file', 'none');
+            Database::setSetting('bot_last_requests_analyzed', '0');
+            return ['error' => 'No access log could be read (looked in ' . implode(', ', self::logPaths()) . '): bots are not being watched',
+                    'findings' => []];
         }
 
         $findings        = [];
@@ -221,6 +245,7 @@ class BotShield {
         }
 
         Database::setSetting('bot_last_requests_analyzed', (string) $requestsRead);
+        Database::setSetting('bot_log_file', $logFile);
         Logger::info("BotShield: analyzed $requestsRead log lines, found " . count($findings) . " bot hits");
 
         return [
@@ -362,7 +387,7 @@ class BotShield {
             'newly_blocked'     => $blocked,
             'already_blocked'   => $skipped,
             'log_file'          => $result['log_file'] ?? null,
-        ];
+        ] + (isset($result['error']) ? ['error' => $result['error']] : []);
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

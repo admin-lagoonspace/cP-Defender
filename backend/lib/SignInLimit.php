@@ -31,8 +31,18 @@ class SignInLimit
     const KNOWN    = 30 * 86400;   // an address somebody signed in from
     const ROWS     = 5000;
 
+    const UNCOUNTED_WAIT = 5;     // seconds, when a try cannot be counted
+
     /** @var (callable():int)|null test seam */
     public static $clock = null;
+
+    /** Why the last claim() refused a try it could not count; '' if it did not. */
+    private static $uncounted = '';
+
+    public static function uncounted(): string
+    {
+        return self::$uncounted;
+    }
 
     private static function now(): int
     {
@@ -62,9 +72,18 @@ class SignInLimit
     /**
      * May this try go ahead? 0 = yes, and it is already counted as a failure;
      * call succeeded() when it was none. Otherwise the seconds to wait.
+     *
+     * A try that cannot be counted is refused (uncounted() says why), from
+     * anywhere but an account on this machine. It let every try through
+     * uncounted while the database was locked for more than the 10 s busy
+     * timeout (finding 48): a migration, a scan's writes or a prune switched
+     * the limit off for the whole internet. The refusal is not a failure, so
+     * it cannot hold the owner out once the database answers again; and the
+     * SSH tunnel (uid:N, told apart by the kernel) stays open.
      */
     public static function claim(string $ip, string $user): int
     {
+        self::$uncounted = '';
         $now  = self::now();
         $addr = self::address($ip);
         $db   = Database::get();
@@ -106,10 +125,16 @@ class SignInLimit
             return 0;
         } catch (Throwable $e) {
             try { $db->exec('ROLLBACK'); } catch (Throwable $x) { }
-            // A full disk is when the owner needs the panel: slow, not shut.
-            Logger::warn('Failed sign-ins could not be counted: ' . $e->getMessage());
-            sleep(1);
-            return 0;
+            if (strpos($addr, 'uid:') === 0) {
+                // A full disk is when the owner needs the panel: through the
+                // tunnel, slow, not shut.
+                Logger::warn('Failed sign-ins could not be counted (tunnel try allowed, slowed): ' . $e->getMessage());
+                sleep(1);
+                return 0;
+            }
+            self::$uncounted = $e->getMessage();
+            Logger::warn('Failed sign-ins could not be counted; the try from ' . $addr . ' was refused: ' . $e->getMessage());
+            return self::UNCOUNTED_WAIT;
         }
     }
 

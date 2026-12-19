@@ -333,7 +333,7 @@ class CoreIntegrity
         $now = $now ?? time();
         $root = rtrim($root, '/');
         $out = ['state' => '', 'detail' => '', 'modified' => [], 'missing' => [], 'extra_php' => [],
-                'extra_other' => [], 'mixed' => [], 'unchecked' => [], 'waiting' => [], 'restored' => 0, 'quarantined' => 0, 'perms' => 0,
+                'extra_other' => [], 'mixed' => [], 'unchecked' => [], 'waiting' => [], 'looping' => [], 'restored' => 0, 'quarantined' => 0, 'perms' => 0,
                 'version' => '', 'locale' => ''];
         $linked = [];                    // a folder that is a link => true
         $done = function (string $state, string $detail) use (&$out, &$linked, $root, $now) {
@@ -566,6 +566,15 @@ class CoreIntegrity
                 continue;
             }
             if (($sp = Prevent::storeProblem()) !== null) { $fail($rel, $sp); continue; }
+            // SERV-63: a file put back again and again is being rewritten by
+            // something still running. Repairing it every 16 minutes (94 and
+            // 62 times on two prod sites) only hid that.
+            if (($loop = self::rewriteLoop($p, $now)) !== null) {
+                $out['looping'][] = $rel;
+                Prevent::record(['kind' => 'core_restore', 'path' => $p, 'rule' => 'core_rewrite_loop', 'action' => 'left in place',
+                                 'status' => 'failed', 'detail' => $loop]);
+                continue;
+            }
             $b = Prevent::backup($p, 'core', 'WordPress core file restored from the official ' . $from . ' (' . $v['locale'] . ') copy');
             if (!$b['ok']) { $fail($rel, $b['error'] ?? 'no backup'); continue; }
             // As it is now, not as it was when it was judged: the update may
@@ -618,10 +627,15 @@ class CoreIntegrity
         self::reportOthers($root, $out, $wait);
         $say = $diff === 0 ? 'verified' : $out['restored'] . ' restored, ' . $out['quarantined'] . ' extra PHP quarantined'
             . ($out['waiting'] ? ', ' . count($out['waiting']) . ' still changing, checked again in a minute' : '')
+            . ($out['looping'] ? ', ' . count($out['looping']) . ' rewritten after every repair, NOT repaired again (see alerts)' : '')
             . ($out['missing'] ? ', ' . count($out['missing']) . ' missing (not recreated)' : '');
         $and = $diff ? '; ' . $say : '';
         if ($own && !$wait) {
             return $done('mixed', self::reportMixed($root, $v['version'], $sums, $own, $out, $signs, $now) . $and);
+        }
+        if ($out['looping']) {
+            // Never "repaired": the next minute it is infected again.
+            return $done('not_verified', 'not clean: ' . count($out['looping']) . ' file(s) rewritten after every repair' . $and);
         }
         if ($out['unchecked']) {
             return $done('not_verified', 'not verified: ' . count($out['unchecked'])
@@ -855,6 +869,64 @@ class CoreIntegrity
         if ($row && $row['hash'] === $hash && $now - (int) $row['hash_at'] >= self::SETTLE) { return true; }
         self::again($root, $rel, $hash, $now);
         return false;
+    }
+
+    /** Repairs of one file in REPAIR_WINDOW before it is no longer repaired, only escalated (setting core_repair_max). */
+    public const REPAIR_MAX = 3;
+    public const REPAIR_WINDOW = 86400;
+
+    /**
+     * Has this file been put back REPAIR_MAX times in REPAIR_WINDOW? Then say
+     * so (critical, once a day per file), name what may be writing it, and
+     * return why it is not repaired again. Null: repair as usual.
+     */
+    public static function rewriteLoop(string $p, int $now): ?string
+    {
+        $max = (int) (Database::setting('core_repair_max', (string) self::REPAIR_MAX) ?? self::REPAIR_MAX);
+        if ($max <= 0) { return null; }
+        $n = (int) (Database::fetchOne("SELECT COUNT(*) c FROM prevent_actions WHERE kind='core_restore' AND rule='core_modified'
+                                         AND status='done' AND path=? AND at>=?", [$p, $now - self::REPAIR_WINDOW])['c'] ?? 0);
+        if ($n < $max) { return null; }
+        $who = self::writers(dirname($p, 1));
+        $why = 'rewritten again after ' . $n . ' repairs in 24 hours: something still running rewrites it. Not repaired again '
+             . 'until it is found and stopped' . ($who ? '. Running in this site: ' . implode('; ', $who) : '. No process was found running in this site');
+        $said = Database::fetchOne("SELECT id FROM prevent_actions WHERE rule='core_rewrite_loop' AND path=? AND at>=?", [$p, $now - self::REPAIR_WINDOW]);
+        if (!$said) { Logger::event('core_rewrite_loop', 'critical', '', $p, 'WordPress core file ' . $p . ' ' . $why); }
+        return $why;
+    }
+
+    /**
+     * Processes that may be writing into $dir: their working folder or a
+     * script argument is inside it. One /proc pass, argv and cwd only; never
+     * stopped from here. Up to 5, as "PID n (owner): command".
+     * @return string[]
+     */
+    public static function writers(string $dir, string $proc = ''): array
+    {
+        $proc = $proc !== '' ? $proc : (getenv('SG_PROC_ROOT') ?: '/proc');
+        $site = self::siteRoot($dir);
+        $ids = @scandir($proc);
+        if ($ids === false) { return []; }
+        $out = [];
+        foreach ($ids as $d) {
+            if (!ctype_digit($d) || count($out) >= 5) { continue; }
+            $cwd = (string) @readlink("$proc/$d/cwd");
+            $argv = str_replace("\0", ' ', rtrim((string) @file_get_contents("$proc/$d/cmdline", false, null, 0, 4096), "\0"));
+            if (strpos($cwd . '/', $site . '/') !== 0 && strpos($argv, $site . '/') === false) { continue; }
+            $uid = preg_match('/^Uid:\s+(\d+)/m', (string) @file_get_contents("$proc/$d/status", false, null, 0, 4096), $m) ? (int) $m[1] : -1;
+            $own = function_exists('posix_getpwuid') && $uid >= 0 ? (posix_getpwuid($uid)['name'] ?? (string) $uid) : (string) $uid;
+            $out[] = 'PID ' . $d . ' (' . $own . '): ' . substr($argv !== '' ? $argv : $cwd, 0, 160);
+        }
+        return $out;
+    }
+
+    /** The site a core file belongs to: the folder holding wp-includes, or the folder itself. */
+    private static function siteRoot(string $dir): string
+    {
+        for ($d = rtrim($dir, '/'), $i = 0; $i < 4 && $d !== '' && $d !== '/'; $d = dirname($d), $i++) {
+            if (is_dir($d . '/wp-includes')) { return $d; }
+        }
+        return rtrim($dir, '/');
     }
 
     /** Look at this file again in a minute. */

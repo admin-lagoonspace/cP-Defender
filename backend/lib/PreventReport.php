@@ -51,7 +51,7 @@ class PreventReport
         $rows  = Database::fetchAll('SELECT * FROM prevent_actions WHERE at > ? AND at <= ? ORDER BY id', [$since, $until]);
 
         $cls = ['quarantined' => [], 'locks' => [], 'core' => [], 'core_extra' => [], 'wpconfig' => [],
-                'perms' => [], 'left' => []];
+                'perms' => [], 'left' => [], 'cleaned' => []];
         foreach ($rows as $r) {
             $done = $r['status'] === 'done';
             if (!$done) {
@@ -65,6 +65,8 @@ class PreventReport
                 case 'core_extra':      $cls['core_extra'][] = $r; break;
                 case 'wpconfig_repair': $cls['wpconfig'][] = $r; break;
                 case 'permission':      $cls['perms'][] = $r; break;
+                case 'htaccess_clean':  $cls['cleaned'][] = $r; break;     // SERV-81
+                case 'htaccess_clean_stop': $cls['left'][] = $r + ['status' => 'stopped']; break;
             }
         }
         $back = Database::fetchAll("SELECT file_path, threat_name FROM threats WHERE threat_name LIKE '%.recurring'
@@ -74,6 +76,7 @@ class PreventReport
         $counts = ['quarantined' => count($cls['quarantined']), 'lock files' => count($cls['locks']),
                    'core restored' => count($cls['core']), 'extra core PHP' => count($cls['core_extra']),
                    'wp-config repaired' => count($cls['wpconfig']), 'permissions' => count($cls['perms']),
+                   '.htaccess cleaned' => count($cls['cleaned']),
                    'came back' => count($back)];
         $handled = array_sum($counts) - $counts['came back'];
         $left = count($cls['left']);
@@ -119,6 +122,10 @@ class PreventReport
             $pr = function ($r) { return $r['path'] . '  [' . $r['rule'] . ']'; };
             $table('Files quarantined', $cls['quarantined'], $pr);
             $table('Lock .htaccess files removed', $cls['locks'], $pr);
+            // Plain text only: the removed lines are an attacker's (R36).
+            $table('Lock lines removed from a site\'s own .htaccess', $cls['cleaned'], function ($r) {
+                return $r['path'] . (!empty($r['reverted_at']) ? '  (UNDONE)' : '') . '  ' . mb_substr(str_replace(["\r", "\n"], ' ', (string) $r['detail']), 0, 300);
+            });
             $table('WordPress core files restored', $cls['core'], function ($r) { return $r['path'] . '  (' . $r['action'] . ')'; });
             $table('Extra PHP in core folders quarantined', $cls['core_extra'], $pr);
             $table('wp-config.php repaired', $cls['wpconfig'], function ($r) { return $r['path']; });
