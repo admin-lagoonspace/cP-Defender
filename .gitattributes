@@ -19,3 +19,6 @@ website/htaccess.site text eol=lf
 tests/fixtures/self-healing-dropper/** -text
 tests/fixtures/self-healing-dropper-clean/** -text
 tests/fixtures/htaccess/** -text
+# Mail Shield docker stand-ins (SERV-115) are copied into a Linux image as
+# executables; a CRLF checkout would break their shebang lines.
+docker/mail/* text eol=lf

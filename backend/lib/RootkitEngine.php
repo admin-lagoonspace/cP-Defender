@@ -24,6 +24,8 @@
  */
 
 if (!defined('SG_ROOT')) { die('Direct access denied'); }
+// JetBackup's cron entries are trusted (TrustedSoftware).
+require_once __DIR__ . '/TrustedSoftware.php';
 
 class RootkitEngine
 {
@@ -281,6 +283,8 @@ class RootkitEngine
         );
         foreach ($paths as $f) {
             if (!is_file($f) || !is_readable($f)) { continue; }
+            // A cron file a JetBackup package owns and that verifies unchanged.
+            if (TrustedSoftware::silent($f)) { continue; }
             $c = (string)@file_get_contents($f);
             // curl|wget piped into a shell is the standard dropper pattern
             if (preg_match('#(curl|wget)[^\n|]*\|\s*(ba)?sh#i', $c, $m)) {

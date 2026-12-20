@@ -38,10 +38,14 @@ require_once __DIR__ . '/Database.php';
 // Suppression by signature NAME, which is the only lever an operator had
 // short of switching ClamAV off entirely.
 require_once __DIR__ . '/SignatureSuppressions.php';
+// JetBackup is built in as trusted (SERV-165 follow-up): its files never become findings.
+require_once __DIR__ . '/TrustedSoftware.php';
 class ThreatStore
 {
     /** Findings suppressed by a verdict this process, for the scan summary. */
     private static int $suppressed = 0;
+    /** Findings on JetBackup's own files dropped this process (TrustedSoftware). */
+    private static int $trusted = 0;
 
     /**
      * Record a detection, unless the operator has already cleared these exact
@@ -64,6 +68,20 @@ class ThreatStore
             // Nothing sane to do with a pathless finding, and it cannot be
             // judged or cleared later. Record it rather than lose it.
             return Database::insert('threats', $row);
+        }
+
+        /* REAL JETBACKUP IS TRUSTED: a file its package owns and that verifies
+         * unchanged, or a folder its API lists. Built in, ahead of every
+         * operator lever, so no exclusion mistake removes it. A JetBackup
+         * package file that no longer matches the package is recorded, and
+         * left in place by applyThreatPolicy() and quarantine(). */
+        if (TrustedSoftware::silent($path)) {
+            self::$trusted++;
+            return null;
+        }
+        if (TrustedSoftware::modified($path)) {
+            $row['detail'] = 'A JetBackup package file that no longer matches its package (rpm -V). Reported, never moved'
+                           . (isset($row['detail']) && $row['detail'] !== '' ? ': ' . $row['detail'] : '');
         }
 
         /* A SUPPRESSED SIGNATURE IS NOT A FINDING.
@@ -120,5 +138,11 @@ class ThreatStore
     public static function resetSuppressedCount(): void
     {
         self::$suppressed = 0;
+        self::$trusted = 0;
+    }
+
+    public static function trustedCount(): int
+    {
+        return self::$trusted;
     }
 }

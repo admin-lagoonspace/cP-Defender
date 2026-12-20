@@ -30,6 +30,7 @@ require_once __DIR__ . '/Logger.php';
  */
 
 require_once __DIR__ . '/ExternalDefence.php';
+require_once __DIR__ . '/LogTrust.php';
 
 class BruteForce
 {
@@ -42,55 +43,105 @@ class BruteForce
      */
     public static function sources(): array
     {
+        // Shakaal 64: a file syslog fills (secure, auth.log, maillog, mail.log,
+        // messages, syslog) is never read here -- every account can write to
+        // it with logger. LogTrust::file() refuses them; those daemons are read
+        // from the journal instead, on fields an account cannot set (_UID,
+        // _SYSTEMD_UNIT, _COMM).
+        //
+        // Shakaal 66/67: every pattern is anchored at the start of the daemon's
+        // message (after LINE_PREFIX is taken off a file line) and takes the
+        // address from the field the daemon writes itself, before any text a
+        // client chose: Exim's [ip] after the HELO, pure-ftpd's "(?@ip)" lead,
+        // proFTPD's "(name[ip])", Postfix's "name[ip]". Where the client's text
+        // comes first (sshd's user, Dovecot's user=<>, vsftpd's [user]) the
+        // address is the daemon's fixed tail: "from IP port N" at the end of
+        // the line, the last "rip=IP, lip=", the last quoted Client "IP".
+        $ip = '(?P<ip>[0-9a-fA-F:.]+)';
         return [
             'ssh' => [
                 'label' => 'SSH',
                 'paths' => ['/var/log/secure', '/var/log/auth.log'],
+                // sshd logs as root (privilege separation forwards the child's lines).
+                // Debian's ssh.service and any unit: _COMM plus uid 0 decide.
+                'journal' => ['match' => ['_COMM=sshd', '_COMM=sshd-session'], 'uid' => '0'],
                 'patterns' => [
-                    // Failed password for [invalid user] NAME from IP port N
-                    '/Failed password for (?:invalid user )?(?P<user>\S+) from (?P<ip>[0-9a-fA-F:.]+)/',
-                    // Invalid user NAME from IP
-                    '/Invalid user (?P<user>\S+) from (?P<ip>[0-9a-fA-F:.]+)/',
-                    // Connection closed by authenticating user NAME IP [preauth]
-                    '/Connection closed by authenticating user (?P<user>\S+) (?P<ip>[0-9a-fA-F:.]+)/',
+                    // Failed password for [invalid user] NAME from IP port N ssh2
+                    '/^Failed password for (?:invalid user )?(?P<user>.+?) from ' . $ip . '(?: port \d+)?(?: ssh2)?\s*$/',
+                    // Invalid user NAME from IP port N
+                    '/^Invalid user (?P<user>.*?) from ' . $ip . '(?: port \d+)?(?: \[preauth\])?\s*$/',
+                    // Connection closed by authenticating user NAME IP port N [preauth]
+                    '/^Connection closed by authenticating user (?P<user>.+?) ' . $ip . '(?: port \d+)?(?: \[preauth\])?\s*$/',
                 ],
             ],
             'cpanel' => [
                 'label' => 'cPanel / WHM',
+                // Written by cpsrvd itself, not syslog. The address leads the line;
+                // FAILED LOGIN must follow the quoted request, not sit inside it.
                 'paths' => ['/usr/local/cpanel/logs/login_log'],
                 'patterns' => [
                     // IP - USER [date] "..." FAILED LOGIN service
-                    '/^(?P<ip>[0-9a-fA-F:.]+)\s+-\s+(?P<user>\S+)\s+\[[^\]]*\].*FAILED LOGIN/i',
+                    '/^' . $ip . '\s+-\s+(?P<user>\S+)\s+\[[^\]]*\]\s+"(?:[^"\\\\]|\\\\.)*"\s+FAILED LOGIN\b/i',
                 ],
             ],
             'mail' => [
                 'label' => 'Mail (Exim / Dovecot)',
-                // mail.log: Debian/Ubuntu (SERV-121).
+                // exim_mainlog is Exim's own file; maillog / mail.log are syslog (SERV-121).
                 'paths' => ['/var/log/exim_mainlog', '/var/log/maillog', '/var/log/mail.log'],
+                'journal' => ['units' => ['dovecot.service', 'postfix.service', 'exim.service', 'exim4.service']],
                 'patterns' => [
                     // postfix: warning: unknown[IP]: SASL LOGIN authentication failed
-                    '/\[(?P<ip>[0-9a-fA-F:.]+)\]: SASL \S+ authentication failed/i',
-                    // dovecot_login authenticator failed for (x) [IP]: 535 ...
-                    '/authenticator failed for[^\[]*\[(?P<ip>[0-9a-fA-F:.]+)\][^\n]*535/i',
-                    // dovecot: auth: ... rip=IP ... (auth failed)
-                    '/auth failed[^\n]*rip=(?P<ip>[0-9a-fA-F:.]+)/i',
+                    '/^warning: [\w.-]+\[' . $ip . '\]: SASL [\w-]+ authentication failed\b/i',
+                    // dovecot_login authenticator failed for [H=][name ][(helo) ][IP]:port
+                    // [I=[lip]:port]: 535 -- the helo may be "[1.2.3.4]" itself, so the
+                    // address is the bracket after it. A helo holding a space or a
+                    // bracket does not match at all.
+                    '/^[\w-]+ authenticator failed for (?:H=)?(?:[\w.-]+ )?(?:\([^\s()]*\) )?\[' . $ip . '\](?::\d+)?(?: I=\[[0-9a-fA-F:.]+\](?::\d+)?)?: 535\b/i',
+                    // dovecot: imap-login: Disconnected (auth failed, ...): user=<x>, ...,
+                    // rip=IP, lip=... -- "auth failed" in the daemon's lead, before any
+                    // field; the address is the last rip before lip, since user=<>
+                    // comes first and holds anything
+                    '/^[\w-]+-login: [^<=]*\(auth failed\b[^<=]*: .*\brip=' . $ip . ',\s*lip=/i',
                 ],
             ],
             'ftp' => [
                 'label' => 'FTP',
-                // Narrowed to the FTP server found: see ftpServer() (SERV-122).
+                // Narrowed to the FTP server found: see ftpServer() (SERV-122). Its own
+                // log file when it writes one; otherwise the journal for its unit.
                 'paths' => ['/var/log/messages', '/var/log/syslog'],
+                // Shakaal 68: Debian ships pure-ftpd as pure-ftpd-mysql / -postgresql /
+                // -ldap units. By unit, not uid 0: vsftpd may log from its
+                // unprivileged session process. An account's uid is refused anyway.
+                'journal' => ['units' => ['pure-ftpd.service', 'pure-ftpd-mysql.service', 'pure-ftpd-postgresql.service',
+                                          'pure-ftpd-ldap.service', 'vsftpd.service', 'proftpd.service']],
                 'patterns' => [
-                    // pure-ftpd: (?@IP) [WARNING] Authentication failed for user [x]
-                    '/pure-ftpd:\s*\(\?@(?P<ip>[0-9a-fA-F:.]+)\)[^\n]*Authentication failed/i',
-                    // vsftpd: [pid n] [user] FAIL LOGIN: Client "::ffff:IP"
-                    '/\[(?P<user>[^\]\s]+)\] FAIL LOGIN: Client "(?:::ffff:)?(?P<ip>[0-9a-fA-F:.]+)"/',
-                    // proFTPD: proftpd[n] host (name[IP]) - USER x (Login failed): ...
-                    '/proftpd\[\d+\][^\n]*\[(?P<ip>[0-9a-fA-F:.]+)\]\)[^\n]*USER (?P<user>\S+)(?::[^\n]*no such user| \(Login failed\))/i',
+                    // pure-ftpd: (?@IP) [WARNING] Authentication failed for user [x] -- "?" is
+                    // the account before login; the line ends with the user's bracket
+                    '/^\(\?@' . $ip . '\) \[WARNING\] Authentication failed for user \[.*\]\s*$/i',
+                    // vsftpd: [pid n] [user] FAIL LOGIN: Client "::ffff:IP" -- the user
+                    // bracket holds no "]", so it cannot reach into a later field
+                    '/^(?:\[pid \d+\] )?\[(?P<user>[^\]]*)\] FAIL LOGIN: Client "(?:::ffff:)?' . $ip . '"\s*$/',
+                    // proFTPD: host (name[IP]) - USER x (Login failed): Incorrect password
+                    //          host (name[IP]): USER x: no such user found from name [IP] to ...
+                    '/^\S+ \([\w.:-]*\[' . $ip . '\]\)(?: -|:) USER (?P<user>.+?)'
+                        . '(?:: no such user found from \S* ?\[[0-9a-fA-F:.]+\] to \S+'
+                        . '| \(Login failed\): (?:Incorrect password\.?|Invalid shell: \'[^\']*\'|User in \S+ denied by \S+(?: \S+)?))\s*$/i',
                 ],
             ],
         ];
     }
+
+    /**
+     * The writer's own lead on a file line, taken off before the patterns see
+     * the daemon's message: proFTPD's log, Exim's mainlog (date, pid, message
+     * id), syslog (date, host, tag[pid]:), vsftpd's log, Exim through syslog
+     * ("[pid] "). A journal MESSAGE has none of these.
+     */
+    public const LINE_PREFIX = '/^(?:\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ \S+ proftpd\[\d+\] '
+        . '|\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?(?: [+-]\d{4})?(?: \[\d+\])?(?: \w{6}-\w{6,11}-\w{2,4})? '
+        . '|(?:[A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\S*) \S+ [\w.\/-]+(?:\[\d+\])?: '
+        . '|[A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d \d{4} '
+        . '|\[\d+\] )/';
 
     /** Create the tables this needs. Called from the scan path, idempotent. */
     public static function ensureSchema(): void
@@ -283,9 +334,61 @@ class BruteForce
         $paths    = $override !== '' ? array_merge([$override], $src['paths']) : $src['paths'];
 
         foreach ($paths as $p) {
-            if (is_readable($p)) { return $p; }
+            // Shakaal 64: never a file an account can write a line into.
+            if (is_readable($p) && LogTrust::file($p) === null) { return $p; }
         }
         return null;
+    }
+
+    /** Why a source's files are not read: the first readable one refused by LogTrust. */
+    public static function refusedPath(string $key): ?string
+    {
+        $src = self::sources()[$key] ?? null;
+        $override = (string) (Database::setting('bf_log_' . $key, '') ?? '');
+        foreach (array_merge($override !== '' ? [$override] : [], $src['paths'] ?? []) as $p) {
+            if (is_readable($p) && ($why = LogTrust::file($p)) !== null) { return $why; }
+        }
+        return null;
+    }
+
+    /** One line: the first pattern that matches, as [ip, user], or null. */
+    private static function match(array $patterns, string $line): ?array
+    {
+        $msg = (string) preg_replace(self::LINE_PREFIX, '', $line, 1);
+        foreach ($patterns as $re) {
+            if (preg_match($re, $msg, $m) && !empty($m['ip'])) {
+                if (filter_var($m['ip'], FILTER_VALIDATE_IP) === false) { return null; }
+                return [$m['ip'], ($m['user'] ?? '') !== '' ? $m['user'] : null];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Failures from the journal, on fields journald takes from the kernel:
+     * _UID for sshd (root), _SYSTEMD_UNIT for the mail and FTP daemons.
+     * @return array<int,array{0:string,1:string,2:?string}>|null null: no journal
+     */
+    public static function journalFailures(string $key): ?array
+    {
+        $src = self::sources()[$key] ?? [];
+        $j = $src['journal'] ?? null;
+        if ($j === null) { return []; }
+        $match = $j['match'] ?? array_map(function ($u) { return '_SYSTEMD_UNIT=' . $u; }, $j['units'] ?? []);
+        $es = LogTrust::journal($match, 'bf_cursor_' . $key, time() - self::window());
+        if ($es === null) { return null; }
+        $rows = [];
+        foreach ($es as $e) {
+            if (isset($j['uid']) && ($e['_UID'] ?? '') !== $j['uid']) { continue; }
+            if (isset($j['units']) && !in_array($e['_SYSTEMD_UNIT'] ?? '', $j['units'], true)) { continue; }
+            // A daemon's unit, but never a line sent as a hosting account or the web user.
+            if (LogTrust::untrustedUid((int) ($e['_UID'] ?? -1)) !== null || !isset($e['_UID'])) { continue; }
+            if (isset($j['match']) && !in_array('_COMM=' . ($e['_COMM'] ?? ''), $j['match'], true)) { continue; }
+            $hit = self::match($src['patterns'], (string) ($e['MESSAGE'] ?? ''));
+            if ($hit !== null) { $rows[] = [$hit[0], $key, $hit[1]]; }
+            if (count($rows) >= 5000) { break; }
+        }
+        return $rows;
     }
 
     /**
@@ -299,6 +402,18 @@ class BruteForce
         $total = 0;
 
         foreach (array_keys(self::sources()) as $key) {
+            // The journal first: sshd, Dovecot, Postfix and pure-ftpd write only
+            // to syslog, and syslog files are not read (Shakaal 64).
+            $jrows = self::journalFailures($key) ?? [];
+            if ($jrows) {
+                $now = time();
+                $db  = Database::get();
+                $db->beginTransaction();
+                $stmt = $db->prepare('INSERT INTO brute_force_attempts (ip_address, service, username, attempted_at) VALUES (?,?,?,?)');
+                foreach ($jrows as $r) { $stmt->execute([$r[0], $r[1], $r[2], $now]); }
+                $db->commit();
+                $total += count($jrows);
+            }
             $path = self::sourcePath($key);
             if ($path === null) { continue; }
 
@@ -326,13 +441,8 @@ class BruteForce
             $rows     = [];
 
             while (($line = fgets($fh)) !== false) {
-                foreach ($patterns as $re) {
-                    if (preg_match($re, $line, $m) && !empty($m['ip'])) {
-                        if (filter_var($m['ip'], FILTER_VALIDATE_IP) === false) { break; }
-                        $rows[] = [$m['ip'], $key, $m['user'] ?? null];
-                        break;
-                    }
-                }
+                $hit = self::match($patterns, $line);
+                if ($hit !== null) { $rows[] = [$hit[0], $key, $hit[1]]; }
                 // A single pass must not be able to eat all the memory on a
                 // server that has been under attack for hours.
                 if (count($rows) >= 5000) { break; }
@@ -701,15 +811,23 @@ class BruteForce
         $sources = [];
         foreach (self::sources() as $key => $src) {
             $path = self::sourcePath($key);
+            // FTP's journal is that of the FTP server found; with none, it is not watched (SERV-122).
+            $jr   = isset($src['journal']) && ($key !== 'ftp' || self::ftpServer() !== null) && LogTrust::hasJournal()
+                  ? 'the journal (' . (isset($src['journal']['uid']) ? 'sshd running as root' : implode(', ', $src['journal']['units'])) . ')' : null;
+            $refused = self::refusedPath($key);
             $sources[$key] = [
                 'label'     => $src['label'],
-                'log_found' => $path !== null,
-                'log_path'  => $path,
+                'log_found' => $path !== null || $jr !== null,
+                'log_path'  => $path ?? $jr,
+                'journal'   => $jr,
+                // A syslog file, or one an account can write: not read for blocking (Shakaal 64).
+                'refused'   => $refused,
                 // Why nothing is read, when nothing is.
-                'not_watched' => $path !== null ? null
+                'not_watched' => ($path !== null || $jr !== null) ? null
                     : ($key === 'ftp' && self::ftpServer() === null && (string) (Database::setting('bf_log_ftp', '') ?? '') === ''
                         ? 'not watched: no FTP server this version understands (pure-ftpd, vsftpd, proFTPD)'
-                        : 'not watched: no readable log found'),
+                        : ($refused !== null ? 'not watched: ' . $refused . ', and there is no journal to read instead'
+                                             : 'not watched: no readable log found')),
                 'attempts_24h' => (int) (Database::fetchOne(
                     'SELECT COUNT(*) c FROM brute_force_attempts WHERE service=? AND attempted_at >= ?',
                     [$key, $day])['c'] ?? 0),

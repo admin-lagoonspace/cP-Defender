@@ -68,7 +68,7 @@ MODULES = frozenset((
     'auth', 'license', 'dashboard', 'scanner', 'firewall', 'waf', 'iprep',
     'events', 'settings', 'logs', 'monitor', 'storage', 'botshield',
     'cmsguard', 'wpscan', 'exclusions', 'verdicts', 'netguard', 'mailguard',
-    'mailqueue', 'httpflood', 'rootkit', 'bruteforce', 'overview',
+    'mailqueue', 'mailshield', 'httpflood', 'rootkit', 'bruteforce', 'overview',
     'integrity', 'phphard', 'update', 'prevent',
 ))
 # cPanel single sign-on trusts a header that cPanel's own web server sets.

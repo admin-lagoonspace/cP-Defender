@@ -195,6 +195,19 @@ class Verdicts
      *
      * @return array{success:bool,error?:string,verdict_id?:int,sha256?:string,path?:string}
      */
+    /** Findings about a running process, not a file's bytes (SERV-165). */
+    public const PROCESS_FINDINGS = ['SG.WP.cron_php_daemon_process'];
+
+    /**
+     * What a process finding's verdict is keyed on: the finding and the place
+     * it names (the script, or the folder a renamed process works in). A PID
+     * changes on every restart; this does not, so "not malware" holds.
+     */
+    public static function processHash(string $threatName, string $path): string
+    {
+        return hash('sha256', "process\0" . $threatName . "\0" . trim($path));
+    }
+
     public static function clearThreat(int $threatId, string $note = '',
                                        string $by = ''): array
     {
@@ -219,6 +232,25 @@ class Verdicts
             }
             Database::query("UPDATE threats SET status='not_malware', resolved_at=?, action_taken='marked not malware' WHERE id=?", [time(), $threatId]);
             return ['success' => true, 'verdict_id' => (int) (self::covering($path, $hash)['id'] ?? 0), 'sha256' => $hash, 'path' => $path];
+        }
+
+        // A process finding has no bytes of its own: its file may be a folder
+        // or long gone. It was refused here as "File is gone from disk", so a
+        // backup daemon flagged by mistake could not be cleared (SERV-165).
+        if (in_array((string) ($t['threat_name'] ?? ''), self::PROCESS_FINDINGS, true)) {
+            $hash = self::processHash((string) $t['threat_name'], $path);
+            $by   = mb_substr(trim($by) !== '' ? trim($by) : 'unknown', 0, 64);
+            $row  = self::covering($path, $hash);
+            $vid  = (int) ($row['id'] ?? 0);
+            if ($vid === 0) {
+                $vid = Database::insert('file_verdicts', ['file_path' => $path, 'sha256' => $hash, 'verdict' => self::NOT_MALWARE,
+                    'threat_name' => (string) $t['threat_name'], 'size' => 0, 'note' => mb_substr(trim($note), 0, 500), 'created_by' => $by]);
+            }
+            Database::query("UPDATE threats SET status='not_malware', resolved_at=strftime('%s','now'), action_taken='marked not malware', hash=? WHERE id=?", [$hash, $threatId]);
+            Logger::event('verdict_not_malware', 'low', '', $path,
+                'Marked not malware: the process finding ' . $t['threat_name'] . ' at ' . $path
+              . (trim($note) !== '' ? ' - ' . mb_substr(trim($note), 0, 200) : ''));
+            return ['success' => true, 'verdict_id' => $vid, 'sha256' => $hash, 'path' => $path];
         }
 
         // A quarantined file is not at its original path any more. Hash where it

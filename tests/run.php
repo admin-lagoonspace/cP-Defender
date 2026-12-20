@@ -15,6 +15,7 @@
  */
 
 $repo = dirname(__DIR__);
+require_once __DIR__ . '/sandbox_clean.php';
 $filter = $argv[1] ?? '';
 
 $files = array_merge(
@@ -49,16 +50,9 @@ $runTmp = rtrim(str_replace('\\', '/', sys_get_temp_dir()), '/') . '/sg-run-' . 
 @chmod($runTmp, 0755);
 if (is_dir($runTmp)) {
     putenv('TMPDIR=' . $runTmp); putenv('TEMP=' . $runTmp); putenv('TMP=' . $runTmp);
-    register_shutdown_function(function () use ($runTmp) {
-        if (!is_dir($runTmp)) { return; }
-        $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($runTmp, FilesystemIterator::SKIP_DOTS),
-                                            RecursiveIteratorIterator::CHILD_FIRST);
-        foreach ($it as $f) {
-            if ($f->isLink() || !$f->isDir()) { @chmod($f->getPathname(), 0600); @unlink($f->getPathname()); }
-            else { @chmod($f->getPathname(), 0700); @rmdir($f->getPathname()); }
-        }
-        @rmdir($runTmp);
-    });
+    // Never through a link: chmod 0600 on a test's link to /var made /var
+    // 0600 and killed sshd on testlinux (see tests/sandbox_clean.php).
+    register_shutdown_function(function () use ($runTmp) { sg_sandbox_clean($runTmp); });
 }
 
 foreach ($files as $file) {

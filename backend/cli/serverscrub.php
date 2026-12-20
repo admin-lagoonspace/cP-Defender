@@ -19,6 +19,7 @@
    serverscrub waf mode <on|detectiononly|off>
    serverscrub waf triage [days]        (what arming the engine would do)
    serverscrub db-check                 (SQLite integrity check)
+   serverscrub mail-shield status|enable|disable|check|move   (SERV-115)
  *   serverscrub reputation <ip>
  *   serverscrub update-sigs
  * Global flag: --json  (machine-readable output for any command)
@@ -56,6 +57,8 @@ require_once $BASE . '/lib/ToolkitFolder.php';
 require_once $BASE . '/lib/LinkWatch.php';
 require_once $BASE . '/lib/SignInLimit.php';
 require_once $BASE . '/lib/PanelAccess.php';
+require_once $BASE . '/lib/MailShield.php';
+require_once $BASE . '/lib/MailShieldStore.php';
 
 // ── Arg parsing ───────────────────────────────────────────────────────────────
 $argv0 = 'serverscrub';
@@ -567,6 +570,23 @@ try {
     // answering "database disk image is malformed". This is the one that
     // answers the question directly, and exits non-zero so it can be used
     // from a monitoring check.
+    // Mail Shield (SERV-115). `disable` is what uninstall.sh runs: it takes
+    // Mail Shield's block out of Exim, restores a hand-written one it
+    // replaced, and validates before restarting. `move` empties the frozen
+    // hand-off into the store so nothing is left frozen in the queue.
+    case 'mail-shield': {
+        $sub = $rest[0] ?? 'status';
+        switch ($sub) {
+            case 'status':  out(MailShield::status()); break;
+            case 'enable':  $r = MailShield::enable('cli'); out($r); if (empty($r['success'])) exit(1); break;
+            case 'disable': $r = MailShield::disable('cli'); out($r); if (empty($r['success'])) exit(1); break;
+            case 'check':   out(MailShield::presenceCheck(true)); break;
+            case 'move':    out(MailShieldStore::moveFrozen()); break;
+            default: fail('usage: serverscrub mail-shield status|enable|disable|check|move');
+        }
+        break;
+    }
+
     case 'db-check': {
         $r = Database::integrityCheck(50);
         out($r);

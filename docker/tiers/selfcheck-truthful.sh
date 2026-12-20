@@ -25,7 +25,7 @@ run_check /opt/cli cli
 n=$(fails cli); [[ $n -eq 0 ]] && ok "healthy install, php-cli: self-check has no FAIL" || bad "healthy install, php-cli: $n FAIL line(s): $(grep -m3 -E '\[FAIL\]|✖' "$TIER_TMP/sc-cli.txt" | tr '\n' ' ' | cut -c1-200)"
 run_check /opt/cgi cgi
 n=$(fails cgi); [[ $n -eq 0 ]] && ok "healthy install, php = php-cgi first on PATH: no false FAIL" || bad "healthy install, php = php-cgi first on PATH: $n false FAIL line(s), e.g. $(grep -m2 -E '\[FAIL\]|✖' "$TIER_TMP/sc-cgi.txt" | tr '\n' ' ' | cut -c1-160)"
-tier_exec "$c" "sqlite3 $D/database/serverscrub.db 'DROP TABLE cron_log;'" >/dev/null 2>&1
+tier_exec "$c" "php /src/docker/tiers/inner/sq.php $D/database/serverscrub.db 'DROP TABLE cron_log;'" >/dev/null 2>&1
 run_check /opt/cli drop
 grep -qE '(\[FAIL\]|✖).*cron_log' "$TIER_TMP/sc-drop.txt" && ok "a really missing table (cron_log) is reported" || bad "a dropped table was NOT reported by the self-check"
 tier_result

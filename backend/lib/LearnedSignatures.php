@@ -450,6 +450,25 @@ class LearnedSignatures
         return isset($exact[$sha]) && !GenuineFiles::known($sha) ? self::hit('exact', $exact[$sha]) : null;
     }
 
+    /**
+     * Every exact sha256 matchExact() would act on, for Mail Shield's export
+     * (SERV-115). Same filter as matchExact: forgotten, weak and genuine rows
+     * are left out, so a fingerprint an operator forgot disappears from the
+     * mail path on the next export too.
+     *
+     * @return string[]
+     */
+    public static function exactHashes(): array
+    {
+        $out = [];
+        foreach (array_keys(self::index()['exact']) as $sha) {
+            $sha = strtolower((string) $sha);
+            if (preg_match('/^[a-f0-9]{64}$/', $sha) && !GenuineFiles::known($sha)) { $out[] = $sha; }
+        }
+        sort($out);
+        return $out;
+    }
+
     private static ?array $index = null;
     private static int $indexGen = -1;
     /** Bumped every time all() is rebuilt, so the index cannot outlive it. */

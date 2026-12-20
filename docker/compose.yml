@@ -89,3 +89,21 @@ services:
     command: shell
     stdin_open: true
     tty: true
+
+  # Mail Shield (SERV-115): real Exim (EPEL, content scanning) in front of the
+  # base image's real clamd, with stand-ins for cPanel's ACL directory and
+  # /scripts/buildeximconf. Build the base `test` image first; this one is
+  # FROM it.
+  #
+  #   docker compose -f docker/compose.yml build test mail
+  #   docker compose -f docker/compose.yml run --rm mail
+  #
+  # Prints every acceptance assertion and "MAILSHIELD pass N fail M".
+  mail:
+    build:
+      context: .
+      dockerfile: Dockerfile.mail
+      args: { BASE: "serverscrub-test:php${PHP_STREAM:-7.4}" }
+    image: serverscrub-mail
+    volumes: *src-masks
+    command: mail-test

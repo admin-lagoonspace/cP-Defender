@@ -1,0 +1,11 @@
+# Hand-added before Mail Shield existed (stand-in for the one on the live host).
+warn
+  malware = */defer_ok
+  condition = ${if match{$malware_name}{Phishing}}
+  remove_header = Subject
+  add_header = Subject: [Possible phishing] $h_Subject:
+  set acl_m_phish = 1
+deny
+  condition = ${if !eq{$acl_m_phish}{1}}
+  malware = */defer_ok
+  message = This message contains malware ($malware_name)

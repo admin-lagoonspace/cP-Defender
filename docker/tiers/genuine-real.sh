@@ -37,19 +37,19 @@ fi
 chown -R gacct: /home/gacct
 (cd $H && find . -type f -print0 | sort -z | xargs -0 sha256sum) > /t/before.sha
 echo "R files $(wc -l < /t/before.sha)"
-sqlite3 $DB "update settings set value='\''1'\'' where key='\''auto_quarantine'\''"
-echo "R auto_quarantine $(sqlite3 $DB "select value from settings where key='\''auto_quarantine'\''")"
+php /src/docker/tiers/inner/sq.php $DB "update settings set value='\''1'\'' where key='\''auto_quarantine'\''"
+echo "R auto_quarantine $(php /src/docker/tiers/inner/sq.php $DB "select value from settings where key='\''auto_quarantine'\''")"
 php $D/backend/cli/serverscrub.php scan /home/gacct --full >/t/scan.log 2>&1
-for i in $(seq 1 900); do s=$(sqlite3 $DB "select status from scan_jobs order by id desc limit 1"); [ "$s" = done ] || [ "$s" = failed ] || [ "$s" = error ] && break; sleep 3; done
+for i in $(seq 1 900); do s=$(php /src/docker/tiers/inner/sq.php $DB "select status from scan_jobs order by id desc limit 1"); [ "$s" = done ] || [ "$s" = failed ] || [ "$s" = error ] && break; sleep 3; done
 echo "R scan_status $s"
-echo "R scanned $(sqlite3 $DB "select files_scanned from scan_jobs order by id desc limit 1")"
-echo "R threats $(sqlite3 $DB "select count(*) from threats where file_path not like '\''%/plugins/mailer-x/%'\''")"
+echo "R scanned $(php /src/docker/tiers/inner/sq.php $DB "select files_scanned from scan_jobs order by id desc limit 1")"
+echo "R threats $(php /src/docker/tiers/inner/sq.php $DB "select count(*) from threats where file_path not like '\''%/plugins/mailer-x/%'\''")"
 # SERV-133: the Composer twins may be reported (twin folder + not in the list
 # is one sign each), never taken, and only under the report-only names.
-echo "R composer_taken $(sqlite3 $DB "select count(*) from threats where file_path like '\''%/plugins/mailer-x/%'\'' and (status<>'\''active'\'' or action_taken not like '\''%Left in place%'\'' and action_taken not like '\''flagged%'\'')")"
-echo "R composer_reported $(sqlite3 $DB "select count(*) from threats where file_path like '\''%/plugins/mailer-x/%'\''")"
-sqlite3 -separator " | " $DB "select status, threat_name, file_path from threats" > /t/threats.txt
-echo "R quarantined $(sqlite3 $DB "select count(*) from threats where status='\''quarantined'\''")"
+echo "R composer_taken $(php /src/docker/tiers/inner/sq.php $DB "select count(*) from threats where file_path like '\''%/plugins/mailer-x/%'\'' and (status<>'\''active'\'' or action_taken not like '\''%Left in place%'\'' and action_taken not like '\''flagged%'\'')")"
+echo "R composer_reported $(php /src/docker/tiers/inner/sq.php $DB "select count(*) from threats where file_path like '\''%/plugins/mailer-x/%'\''")"
+php /src/docker/tiers/inner/sq.php $DB "select status, threat_name, file_path from threats" " | " > /t/threats.txt
+echo "R quarantined $(php /src/docker/tiers/inner/sq.php $DB "select count(*) from threats where status='\''quarantined'\''")"
 (cd $H && find . -type f -print0 | sort -z | xargs -0 sha256sum) > /t/after.sha
 echo "R changed $(diff /t/before.sha /t/after.sha | grep -c "^[<>]")"
 ' > "$TIER_TMP/r.txt" 2>&1

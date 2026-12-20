@@ -55,6 +55,7 @@ require_once __DIR__ . '/BruteForce.php';
 require_once __DIR__ . '/ProxyRanges.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
+require_once __DIR__ . '/LogTrust.php';
 
 class HttpFlood
 {
@@ -259,6 +260,8 @@ class HttpFlood
             foreach ($files as $f) {
                 $base = basename($f);
                 if (!@is_file($f) || !@is_readable($f)) { continue; }
+                // Only a log Apache/nginx writes itself, never one an account can (Shakaal 64).
+                if (LogTrust::file($f) !== null) { continue; }
                 if (strpos($base, 'bytes_log') !== false)   { continue; }
                 if (strpos($base, '127.0.0.1') === 0)        { continue; }
                 if (strpos($base, 'cpanel') === 0)           { continue; }

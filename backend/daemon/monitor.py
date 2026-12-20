@@ -788,6 +788,11 @@ def db_threat(conn, path, name, sev='high'):
     realtime row in the UI read "0 B", and with no hash there was nothing for a
     not-malware verdict to be keyed on.
     """
+    # JetBackup is trusted, ahead of every operator lever (TrustedSoftware).
+    if trusted_silent(conn, path):
+        log.debug('JetBackup, trusted: %s', path)
+        return 0
+
     digest = sha256_of(path)
 
     if is_cleared(conn, path, digest):
@@ -5196,6 +5201,148 @@ def packages_due(conn, limits=None, now=None):
                 judge(conn, path, hit)
 
 
+# -- JetBackup is trusted (TrustedSoftware.php) --------------------------------
+# Built in, not a setting. Trusted only on what an attacker cannot borrow
+# (Shakaal 62): a file a JetBackup package owns that verifies unchanged
+# (rpm -V / dpkg -V), a root process whose exe is such a file, and the folders
+# JetBackup's own API lists (read by TrustedSoftware::dirs(), cached in a
+# setting). A changed JetBackup package file is reported, never moved.
+# Everything else in a JetBackup-looking place is judged like any file.
+TRUSTED_PACKAGE = re.compile(r'^jet[a-z0-9]', re.I)
+TRUSTED_NEVER_PACKAGED = re.compile(r'^/(?:home\d*|tmp|var/tmp|dev/shm|run/shm|proc)(?:/|$)')
+TRUSTED_CACHE_KEY = 'trusted_jetbackup_dirs'   # written by TrustedSoftware::dirs(), read here
+_trusted = {'at': 0.0, 'dirs': [], 'owner': {}, 'pkg': {}, 'pkg_at': 0.0}
+
+
+def trusted_norm(p):
+    p = (p or '').replace('\\', '/')
+    if not p.startswith('/'):
+        return ''
+    out = []
+    for s in p.split('/'):
+        if s in ('', '.'):
+            continue
+        if s == '..':
+            if out:
+                out.pop()
+            continue
+        out.append(s)
+    return '/' + '/'.join(out)
+
+
+def _trusted_under(p, root):
+    root = root.rstrip('/')
+    return bool(root) and (p == root or p.startswith(root + '/'))
+
+
+def _trusted_run(argv):
+    """(exit code, stdout); 127 when the tool is not installed."""
+    try:
+        r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
+        return r.returncode, r.stdout.decode('utf-8', 'replace')
+    except (OSError, ValueError):
+        return 127, ''
+    except subprocess.TimeoutExpired:
+        return 124, ''
+
+
+def trusted_parse_verify(out):
+    """TrustedSoftware::parseVerify(): files whose digest flag (third) is 5."""
+    changed = set()
+    for line in out.splitlines():
+        m = re.match(r'^([SM5DLUGTPV.?]{8,9})\s+(?:[cdglr]\s+)?(/.*)$', line.rstrip())
+        if m and m.group(1)[2] == '5':
+            changed.add(trusted_norm(m.group(2)))
+    return changed
+
+
+def _trusted_package(p):
+    """The JetBackup package owning p, or ''. Cached an hour."""
+    if TRUSTED_NEVER_PACKAGED.match(p):
+        return ''
+    if time.time() - _trusted['pkg_at'] > 3600:
+        _trusted['owner'], _trusted['pkg'], _trusted['pkg_at'] = {}, {}, time.time()
+    if p in _trusted['owner']:
+        return _trusted['owner'][p]
+    pkg = ''
+    rc, out = _trusted_run(['rpm', '-qf', '--qf', '%{NAME}\n', p])
+    if rc == 0:
+        pkg = next((n.strip() for n in out.splitlines() if TRUSTED_PACKAGE.match(n.strip())), '')
+    elif rc == 127:
+        rc, out = _trusted_run(['dpkg', '-S', p])
+        m = re.match(r'^([^:]+):\s', out) if rc == 0 else None
+        if m:
+            for n in re.split(r',\s*', m.group(1)):
+                n = n.split(':')[0].strip()
+                if TRUSTED_PACKAGE.match(n):
+                    pkg = 'deb:' + n
+                    break
+    if len(_trusted['owner']) > 5000:
+        _trusted['owner'] = {}
+    _trusted['owner'][p] = pkg
+    return pkg
+
+
+def _trusted_changed(p, pkg):
+    if pkg not in _trusted['pkg']:
+        _, out = _trusted_run(['dpkg', '-V', pkg[4:]] if pkg.startswith('deb:') else ['rpm', '-V', pkg])
+        _trusted['pkg'][pkg] = trusted_parse_verify(out)
+    return p in _trusted['pkg'][pkg]
+
+
+def _trusted_dirs(conn):
+    if conn is not None and time.time() - _trusted['at'] > 300:
+        _trusted['at'] = time.time()
+        try:
+            raw = json.loads(db_get(conn, TRUSTED_CACHE_KEY, '') or '{}')
+            _trusted['dirs'] = [trusted_norm(d) for d in (raw.get('dirs') or []) if isinstance(d, str)][:64]
+        except (ValueError, AttributeError, TypeError):
+            pass
+    return _trusted['dirs']
+
+
+def trusted_covers(conn, path):
+    """TrustedSoftware::covers(): why this path is real JetBackup, or None."""
+    p = trusted_norm(path)
+    if not p:
+        return None
+    for d in _trusted_dirs(conn):
+        if d and _trusted_under(p, d):
+            return 'a folder JetBackup lists as a local backup, workspace or download folder (%s)' % d
+    pkg = _trusted_package(p)
+    if pkg and not _trusted_changed(p, pkg):
+        return "a file of JetBackup's package %s, unchanged" % pkg.replace('deb:', '')
+    return None
+
+
+def trusted_modified(path):
+    """TrustedSoftware::modified(): a JetBackup package file whose content changed."""
+    p = trusted_norm(path)
+    pkg = _trusted_package(p) if p else ''
+    return bool(pkg) and _trusted_changed(p, pkg)
+
+
+def trusted_silent(conn, path):
+    return trusted_covers(conn, path) is not None
+
+
+def trusted_keep(conn, path):
+    """TrustedSoftware::keep(): never moved -- real JetBackup, or a changed JetBackup package file."""
+    why = trusted_covers(conn, path)
+    if why is None and trusted_modified(path):
+        why = "a file of JetBackup's package that no longer matches the package; reported, never moved"
+    return why
+
+
+def trusted_process(uid, exe):
+    """TrustedSoftware::trustedProcess(): root running a verified JetBackup package binary."""
+    if uid != 0 or exe.endswith(' (deleted)'):
+        return False
+    e = trusted_norm(exe)
+    pkg = _trusted_package(e) if e else ''
+    return bool(pkg) and not _trusted_changed(e, pkg)
+
+
 # -- Our own files (ProductFiles.php) ------------------------------------------
 PRODUCT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PRODUCT_LIST = os.path.join(PRODUCT_ROOT, 'backend', 'data', 'package-files.sha256')
@@ -6156,6 +6303,10 @@ def note_taken(conn, dest, real, tid):
 
 
 def quarantine(conn, path, tid):
+    why = trusted_keep(conn, path)
+    if why:
+        log.warning('THREAT id=%s LEFT IN PLACE at %s: JetBackup is trusted (%s); never moved', tid, path, why)
+        return False
     if is_htaccess(path):
         log.warning('THREAT id=%s LEFT IN PLACE at %s: .htaccess is not moved '
                     'automatically; review it and act on it individually', tid, path)
@@ -6644,6 +6795,60 @@ CRON_HEXDOT = re.compile(r'^\.[0-9a-f]{16,}$', re.I)
 CRON_PLACE = re.compile(r'^(?:/home\d*/[^/]+/|/tmp/|/var/tmp/|/dev/shm/|/run/shm/)(?:[^/]+/)*\.[0-9a-f]{16,}$', re.I)
 CRON_LINE = re.compile(r'\bphp(?:-cli)?[\d.]*\b[^\n]*?[\'"]?((?:/[^\s\'"/]+)*/\.[0-9a-f]{16,})[\'"]?', re.I)
 CRON_REL = re.compile(r'(?:\bcd\s+[\'"]?([^\s\'";&|]+)[\'"]?\s*(?:&&|;)[^\n]*?)?\bphp(?:-cli)?[\d.]*\b[^\n]*?(?<=\s)[\'"]?((?:[^\s\'"/]+/)*\.[0-9a-f]{16,})[\'"]?(?=\s|$|;|&|>|\|)', re.I)
+CRON_PLACE_DIR = re.compile(r'^(?:/home\d*/[^/]+|/tmp|/var/tmp|/dev/shm|/run/shm)(?:/.*)?$')
+CRON_CWD_LIST_MAX = 5000
+
+
+def cron_hex_home(d):
+    """A home/tmp/shm folder holding a hidden hex-named file, or a crontab target's folder (SERV-165)."""
+    d = d.rstrip('/')
+    if not CRON_PLACE_DIR.match(d):
+        return False
+    if any(os.path.dirname(t) == d for t in list(_cron_targets)):
+        return True
+    try:
+        it = os.scandir(d)
+    except OSError:
+        return False
+    try:
+        for n, e in enumerate(it):
+            if n >= CRON_CWD_LIST_MAX:
+                break
+            if CRON_HEXDOT.match(e.name) and e.is_file(follow_symlinks=False):
+                return True
+    finally:
+        try:
+            it.close()
+        except AttributeError:
+            pass
+    return False
+
+
+CRON_JETBACKUP_TITLE = re.compile(r'^jetbackup\d*d(?:-[a-z]+)?(?:\s|$)')
+
+
+def cron_jetbackup_process(uid, cwd, exe, title):
+    """CronDaemon::jetBackupProcess(): JetBackup's title, root, verified package binary, not the family's place."""
+    return (bool(CRON_JETBACKUP_TITLE.match(title)) and not cwd.endswith(' (deleted)')
+            and not cron_hex_home(cwd.rstrip('/')) and trusted_process(uid, exe))
+
+
+def cron_renamed_suspect(uid, cwd, exe):
+    """Mirror of CronDaemon::renamedSuspect() (Shakaal 59)."""
+    if uid != 0:
+        return True
+    if cwd.endswith(' (deleted)'):
+        return True
+    c = cwd[:-10] if cwd.endswith(' (deleted)') else cwd
+    c = c.rstrip('/')
+    if c and CRON_PLACE_DIR.match(c):
+        return True
+    e = exe[:-10] if exe.endswith(' (deleted)') else exe
+    if e and (exe.endswith(' (deleted)') or CRON_PLACE_DIR.match(os.path.dirname(e))):
+        return True
+    return bool(c) and cron_hex_home(c)
+
+
 CRON_PHP_EXE = re.compile(r'^(?:php|php-cli|php\d[\d.]*|ea-php\d+|lsphp)$', re.I)
 CRON_SHAPE_MIN = 51200      # CronDaemon::SHAPE_MIN
 CRON_SHAPE_LINES = 50       # CronDaemon::SHAPE_LINES
@@ -6729,10 +6934,28 @@ def cron_daemon_sweep(root=''):
                 except OSError:
                     exe = ''
                 if CRON_PHP_EXE.match(exe):
+                    # SERV-165 / Shakaal 59: CronDaemon::renamedSuspect(), on what an
+                    # attacker cannot fake; never on a vendor's name or unit.
                     try:
-                        t = 'a renamed PHP process in ' + os.readlink(root + '/proc/%s/cwd' % d)
+                        cwd = os.readlink(root + '/proc/%s/cwd' % d)
                     except OSError:
-                        t = 'a renamed PHP process'
+                        cwd = ''
+                    try:
+                        exep = os.readlink(root + '/proc/%s/exe' % d)
+                    except OSError:
+                        exep = ''
+                    uid = -1
+                    try:
+                        with open(root + '/proc/%s/status' % d, 'rb') as fh:
+                            mu = re.search(rb'^Uid:\s+(\d+)', fh.read(4096), re.M)
+                        uid = int(mu.group(1)) if mu else -1
+                    except OSError:
+                        pass
+                    title = argv[0].decode('utf-8', 'replace')
+                    if cron_jetbackup_process(uid, cwd, exep, title):
+                        continue
+                    if cron_renamed_suspect(uid, cwd, exep):
+                        t = 'a renamed PHP process in ' + (cwd[:-10] if cwd.endswith(' (deleted)') else cwd or '?')
             if not t:
                 continue
             with open(root + '/proc/%s/stat' % d, 'rb') as fh:
@@ -6778,7 +7001,7 @@ def system_sweep(conn, now=None, root=''):
             found.append(('proc_from_home_local_deleted', exe, None, False))
     try:
         for n in os.listdir(root + '/etc/cron.d'):
-            if n.startswith('.'):
+            if n.startswith('.') and not trusted_silent(conn, '/etc/cron.d/' + n):
                 found.append(('cron_hidden', '/etc/cron.d/' + n, None, False))
     except OSError:
         pass
@@ -6790,6 +7013,8 @@ def system_sweep(conn, now=None, root=''):
         unit = base != '/var/spool/cron'
         for n in names:
             if unit and not n.endswith('.service'):
+                continue
+            if trusted_silent(conn, base + '/' + n):
                 continue
             try:
                 with open(os.path.join(root + base, n), 'rb') as fh:

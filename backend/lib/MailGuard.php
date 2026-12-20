@@ -7,6 +7,9 @@
  * idempotent and safe across the cycles these classes form. */
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
+// Mail Shield's log lines and per-mailbox baselines ride this module's log
+// read (SERV-115): one reader of exim_mainlog, not two.
+require_once __DIR__ . '/MailShield.php';
 
 /**
  * ServerScrub — Outbound mail monitoring
@@ -292,7 +295,8 @@ class MailGuard
             // is stolen credentials rather than an exploited script -- a
             // different incident with a different fix, so it is recorded
             // differently.
-            if (preg_match('/\sA=[A-Za-z0-9_]*(?:login|auth)[^:]*:(\S+)/i', $line, $m)) {
+            $login = null;
+            if (preg_match('/\sA=[A-Za-z0-9_]*(?:login|auth|plain)[^:]*:(\S+)/i', $line, $m)) {
                 $src = 'smtp_auth';
                 $login = $m[1];
                 $dom = strpos($login, '@') !== false
@@ -325,7 +329,9 @@ class MailGuard
             }
 
             return ['kind' => 'arrival', 'account' => $acct, 'source' => $src,
-                    'script' => $script, 'recipients' => $rcpt, 'bytes' => $bytes];
+                    'script' => $script, 'recipients' => $rcpt, 'bytes' => $bytes,
+                    // The mailbox itself, for Mail Shield's per-mailbox baseline.
+                    'login' => $login];
         }
 
         // Permanent failure. "**" is exim's own marker.
@@ -448,10 +454,19 @@ class MailGuard
         // is reused rather than re-parsed for every line of an 8 MB read.
         $lastStamp = '';
         $lastBucket = $nowBucket;
+        $mailboxes = [];
+        MailShield::beginPass();
 
         while (($line = fgets($fh)) !== false) {
             $read += strlen($line);
             if ($read > self::MAX_READ) break;
+
+            // Mail Shield's own lines, and the freezes it caused. A quarantine
+            // freeze is not a relay being refused, so it must not reach the
+            // frozen count below (SERV-115 req 22).
+            if (strpos($line, 'MailShield') !== false || strpos($line, 'rozen') !== false) {
+                if (MailShield::noteLine($line, self::lineBucket($line) ?? $nowBucket)) continue;
+            }
 
             $p = self::parseLine($line);
             if ($p === null) continue;
@@ -480,6 +495,10 @@ class MailGuard
             }
             switch ($p['kind']) {
                 case 'arrival':
+                    if (!empty($p['login'])) {
+                        $mk = $bucket . "\0" . strtolower((string)$p['login']);
+                        $mailboxes[$mk] = ($mailboxes[$mk] ?? 0) + 1;
+                    }
                     $agg[$key]['sent']++;
                     $agg[$key]['recipients'] += $p['recipients'];
                     $agg[$key]['bytes']      += $p['bytes'];
@@ -509,6 +528,8 @@ class MailGuard
 
         self::flush($agg);
         self::flushDelivery($del);
+        MailShield::flushMailboxes($mailboxes);
+        MailShield::flushPass();
 
         // Reported, not swallowed. A log whose lines cannot be dated means
         // every rate this module publishes is a guess, and the operator needs
@@ -688,7 +709,11 @@ class MailGuard
             $out = (string)@shell_exec('nice -n 19 ' . escapeshellarg($bin)
                                        . ' -bp 2>/dev/null | grep -c frozen');
             $out = trim($out);
-            if ($out !== '' && ctype_digit($out)) return (int)$out;
+            // Mail Shield freezes a message it quarantines until the next
+            // tick moves it out of the queue. Those are not a failing relay.
+            if ($out !== '' && ctype_digit($out)) {
+                return max(0, (int)$out - count(MailShieldStore::pendingIds()));
+            }
         }
         return -1;
     }
@@ -865,7 +890,10 @@ class MailGuard
                           $x['what'] . ' — ' . $x['action']);
             Logger::warn('Outbound mail: ' . $x['what']);
         }
-        return $c + ['findings' => count($f)];
+        // Mail Shield: engine outages, outbound malware/bulk per mailbox, and
+        // automatic holds -- on this same pass, not a new per-message hook.
+        $ms = MailShield::afterCollect();
+        return $c + ['findings' => count($f), 'shield' => $ms];
     }
 
     // ── Acting, only when asked ─────────────────────────────────────────────

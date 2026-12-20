@@ -250,6 +250,24 @@ def waf_plain_probe():
         subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def mail_shield_probe():
+    """docker/mail/e2e.php on real Exim + clamd (SERV-115). (rc, output).
+
+    Mail Shield changes how a live server's mail flows; the unit tests read its
+    ACL as text. This sends real mail through it: EICAR, quarantined and flagged
+    attachments, holds and release, clamd stopped, a broken ACL rolled back, a
+    hand-written block restored byte-identical."""
+    b = subprocess.run(["docker", "build", "-q", "-f", os.path.join(REPO, "docker", "Dockerfile.mail"),
+                        "-t", "serverscrub-mail", os.path.join(REPO, "docker")],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if b.returncode != 0:
+        return b.returncode, (b.stdout or b"").decode("utf-8", "replace")
+    r = subprocess.run(["docker", "run", "--rm", "-v", REPO.replace("\\", "/") + ":/opt/serverscrub-src:ro",
+                        "serverscrub-mail", "mail-test"],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return r.returncode, (r.stdout or b"").decode("utf-8", "replace")
+
+
 def docker_file_result(out, name):
     """How one test file fared in tests/run.php output from the Docker step.
 
@@ -825,6 +843,18 @@ def main():
             fail("WAF on plain Apache FAILED (exit %d)" % w_rc)
             for line in w_out.strip().splitlines()[-15:]:
                 print("      " + line)
+            problems += 1
+
+        # Mail Shield on a real Exim with a real clamd (SERV-115).
+        step("Mail Shield on real Exim + clamd (Docker)")
+        m_rc, m_out = mail_shield_probe()
+        summary = [l for l in m_out.splitlines() if l.startswith("MAILSHIELD")]
+        if m_rc == 0 and summary and " fail 0" in summary[-1]:
+            ok("Mail Shield: " + summary[-1])
+        else:
+            fail("Mail Shield acceptance FAILED (exit %d)" % m_rc)
+            for line in [l for l in m_out.splitlines() if l.startswith("FAIL") or "rror" in l][:20] + summary:
+                print("      " + line[:200])
             problems += 1
 
     return verdict(problems)

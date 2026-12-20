@@ -332,6 +332,27 @@ if id serverscrub-web >/dev/null 2>&1; then
     userdel serverscrub-web 2>/dev/null && ok "Removed the panel user serverscrub-web" || warn "Could not remove the user serverscrub-web"
 fi
 
+# ── 1a. Mail Shield out of Exim (SERV-115) ───────────────────────────────────
+# Its Exim block calls an inspector and freezes mail for a mover that runs from
+# this install's cron. Left behind, it would keep freezing mail nobody moves.
+# disable() validates the rebuilt config and restarts Exim only if it passes;
+# a hand-written block it replaced is restored. Quarantined mail is customer
+# mail and is KEPT under /home/serverscrub-mailquarantine for a person to decide.
+section "Removing Mail Shield from Exim"
+if [[ -f "${INSTALL_DIR}/backend/cli/serverscrub.php" ]] && command -v php >/dev/null 2>&1; then
+    php "${INSTALL_DIR}/backend/cli/serverscrub.php" mail-shield move >/dev/null 2>&1 || true
+    if php "${INSTALL_DIR}/backend/cli/serverscrub.php" mail-shield disable >/dev/null 2>&1; then
+        ok "Mail Shield removed from Exim (or was not enabled)"
+        rm -rf /etc/serverscrub-mailshield /usr/local/libexec/serverscrub-mailshield /var/spool/serverscrub-mailshield 2>/dev/null || true
+    else
+        warn "Mail Shield could not be removed from Exim -- remove the ServerScrub block from"
+        warn "  /usr/local/cpanel/etc/exim/acls/ACL_EXISCAN_BLOCK/custom_begin_exiscan and run /scripts/buildeximconf"
+    fi
+    if [[ -d /home/serverscrub-mailquarantine ]]; then
+        warn "Quarantined mail kept in /home/serverscrub-mailquarantine (delete it yourself when no longer needed)"
+    fi
+fi
+
 # ── 1b. Remove our firewall table/chain ───────────────────────────────────────
 # Only the namespaced table we created is removed; rules belonging to CSF,
 # firewalld or the operator are never touched.
@@ -350,6 +371,9 @@ if [[ ! -f "${INSTALL_DIR}/backend/lib/FirewallEngine.php" ]]; then
     iptables -F SERVERSCRUB 2>/dev/null || true
     iptables -X SERVERSCRUB 2>/dev/null && ok "iptables chain removed" || true
 fi
+# The port-scan probe log on iptables servers (Shakaal 60); after the chain
+# that used it is gone, whichever way it went.
+ipset destroy sg_probe 2>/dev/null || true
 rm -rf /etc/serverscrub/nftables.rules /etc/serverscrub/iptables.rules 2>/dev/null || true
 
 # Remove the WAF include we added to Apache. Left in place it would reference a

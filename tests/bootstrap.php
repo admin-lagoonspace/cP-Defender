@@ -13,6 +13,7 @@
 const SG_TEST = true;
 
 $repo = dirname(__DIR__);
+require_once __DIR__ . '/sandbox_clean.php';
 
 $sandbox = sys_get_temp_dir() . '/sg-test-' . getmypid() . '-' . mt_rand(1000, 9999);
 foreach (['database', 'logs', 'quarantine', 'tmp'] as $d) {
@@ -64,14 +65,9 @@ foreach ([
 register_shutdown_function(function () use ($sandbox) {
     // The open database first: Windows will not delete an open file.
     if (class_exists('Database', false)) { Database::close(); }
-    $it = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($sandbox, FilesystemIterator::SKIP_DOTS),
-        RecursiveIteratorIterator::CHILD_FIRST
-    );
-    foreach ($it as $f) {
-        $f->isDir() ? @rmdir($f->getPathname()) : @unlink($f->getPathname());
-    }
-    @rmdir($sandbox);
+    // Links are unlinked, never followed (isDir() followed them, so a link to a
+    // folder outside stayed behind for run.php's chmod; tests/sandbox_clean.php).
+    sg_sandbox_clean($sandbox);
 });
 
 return ['repo' => $repo, 'sandbox' => $sandbox];

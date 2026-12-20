@@ -336,3 +336,18 @@ major	unit	preflight_private_temp	concurrent preflights overwrote one shared lib
 critical	unit	uninstall_stops_scheduler	finding 52: a scheduler.php cron started survived uninstall and made the install folder again
 critical	unit	scheduler_refuses_uninstall	finding 52: scheduler and Logger ran on, and recreated the folder, during an uninstall
 major	unit	uninstall_waits_for_pids	Shakaal 1 #25: uninstall left the install dir under load and returned rc 0
+major	unit	mailshield	SERV-115: Mail Shield policy, store, counts, holds and fail-open launcher
+major	unit	mailshield_inspector	SERV-115: the per-message inspector Exim runs must fail open and never deliver past a full store
+major	unit	admin_watch	SERV-89/66: rogue WordPress administrators written straight into the database went unseen
+major	unit	wpdb_recheck	SERV-136: 9,069 rogue_admin findings stayed open after the users were demoted
+major	unit	tiers_no_sqlite_cli	finding 44: linux-matrix read nothing through the sqlite3 CLI install no longer brings
+major	unit	mailshield_script	SERV-146: script mail (PHP mail()) passed Exim unscanned; must hold only confirmed malware, never a shop's order mail
+critical	unit	sandbox_cleanup_links	test clean-up chmod 0600 through a link made /var 0600 on testlinux; sshd dead twice
+critical	unit	networkguard_outgoing	SERV-164: own outgoing WordPress update checks blocked api.wordpress.org for 3 days
+major	unit	cron_daemon_jetbackup	SERV-165: JetBackup's packaged php83 daemon flagged as the hidden cron daemon; could not be cleared
+major	unit	cron_daemon_variants	Shakaal 59: SERV-165 fix missed 4 of 5 renamed PHP daemon variants
+critical	unit	hosting_software_silence	18 Dec 2026 prod: JetBackup 5 daemon reported as the hidden PHP daemon; JetBackup now trusted
+critical	unit	hosting_software_silence_monitor	18 Dec 2026 prod: the monitor mirror of the JetBackup trust and the hosting-daemon silence
+critical	unit	networkguard_droplog	Shakaal 63: under CSF/firewalld nmap -sS counted 0 and the CHANGELOG said scans were seen
+critical	unit	log_injection	Shakaal 64: any account could get any address blocked by writing fake log lines with logger
+critical	unit	log_parser_fuzz	Shakaal 66/67: a crafted recipient or FTP user name chose the address brute force blocked

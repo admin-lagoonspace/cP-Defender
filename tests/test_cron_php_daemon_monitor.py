@@ -63,4 +63,12 @@ with open(p, 'wb') as f:
     f.write(daemon)
 r = m.scan(p)
 ok(r is not None and r[0] == 'SG.WP.cron_php_daemon', 'the monitor names the daemon file: %r' % (r,))
+# Shakaal 59 / SERV-165: renamed PHP processes, decided as CronDaemon::renamedSuspect() does.
+rs = m.cron_renamed_suspect
+ok(rs(1000, '/', '/usr/local/bin/php'), 'an account\'s renamed PHP daemon that chdir\'d to / is the family')
+ok(rs(0, '/home/acct/.cache (deleted)', '/usr/local/bin/php'), 'root, working folder gone: the family')
+ok(rs(0, '/tmp/x', '/usr/local/bin/php'), 'root, working in /tmp: the family')
+ok(rs(0, '/', '/dev/shm/php'), 'a PHP binary copied to a tmpfs: the family')
+ok(not rs(0, '/usr/local/jetapps/var/run/jetbackup5', '/usr/local/jetapps/usr/bin/php83'), 'JetBackup-like (root, its own folder, packaged php83) is not')
+ok(not rs(0, '/', '/usr/local/jetapps/usr/bin/php83'), 'nor the same daemon working in /')
 sys.exit(1 if fails else 0)

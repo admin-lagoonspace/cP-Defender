@@ -1,0 +1,3 @@
+# Stand-in for MagicSpam's ACL entries. Must be byte-identical across enable/disable.
+warn
+  set acl_m_magicspam = 1

@@ -259,6 +259,8 @@ function openPage(name) {
   // The pill is in the topbar, so it is on every page; the dashboard is the
   // only page that would otherwise supply it.
   refreshTopStatus();
+  // Mail Shield's hold banner is on every page too (SERV-115 18a).
+  loadHoldBanner();
 
   // Trigger page-specific data load.
   //
@@ -310,7 +312,10 @@ function openPage(name) {
     mailqueue:  ['Loading mail queue…', () => loadMailQueue()],
     mailguard:  ['Loading spam monitor…', () => Promise.all([loadMailGuard(),
                                                              loadMailSettings(),
-                                                             loadFlaggedAttachments()])],
+                                                             loadFlaggedAttachments(),
+                                                             loadMailShieldOutbound()])],
+    mailshield: ['Loading Mail Shield…', () => Promise.all([loadMailShield(),
+                                                           loadMailShieldSettings()])],
     // The one that was missing. Both halves: the daemon's own status, and the
     // systemd unit -- loadMonitor() does not fetch the service, which is why
     // that panel said "Checking…" even after a manual refresh.
@@ -2517,7 +2522,10 @@ async function loadFirewallStages() {
     document.getElementById('fw-status-line').textContent =
       `CSF ${csf.installed ? '✓ installed' : '✗ not found'}`
       + (csf.installed && csf.running === false ? ' (lfd not running)' : '')
-      + ' · ' + ipt;
+      + ' · ' + ipt
+      // Shakaal 63: under CSF/firewalld without drop logging, scans are not
+      // seen, and the page says so rather than implying they are.
+      + (stats.data?.scan_visibility?.text ? ' · ' + stats.data.scan_visibility.text : '');
   }
 
   // Stage 2 — the rules table, ONE PAGE of it. Rendering every rule is what
@@ -8329,13 +8337,35 @@ async function loadWPScan() {
   setText('wpscan-stat-last',
           d.last_run ? new Date(d.last_run * 1000).toLocaleString() : 'Never');
 
-  const res  = await API.wpdbFindings(200);
+  // The administrator watch shares this page; its own failure must not
+  // blank the findings below it.
+  try { await loadAdminWatch(); } catch (e) { /* shown in its own card */ }
+
+  // SERV-136: open findings by default; the ones a sweep found no longer
+  // true are counted and one click away, never mixed in.
+  const showCleared = _wpShowCleared;
+  const res  = await API.wpdbFindings(200, showCleared ? 'cleared' : 'open');
   const rows = (res && res.data) || [];
   const body = g('wpscan-findings-body');
   if (!body) return;
 
   const badge = g('wpscan-count-badge');
-  if (badge) badge.textContent = rows.length + ' open';
+  if (badge) {
+    badge.innerHTML = (showCleared ? Number(rows.length) + ' cleared shown' : Number(rows.length) + ' open')
+      + ' · <a href="#" onclick="wpToggleCleared();return false">'
+      + (showCleared ? 'show open' : Number(d.cleared || 0) + ' cleared (no longer true)') + '</a>'
+      + (d.not_rechecked ? ' · <span style="color:var(--amber)">' + Number(d.not_rechecked) + ' not re-checked</span>' : '');
+  }
+
+  if (showCleared) {
+    body.innerHTML = rows.length ? rows.map(r =>
+        '<tr><td>' + wpSevBadge(r.severity) + '</td><td><code>' + esc(r.finding_type || '') + '</code></td>'
+      + '<td>' + esc(r.cpanel_user || '\u2014') + '</td><td>' + esc(r.install_path || '') + '</td>'
+      + '<td style="max-width:300px">' + esc(r.what || '') + '</td>'
+      + '<td style="max-width:300px;color:var(--green)">Cleared: ' + esc(r.clear_reason || '') + '</td><td></td></tr>').join('')
+      : '<tr><td colspan="7" style="text-align:center;color:var(--txt3);padding:28px">No cleared findings.</td></tr>';
+    return;
+  }
 
   if (!rows.length) {
     body.innerHTML = '<tr><td colspan="7" style="text-align:center;'
@@ -8355,7 +8385,8 @@ async function loadWPScan() {
     + '<td>' + esc(r.cpanel_user || '\u2014') + '</td>'
     + '<td style="max-width:200px;overflow:hidden;text-overflow:ellipsis" title="'
       + esc(r.install_path || '') + '">' + esc(r.install_path || '') + '</td>'
-    + '<td style="max-width:300px">' + esc(r.what || '') + '</td>'
+    + '<td style="max-width:300px">' + esc(r.what || '')
+      + (r.recheck_note ? '<div style="color:var(--amber);font-size:.75rem">' + esc(r.recheck_note) + '</div>' : '') + '</td>'
     + '<td style="max-width:300px;color:var(--txt2)">' + esc(r.action || '') + '</td>'
     + '<td style="white-space:nowrap">'
     + '<button class="btn btn-ghost btn-sm" onclick="resolveWPFinding('
@@ -8365,6 +8396,9 @@ async function loadWPScan() {
       + 'title="Expected on this site \u2014 stop reporting it">Accept</button>'
     + '</td></tr>').join('');
 }
+
+let _wpShowCleared = false;
+function wpToggleCleared() { _wpShowCleared = !_wpShowCleared; loadWPScan(); }
 
 async function runWPScan() {
   const btn = g('wpscan-btn');
@@ -8394,7 +8428,7 @@ async function runWPScan() {
         return;
       }
       let msg = 'Read ' + (d.scanned || 0) + ' of ' + (d.installs || 0)
-              + ' installs \u2014 ' + (d.findings || 0) + ' new finding(s)';
+              + ' installs \u2014 ' + (d.findings || 0) + ' new finding(s), ' + (d.cleared || 0) + ' no longer true (cleared)';
       if (d.complete === false) {
         msg += '; budget reached, resumes where it stopped';
       }
@@ -8421,6 +8455,237 @@ async function resolveWPFinding(id, status) {
   } else {
     toast((r && r.error) || 'Could not update the finding', 'error');
   }
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// WordPress administrator watch (SERV-89, SERV-66)
+// ════════════════════════════════════════════════════════════════════════════
+//
+// Every site's administrators, compared every 10 minutes with last time. The
+// card is built here rather than in index.html so the page markup stays as it
+// is. Three rules carried from the spec:
+//   - a site that could not be read says "administrators not checked" with
+//     its last good check, never "no changes";
+//   - nothing is locked out without one confirmation listing exactly what will
+//     change, and the confirmation's token is what the server acts on;
+//   - with an object cache the result never says "locked out".
+
+let _aw = { alerts: [], lockouts: [], plan: null, body: null };
+
+function awCard() {
+  let c = g('aw-card');
+  if (c) return c;
+  const page = g('page-wpscan');
+  if (!page) return null;
+  c = document.createElement('div');
+  c.className = 'card';
+  c.id = 'aw-card';
+  c.style.marginBottom = '16px';
+  c.innerHTML = '<div class="card-header"><div class="card-title">Administrators</div>'
+    + '<div class="badge badge-gray" id="aw-badge">\u2014</div>'
+    + '<button class="btn btn-ghost btn-sm" style="margin-left:auto" onclick="awCheckNow()">Check now</button></div>'
+    + '<div class="card-body" id="aw-body" style="padding:0"></div>';
+  const first = page.querySelector('.card');
+  if (first) page.insertBefore(c, first); else page.appendChild(c);
+  return c;
+}
+
+function awWhen(ts) { return ts ? new Date(ts * 1000).toLocaleString() : 'never'; }
+
+async function loadAdminWatch() {
+  if (!awCard()) return;
+  const body = g('aw-body');
+  const r = await API.adminWatch();
+  if (!r || r.success === false) {
+    body.innerHTML = '<div style="padding:16px;color:var(--red)">Administrator watch could not be read: '
+      + esc((r && r.error) || 'no answer') + '</div>';
+    return;
+  }
+  const d = r.data || {}, st = d.status || {};
+  _aw.alerts = d.alerts || [];
+  _aw.lockouts = d.lockouts || [];
+  const sites = st.sites || [];
+  const notChecked = sites.filter(s => s.status === 'unchecked');
+  const badge = g('aw-badge');
+  if (badge) badge.textContent = _aw.alerts.length + ' open';
+
+  let h = '<div style="padding:12px 16px;border-bottom:1px solid var(--rule);color:var(--txt2)">';
+  if (!st.enabled) h += '<b>Administrator watch is off.</b> ';
+  if (!st.started) {
+    h += 'No round has run yet: administrators have not been checked on any site.';
+  } else {
+    const sm = st.summary || {};
+    h += 'Last round ' + esc(awWhen(st.started)) + ': ' + Number(sm.checked || 0) + ' of '
+      + Number(sm.sites || 0) + ' sites read';
+    if (!st.complete) h += ' \u2014 <b>incomplete</b>, the next round resumes where it stopped';
+    h += '.';
+  }
+  if (st.error) h += '<div style="color:var(--red)">Last run failed: ' + esc(st.error) + '</div>';
+  if (st.mail_error) h += '<div style="color:var(--amber)">Alert email not sent: ' + esc(st.mail_error) + '</div>';
+  if (notChecked.length) {
+    h += '<div style="margin-top:6px;color:var(--amber)"><b>' + notChecked.length
+      + ' site(s): administrators not checked.</b><ul style="margin:4px 0 0 18px">'
+      + notChecked.slice(0, 20).map(s => '<li>' + esc(s.install_path) + ' \u2014 ' + esc(s.last_error || '')
+        + ' (last good check: ' + esc(awWhen(s.last_ok_at)) + ')</li>').join('')
+      + (notChecked.length > 20 ? '<li>and ' + (notChecked.length - 20) + ' more</li>' : '') + '</ul></div>';
+  }
+  h += '</div>';
+
+  if (!_aw.alerts.length) {
+    h += '<div style="padding:18px;text-align:center;color:var(--txt3)">'
+      + (st.started ? 'No open administrator alerts on the sites that were read.' : 'Nothing checked yet.') + '</div>';
+  } else {
+    h += '<table class="table"><thead><tr><th>Severity</th><th>Site</th><th>What</th><th></th></tr></thead><tbody>';
+    h += _aw.alerts.map((a, i) => {
+      const n = (a.targets || []).length;
+      const grp = _aw.alerts.filter(x => x.group_key === a.group_key).length;
+      return '<tr><td>' + wpSevBadge(a.severity) + '<div style="font-size:11px;color:var(--txt3)">'
+        + esc(awWhen(a.at)) + '</div></td>'
+        + '<td style="max-width:220px;overflow:hidden;text-overflow:ellipsis" title="' + esc(a.install_path || '') + '">'
+        + esc(a.cpanel_user || '') + '<br><span style="color:var(--txt3)">' + esc(a.install_path || '') + '</span></td>'
+        + '<td style="max-width:420px">' + esc(a.what || '') + '<div style="color:var(--txt2);margin-top:4px">'
+        + esc(a.advice || '') + '</div>' + (grp > 1 ? '<div style="color:var(--txt3)">One of ' + grp
+        + ' alerts of this kind within the hour.</div>' : '') + '</td>'
+        + '<td style="white-space:nowrap">'
+        + (n ? '<button class="btn btn-danger btn-sm" onclick="awPreview(' + Number(i) + ',0)">Lock out'
+          + (n > 1 ? ' ' + n + ' accounts' : '') + '</button> ' : '')
+        + (grp > 1 ? '<button class="btn btn-ghost btn-sm" onclick="awPreview(' + Number(i) + ',1)">Lock out all in group</button> ' : '')
+        + '<button class="btn btn-ghost btn-sm" onclick="awDismiss(' + Number(a.id) + ')">Dismiss</button></td></tr>';
+    }).join('');
+    h += '</tbody></table>';
+  }
+
+  const lo = _aw.lockouts.filter(l => l.status === 'done' || l.status === 'access_restored' || l.status === 'rolled_back');
+  if (lo.length) {
+    h += '<div style="padding:10px 16px;font-weight:600;border-top:1px solid var(--rule)">Lock-outs</div>'
+      + '<table class="table"><tbody>' + lo.slice(0, 30).map(l =>
+        '<tr><td>' + esc(awWhen(l.at)) + '</td><td>' + esc(l.install_path) + '<br>"' + esc(l.login || '') + '" (ID '
+        + Number(l.user_id) + ')</td><td>' + esc(l.status) + (l.reversed_at ? ' \u2014 <b style="color:var(--red)">reversed</b>' : '')
+        + '<div style="color:var(--txt3)">' + esc(l.detail || '') + '</div></td><td style="white-space:nowrap">'
+        + (l.status === 'done' ? '<button class="btn btn-ghost btn-sm" onclick="awGiveBack(' + Number(l.id) + ')">Give access back</button> ' : '')
+        + (l.status !== 'rolled_back' ? '<button class="btn btn-ghost btn-sm" onclick="awUndo(' + Number(l.id) + ')">Undo</button>' : '')
+        + '</td></tr>').join('') + '</tbody></table>';
+  }
+  body.innerHTML = h;
+}
+
+async function awCheckNow() {
+  const r = await API.adminCheck();
+  const d = (r && r.data) || {};
+  if (!r || r.success === false) { toast((r && r.error) || 'Check failed', 'error'); return; }
+  toast(Number(d.checked || 0) + ' of ' + Number(d.sites || 0) + ' sites read'
+        + (d.unchecked ? ', ' + Number(d.unchecked) + ' not checked' : '')
+        + (d.complete === false ? '; time limit reached, resumes next round' : ''),
+        (d.unchecked || d.complete === false) ? 'warning' : 'success');
+  await loadAdminWatch();
+}
+
+async function awDismiss(id) {
+  const r = await API.adminDismiss(id);
+  if (r && r.success) await loadAdminWatch(); else toast('Could not dismiss', 'error');
+}
+
+function awModal() {
+  let m = g('aw-modal');
+  if (m) return m;
+  m = document.createElement('div');
+  m.id = 'aw-modal';
+  m.className = 'wem-modal hidden';
+  m.setAttribute('role', 'dialog');
+  m.setAttribute('aria-modal', 'true');
+  m.innerHTML = '<div class="wem-box"><div class="wem-head"><div style="font-weight:700" id="aw-m-title">Lock out</div>'
+    + '<button class="btn btn-ghost btn-xs" style="margin-left:auto" onclick="closeModal(\'aw-modal\')" aria-label="Close">&#10005;</button></div>'
+    + '<div class="wem-body" id="aw-m-body"></div><div class="wem-foot" id="aw-m-foot"></div></div>';
+  document.body.appendChild(m);
+  return m;
+}
+
+const AW_PARTS = { password: 'Random password', sessions: 'End sessions', app_passwords: 'Revoke application passwords',
+                   reset: 'Cancel password resets', email: 'Restore last known email', rights: 'Remove administrator rights',
+                   plugin: 'Deactivate the file manager' };
+
+async function awPreview(idx, all, parts) {
+  const a = _aw.alerts[idx];
+  if (!a) return;
+  const body = { alert_id: Number(a.id), all: !!all };
+  if (parts) body.parts = parts;
+  const r = await API.adminPreview(body);
+  if (!r || r.success === false) { toast((r && r.error) || 'Could not prepare the lock-out', 'error'); return; }
+  _aw.plan = r.data; _aw.body = body; _aw.idx = idx; _aw.all = all;
+  awModal();
+  const p = r.data;
+  let h = '<p>Nothing has been changed yet. This is exactly what will change. A backup of every row is taken first; '
+    + 'without it nothing is done. Nothing is deleted.</p>'
+    + '<div style="margin:8px 0">' + Object.keys(AW_PARTS).map(k =>
+        '<label style="margin-right:12px;white-space:nowrap"><input type="checkbox" class="aw-part" value="' + esc(k) + '"'
+        + (p.parts.indexOf(k) >= 0 ? ' checked' : '') + ' onchange="awReparts()"> ' + esc(AW_PARTS[k]) + '</label>').join('')
+    + '</div>';
+  h += p.accounts.map(acc => '<div style="border:1px solid var(--rule);border-radius:8px;padding:10px;margin:8px 0">'
+    + '<b>' + esc(acc.login || '?') + '</b> (ID ' + Number(acc.user_id) + ') <span style="color:var(--txt3)">'
+    + esc(acc.install_path) + '</span>'
+    + (acc.error ? '<div style="color:var(--red)">' + esc(acc.error) + '</div>' : '')
+    + '<ul style="margin:6px 0 0 18px">' + (acc.changes || []).map(c => '<li>' + esc(c.text) + '</li>').join('') + '</ul>'
+    + (acc.warnings || []).map(w => '<div style="color:var(--amber);margin-top:4px"><b>' + esc(w) + '</b></div>').join('')
+    + '</div>').join('');
+  g('aw-m-title').textContent = 'Lock out ' + p.accounts.length + ' account(s)';
+  g('aw-m-body').innerHTML = h;
+  g('aw-m-foot').innerHTML = '<button class="btn btn-ghost" onclick="closeModal(\'aw-modal\')">Cancel</button>'
+    + '<button class="btn btn-danger" onclick="awConfirm()">Lock out now</button>';
+  openModal('aw-modal');
+}
+
+function awReparts() {
+  const parts = Array.from(document.querySelectorAll('#aw-modal .aw-part')).filter(x => x.checked).map(x => x.value);
+  awPreview(_aw.idx, _aw.all, parts.length ? parts : ['rights']);
+}
+
+async function awConfirm() {
+  if (!_aw.plan) return;
+  const body = Object.assign({}, _aw.body, { parts: _aw.plan.parts, token: _aw.plan.token });
+  const r = await API.adminLockout(body);
+  closeModal('aw-modal');
+  const d = (r && r.data) || {};
+  if (!r || r.success === false) { toast((r && r.error) || 'Lock-out failed', 'error', 10000); await loadAdminWatch(); return; }
+  const lines = (d.sites || []).map(s => (s.ok ? '\u2714 ' : '\u2716 ') + s.install_path + ' (ID ' + s.user_id + '): ' + s.message);
+  toast((d.done || 0) + ' done, ' + (d.failed || 0) + ' failed. ' + lines.join(' | '), d.failed ? 'warning' : 'success', 15000);
+  await loadAdminWatch();
+}
+
+async function awUndo(id) {
+  const def = await API.adminUndo({ lockout_id: id, defaults: 1 });
+  const dd = (def && def.data) || {};
+  awModal();
+  g('aw-m-title').textContent = 'Undo lock-out';
+  g('aw-m-body').innerHTML = '<p>The rows are written back exactly as they were before the lock-out, except:</p>'
+    + '<label><input type="checkbox" id="aw-u-sess"' + (dd.restore_sessions ? ' checked' : '') + '> Also bring back the old sessions</label><br>'
+    + '<label><input type="checkbox" id="aw-u-pass"' + (dd.restore_password ? ' checked' : '') + '> Also bring back the old password'
+    + ' (left unticked when the alert was about the password: it may be the attacker\'s)</label>';
+  g('aw-m-foot').innerHTML = '<button class="btn btn-ghost" onclick="closeModal(\'aw-modal\')">Cancel</button>'
+    + '<button class="btn btn-primary" onclick="awUndoGo(' + Number(id) + ')">Undo</button>';
+  openModal('aw-modal');
+}
+
+async function awUndoGo(id) {
+  const r = await API.adminUndo({ lockout_id: id, restore_sessions: !!g('aw-u-sess').checked,
+                                  restore_password: !!g('aw-u-pass').checked });
+  closeModal('aw-modal');
+  toast(r && r.success ? 'Undone' : ((r && r.error) || 'Undo failed'), r && r.success ? 'success' : 'error');
+  await loadAdminWatch();
+}
+
+async function awGiveBack(id) {
+  const r = await API.adminGiveBack(id);
+  const d = (r && r.data) || {};
+  if (!r || r.success === false) { toast((r && r.error) || 'Failed', 'error'); return; }
+  awModal();
+  g('aw-m-title').textContent = 'Access given back';
+  // Shown once: the link is stored nowhere and cannot be shown again.
+  g('aw-m-body').innerHTML = '<p>Rights restored with the email ' + esc(d.email || '') + '. Password reset link:</p>'
+    + '<input class="input" style="width:100%" readonly value="' + esc(d.reset_link || '') + '" onclick="this.select()">'
+    + '<p style="color:var(--txt3)">' + esc(d.note || '') + '</p>';
+  g('aw-m-foot').innerHTML = '<button class="btn btn-primary" onclick="closeModal(\'aw-modal\')">Done</button>';
+  openModal('aw-modal');
+  await loadAdminWatch();
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -9046,4 +9311,410 @@ async function excludeSelectedThreats() {
   } else {
     toast((r && r.error) || 'Could not add those exclusions', 'error');
   }
+}
+
+// ── Mail Shield (SERV-115) ──────────────────────────────────────────────────
+//
+// Event handlers take NUMBERS only (an index into the rows last rendered),
+// never an address or a message id: scripts/check-js-attrs.py, and the bug it
+// exists for, where a quoted value closed the attribute and the button died.
+let MsRows = [];          // quarantine rows on screen
+let MsHolds = [];         // active holds, for the banner
+let MsOutRows = [];       // Spam Monitor detection rows
+let MsPage = 1;
+let MsTotal = 0;
+let MsTabName = 'quarantine';
+let MsStatus = {};
+
+function msTab(name) {
+  MsTabName = name;
+  document.querySelectorAll('.ms-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('[data-mstab]').forEach(c => { c.style.display = c.dataset.mstab === name ? '' : 'none'; });
+  if (name === 'rules') { loadMailShieldSettings(); }
+}
+
+function msWhen(ts) {
+  ts = Number(ts) || 0;
+  return ts ? esc(new Date(ts * 1000).toLocaleString()) + ' <span class="dim">' + esc(reltime(ts)) + '</span>' : '\u2014';
+}
+
+async function loadMailShield() {
+  const r = await API.msStatus();
+  const d = (r && r.data) || {};
+  MsStatus = d;
+  const badge = g('ms-state-badge');
+  const btn = g('ms-toggle-btn');
+  let state, cls;
+  if (!d.available)           { state = 'not available'; cls = 'badge-gray'; }
+  else if (d.enabled && d.live) { state = 'on'; cls = 'badge-green'; }
+  else if (d.enabled)         { state = 'ON BUT NOT IN EXIM'; cls = 'badge-red'; }
+  else                        { state = 'off'; cls = 'badge-gray'; }
+  if (badge) { badge.className = 'badge ' + cls; badge.textContent = state; }
+  if (btn) {
+    btn.disabled = !d.available;
+    btn.textContent = d.enabled ? 'Turn off' : 'Turn on';
+  }
+  setText('ms-script-note', d.script_mail || '');
+
+  const lines = [];
+  if (!d.available) {
+    lines.push('<strong>Not available on this server:</strong> ' + esc(d.reason || 'unknown') + '. Nothing has been written.');
+  } else {
+    lines.push('Exim block: ' + (d.installed ? 'installed' : 'not installed')
+      + ' &middot; live config: ' + (d.live ? 'contains it' : '<strong style="color:var(--bad)">does not contain it</strong>')
+      + (d.presence_checked ? ' &middot; last checked ' + esc(reltime(d.presence_checked)) : ''));
+    if (d.foreign_block) {
+      lines.push('<span style="color:var(--warn)">A hand-written Exim block is in place. Turning Mail Shield on backs it up first and restores it when turned off.</span>');
+    }
+    if (d.backup) { lines.push('Previous hand-written block backed up at <code>' + esc(d.backup) + '</code>'); }
+    lines.push('Malware engine: ' + (d.engine === 'clamd'
+      ? 'ClamAV (' + esc(d.clamd_socket || '') + ')'
+      : '<strong>none</strong> &mdash; attachment rules still run; malware and signature checks show "no engine", never "clean"'));
+    if (!d.outbound_monitoring) {
+      lines.push('<strong style="color:var(--warn)">Spam Monitor is switched off, so outbound malware, bulk detection and automatic holds are not running.</strong>');
+    }
+    if (d.engine_outage_since) {
+      lines.push('<strong style="color:var(--bad)">ClamAV has not answered since ' + esc(reltime(d.engine_outage_since))
+        + '. Mail is being delivered unscanned and counted as such.</strong>');
+    }
+    lines.push('Learned fingerprints in the mail path: ' + fmtNum(d.export_count || 0)
+      + (d.export_age != null ? ' &middot; exported ' + esc(reltime(d.export_at)) : ' &middot; never exported'));
+    const st = d.store || {};
+    lines.push('Quarantine store: ' + fmtNum(st.messages || 0) + ' of ' + fmtNum(st.max_messages || 0) + ' messages, '
+      + fmtBytes(st.bytes || 0) + ' of ' + fmtBytes(st.max_bytes || 0)
+      + (st.full ? ' &mdash; <strong style="color:var(--bad)">FULL: new quarantine hits are refused at SMTP</strong>' : ''));
+  }
+  const sb = g('ms-status-body');
+  if (sb) sb.innerHTML = lines.map(l => '<div style="margin:3px 0">' + l + '</div>').join('');
+
+  // Counts come from Exim's log and the store only. No counts at all is
+  // shown as a dash, never as zero.
+  const c = d.counts || null;
+  const put = (k) => {
+    setText('ms-c-' + k, c ? fmtNum(c['24h'][k] || 0) : '\u2014');
+    setText('ms-c-' + k + '-7', c ? '7d ' + fmtNum(c['7d'][k] || 0) : '7d \u2014');
+  };
+  ['scanned', 'refused', 'quarantined', 'flagged'].forEach(put);
+  const more = g('ms-counts-more');
+  if (more) {
+    more.innerHTML = c
+      ? ['24h', '7d'].map(w => '<strong>' + w + '</strong>: not scanned &mdash; engine down or slow '
+          + fmtNum(c[w].not_scanned_engine) + ', too large ' + fmtNum(c[w].not_scanned_size)
+          + ', no engine ' + fmtNum(c[w].not_scanned_noengine) + ' &middot; report-only hits '
+          + fmtNum(c[w].report_only) + ' &middot; released ' + fmtNum(c[w].released)
+          + ' &middot; script mail ' + fmtNum(c[w].script_mail || 0)).join('<br>')
+        + '<br><span class="dim">"Refused" counts only refusals Exim logged; "quarantined" only messages in the store.</span>'
+      : 'No counts yet: Mail Shield is off.';
+  }
+  await msQPage(0);
+  loadHoldBanner();
+}
+
+function msFilters() {
+  const f = { page: MsPage };
+  const dir = g('ms-f-direction') ? g('ms-f-direction').value : '';
+  const rsn = g('ms-f-reason') ? g('ms-f-reason').value : '';
+  const mb  = g('ms-f-mailbox') ? g('ms-f-mailbox').value.trim() : '';
+  if (dir) f.direction = dir;
+  if (rsn) f.reason = rsn;
+  if (mb)  f.mailbox = mb;
+  return f;
+}
+
+function msFilterKey(ev) { if (ev && ev.key === 'Enter') { msQPage(0, true); } }
+
+async function msQPage(step, reset) {
+  if (reset) MsPage = 1;
+  const pages = Math.max(1, Math.ceil(MsTotal / 50));
+  MsPage = Math.min(pages, Math.max(1, MsPage + (Number(step) || 0)));
+  const r = await API.msQuarantine(msFilters());
+  const d = (r && r.data) || {};
+  MsRows = d.messages || [];
+  MsTotal = Number(d.total) || 0;
+  setText('ms-q-total', fmtNum(MsTotal));
+  setText('ms-q-page-note', 'Page ' + MsPage + ' of ' + Math.max(1, Math.ceil(MsTotal / 50)) + ', 50 per page');
+  const sel = g('ms-f-reason');
+  if (sel && sel.options.length <= 1 && MsStatus && MsStatus.available) {
+    const s = await API.msSettings();
+    const rules = ((s && s.data) || {}).rules || {};
+    Object.keys(rules).concat(['hold', 'store_full']).forEach(k => {
+      const o = document.createElement('option');
+      o.value = k; o.textContent = rules[k] ? rules[k].label : (k === 'hold' ? 'Mailbox on hold' : k);
+      sel.appendChild(o);
+    });
+  }
+  const body = g('ms-q-body');
+  if (!body) return;
+  if (!MsRows.length) {
+    body.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--txt3);padding:20px">Nothing quarantined or held.</td></tr>';
+    return;
+  }
+  body.innerHTML = MsRows.map((m, i) => '<tr>'
+    + '<td><input type="checkbox" class="ms-q-sel" data-i="' + i + '"></td>'
+    + '<td style="white-space:nowrap">' + msWhen(m.ts) + '</td>'
+    + '<td>' + (m.direction === 'out' ? '<span class="badge badge-amber">out</span>' : '<span class="badge badge-blue">in</span>') + '</td>'
+    + '<td>' + esc(m.sender || '<>') + (m.auth ? '<div class="dim" style="font-size:.75rem">login ' + esc(m.auth) + '</div>' : '') + '</td>'
+    + '<td style="max-width:200px;overflow:hidden;text-overflow:ellipsis">' + esc(m.rcpts || '') + '</td>'
+    + '<td style="max-width:240px;overflow:hidden;text-overflow:ellipsis">' + esc(m.subject || '') + '</td>'
+    + '<td>' + esc(m.reason || '') + '</td>'
+    + '<td><code>' + esc(m.rule || '') + '</code></td>'
+    + '<td>' + fmtBytes(m.size || 0) + '</td>'
+    + '<td style="white-space:nowrap">'
+    + '<button class="btn btn-ghost btn-sm" onclick="msView(' + i + ')">Headers</button> '
+    + '<button class="btn btn-ghost btn-sm" onclick="msReleaseOne(' + i + ', 0)">Release</button> '
+    + '<button class="btn btn-ghost btn-sm" onclick="msReleaseOne(' + i + ', 1)">Release + allow sender</button> '
+    + '<button class="btn btn-ghost btn-sm" onclick="msDeleteOne(' + i + ')">Delete</button>'
+    + '</td></tr>').join('');
+}
+
+function msSelectAll(on) { document.querySelectorAll('.ms-q-sel').forEach(c => { c.checked = !!on; }); }
+
+function msSelected() {
+  const ids = [];
+  document.querySelectorAll('.ms-q-sel').forEach(c => {
+    const m = MsRows[Number(c.dataset.i)];
+    if (c.checked && m) ids.push(m.id);
+  });
+  return ids;
+}
+
+async function msView(i) {
+  const m = MsRows[Number(i)];
+  if (!m) return;
+  const r = await API.msMessage(m.id);
+  if (!r || r.success === false) { toast((r && r.error) || 'Could not read the message', 'error'); return; }
+  const d = r.data || {};
+  const atts = (d.atts || []).map(a => esc(a.name || '(no name)') + '  ' + esc(a.type || '') + '  ' + fmtBytes(a.size || 0)
+    + '\n    sha256 ' + esc(a.sha256 || '')).join('\n');
+  await uiConfirm({
+    title: 'Quarantined message ' + m.id,
+    body: '<p style="margin:0 0 8px;font-size:.82rem;color:var(--txt3)">Headers and attachment facts only. The body is not shown.</p>'
+      + '<p style="margin:0 0 8px"><strong>Why:</strong> ' + esc(d.reason || '') + ' (<code>' + esc(d.rule || '') + '</code>)</p>',
+    pre: (d.headers || []).join('\n') + '\n\nAttachments:\n' + (atts || '(none)'),
+    ok: 'Close', cancel: null
+  });
+}
+
+async function msReleaseOne(i, allow) {
+  const m = MsRows[Number(i)];
+  if (m) await msRelease([m.id], !!allow);
+}
+
+async function msDeleteOne(i) {
+  const m = MsRows[Number(i)];
+  if (m) await msDelete([m.id]);
+}
+
+async function msBulk(what) {
+  const ids = msSelected();
+  if (!ids.length) { toast('Select messages first', 'warning'); return; }
+  if (ids.length > 200) { toast('At most 200 messages per action', 'warning'); return; }
+  if (what === 'release') await msRelease(ids, false); else await msDelete(ids);
+}
+
+async function msRelease(ids, allow) {
+  const ok = await uiConfirm({
+    title: 'Release ' + ids.length + ' message(s)?',
+    body: '<p>Each message is handed back to Exim and delivered once to its original recipients.'
+      + (allow ? ' The sender is also added to the allow-list, which exempts it from attachment rules (never from malware checks).' : '') + '</p>',
+    ok: 'Release'
+  });
+  if (!ok) return;
+  const r = await API.msRelease(ids, allow);
+  if (!r || r.success === false) { toast((r && r.error) || 'Nothing was released', 'error', 8000); }
+  else { toast('Released ' + fmtNum(r.released || 0) + ' message(s); ' + (r.note || ''), 'success', 8000); }
+  await loadMailShield();
+}
+
+async function msDelete(ids) {
+  const ok = await uiConfirm({
+    title: 'Delete ' + ids.length + ' quarantined message(s)?',
+    body: '<p>This cannot be undone. Each id is written to the ServerScrub log before it is deleted.</p>',
+    ok: 'Delete', danger: true
+  });
+  if (!ok) return;
+  const r = await API.msDelete(ids);
+  if (!r || r.success === false) { toast((r && r.error) || 'Nothing was deleted', 'error', 8000); }
+  else { toast('Deleted ' + fmtNum(r.deleted || 0) + ' message(s)', 'success'); }
+  await loadMailShield();
+}
+
+async function msToggle() {
+  const on = !!MsStatus.enabled;
+  const ok = await uiConfirm({
+    title: on ? 'Turn Mail Shield off?' : 'Turn Mail Shield on?',
+    body: on
+      ? '<p>Removes Mail Shield\'s Exim block, restores any hand-written block it replaced, and rebuilds Exim. Quarantined mail stays where it is.</p>'
+      : '<p>Writes one block into cPanel\'s Exim ACL (custom_begin_exiscan), backs up anything already there, validates the rebuilt config with a test message, and only then restarts Exim. If validation fails, nothing changes.</p>',
+    ok: on ? 'Turn off' : 'Turn on', danger: on
+  });
+  if (!ok) return;
+  const btn = g('ms-toggle-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Working\u2026'; }
+  try {
+    const r = on ? await API.msDisable() : await API.msEnable();
+    if (!r || r.success === false) {
+      toast((r && r.error) || 'Exim was not changed', 'error', 12000);
+    } else {
+      toast(on ? 'Mail Shield is off' + (r.restored ? '; the previous block was restored' : '') : 'Mail Shield is on', 'success', 8000);
+    }
+  } finally {
+    await loadMailShield();
+  }
+}
+
+async function msCheckNow() {
+  const r = await API.msCheck();
+  const d = (r && r.data) || {};
+  if (!d.checked) toast('Not checked: ' + (d.reason || 'unknown'), 'warning');
+  else if (d.present) toast('The Mail Shield block is in the live Exim config', 'success');
+  else toast(d.repaired ? 'The block was missing and has been re-inserted' : 'The block is missing and could not be re-inserted: see Events', d.repaired ? 'warning' : 'error', 10000);
+  await loadMailShield();
+}
+
+async function loadMailShieldSettings() {
+  const r = await API.msSettings();
+  const d = (r && r.data) || {};
+  const actions = d.actions || [];
+  const sel = (name, cur, allowed) => '<select data-ms="' + esc(name) + '">'
+    + allowed.map(a => '<option value="' + esc(a) + '"' + (a === cur ? ' selected' : '') + '>' + esc(a) + '</option>').join('')
+    + '</select>';
+  const rb = g('ms-rules-body');
+  if (rb) {
+    rb.innerHTML = Object.keys(d.rules || {}).map(k => {
+      const x = d.rules[k];
+      const allowed = actions.filter(a => a !== 'report' || k === 'learned');
+      return '<tr><td>' + esc(x.label) + '</td><td>' + sel('rule:' + k, x.action, allowed) + '</td><td class="dim">' + esc(x.default) + '</td></tr>';
+    }).join('');
+  }
+  const fb = g('ms-feeds-body');
+  if (fb) {
+    fb.innerHTML = Object.keys(d.feeds || {}).map(k => {
+      const x = d.feeds[k];
+      return '<tr><td>' + esc(x.label) + '</td><td>' + sel('feed:' + k, x.action, ['report', 'flag', 'quarantine', 'refuse'])
+        + '</td><td class="dim">' + esc(x.file_action) + '</td></tr>';
+    }).join('');
+  }
+  const put = (id, v) => { const el = g(id); if (el) el.value = v ?? ''; };
+  put('ms-set-flag-prefix', d.flag_prefix); put('ms-set-phish-prefix', d.phish_prefix);
+  put('ms-set-retain', d.retain_days); put('ms-set-store-mb', d.store_mb); put('ms-set-store-max', d.store_max);
+  put('ms-set-bulk-factor', d.bulk_factor); put('ms-set-bulk-min', d.bulk_min);
+  put('ms-set-hold-exempt', d.hold_exempt); put('ms-set-tx', d.tx_mailboxes);
+  put('ms-set-allow-senders', d.allow_senders); put('ms-set-allow-domains', d.allow_domains); put('ms-set-allow-sha', d.allow_sha256);
+  const hold = g('ms-set-hold'); if (hold) hold.checked = !!d.hold_enabled;
+  const rg = d.ranges || {};
+  [['retain', 'retain_days'], ['store-mb', 'store_mb'], ['store-max', 'store_max'], ['bulk-factor', 'bulk_factor'], ['bulk-min', 'bulk_min']]
+    .forEach(([id, k]) => { if (rg[k]) setText('ms-hint-' + id, 'Between ' + fmtNum(rg[k][0]) + ' and ' + fmtNum(rg[k][1])); });
+}
+
+async function saveMailShieldSettings() {
+  const rules = {}, feeds = {};
+  document.querySelectorAll('[data-ms]').forEach(el => {
+    const [kind, key] = String(el.dataset.ms).split(':');
+    if (kind === 'rule') rules[key] = el.value; else if (kind === 'feed') feeds[key] = el.value;
+  });
+  const v = id => (g(id) ? g(id).value : undefined);
+  const payload = {
+    rules, feeds, flag_prefix: v('ms-set-flag-prefix'), phish_prefix: v('ms-set-phish-prefix'),
+    retain_days: v('ms-set-retain'), store_mb: v('ms-set-store-mb'), store_max: v('ms-set-store-max'),
+    bulk_factor: v('ms-set-bulk-factor'), bulk_min: v('ms-set-bulk-min'),
+    hold_enabled: g('ms-set-hold') ? g('ms-set-hold').checked : true,
+    hold_exempt: v('ms-set-hold-exempt'), tx_mailboxes: v('ms-set-tx'),
+    allow_senders: v('ms-set-allow-senders'), allow_domains: v('ms-set-allow-domains'), allow_sha256: v('ms-set-allow-sha'),
+  };
+  const r = await API.msSave(payload);
+  if (!r || r.success === false) { toast((r && r.error) || 'Could not save', 'error'); return; }
+  const adj = ((r.data || {}).rejected) || {};
+  const keys = Object.keys(adj);
+  if (keys.length) toast('Saved, with changes: ' + keys.map(k => k + ' ' + adj[k]).join('; '), 'warning', 12000);
+  else toast('Mail Shield settings saved', 'success');
+  await loadMailShieldSettings();
+}
+
+// The hold banner (18a): every page, while any mailbox is held. One cheap
+// call per page open; failures leave the banner as it was rather than hiding
+// a hold that may still be active.
+async function loadHoldBanner() {
+  let r;
+  try { r = await API.msHolds(); } catch (e) { return; }
+  if (!r || r.success === false) return;
+  MsHolds = r.data || [];
+  const b = g('ms-hold-banner');
+  const sb = g('sb-ms-holds');
+  if (sb) sb.style.display = MsHolds.length ? '' : 'none';
+  if (!b) return;
+  if (!MsHolds.length) { b.classList.add('hidden'); b.innerHTML = ''; return; }
+  b.classList.remove('hidden');
+  b.innerHTML = '<strong>Mail Shield is holding outgoing mail from ' + MsHolds.length + ' mailbox(es).</strong> '
+    + 'If one of these is legitimate, release it now.'
+    + MsHolds.map((h, i) => '<div style="margin-top:6px">'
+      + (Number(h.transactional) ? '<span class="badge badge-red">transactional sender held</span> ' : '')
+      + '<strong>' + esc(h.mailbox) + '</strong> &mdash; ' + esc(h.reason || h.trigger_kind || '')
+      + ' &middot; ' + fmtNum(h.held_messages || 0) + ' held &middot; since ' + esc(reltime(h.started)) + ' '
+      + '<button class="btn btn-ghost btn-sm" onclick="msReleaseHold(' + i + ', 0)">Release mailbox</button> '
+      + '<button class="btn btn-ghost btn-sm" onclick="msReleaseHold(' + i + ', 1)">Release and exempt</button>'
+      + '</div>').join('');
+}
+
+async function msReleaseHold(i, exempt) {
+  const h = MsHolds[Number(i)];
+  if (h) await msReleaseMailbox(h.mailbox, !!exempt);
+}
+
+async function msReleaseMailbox(mailbox, exempt) {
+  const ok = await uiConfirm({
+    title: (exempt ? 'Release and exempt ' : 'Release ') + mailbox + '?',
+    body: '<p>Lifts the hold and delivers its held mail once.'
+      + (exempt ? ' The mailbox is also added to the list of mailboxes that are never held.' : '') + '</p>',
+    ok: 'Release'
+  });
+  if (!ok) return;
+  const r = await API.msReleaseMailbox(mailbox, exempt);
+  if (!r || r.success === false) { toast((r && r.error) || 'Not released', 'error', 8000); }
+  else { toast('Released ' + mailbox + ': ' + fmtNum(r.released || 0) + ' held message(s) handed to Exim', 'success', 8000); }
+  loadHoldBanner();
+  if (State.currentPage === 'mailguard') loadMailShieldOutbound();
+  if (State.currentPage === 'mailshield') loadMailShield();
+}
+
+// Spam Monitor's card: the only list of outbound detections and holds (18d).
+async function loadMailShieldOutbound() {
+  let r;
+  try { r = await API.msOutbound(); } catch (e) { return; }
+  MsOutRows = ((r && r.data) || []);
+  mgSetCardHidden('mg-shield-card', !MsOutRows.length);
+  setText('mg-shield-badge', MsOutRows.length);
+  const body = g('mg-shield-body');
+  if (!body) return;
+  const kinds = { bulk: 'Bulk mail', malware: 'Malware', phish: 'Phishing' };
+  body.innerHTML = MsOutRows.map((x, i) => {
+    const held = x.hold_state === 'active';
+    const state = held ? '<span class="badge badge-red">held</span>'
+      : (x.hold_state === 'released' ? '<span class="badge badge-green">released</span>'
+         + (x.ended_by ? '<div class="dim" style="font-size:.75rem">by ' + esc(x.ended_by) + '</div>' : '')
+      : '<span class="badge badge-gray">alert only</span>');
+    return '<tr><td style="white-space:nowrap">' + msWhen(x.ts) + '</td>'
+      + '<td>' + esc(x.mailbox) + (Number(x.transactional) ? ' <span class="badge badge-red">transactional</span>' : '') + '</td>'
+      + '<td><strong>' + esc(kinds[x.kind] || x.kind) + '</strong><div style="font-size:.8rem;color:var(--txt2)">' + esc(x.reason || '') + '</div></td>'
+      + '<td>' + fmtNum(x.n || 0) + '</td><td>' + state + '</td>'
+      + '<td>' + (Number(x.held_messages) ? '<a href="#" onclick="msShowHeld(' + i + ');return false">' + fmtNum(x.held_messages) + ' message(s)</a>' : '\u2014') + '</td>'
+      + '<td style="white-space:nowrap">' + (held
+          ? '<button class="btn btn-ghost btn-sm" onclick="msOutRelease(' + i + ', 0)">Release mailbox</button> '
+            + '<button class="btn btn-ghost btn-sm" onclick="msOutRelease(' + i + ', 1)">Release and exempt</button>'
+          : '') + '</td></tr>';
+  }).join('');
+}
+
+async function msOutRelease(i, exempt) {
+  const x = MsOutRows[Number(i)];
+  if (x) await msReleaseMailbox(x.mailbox, !!exempt);
+}
+
+function msShowHeld(i) {
+  const x = MsOutRows[Number(i)];
+  if (!x) return;
+  openPage('mailshield');
+  const mb = g('ms-f-mailbox'); if (mb) mb.value = x.mailbox;
+  const dir = g('ms-f-direction'); if (dir) dir.value = 'out';
+  msQPage(0, true);
 }

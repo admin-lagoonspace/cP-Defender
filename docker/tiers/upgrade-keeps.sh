@@ -23,7 +23,7 @@ VOLATILE='^(rt_|fw_|fwcache_|license_|quarantine_reconcil|local_admin_hash=|quar
 
 inner() { cat <<'IN'
 set -u; M=$1; P=$2; D=/usr/local/serverscrub; DB=$D/database/serverscrub.db; C=/etc/serverscrub/waf/serverscrub-waf.conf
-q(){ sqlite3 -cmd '.timeout 9000' $DB "$1"; }; CLI="php $D/backend/cli/serverscrub.php"
+q(){ php /src/docker/tiers/inner/sq.php $DB "$1"; }; CLI="php $D/backend/cli/serverscrub.php"
 # Finding 51b: every call has a limit, and each phase leaves a timestamp, so a
 # stall names its step instead of eating the scenario's 900 s.
 T(){ echo "T $1 $(date +%s)"; }
@@ -50,7 +50,7 @@ q "select key||'='||value from settings order by key" > /t/s1-$M.txt
 echo "R after_engine $(grep -m1 -oE 'SecRuleEngine [A-Za-z]+' $C)"; echo "R waf_mode $(cat /t/wm0-$M.txt)->$(q "select value from settings where key='waf_mode'")"
 echo "R waf_operator $(cat /t/wo0-$M.txt)->$(q "select value from settings where key='waf_mode_operator'")"
 echo "R apachectl $(apachectl -t 2>&1 | tail -1)"; systemctl reload httpd; sleep 2; echo "R after_probe $(probe)"; echo "R home $(curl -s --max-time 20 -o /dev/null -w '%{http_code}' http://127.0.0.1/)"
-echo "R integrity $(sqlite3 $DB 'PRAGMA integrity_check;' | head -1)"; echo "R dbcheck $($CLI db-check 2>&1 | grep -m1 -E '^ok:' | awk '{print $2}')"
+echo "R integrity $(q 'PRAGMA integrity_check;' | head -1)"; echo "R dbcheck $($CLI db-check 2>&1 | grep -m1 -E '^ok:' | awk '{print $2}')"
 echo "R dbdir $(stat -c '%a %U' $D/database)"
 systemctl list-units --type=service --state=active --no-legend 'serverscrub*' | awk '{print $1}' | sort > /t/svc1-$M.txt
 echo "R services_lost $(comm -23 /t/svc0-$M.txt /t/svc1-$M.txt | tr '\n' ' ')"

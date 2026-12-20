@@ -1,0 +1,43 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# ServerScrub — Mail Shield test target (SERV-115)
+#
+# The base test image plus a real Exim (EPEL, built with Content_Scanning) in
+# front of the real clamd the base image already carries. NOT cPanel: the
+# cPanel ACL directory and /scripts/buildeximconf are stand-ins (docker/mail/)
+# that reproduce the one property Mail Shield relies on -- non-empty files in
+# acls/<BLOCK>/ are pasted into the live config between #BEGIN/#END markers.
+# What this proves is Mail Shield's own ACL text, inspector, rollback and fail-
+# open behaviour on real mail. What it cannot prove is cPanel's real
+# buildeximconf, its real ACL ordering, or MagicSpam; Shakaal says so.
+#
+#   docker build -t serverscrub-mail -f docker/Dockerfile.mail docker/
+#   docker run --rm -v "$PWD:/opt/serverscrub-src:ro" serverscrub-mail mail-test
+# ═══════════════════════════════════════════════════════════════════════════════
+ARG BASE=serverscrub-test:php7.4
+FROM ${BASE}
+
+RUN dnf -y install exim \
+ && dnf clean all && rm -rf /var/cache/dnf \
+ && exim -bV | grep -q Content_Scanning \
+ || { echo "FATAL: this exim has no content scanning"; exit 1; }
+
+# The Exim user must reach clamd's socket, as it does on a cPanel host.
+RUN usermod -a -G clamscan exim \
+ && mkdir -p /usr/local/cpanel/etc/exim/acls/ACL_EXISCAN_BLOCK \
+             /usr/local/cpanel/etc/exim/acls/ACL_MAGICSPAM_BLOCK /scripts \
+             /var/spool/mail-in /var/spool/mail-out /var/log/exim \
+ && chown exim:exim /var/spool/mail-in /var/spool/mail-out /var/log/exim
+
+COPY mail/exim.conf.tmpl        /etc/exim/exim.conf.tmpl
+COPY mail/buildeximconf         /scripts/buildeximconf
+COPY mail/restartsrv_exim       /scripts/restartsrv_exim
+COPY mail/magicspam.acl         /usr/local/cpanel/etc/exim/acls/ACL_MAGICSPAM_BLOCK/magicspam
+COPY mail/default_exiscan.acl   /usr/local/cpanel/etc/exim/acls/ACL_EXISCAN_BLOCK/default_exiscan
+COPY mail/hand-exiscan.acl      /usr/local/cpanel/etc/exim/acls/ACL_EXISCAN_BLOCK/custom_begin_exiscan
+COPY mail/mail-test.sh          /usr/local/bin/mail-test
+COPY mail/rfxn-test.ndb         /var/lib/clamav/rfxn-test.ndb
+RUN chmod +x /scripts/buildeximconf /scripts/restartsrv_exim /usr/local/bin/mail-test \
+ && /scripts/buildeximconf && exim -bV >/dev/null
+
+ENTRYPOINT []
+CMD ["bash"]

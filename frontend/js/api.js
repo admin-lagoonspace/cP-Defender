@@ -444,6 +444,24 @@ async function req(method, path, data = null, opts2 = {}) {
     hfRelease: (ip)    => req('POST', 'httpflood/release', { ip }),
     hfSave:    (d)     => req('POST', 'httpflood/save', d),
 
+    // Mail Shield (SERV-115). Release delivers and delete destroys: both are
+    // confirmed server-side as well, and capped at 200 per action.
+    msStatus:   ()        => req('GET',  'mailshield/status'),
+    msSettings: ()        => req('GET',  'mailshield/settings'),
+    msHolds:    ()        => req('GET',  'mailshield/holds'),
+    msOutbound: ()        => req('GET',  'mailshield/outbound?days=7'),
+    msQuarantine: (f)     => req('GET',  'mailshield/quarantine?'
+                              + Object.keys(f).map(k => encodeURIComponent(k) + '='
+                                  + encodeURIComponent(f[k])).join('&')),
+    msMessage:  (id)      => req('GET',  'mailshield/message?id=' + encodeURIComponent(id)),
+    msEnable:   ()        => req('POST', 'mailshield/enable', {}),
+    msDisable:  ()        => req('POST', 'mailshield/disable', {}),
+    msCheck:    ()        => req('POST', 'mailshield/check', {}),
+    msSave:     (d)       => req('POST', 'mailshield/save-settings', d),
+    msRelease:  (ids, allow) => req('POST', 'mailshield/release', { ids, allow_sender: !!allow, confirm: true }),
+    msDelete:   (ids)     => req('POST', 'mailshield/delete', { ids, confirm: true }),
+    msReleaseMailbox: (mailbox, exempt) => req('POST', 'mailshield/release-mailbox', { mailbox, exempt: !!exempt }),
+
     mqSummary: ()      => req('GET', 'mailqueue/summary'),
     mqSearch:  (f)     => req('GET', 'mailqueue/search?'
                               + Object.keys(f).map(k =>
@@ -471,10 +489,18 @@ async function req(method, path, data = null, opts2 = {}) {
     ngEgressClear:    ()        => req('POST', 'netguard/egress-clear', {}),
 
     wpdbStats:    ()        => req('GET',  'wpscan/stats'),
-    wpdbFindings: (limit)   => req('GET',  'wpscan/findings?limit=' + (limit || 200)),
+    wpdbFindings: (limit, status) => req('GET', 'wpscan/findings?limit=' + (limit || 200) + (status === 'cleared' ? '&status=cleared' : '')),
     wpdbSweep:    (budget)  => req('POST', 'wpscan/sweep',   { budget: budget || 240 }),
     wpdbResolve:  (id, st)  => req('POST', 'wpscan/resolve', { id: id, status: st }),
     wpdbInstall:  (path)    => req('POST', 'wpscan/install', { path: path }),
+    // Administrator watch (SERV-89). Lock-out needs the token from preview.
+    adminWatch:      ()       => req('GET',  'wpscan/admins'),
+    adminCheck:      ()       => req('POST', 'wpscan/admins-check', { budget: 240 }),
+    adminPreview:    (body)   => req('POST', 'wpscan/admins-preview', body),
+    adminLockout:    (body)   => req('POST', 'wpscan/admins-lockout', body),
+    adminUndo:       (body)   => req('POST', 'wpscan/admins-undo', body),
+    adminGiveBack:   (id)     => req('POST', 'wpscan/admins-giveback', { lockout_id: id }),
+    adminDismiss:    (id)     => req('POST', 'wpscan/admins-dismiss', { id: id }),
     wpDropins:    (path)    => req('GET',  'wpscan/dropins?path=' + encodeURIComponent(path)),
     cmsInstalls: ()   => req('GET',  'cmsguard/installs'),
     cmsScan:     ()   => req('POST', 'cmsguard/scan',  {}),

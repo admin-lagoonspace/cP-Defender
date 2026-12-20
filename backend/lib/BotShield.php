@@ -7,6 +7,7 @@
  * idempotent and safe across the cycles these classes form. */
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
+require_once __DIR__ . '/LogTrust.php';
 
 /**
  * ServerScrub — Bot Shield Module
@@ -191,7 +192,8 @@ class BotShield {
     public function analyzeLogs(): array {
         $logFile = null;
         foreach (self::logPaths() as $path) {
-            if (file_exists($path) && is_readable($path)) {
+            // Only a log the web server writes itself, never one an account can (Shakaal 64).
+            if (file_exists($path) && is_readable($path) && LogTrust::file($path) === null) {
                 $logFile = $path;
                 break;
             }

@@ -561,6 +561,9 @@ class Firewall {
                                            'running' => null, 'version' => ''],
             'probe_age'        => self::probeAge(),
             'probe_pending'    => $ipt === null,
+            // Whether port scans can be seen under this firewall, as the last
+            // NetworkGuard pass found it (Shakaal 63). Null: not run yet.
+            'scan_visibility'  => json_decode((string) Database::setting('ng_scan_visibility', ''), true),
         ];
     }
 

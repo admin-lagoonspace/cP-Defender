@@ -998,6 +998,13 @@ class Database {
                      ON wp_findings(status, severity)");
         $db->exec("CREATE INDEX IF NOT EXISTS idx_wpf_install
                      ON wp_findings(install_path)");
+        // SERV-136: findings re-checked by each sweep. 'cleared' is the
+        // software's (no longer true, with the reason); 'resolved' and
+        // 'accepted' stay the operator's.
+        $wpfCols = array_column($db->query("PRAGMA table_info(wp_findings)")->fetchAll(PDO::FETCH_ASSOC), 'name');
+        foreach (['clear_reason' => 'TEXT', 'recheck_note' => 'TEXT', 'history' => "TEXT NOT NULL DEFAULT ''"] as $c => $t) {
+            if (!in_array($c, $wpfCols, true)) { $db->exec("ALTER TABLE wp_findings ADD COLUMN $c $t"); }
+        }
 
         // 3.30.4 shipped scan_max_concurrent defaulting to 2; the intended
         // number is 1. The seed above is INSERT OR IGNORE, so it cannot change
@@ -1160,6 +1167,95 @@ class Database {
                 hits    INTEGER,
                 job_id  INTEGER,
                 last_at INTEGER
+            )");
+
+        // WordPress administrator watch (SERV-89, SERV-66). What each site's
+        // administrators looked like last time, so a password or email written
+        // straight into the database is seen within one round rather than
+        // never. The password hash is NOT here: fp is a keyed fingerprint
+        // whose key lives in a root-only file outside this database.
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS wp_admin_sites (
+                install_path  TEXT PRIMARY KEY,
+                cpanel_user   TEXT,
+                db_name       TEXT,
+                prefix        TEXT,
+                status        TEXT NOT NULL DEFAULT 'new',
+                last_ok_at    INTEGER,
+                last_try_at   INTEGER,
+                last_error    TEXT,
+                admin_count   INTEGER,
+                seconds       REAL,
+                baseline_at   INTEGER,
+                missing_since INTEGER,
+                fm_state      TEXT
+            )");
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS wp_admin_state (
+                install_path     TEXT    NOT NULL,
+                user_id          INTEGER NOT NULL,
+                login            TEXT,
+                email            TEXT,
+                roles            TEXT,
+                fp               TEXT,
+                fmt              TEXT,
+                prev_fp          TEXT,
+                prev_email       TEXT,
+                first_seen       INTEGER,
+                last_seen        INTEGER,
+                pass_changed_at  INTEGER,
+                email_changed_at INTEGER,
+                PRIMARY KEY (install_path, user_id)
+            )");
+        $db->exec("CREATE INDEX IF NOT EXISTS idx_wpas_fp ON wp_admin_state(fp)");
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS wp_admin_logins (
+                install_path TEXT    NOT NULL,
+                user_id      INTEGER NOT NULL,
+                ip           TEXT    NOT NULL DEFAULT '',
+                login_at     INTEGER NOT NULL,
+                seen_at      INTEGER,
+                PRIMARY KEY (install_path, user_id, ip, login_at)
+            )");
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS wp_admin_alerts (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                at           INTEGER NOT NULL,
+                severity     TEXT    NOT NULL,
+                kind         TEXT    NOT NULL,
+                install_path TEXT,
+                cpanel_user  TEXT,
+                user_id      INTEGER,
+                login        TEXT,
+                what         TEXT,
+                advice       TEXT,
+                dedupe       TEXT UNIQUE,
+                group_key    TEXT,
+                targets      TEXT,
+                plugin       TEXT,
+                status       TEXT NOT NULL DEFAULT 'open',
+                notified_at  INTEGER
+            )");
+        $db->exec("CREATE INDEX IF NOT EXISTS idx_wpaa_site ON wp_admin_alerts(install_path, severity, at)");
+        $db->exec("CREATE INDEX IF NOT EXISTS idx_wpaa_group ON wp_admin_alerts(group_key)");
+        // One row per site per lock-out. The rows it changed are in a root-only
+        // backup FILE, not here: they hold the hash and the session values.
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS wp_admin_lockouts (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                at           INTEGER NOT NULL,
+                alert_id     INTEGER,
+                install_path TEXT    NOT NULL,
+                user_id      INTEGER NOT NULL,
+                login        TEXT,
+                parts        TEXT,
+                backup_file  TEXT,
+                status       TEXT    NOT NULL,
+                detail       TEXT,
+                expect       TEXT,
+                recheck_at   TEXT,
+                reversed_at  INTEGER,
+                undone_at    INTEGER
             )");
     }
 

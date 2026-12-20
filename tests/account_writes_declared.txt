@@ -38,7 +38,7 @@ backend/daemon/monitor.py	_read_json_list	1
 backend/daemon/monitor.py	_weak_names	1
 backend/daemon/monitor.py	account_open	1
 backend/daemon/monitor.py	core_release	1
-backend/daemon/monitor.py	cron_daemon_sweep	3
+backend/daemon/monitor.py	cron_daemon_sweep	4
 backend/daemon/monitor.py	account_domains	1
 backend/daemon/monitor.py	find_running	2
 backend/daemon/monitor.py	known_official	1
@@ -97,6 +97,7 @@ backend/lib/Database.php	storagePath	1
 backend/lib/ExternalDefence.php	head	1
 backend/lib/ExternalDefence.php	tail	1
 backend/lib/Firewall.php	setGeoBlock	1
+backend/lib/FirewallEngine.php	dropLogProbes	1
 backend/lib/FirewallEngine.php	initialise	1
 backend/lib/FirewallEngine.php	persist	1
 backend/lib/FirewallEngine.php	teardown	2
@@ -117,6 +118,7 @@ backend/lib/MailGuard.php	collect	1
 backend/lib/MailQueue.php	invalidate	1
 backend/lib/MailQueue.php	localDomains	1
 backend/lib/MailQueue.php	snapshot	2
+backend/lib/NetworkGuard.php	closedPortProbes	1
 backend/lib/NetworkGuard.php	procNet	1
 backend/lib/OfficialChecksums.php	buildKnown	1
 backend/lib/OfficialChecksums.php	cacheDir	1
@@ -175,3 +177,26 @@ backend/lib/PanelAccessGate.php	who	1
 backend/daemon/monitor.py	projectsend_file	1
 backend/lib/WAFHealth.php	send	1
 backend/daemon/monitor.py	pear_written	1
+backend/cron/admin-watch.php		2
+backend/daemon/mailshield_inspect.py	clamd_scan	1
+backend/daemon/mailshield_inspect.py	decide	1
+backend/daemon/mailshield_inspect.py	load_learned	1
+backend/daemon/mailshield_inspect.py	load_policy	1
+backend/daemon/mailshield_inspect.py	write_pending	2
+backend/lib/AdminLockout.php	prune	1
+backend/lib/AdminLockout.php	writeBackup	7
+backend/lib/AdminWatch.php	key	6
+backend/lib/MailShield.php	chgrpExim	1
+backend/lib/MailShield.php	enable	2
+backend/lib/MailShield.php	ensureEtc	2
+backend/lib/MailShield.php	ensurePendingDir	7
+backend/lib/MailShield.php	exportLearned	4
+backend/lib/MailShield.php	installInspector	11
+backend/lib/MailShield.php	putAcl	4
+backend/lib/MailShield.php	runToFile	2
+backend/lib/MailShield.php	writePolicy	4
+backend/lib/MailShieldStore.php	moveFrozen	7
+backend/lib/MailShieldStore.php	release	6
+backend/lib/MailShieldStore.php	rmStore	2
+backend/lib/MailShield.php	putNotSmtp	5
+backend/daemon/mailshield_inspect.py	clamd_allmatch	4

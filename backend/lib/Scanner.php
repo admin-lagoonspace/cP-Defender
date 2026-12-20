@@ -53,6 +53,7 @@ require_once __DIR__ . '/CronDaemon.php';
 require_once __DIR__ . '/GuardedDirIterator.php';
 require_once __DIR__ . '/TwoSigns.php';
 require_once __DIR__ . '/HtaccessClean.php';
+require_once __DIR__ . '/TrustedSoftware.php';
 
 class Scanner {
 
@@ -4852,6 +4853,8 @@ class Scanner {
             $own = function_exists('posix_getpwuid') ? (posix_getpwuid($h['uid'])['name'] ?? (string) $h['uid']) : (string) $h['uid'];
             if (!$mine && ($users === null || !in_array($own, $users, true))) { continue; }
             $t = $this->recordReportOnly($h['target'], ['name' => 'cron_php_daemon_process', 'severity' => 'high',
+                // Keyed on the place, not bytes, so "not malware" holds (SERV-165).
+                'hash' => Verdicts::processHash('SG.WP.cron_php_daemon_process', $h['target']),
                 'why' => !empty($h['renamed'])
                     ? 'A PHP process, PID ' . $h['pid'] . ' (owner ' . $own . '), detached to PID 1 and running under a changed name ("'
                       . $h['title'] . '"), working in this folder. Not stopped: find its file and crontab line first'
@@ -5755,6 +5758,11 @@ class Scanner {
             return ['action' => 'flagged', 'report_only' => true, 'reason' => $ro];
         }
         $threatName = $name;
+        // JetBackup is trusted: only a changed package file gets this far, and it stays.
+        if (($ro = TrustedSoftware::keep($filePath)) !== null) {
+            Database::query('UPDATE threats SET action_taken=? WHERE id=?', [self::FLAGGED_ONLY, $threatId]);
+            return ['action' => 'flagged', 'report_only' => true, 'reason' => 'report only: ' . $ro];
+        }
         // SERV-129: trash, logs/stats and (quick) mail are reported, never moved.
         if (($place = $this->placeLeftInPlace($filePath)) !== null) {
             $d = (string) (Database::fetchOne('SELECT detail FROM threats WHERE id=?', [$threatId])['detail'] ?? '');
@@ -6311,6 +6319,9 @@ class Scanner {
                     'error' => 'The file is no longer on disk: ' . $filePath];
         }
         if (($ro = ProductFiles::keep($filePath)) !== null) {
+            return ['success' => false, 'report_only' => true, 'error' => 'Not quarantined: ' . $ro];
+        }
+        if (($ro = TrustedSoftware::keep($filePath)) !== null) {
             return ['success' => false, 'report_only' => true, 'error' => 'Not quarantined: ' . $ro];
         }
         if (($ro = self::reportOnlyThreat($threatId, $filePath)) !== null) {
@@ -7282,6 +7293,9 @@ class Scanner {
             return ['success' => true, 'note' => 'The file was already gone.'];
         }
         if (($ro = ProductFiles::keep($path)) !== null) {
+            return ['success' => false, 'report_only' => true, 'error' => 'Not deleted: ' . $ro];
+        }
+        if (($ro = TrustedSoftware::keep($path)) !== null) {
             return ['success' => false, 'report_only' => true, 'error' => 'Not deleted: ' . $ro];
         }
 

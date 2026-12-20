@@ -94,6 +94,15 @@ class WPDatabaseScanner
 
     private array $findings = [];
     private array $errors   = [];
+    /**
+     * SERV-136: the finding types whose check ran to the end on this install,
+     * so their open findings can be re-judged. A query that failed or hit its
+     * LIMIT leaves its type out: what it did not see is not "gone".
+     * @var array<string,bool>
+     */
+    private array $checked  = [];
+    /** @var array<int,array{md5:bool}> administrators now, by user ID */
+    private array $adminNow = [];
     /** @var callable(string,array):array */
     private $runner;
 
@@ -185,9 +194,10 @@ class WPDatabaseScanner
     {
         $file = rtrim($wpRoot, '/') . '/wp-config.php';
         if (!is_file($file)) {
-            return ['clean' => true, 'markers' => [], 'why' => 'no wp-config.php'];
+            return ['clean' => true, 'markers' => [], 'why' => 'no wp-config.php', 'read' => false];
         }
-        $src = (string)AccountRead::contents($file, 262144);
+        $raw = AccountRead::contents($file, 262144);
+        $src = (string)$raw;
 
         $markers = [];
         if (preg_match('/(?:include|require)(?:_once)?\s*[\(\s][^;]{0,200}wp-content/i', $src)) {
@@ -209,6 +219,7 @@ class WPDatabaseScanner
         }
 
         return [
+            'read'    => $raw !== false,
             'clean'   => $markers === [],
             'markers' => $markers,
             'why'     => $markers === []
@@ -226,6 +237,8 @@ class WPDatabaseScanner
     {
         $this->findings = [];
         $this->errors   = [];
+        $this->checked  = [];
+        $this->adminNow = [];
 
         $cfgAudit = self::auditConfig($wpRoot);
         if (!$cfgAudit['clean']) {
@@ -248,6 +261,8 @@ class WPDatabaseScanner
             return ['ok' => false, 'findings' => $this->findings, 'errors' => $this->errors];
         }
 
+        if ($cfgAudit['read'] ?? false) { $this->checked['wpconfig_injection'] = true; }
+
         $this->checkAdmins($cfg, $wpRoot);
         $this->checkRoles($cfg, $wpRoot);
         $this->checkTokenMeta($cfg, $wpRoot);
@@ -260,6 +275,8 @@ class WPDatabaseScanner
             'db'       => $cfg['db'],
             'findings' => $this->findings,
             'errors'   => $this->errors,
+            'checked'  => $this->checked,
+            'admins'   => $this->adminNow,
         ];
     }
 
@@ -298,6 +315,13 @@ class WPDatabaseScanner
 
         $rows = $this->ask($sql, $cfg, $root);
         if ($rows === null) return;
+
+        // Read to the end: under the LIMIT, every administrator was seen.
+        $this->checked['admin_count'] = true;
+        if (count($rows) < 500) { $this->checked['rogue_admin'] = true; }
+        foreach ($rows as $r) {
+            $this->adminNow[(int)($r['ID'] ?? 0)] = ['md5' => (bool)preg_match('/^[0-9a-f]{32}$/i', (string)($r['user_pass'] ?? ''))];
+        }
 
         $total = count($rows);
         if ($total >= 20) {
@@ -356,7 +380,12 @@ class WPDatabaseScanner
                         $login, $r['ID'], $email ?: 'no email',
                         implode('; ', $signals)),
                 $strong
-                    ? 'This row was inserted directly into the database. Export it, then delete it.'
+                    // NOT "delete it" (SERV-89). A bare MD5 is also what an
+                    // attacker writes over the OWNER's password; deleting that
+                    // account deletes the owner, and their posts with it.
+                    ? 'Set directly in the database, not through WordPress. It may be a new account or the owner\'s '
+                    . 'with its password overwritten: do not delete it. Lock it from the Administrators card, then '
+                    . 'confirm with the site owner.'
                     : 'Confirm with the site owner before deleting. Dormant real accounts look like this too.');
         }
     }
@@ -376,6 +405,8 @@ class WPDatabaseScanner
         $rows = $this->ask(
             "SELECT option_value FROM `{$p}options`
               WHERE option_name = '{$p}user_roles' LIMIT 1", $cfg, $root);
+        if ($rows === null) return;
+        $this->checked['unknown_role'] = true;
         if (!$rows) return;
 
         $blob = (string)($rows[0]['option_value'] ?? '');
@@ -427,6 +458,8 @@ class WPDatabaseScanner
             "SELECT user_id, meta_key, LEFT(meta_value, 64) AS v
                FROM `{$p}usermeta`
               WHERE meta_key IN ($in) LIMIT 100", $cfg, $root);
+        if ($rows === null) return;
+        if (count($rows) < 100) { $this->checked['login_token'] = true; }
         if (!$rows) return;
 
         foreach ($rows as $r) {
@@ -460,6 +493,7 @@ class WPDatabaseScanner
             "SELECT option_name, LENGTH(option_value) AS len, autoload
                FROM `{$p}options`
               WHERE " . implode(' OR ', $like) . " LIMIT 50", $cfg, $root);
+        if ($rows !== null && count($rows) < 50) { $this->checked['persistence_option'] = true; }
 
         foreach ($rows ?? [] as $r) {
             $this->add('persistence_option', 'critical', $root,
@@ -479,6 +513,7 @@ class WPDatabaseScanner
                FROM `{$p}options`
               WHERE autoload = 'yes' AND LENGTH(option_value) > 8192
               ORDER BY LENGTH(option_value) DESC LIMIT 20", $cfg, $root);
+        if ($rows !== null && count($rows) < 20) { $this->checked['opaque_autoload_option'] = true; }
 
         foreach ($rows ?? [] as $r) {
             $name = (string)$r['option_name'];
@@ -513,6 +548,7 @@ class WPDatabaseScanner
                 AND LENGTH(post_content) > 4096
                 AND (post_name REGEXP '[0-9a-f]{16}' OR post_content LIKE '%<?php%')
               LIMIT 25", $cfg, $root);
+        if ($rows !== null && count($rows) < 25) { $this->checked['post_payload_stash'] = true; }
 
         foreach ($rows ?? [] as $r) {
             $this->add('post_payload_stash', 'critical', $root,
@@ -546,9 +582,12 @@ class WPDatabaseScanner
               WHERE pm.meta_key IN ('_mail_2','_form','_mail')
                 AND p.post_type = 'wpcf7_contact_form'
               LIMIT 200", $cfg, $root);
+        if ($rows === null) return;
+        // The site's domain decides "off-site"; unread, a relay could be missed.
+        $before = count($this->errors);
+        $site = $rows ? $this->siteDomain($cfg, $root) : '';
+        if (count($rows) < 200 && count($this->errors) === $before) { $this->checked['form_mail_relay'] = true; }
         if (!$rows) return;
-
-        $site = $this->siteDomain($cfg, $root);
 
         foreach ($rows as $r) {
             $blob = (string)$r['v'];
@@ -612,7 +651,7 @@ class WPDatabaseScanner
      * @return array{installs:int,scanned:int,findings:int,errors:array,complete:bool}
      */
     public static function sweep(?int $jobId = null, int $budgetSeconds = 900,
-                                 ?array $installs = null): array
+                                 ?array $installs = null, ?callable $runner = null): array
     {
         $started = time();
         $roots   = $installs;
@@ -660,9 +699,11 @@ class WPDatabaseScanner
             $roots = array_merge(array_slice($roots, $cursor), array_slice($roots, 0, $cursor));
         }
 
-        $scanner  = new self();
+        $scanner  = new self($runner);
         $scanned  = 0;
         $recorded = 0;
+        $cleared  = 0;
+        $reopened = 0;
         $errors   = [];
         $complete = true;
 
@@ -677,17 +718,17 @@ class WPDatabaseScanner
             $r = $scanner->scanInstall($root);
             $scanned++;
 
+            // SERV-136: re-judge what is on record before adding to it.
+            $known = self::reconcile($root, $r, time());
+            $reopened += $known['reopened']; $cleared += $known['cleared'];
+
             foreach ($r['findings'] as $f) {
-                // Do not re-raise a finding already open against this install.
-                // Without this, one unresolved issue adds a row a night until
-                // the list is unreadable and genuinely new findings are buried
-                // under repeats of old ones.
-                $dupe = Database::fetchOne(
-                    "SELECT id FROM wp_findings
-                      WHERE install_path = ? AND finding_type = ? AND what = ?
-                        AND status = 'open' LIMIT 1",
-                    [$root, $f['type'], $f['what']]);
-                if ($dupe) continue;
+                // Do not re-raise a finding already on record against this
+                // install (open, cleared and now reopened, or accepted by the
+                // operator). Matched by what it is about -- the user ID, the
+                // option name -- not by its wording, which changes with a
+                // byte count or a role's holder count.
+                if (isset($known['keys'][$f['type'] . '|' . self::keyFor($f['type'], $f['what'])])) continue;
 
                 Database::insert('wp_findings', [
                     'scan_job_id'  => $jobId,
@@ -710,14 +751,16 @@ class WPDatabaseScanner
         Database::setSetting('wpdb_sweep_last', (string)time());
 
         Logger::info(sprintf(
-            'WordPress database sweep: %d of %d installs, %d new findings, %d errors%s',
-            $scanned, count($roots), $recorded, count($errors),
+            'WordPress database sweep: %d of %d installs, %d new findings, %d no longer true (cleared), %d true again (reopened), %d errors%s',
+            $scanned, count($roots), $recorded, $cleared, $reopened, count($errors),
             $complete ? '' : ' (budget reached, will resume)'));
 
         return [
             'installs' => count($roots),
             'scanned'  => $scanned,
             'findings' => $recorded,
+            'cleared'  => $cleared,
+            'reopened' => $reopened,
             // Errors are returned, not swallowed. A query that failed and an
             // install that is clean produce the same empty result set, and
             // reading one as the other is the easiest way there is to report a
@@ -763,11 +806,12 @@ class WPDatabaseScanner
         return array_values(array_unique($roots));
     }
 
-    /** Open findings, worst first. */
-    public static function openFindings(int $limit = 200): array
+    /** Open findings, worst first; with $status = 'cleared', the ones re-checked and no longer true. */
+    public static function openFindings(int $limit = 200, string $status = 'open'): array
     {
+        $status = $status === 'cleared' ? 'cleared' : 'open';
         return Database::fetchAll(
-            "SELECT * FROM wp_findings WHERE status = 'open'
+            "SELECT * FROM wp_findings WHERE status = '$status'
               ORDER BY CASE severity
                          WHEN 'critical' THEN 0 WHEN 'high' THEN 1
                          WHEN 'medium'   THEN 2 ELSE 3 END,
@@ -790,6 +834,8 @@ class WPDatabaseScanner
             'critical' => (int)($row['critical'] ?? 0),
             'high'     => (int)($row['high']     ?? 0),
             'medium'   => (int)($row['medium']   ?? 0),
+            'cleared'  => (int)(Database::fetchOne("SELECT COUNT(*) AS c FROM wp_findings WHERE status = 'cleared'")['c'] ?? 0),
+            'not_rechecked' => (int)(Database::fetchOne("SELECT COUNT(*) AS c FROM wp_findings WHERE status = 'open' AND recheck_note IS NOT NULL")['c'] ?? 0),
             'last_run' => (int)(Database::setting('wpdb_sweep_last', '0') ?? 0),
         ];
     }
@@ -809,6 +855,150 @@ class WPDatabaseScanner
             "UPDATE wp_findings SET status = ?, resolved_at = ? WHERE id = ?",
             [$status, $status === 'open' ? null : time(), $id]);
         return true;
+    }
+
+    // ── Re-checking what is on record (SERV-136) ────────────────────────────
+
+    /**
+     * What a finding is about, stable across scans: the user ID, the option,
+     * the post. Read from the wording every version has written, so the
+     * findings recorded before this existed are matched too.
+     */
+    public static function keyFor(string $type, string $what): string
+    {
+        $re = [
+            'rogue_admin'            => '/\(ID (\d+),/',
+            'unknown_role'           => '/^Role "([^"]+)"/',
+            'login_token'            => '/^Usermeta "([^"]+)" on user ID (\d+)/',
+            'persistence_option'     => '/^Option "([^"]+)"/',
+            'opaque_autoload_option' => '/^Autoloaded option "([^"]+)"/',
+            'post_payload_stash'     => '/ post ID (\d+) /',
+            'form_mail_relay'        => '/^Contact form (\d+) /',
+        ];
+        if ($type === 'admin_count' || $type === 'wpconfig_injection') return $type;
+        if (isset($re[$type]) && preg_match($re[$type], $what, $m)) return implode(':', array_slice($m, 1));
+        return $what;
+    }
+
+    /**
+     * Close findings no longer true, reopen cleared ones true again.
+     *
+     * WHY. 9,069 rogue_admin findings stayed open on a live server after all
+     * but 6 of those users had been demoted: nothing re-checked an open
+     * finding, so the panel kept saying they were administrators and the six
+     * that still were sat among thousands that were not.
+     *
+     * Only the types whose check ran to the end on this install are re-judged
+     * (see $checked). A site that could not be read keeps everything as it was
+     * and is marked "not re-checked". 'accepted' and 'resolved' are the
+     * operator's and are never changed here. 'cleared' is this method's own.
+     * Updates go in batches of 500; no query is made to the site's database.
+     *
+     * @return array{keys:array<string,bool>,cleared:int,reopened:int}
+     */
+    public static function reconcile(string $root, array $scan, int $now): array
+    {
+        $rows = Database::fetchAll(
+            "SELECT id, finding_type, what, status, history FROM wp_findings
+              WHERE install_path = ? AND status IN ('open', 'cleared', 'accepted')", [$root]);
+        $when = date('Y-m-d H:i', $now);
+        $out = ['keys' => [], 'cleared' => 0, 'reopened' => 0];
+
+        if (empty($scan['ok'])) {
+            $why = 'not re-checked on ' . $when . ': ' . mb_substr((string)($scan['errors'][0] ?? 'the database could not be read'), 0, 200);
+            $ids = [];
+            foreach ($rows as $f) {
+                $out['keys'][$f['finding_type'] . '|' . self::keyFor($f['finding_type'], (string)$f['what'])] = true;
+                if ($f['status'] === 'open') $ids[] = (int)$f['id'];
+            }
+            self::batch($ids, 'UPDATE wp_findings SET recheck_note = ? WHERE id IN (%s)', [$why]);
+            return $out;
+        }
+
+        $now_ = [];
+        foreach ($scan['findings'] as $f) $now_[$f['type'] . '|' . self::keyFor($f['type'], $f['what'])] = $f;
+        $checked = $scan['checked'] ?? [];
+        $admins  = $scan['admins'] ?? [];
+
+        $clear = []; $reopen = []; $unseen = []; $fresh = []; $restate = [];
+        foreach ($rows as $f) {
+            $type = (string)$f['finding_type'];
+            $k = $type . '|' . self::keyFor($type, (string)$f['what']);
+            $true = isset($now_[$k]);
+            if ($f['status'] === 'accepted') { $out['keys'][$k] = true; continue; }   // the operator's
+            if ($true) {
+                $out['keys'][$k] = true;
+                if ($f['status'] === 'cleared') {
+                    $reopen[] = [(int)$f['id'], (string)$f['history'] . 'reopened ' . $when . ": true again\n", $now_[$k]['what']];
+                } elseif ((string)$now_[$k]['what'] !== (string)$f['what']) {
+                    // Still true, for other reasons: say what is true now.
+                    // testlinux, 18 Dec: an admin's MD5 was replaced, the
+                    // row stayed open on its other signals and went on
+                    // saying "password hash is a raw MD5".
+                    $restate[] = [(int)$f['id'], (string)$f['history'] . 'still true ' . $when . ', now: '
+                                  . mb_substr((string)$now_[$k]['what'], 0, 300) . "\n", (string)$now_[$k]['what']];
+                } else {
+                    $fresh[] = (int)$f['id'];
+                }
+                continue;
+            }
+            if ($f['status'] !== 'open') continue;
+            if (empty($checked[$type])) { $unseen[] = (int)$f['id']; continue; }
+            $reason = self::clearReason($type, (string)$f['what'], $admins, $when);
+            $clear[] = [(int)$f['id'], $reason, (string)$f['history'] . 'cleared ' . $when . ': ' . $reason . "\n"];
+        }
+
+        $db = Database::get();
+        foreach (array_chunk($clear, 500) as $chunk) {
+            $db->beginTransaction();
+            $st = $db->prepare("UPDATE wp_findings SET status = 'cleared', resolved_at = ?, clear_reason = ?, history = ?, recheck_note = NULL
+                                 WHERE id = ? AND status = 'open'");
+            foreach ($chunk as [$id, $reason, $hist]) { $st->execute([$now, $reason, $hist, $id]); $out['cleared'] += $st->rowCount(); }
+            $db->commit();
+        }
+        foreach (array_chunk($reopen, 500) as $chunk) {
+            $db->beginTransaction();
+            $st = $db->prepare("UPDATE wp_findings SET status = 'open', resolved_at = NULL, clear_reason = NULL, history = ?, what = ?, recheck_note = NULL
+                                 WHERE id = ? AND status = 'cleared'");
+            foreach ($chunk as [$id, $hist, $what]) { $st->execute([$hist, $what, $id]); $out['reopened'] += $st->rowCount(); }
+            $db->commit();
+        }
+        foreach (array_chunk($restate, 500) as $chunk) {
+            $db->beginTransaction();
+            $st = $db->prepare("UPDATE wp_findings SET what = ?, history = ?, recheck_note = NULL WHERE id = ? AND status = 'open'");
+            foreach ($chunk as [$id, $hist, $what]) { $st->execute([$what, $hist, $id]); }
+            $db->commit();
+        }
+        self::batch($fresh, 'UPDATE wp_findings SET recheck_note = NULL WHERE id IN (%s)', []);
+        self::batch($unseen, 'UPDATE wp_findings SET recheck_note = ? WHERE id IN (%s)',
+                    ['not re-checked on ' . $when . ': ' . mb_substr((string)($scan['errors'][0] ?? 'that check did not run to the end on this site'), 0, 200)]);
+        return $out;
+    }
+
+    /** One line saying why a finding is no longer true. */
+    private static function clearReason(string $type, string $what, array $admins, string $when): string
+    {
+        if ($type === 'rogue_admin' && preg_match('/\(ID (\d+),/', $what, $m)) {
+            $id = (int)$m[1];
+            if (!isset($admins[$id])) return 'no longer an administrator since ' . $when;
+            if (strpos($what, 'raw MD5') !== false && !$admins[$id]['md5']) return 'password hash no longer a raw MD5 since ' . $when;
+            return 'no longer matches the rogue-administrator signals since ' . $when;
+        }
+        $what_ = [
+            'admin_count' => 'fewer than 20 administrators since ', 'unknown_role' => 'role no longer registered since ',
+            'login_token' => 'token row gone since ', 'persistence_option' => 'option gone since ',
+            'opaque_autoload_option' => 'option gone or no longer matches since ', 'post_payload_stash' => 'post gone or no longer holds code since ',
+            'form_mail_relay' => 'autoresponder no longer relays since ', 'wpconfig_injection' => 'wp-config.php defines constants only since ',
+        ];
+        return ($what_[$type] ?? 'no longer found since ') . $when;
+    }
+
+    /** UPDATE ... WHERE id IN (...), 500 ids at a time. */
+    private static function batch(array $ids, string $sql, array $params): void
+    {
+        foreach (array_chunk($ids, 500) as $chunk) {
+            Database::query(sprintf($sql, implode(',', array_fill(0, count($chunk), '?'))), array_merge($params, $chunk));
+        }
     }
 
     // ── Plumbing ────────────────────────────────────────────────────────────

@@ -1140,6 +1140,7 @@ _sg_chmod_tree 700 "$INSTALL_DIR/logs"
 chmod +x "$INSTALL_DIR/backend/cron/scan.php"
 chmod +x "$INSTALL_DIR/backend/cron/scheduler.php" 2>/dev/null || true
 chmod +x "$INSTALL_DIR/backend/cron/user-scans.php" 2>/dev/null || true
+chmod +x "$INSTALL_DIR/backend/cron/admin-watch.php" 2>/dev/null || true
 chmod +x "$INSTALL_DIR/backend/daemon/monitor.py"
 [[ -f "$INSTALL_DIR/backend/cli/serverscrub.php" ]] && chmod +x "$INSTALL_DIR/backend/cli/serverscrub.php"
 ok "Permissions set"
@@ -1590,6 +1591,10 @@ MAILTO=""
 # running, so a minute interval cannot pile work onto a busy server.
 * * * * * root ${SG_PHP} ${INSTALL_DIR}/backend/cron/user-scans.php >> ${LOG_DIR}/cron.log 2>&1
 #
+# WordPress administrator watch: every site every 10 minutes, lock-outs checked
+# again after 1 and 10. Each minute it usually only reads two settings.
+* * * * * root ${SG_PHP} ${INSTALL_DIR}/backend/cron/admin-watch.php >> ${LOG_DIR}/cron.log 2>&1
+#
 # There is deliberately NO separate update-check entry here any more. There used
 # to be one at 08:00 that only cached a notice, while the scheduler's
 # 'autoupdate' task both checks and installs -- so the two disagreed about who
@@ -1609,7 +1614,7 @@ chmod 644 "${CRON_FILE}"
 # installed" on its way past. The write is the easy part; whether the line is
 # there afterwards is the part worth checking.
 _cron_missing=""
-for _need in scheduler.php user-scans.php; do
+for _need in scheduler.php user-scans.php admin-watch.php; do
   grep -q "cron/${_need}" "${CRON_FILE}" 2>/dev/null || _cron_missing="${_cron_missing} ${_need}"
 done
 if [[ -n "$_cron_missing" ]]; then
@@ -1644,6 +1649,21 @@ fi  # ═══ end INSTALL-ONLY SECTIONS ════════════�
 # install-only sections: every update runs this (--register-only); they are kept under the install.
 _sg_moved="$(ss_cron_sweep "$(dirname "${CRON_FILE}")" "${INSTALL_DIR}/backups/cron" 2>/dev/null || echo 0)"
 [[ "${_sg_moved:-0}" != "0" ]] && ok "Moved ${_sg_moved} old copies of the cron file out of $(dirname "${CRON_FILE}") to ${INSTALL_DIR}/backups/cron (cron ran them too)"
+
+# The administrator watch line (4.42.0). Here, outside the install-only span,
+# because update.sh runs the OLD copy of itself: a line it is meant to add
+# arrives one release late. install.sh --register-only is the new copy.
+if [[ -f "${CRON_FILE}" ]] && ! grep -q 'cron/admin-watch\.php' "${CRON_FILE}" 2>/dev/null; then
+  _sg_php_aw="$(grep -m1 -o '^[^#]*root [^ ]*php[^ ]*' "${CRON_FILE}" 2>/dev/null | awk '{print $NF}' || true)"
+  _sg_php_aw="${_sg_php_aw:-${SG_PHP:-/usr/bin/php}}"
+  {
+    echo "#"
+    echo "# WordPress administrator watch: every site every 10 minutes, lock-outs checked again after 1 and 10."
+    echo "* * * * * root ${_sg_php_aw} ${INSTALL_DIR}/backend/cron/admin-watch.php >> ${INSTALL_DIR}/logs/cron.log 2>&1"
+  } >> "${CRON_FILE}"
+  chmod +x "${INSTALL_DIR}/backend/cron/admin-watch.php" 2>/dev/null || true
+  ok "Administrator watch scheduled in ${CRON_FILE}"
+fi
 
 # An update reaches servers installed before the label existed (see above).
 $REGISTER_ONLY && [[ -d "$LOG_DIR" ]] && _sg_selinux_logs

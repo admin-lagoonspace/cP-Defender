@@ -1,0 +1,103 @@
+# ServerScrub Mail Shield test config (SERV-115). Docker only.
+#
+# Modelled on the parts of a cPanel exim.conf that Mail Shield touches: the
+# DATA ACL is assembled from /usr/local/cpanel/etc/exim/acls/<BLOCK>/ files by
+# a stand-in for /scripts/buildeximconf, with the same #BEGIN/#END markers.
+# It is NOT a cPanel config; what it proves is Mail Shield's own ACL text,
+# rollback and fail-open behaviour on a real Exim with real ClamAV.
+
+primary_hostname = mail.test.local
+domainlist local_domains = test.local : localhost
+domainlist relay_to_domains =
+hostlist relay_from_hosts = 127.0.0.1 : ::1
+
+av_scanner = clamd:/run/clamd.scan/clamd.sock
+
+acl_smtp_rcpt = acl_check_rcpt
+acl_smtp_data = acl_smtp_data
+acl_not_smtp = acl_not_smtp
+
+never_users = root
+host_lookup =
+rfc1413_hosts =
+log_selector = +subject +received_recipients
+log_file_path = /var/log/exim/%slog
+spool_directory = /var/spool/exim
+message_size_limit = 60M
+timeout_frozen_after = 7d
+ignore_bounce_errors_after = 2d
+trusted_users = root
+daemon_smtp_ports = 25 : 587
+auth_advertise_hosts = *
+tls_advertise_hosts =
+
+begin acl
+
+acl_check_rcpt:
+  accept  authenticated = *
+  accept  domains = +local_domains
+  accept  hosts = +relay_from_hosts
+  deny    message = relay not permitted
+
+acl_smtp_data:
+#BEGIN ACL_MAGICSPAM_BLOCK
+@@ACL:ACL_MAGICSPAM_BLOCK:magicspam@@
+#END ACL_MAGICSPAM_BLOCK
+#BEGIN ACL_EXISCAN_BLOCK
+@@ACL:ACL_EXISCAN_BLOCK:custom_begin_exiscan@@
+@@ACL:ACL_EXISCAN_BLOCK:default_exiscan@@
+@@ACL:ACL_EXISCAN_BLOCK:custom_end_exiscan@@
+#END ACL_EXISCAN_BLOCK
+  accept
+
+# Script mail (SERV-146): cPanel's non-SMTP insertion point.
+acl_not_smtp:
+#BEGIN ACL_OUTGOING_NOTSMTP_CHECKALL_BLOCK
+@@ACL:ACL_OUTGOING_NOTSMTP_CHECKALL_BLOCK:custom_begin_outgoing_notsmtp_checkall@@
+  accept
+#END ACL_OUTGOING_NOTSMTP_CHECKALL_BLOCK
+
+begin routers
+
+local_user:
+  driver = accept
+  domains = +local_domains
+  transport = local_box
+
+outbound:
+  driver = accept
+  transport = remote_box
+
+begin transports
+
+local_box:
+  driver = appendfile
+  file = /var/spool/mail-in/box
+  user = exim
+  delivery_date_add
+  envelope_to_add
+  return_path_add
+
+remote_box:
+  driver = appendfile
+  file = /var/spool/mail-out/box
+  user = exim
+
+begin retry
+*  *  F,1h,10m
+
+begin authenticators
+
+dovecot_plain:
+  driver = plaintext
+  public_name = PLAIN
+  server_prompts = :
+  server_condition = ${if eq{$auth3}{secret}}
+  server_set_id = $auth2
+
+dovecot_login:
+  driver = plaintext
+  public_name = LOGIN
+  server_prompts = Username:: : Password::
+  server_condition = ${if eq{$auth2}{secret}}
+  server_set_id = $auth1

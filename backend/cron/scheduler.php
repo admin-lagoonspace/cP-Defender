@@ -86,6 +86,10 @@ require_once SG_ROOT . '/backend/lib/MailGuard.php';
 // ever loaded by the API before now, so without this the task fatals in cron
 // with "Class MailQueue not found" and every task after it is skipped.
 require_once SG_ROOT . '/backend/lib/MailQueue.php';
+// Mail Shield (SERV-115): the quarantine mover, retention, the hourly
+// "is the Exim block still there" check and the learned-fingerprint export.
+require_once SG_ROOT . '/backend/lib/MailShield.php';
+require_once SG_ROOT . '/backend/lib/MailShieldStore.php';
 // The fwprobe task measures iptables and CSF off the request path.
 require_once SG_ROOT . '/backend/lib/Firewall.php';
 // Stop reinfection automatically (SERV-45): the daily core check, the queued
@@ -97,6 +101,7 @@ require_once SG_ROOT . '/backend/lib/WpConfigRepair.php';
 require_once SG_ROOT . '/backend/lib/PreventReport.php';
 // Links between accounts and readable wp-config.php, daily advice (SERV-90).
 require_once SG_ROOT . '/backend/lib/CrossAccount.php';
+require_once SG_ROOT . '/backend/lib/TrustedSoftware.php';
 
 $force  = null;
 $dryRun = false;
@@ -460,7 +465,7 @@ $tasks = [
     // itself a performance incident. This server has already had one of those
     // this month.
     //
-    // A sample is enough: a scanner that touches enough closed ports to matter
+    // A sample is enough: a scanner that opens enough of our services to matter
     // is still mid-scan or still in TIME_WAIT when the sample lands, and a
     // flood by definition persists.
     //
@@ -471,13 +476,17 @@ $tasks = [
         'day'      => (int)setting('netguard_day', '0'),
         'run'      => function () {
             $r = NetworkGuard::run();
+            if (!empty($r['released_protected'])) {
+                slog(sprintf('  released %d block(s) on this server\'s own, DNS or update-server addresses (SERV-164)',
+                     $r['released_protected']));
+            }
             foreach (['scan' => 'port-scan', 'flood' => 'flood'] as $k => $label) {
                 if (!empty($r[$k]['skipped'])) {
                     slog("  $label: " . $r[$k]['skipped']);
                 }
             }
             if (!empty($r['scan']['scanners'])) {
-                slog(sprintf('  port scans: %d address(es) probing closed ports',
+                slog(sprintf('  port scans: %d address(es) opening many services at once',
                      $r['scan']['scanners']));
             }
             if (!empty($r['flood']['offenders'])) {
@@ -524,6 +533,35 @@ $tasks = [
                 slog(sprintf('  %d outbound mail finding(s) — see Events',
                      (int)$r['findings']));
             }
+        },
+    ],
+
+    // Mail Shield (SERV-115). Every tick, because a quarantined message sits
+    // frozen in Exim's queue until this moves it, and a hold the MailGuard
+    // pass just applied must not wait. The hourly presence check and the
+    // 15-minute export rate-limit themselves; an Exim rebuild happens at most
+    // once an hour unless an operator changes something.
+    'mailshield' => [
+        'schedule' => setting('mailshield_schedule', 'every'),
+        'time'     => setting('mailshield_time', '00:00'),
+        'day'      => (int)setting('mailshield_day', '0'),
+        'run'      => function () {
+            if (!MailShield::enabled()) {
+                // Messages already frozen still move, so a disable never
+                // strands quarantined mail in the queue.
+                if (MailShieldStore::pendingIds(1) === []) { slog('  Mail Shield is off'); return; }
+            }
+            $m = MailShieldStore::moveFrozen();
+            slog(sprintf('  quarantine: %d moved, %d waiting, %d failed', $m['moved'], $m['waiting'], $m['failed']));
+            $x = MailShieldStore::expire();
+            if ($x > 0) slog(sprintf('  quarantine: %d expired past retention', $x));
+            if (!MailShield::enabled()) return;
+            $p = MailShield::presenceCheck();
+            if (!empty($p['checked'])) {
+                slog('  Exim block: ' . (!empty($p['present']) ? 'present' : (!empty($p['repaired']) ? 'MISSING, re-inserted' : 'MISSING, not repaired -- see Events')));
+            }
+            $e = MailShield::exportLearned();
+            if (!empty($e['exported'])) slog(sprintf('  learned fingerprints exported: %d', (int)$e['count']));
         },
     ],
 
@@ -1185,6 +1223,11 @@ if (!$dryRun) {
         Logger::error('scheduler[reconcile]: ' . $e->getMessage());
     }
 }
+
+// JetBackup's local destinations and workspace/downloads folders, read from
+// JetBackup at most once a day (cached), on every tick whatever is scheduled,
+// so the monitor -- which only reads the cache -- knows them too.
+try { TrustedSoftware::dirs(); } catch (Throwable $e) { slog('trusted software: ERROR ' . $e->getMessage()); }
 
 foreach ($tasks as $name => $t) {
     if (sgUninstalling()) { fwrite(STDERR, "scheduler: uninstall started; stopping before $name\n"); break; }

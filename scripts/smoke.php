@@ -87,6 +87,9 @@ $routes = [
     // which is the expensive path on this page.
     ['GET', 'mailqueue/summary'],
     ['GET', 'mailqueue/search'],
+    // Mail Shield (SERV-115): status reads exim -bP and the counters.
+    ['GET', 'mailshield/status'],
+    ['GET', 'mailshield/holds'],
     // analyse() reads the web logs, which is the expensive path here.
     ['GET', 'httpflood/status'],
     ['GET', 'httpflood/analyse'],

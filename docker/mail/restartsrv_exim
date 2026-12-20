@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Stand-in for cPanel's /scripts/restartsrv_exim. Docker only (SERV-115).
+set -euo pipefail
+pkill -x exim 2>/dev/null || true
+for _ in $(seq 1 20); do pgrep -x exim >/dev/null || break; sleep 0.2; done
+/usr/sbin/exim -bd -q1m </dev/null >/dev/null 2>&1 &
+echo "exim restarted"

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Stand-in for cPanel's /scripts/buildeximconf. Docker only (SERV-115).
+#
+# Rebuilds the live exim config from the template, pasting in each ACL file
+# under /usr/local/cpanel/etc/exim/acls/<BLOCK>/ that exists and is not empty
+# -- the property of the real tool Mail Shield depends on. Like the real one,
+# it rewrites the live file in place; it does not validate anything.
+set -euo pipefail
+
+TMPL=/etc/exim/exim.conf.tmpl
+OUT=/etc/exim/exim.conf
+ACLS=/usr/local/cpanel/etc/exim/acls
+
+python3 - "$TMPL" "$OUT" "$ACLS" <<'PY'
+import os, re, sys
+tmpl, out, acls = sys.argv[1:4]
+src = open(tmpl).read()
+def sub(m):
+    p = os.path.join(acls, m.group(1), m.group(2))
+    try:
+        t = open(p).read()
+    except OSError:
+        return ''
+    return t.rstrip('\n') if t.strip() else ''
+open(out + '.new', 'w').write(re.sub(r'@@ACL:([A-Z_]+):([a-z_]+)@@', sub, src))
+os.rename(out + '.new', out)
+PY
+echo "Configuration file installed (test stand-in)"

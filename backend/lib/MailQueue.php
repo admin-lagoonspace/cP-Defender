@@ -44,6 +44,7 @@ declare(strict_types=1);
  * idempotent and safe across the cycles these classes form. */
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/MailGuard.php';
+require_once __DIR__ . '/MailShieldStore.php';
 
 class MailQueue
 {
@@ -552,8 +553,13 @@ class MailQueue
 
         $floor = $hours * 60;
         $ids   = [];
+        // Frozen by Mail Shield and waiting to move into its quarantine store
+        // (SERV-115 req 22). Quarantined mail is kept for its retention
+        // period, never pruned as stale queue.
+        $shield = array_flip(MailShieldStore::pendingIds());
         foreach (($snap['messages'] ?? []) as $m) {
             $out['examined']++;
+            if (isset($shield[(string) ($m['id'] ?? '')])) { continue; }
             if ((int) ($m['age_mins'] ?? 0) < $floor) { continue; }
             $out['candidates']++;
             if (count($ids) < $cap) { $ids[] = (string) $m['id']; }

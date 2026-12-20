@@ -59,10 +59,14 @@ require_once __DIR__ . '/../lib/RealTimeMonitor.php';
 require_once __DIR__ . '/../lib/BotShield.php';
 require_once __DIR__ . '/../lib/CMSGuard.php';
 require_once __DIR__ . '/../lib/WPDatabaseScanner.php';
+require_once __DIR__ . '/../lib/AdminWatch.php';
+require_once __DIR__ . '/../lib/AdminLockout.php';
 require_once __DIR__ . '/../lib/Updater.php';
 require_once __DIR__ . '/../lib/NetworkGuard.php';
 require_once __DIR__ . '/../lib/MailGuard.php';
 require_once __DIR__ . '/../lib/MailQueue.php';
+require_once __DIR__ . '/../lib/MailShield.php';
+require_once __DIR__ . '/../lib/MailShieldStore.php';
 require_once __DIR__ . '/../lib/HttpFlood.php';
 require_once __DIR__ . '/../lib/RootkitScanner.php';
 require_once __DIR__ . '/../lib/FileIntegrity.php';
@@ -301,6 +305,7 @@ try {
         case 'netguard':   $response = routeNetGuard($action, $method, $body, $query, $user); break;
         case 'mailguard':  $response = routeMailGuard($action, $method, $body, $query, $user); break;
         case 'mailqueue':  $response = routeMailQueue($action, $method, $body, $query, $user); break;
+        case 'mailshield': $response = routeMailShield($action, $method, $body, $query, $user); break;
         case 'httpflood':  $response = routeHttpFlood($action, $method, $body, $query, $user); break;
         case 'rootkit':    $response = routeRootkit($action, $method, $body, $query, $id, $user); break;
         case 'bruteforce': $response = routeBruteForce($action, $method, $body, $query, $user); break;
@@ -2298,6 +2303,62 @@ function routeMailGuard(string $action, string $method, array $body, array $q, ?
 }
 
 // ════════════════════════════════════════════════════════════════════════════
+// Mail Shield (SERV-115) — attachment policy, ClamAV in the mail path,
+// outbound holds and the mail quarantine
+// ════════════════════════════════════════════════════════════════════════════
+//
+// Every route that changes Exim or releases/deletes mail is admin-only and
+// POST. Release delivers; delete destroys; both are capped at 200 per action
+// in MailShieldStore and logged by id before they happen.
+function routeMailShield(string $action, string $method, array $body, array $q, ?array $user): array {
+    $by = (string)($user['username'] ?? $user['sub'] ?? '');
+    $post = function (callable $fn) use ($method, $user) {
+        if ($method !== 'POST') { return ['success' => false, 'code' => 405]; }
+        Auth::requireRole('admin', $user);
+        return $fn();
+    };
+    switch ($action) {
+        case 'status':   return ['success' => true, 'data' => MailShield::status()];
+        case 'settings': return ['success' => true, 'data' => MailShield::settings()];
+        // Cheap: read by every page so the hold banner shows everywhere (18a).
+        case 'holds':    return ['success' => true, 'data' => MailShield::enabled() ? MailShield::activeHolds() : []];
+        case 'outbound': return ['success' => true, 'data' => MailShield::outboundRows((int)($q['days'] ?? 7))];
+        case 'quarantine':
+            return ['success' => true, 'data' => MailShieldStore::listing([
+                'reason' => (string)($q['reason'] ?? ''), 'direction' => (string)($q['direction'] ?? ''),
+                'mailbox' => (string)($q['mailbox'] ?? '')], (int)($q['page'] ?? 1))];
+        case 'message':  return MailShieldStore::detail((string)($q['id'] ?? ''));
+        case 'enable':   return $post(function () use ($by) { return MailShield::enable($by); });
+        case 'disable':  return $post(function () use ($by) { return MailShield::disable($by); });
+        case 'save-settings':
+            return $post(function () use ($body) { return ['success' => true, 'data' => MailShield::saveSettings($body)]; });
+        case 'check':
+            return $post(function () { return ['success' => true, 'data' => MailShield::presenceCheck(true)]; });
+        case 'export':
+            return $post(function () { return ['success' => true, 'data' => MailShield::exportLearned(true)]; });
+        case 'release':
+            return $post(function () use ($body, $by) {
+                if (empty($body['confirm'])) {
+                    return ['success' => false, 'code' => 400, 'error' => 'Releasing must be confirmed: it delivers the selected messages'];
+                }
+                return MailShieldStore::release((array)($body['ids'] ?? []), $by, !empty($body['allow_sender']));
+            });
+        case 'delete':
+            return $post(function () use ($body, $by) {
+                if (empty($body['confirm'])) {
+                    return ['success' => false, 'code' => 400, 'error' => 'Deleting quarantined mail must be confirmed'];
+                }
+                return MailShieldStore::delete((array)($body['ids'] ?? []), $by);
+            });
+        case 'release-mailbox':
+            return $post(function () use ($body, $by) {
+                return MailShield::releaseMailbox((string)($body['mailbox'] ?? ''), !empty($body['exempt']), $by);
+            });
+        default: return ['success' => false, 'error' => 'Not found', 'code' => 404];
+    }
+}
+
+// ════════════════════════════════════════════════════════════════════════════
 // Network guards — port scans, connection floods, egress policy
 // ════════════════════════════════════════════════════════════════════════════
 //
@@ -2380,7 +2441,7 @@ function routeWPScan(string $action, string $method, array $body, array $q, ?arr
         case 'stats': return ['success' => true, 'data' => WPDatabaseScanner::stats()];
         case 'findings':
             return ['success' => true,
-                           'data' => WPDatabaseScanner::openFindings((int)($q['limit'] ?? 200))];
+                           'data' => WPDatabaseScanner::openFindings((int)($q['limit'] ?? 200), (string)($q['status'] ?? 'open'))];
         // Synchronous, with a budget. One connection and six queries per
         // install and this server has 503 of them, so the sweep stops when the
         // budget runs out and the next run resumes where it stopped. A request
@@ -2425,6 +2486,58 @@ function routeWPScan(string $action, string $method, array $body, array $q, ?arr
                       }
                       return ['success' => true, 'data' => Heuristics::auditDropins($path)];
                   })();
+        // ── Administrator watch (SERV-89, SERV-66) ──────────────────────────
+        // Reads are open to the panel; every write is admin-only and POST.
+        // The lock-out is the one route in this product that writes to a
+        // customer's WordPress database, and only with the token from the
+        // confirmation the operator was shown: if anything changed in
+        // between, nothing is done.
+        case 'admins':
+            return ['success' => true, 'data' => [
+                'status'   => AdminWatch::status(),
+                'alerts'   => AdminWatch::alerts((int) ($q['limit'] ?? 300)),
+                'lockouts' => AdminLockout::recent(100),
+            ]];
+        case 'admins-check':
+            if ($method !== 'POST') return ['success' => false, 'code' => 405];
+            Auth::requireRole('admin', $user);
+            return ['success' => true, 'data' => (new AdminWatch())->round(null, max(30, min(300, (int) ($body['budget'] ?? 240))))];
+        case 'admins-preview':
+        case 'admins-lockout':
+            if ($method !== 'POST') return ['success' => false, 'code' => 405];
+            Auth::requireRole('admin', $user);
+            $aid = (int) ($body['alert_id'] ?? 0);
+            $targets = AdminLockout::targetsFor($aid, !empty($body['all']));
+            if (isset($body['user_id'])) {
+                $targets = array_values(array_filter($targets, function ($t) use ($body) {
+                    return $t['user_id'] === (int) $body['user_id']
+                        && (!isset($body['install_path']) || $t['install_path'] === (string) $body['install_path']);
+                }));
+            }
+            if (!$targets) return ['success' => false, 'error' => 'This alert names no account to lock out.', 'code' => 400];
+            $parts = isset($body['parts']) && is_array($body['parts']) ? $body['parts'] : null;
+            $lk = new AdminLockout();
+            if ($action === 'admins-preview') return ['success' => true, 'data' => $lk->preview($targets, $parts)];
+            $r = $lk->apply($targets, $parts, (string) ($body['token'] ?? ''), $aid ?: null);
+            return ['success' => !isset($r['error']), 'error' => $r['error'] ?? null, 'data' => $r];
+        case 'admins-undo':
+            if ($method !== 'POST') return ['success' => false, 'code' => 405];
+            Auth::requireRole('admin', $user);
+            $id = (int) ($body['lockout_id'] ?? 0);
+            if (!empty($body['defaults'])) return ['success' => true, 'data' => AdminLockout::undoDefaults($id)];
+            $r = (new AdminLockout())->undo($id,
+                     isset($body['restore_sessions']) ? (bool) $body['restore_sessions'] : null,
+                     isset($body['restore_password']) ? (bool) $body['restore_password'] : null);
+            return ['success' => $r['ok'], 'error' => $r['error'] ?? null, 'data' => $r];
+        case 'admins-giveback':
+            if ($method !== 'POST') return ['success' => false, 'code' => 405];
+            Auth::requireRole('admin', $user);
+            $r = (new AdminLockout())->giveBack((int) ($body['lockout_id'] ?? 0));
+            return ['success' => $r['ok'], 'error' => $r['error'] ?? null, 'data' => $r];
+        case 'admins-dismiss':
+            if ($method !== 'POST') return ['success' => false, 'code' => 405];
+            Auth::requireRole('admin', $user);
+            return ['success' => AdminWatch::dismiss((int) ($body['id'] ?? 0))];
         case 'resolve':
             return $method === 'POST'
                 ? (function () use ($body, $user) {

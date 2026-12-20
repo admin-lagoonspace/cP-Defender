@@ -28,6 +28,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/TrustedSoftware.php';
+
 class CronDaemon
 {
     public const SHAPE_MIN = 51200;      // bytes: the family is 123-144 KB
@@ -47,6 +49,10 @@ class CronDaemon
     private const CRON_LINE = '#\bphp(?:-cli)?[\d.]*\b[^\n]*?[\'"]?((?:/[^\s\'"/]+)*/\.[0-9a-f]{16,})[\'"]?#i';
     /** A relative target, maybe after `cd <dir> &&` (Shakaal 27): resolved from the crontab owner's home. */
     private const CRON_REL = '#(?:\bcd\s+[\'"]?([^\s\'";&|]+)[\'"]?\s*(?:&&|;)[^\n]*?)?\bphp(?:-cli)?[\d.]*\b[^\n]*?(?<=\s)[\'"]?((?:[^\s\'"/]+/)*\.[0-9a-f]{16,})[\'"]?(?=\s|$|;|&|>|\|)#i';
+    /** A folder the family runs from: a home, /tmp, /var/tmp or a shm tmpfs. */
+    private const PLACE_DIR = '#^(?:/home\d*/[^/]+|/tmp|/var/tmp|/dev/shm|/run/shm)(?:/.*)?$#';
+    /** Entries read from a renamed process's folder when looking for the hidden hex file. */
+    public const CWD_LIST_MAX = 5000;
     /** A PHP binary, not PHP-FPM. */
     private const PHP_EXE = '/^(?:php|php-cli|php\d[\d.]*|ea-php\d+|lsphp)$/i';
 
@@ -158,7 +164,14 @@ class CronDaemon
             } elseif (stripos(basename($argv[0]), 'php') === false
                       && preg_match(self::PHP_EXE, basename((string) @readlink("$proc/$d/exe")))) {
                 // Shakaal 27: cli_set_process_title() hid the file; the binary still shows.
-                $cwd = (string) @readlink("$proc/$d/cwd");
+                // SERV-165 / Shakaal 59: decided on what the attacker cannot fake,
+                // never on a vendor's name or unit. JetBackup's jetbackup5d-main
+                // (root, systemd, packaged php83 under its own folder) is none of these.
+                $rawCwd = (string) @readlink("$proc/$d/cwd");
+                $cwd    = preg_replace('/ \(deleted\)$/', '', $rawCwd);
+                $uid0   = preg_match('/^Uid:\s+(\d+)/m', (string) @file_get_contents("$proc/$d/status", false, null, 0, 4096), $mu) ? (int) $mu[1] : -1;
+                if (self::jetBackupProcess($uid0, $rawCwd, (string) @readlink("$proc/$d/exe"), $argv[0])) { continue; }
+                if (!self::renamedSuspect($uid0, $rawCwd, (string) @readlink("$proc/$d/exe"))) { continue; }
                 $t = $cwd !== '' ? $cwd : "$proc/$d";
                 $renamed = true;
             }
@@ -174,6 +187,65 @@ class CronDaemon
             if (!$renamed) { self::$targets[$t] = self::$targets[$t] ?? 'running as PID ' . $d; }
         }
         return ['checked' => true, 'hits' => $hits];
+    }
+
+    /**
+     * A detached PHP process under a changed title is the family's when any of
+     * these holds (none can be faked by naming a process like a vendor's):
+     * it runs as an account rather than root (variants B-E in Shakaal 59 ran
+     * as the cPanel user); its working folder is gone; its working folder or
+     * its PHP binary is in a home, /tmp, /var/tmp or a shm tmpfs; or the
+     * hidden hex file / a crontab target is where it works. A root daemon
+     * working in its vendor's own folder (JetBackup) is none of these.
+     */
+    public static function renamedSuspect(int $uid, string $cwd, string $exe): bool
+    {
+        if ($uid !== 0) { return true; }                         // -1 (unknown) counts: not proven root
+        if (substr($cwd, -10) === ' (deleted)') { return true; }
+        $c = rtrim(preg_replace('/ \(deleted\)$/', '', $cwd), '/');
+        if ($c !== '' && preg_match(self::PLACE_DIR, $c)) { return true; }
+        $e = preg_replace('/ \(deleted\)$/', '', $exe);
+        if ($e !== '' && (substr($exe, -10) === ' (deleted)' || preg_match(self::PLACE_DIR, dirname($e)))) { return true; }
+        return $c !== '' && self::hexHome($c);
+    }
+
+    /** JetBackup's own process titles (prod: "jetbackup5d-main", "jetbackup5d-backup Account <user>"). */
+    public const JETBACKUP_TITLE = '/^jetbackup\d*d(?:-[a-z]+)?(?:\s|$)/';
+
+    /**
+     * JetBackup's daemon or a backup job: root, under JetBackup's own title,
+     * running a binary a JetBackup package owns that verifies unchanged, and
+     * not in a deleted folder or beside the hidden hex file -- the family's
+     * shapes, whatever runs them (Shakaal 62). A backup job works in the home
+     * of the account it backs up, so a home folder alone is not a sign here.
+     */
+    public static function jetBackupProcess(int $uid, string $cwd, string $exe, string $title): bool
+    {
+        return preg_match(self::JETBACKUP_TITLE, $title) === 1
+            && substr($cwd, -10) !== ' (deleted)'
+            && !self::hexHome(rtrim($cwd, '/'))
+            && TrustedSoftware::trustedProcess($uid, $exe);
+    }
+
+    /**
+     * Is $dir where the family's renamed daemon works: a home/tmp/shm folder
+     * holding a hidden hex-named file, or the folder of a crontab target?
+     */
+    public static function hexHome(string $dir): bool
+    {
+        $dir = rtrim($dir, '/');
+        if (!preg_match(self::PLACE_DIR, $dir)) { return false; }
+        foreach (array_keys(self::$targets) as $t) {
+            if (dirname($t) === $dir) { return true; }
+        }
+        $h = @opendir($dir);
+        if ($h === false) { return false; }
+        $n = 0; $hit = false;
+        while (($e = readdir($h)) !== false && $n++ < self::CWD_LIST_MAX) {
+            if (preg_match(self::HEXDOT, $e) && is_file("$dir/$e") && !is_link("$dir/$e")) { $hit = true; break; }
+        }
+        closedir($h);
+        return $hit;
     }
 
     /** Tests only. */

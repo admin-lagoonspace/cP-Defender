@@ -8,6 +8,7 @@ require_once __DIR__ . '/BruteForce.php';
 require_once __DIR__ . '/FirewallEngine.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
+require_once __DIR__ . '/BlocklistRegistry.php';
 
 /**
  * ServerScrub — Network-layer guards
@@ -52,6 +53,22 @@ class NetworkGuard
     /** Never acted on, whatever they do. */
     private const ALWAYS_SAFE = ['127.0.0.1', '::1'];
 
+    /**
+     * Servers this machine itself calls for updates (SERV-164). Resolved, not
+     * hardcoded as addresses: they move. api.wordpress.org (66.6.42.251) was
+     * blocked for three days on a live server because WordPress's own update
+     * checks were counted as an attack on it.
+     */
+    public const UPDATE_HOSTS = [
+        'api.wordpress.org', 'wordpress.org', 'downloads.wordpress.org', 'plugins.svn.wordpress.org',
+        's.w.org', 'translate.wordpress.org', 'api.wordpress.com', 'public-api.wordpress.com',
+        'serverscrub.com', 'www.serverscrub.com', 'httpupdate.cpanel.net', 'securedownloads.cpanel.net',
+    ];
+
+    /** Where the kernel's socket tables and the resolver list are; tests point these at fixtures. */
+    public static $procDir    = '/proc/net';
+    public static $resolvConf = '/etc/resolv.conf';
+
     // ── Settings ────────────────────────────────────────────────────────────
 
     public static function scanEnabled(): bool
@@ -64,7 +81,7 @@ class NetworkGuard
         return Database::setting('ng_flood_enabled', '1') === '1';
     }
 
-    /** Distinct closed ports from one source that count as a scan. */
+    /** Distinct local services one source touches at once that count as a scan. */
     public static function scanPortThreshold(): int
     {
         return max(3, min(1000, (int)Database::setting('ng_scan_ports', '10')));
@@ -131,14 +148,38 @@ class NetworkGuard
                     'skipped' => 'could not read the local listening set — not guessing'];
         }
 
+        // SERV-164: only connections that came IN, to a port this server
+        // listens on. The old rule counted sockets on ports NOT listening, and
+        // those are the server's own outgoing connections: a WordPress update
+        // check leaves TIME_WAIT on a new ephemeral port each time, so
+        // api.wordpress.org "probed" ten "closed ports" in a minute and was
+        // blocked. A probe of a closed port leaves no socket, so the socket
+        // table shows only one address opening many of our services at once.
+        // The probes themselves are in the kernel's connection tracking
+        // (Shakaal 60: nmap -sT, -sS and a connect scan of 4,000 ports all
+        // counted 0): an entry from another address TO one of ours, on a port
+        // nothing listens on. Our own connections out start from our address
+        // and are never counted.
         $perIp = [];
-        foreach (self::halfOpenConnections() as [$ip, $port]) {
-            if (in_array($port, $listening, true)) continue;   // a real service
+        foreach (self::halfOpenConnections($listening) as [$ip, $port]) {
+            $perIp[$ip][$port] = true;
+        }
+        foreach (self::closedPortProbes($listening) as [$ip, $port]) {
+            $perIp[$ip][$port] = true;
+        }
+        $own = array_flip(self::ownAddresses());
+        $lst = array_flip($listening);
+        $srv = array_flip(BlocklistRegistry::serverIps());
+        foreach (FirewallEngine::probeEntries() as $e) {
+            [$ip, $port] = $e;
+            if (isset($own[$ip]) || isset($lst[$port])) { continue; }   // ours, or a real service
+            // A drop-log line names where the probe went: only probes of this server count.
+            if (isset($e[2]) && $srv !== [] && !isset($own[$e[2]])) { continue; }
             $perIp[$ip][$port] = true;
         }
 
         $need     = self::scanPortThreshold();
-        $white    = array_merge(BruteForce::whitelist(), self::ALWAYS_SAFE);
+        $white    = self::neverBlock();
         $recorded = 0;
         $scanners = 0;
         $ports    = [];
@@ -155,11 +196,11 @@ class NetworkGuard
             // threshold in BruteForce reads naturally: "37 attempts" for an
             // address that probed 37 ports it had no business probing.
             $recorded += self::record($ip, self::SVC_SCAN, $n,
-                                      'probed ' . $n . ' closed ports');
+                                      'opened ' . $n . ' services at once');
         }
 
         if ($scanners > 0) {
-            Logger::warn(sprintf('Port scan: %d address(es) probing closed ports (%s)',
+            Logger::warn(sprintf('Port scan: %d address(es) opening many services at once (%s)',
                 $scanners, implode(', ', array_map(
                     fn($k, $v) => "$k:$v", array_keys($ports), $ports))));
         }
@@ -182,16 +223,23 @@ class NetworkGuard
                     'skipped' => 'connection flood limits are switched off'];
         }
 
+        $listening = self::listeningPorts();
+        if ($listening === []) {
+            return ['checked' => 0, 'offenders' => 0, 'recorded' => 0, 'counts' => [],
+                    'skipped' => 'could not read the local listening set — not guessing'];
+        }
         $exempt = self::floodExemptPorts();
         $limit  = self::floodLimit();
         $counts = [];
 
-        foreach (self::establishedConnections() as [$ip, $port]) {
+        // SERV-164: incoming only. Our own connections out (to an update
+        // server, a backup target, a mail relay) are not a flood against us.
+        foreach (self::establishedConnections($listening) as [$ip, $port]) {
             if (in_array($port, $exempt, true)) continue;
             $counts[$ip] = ($counts[$ip] ?? 0) + 1;
         }
 
-        $white     = array_merge(BruteForce::whitelist(), self::ALWAYS_SAFE);
+        $white     = self::neverBlock();
         $offenders = 0;
         $recorded  = 0;
         $hit       = [];
@@ -218,7 +266,12 @@ class NetworkGuard
 
     public static function run(): array
     {
+        $freed = self::releaseProtected();
+        $probe = self::scanEnabled() ? FirewallEngine::ensureProbeLog() : '';   // Shakaal 60: the kernel remembers probes
         $scan  = self::detectScans();
+        $vis   = self::scanVisibility($probe);
+        Database::setSetting('ng_scan_visibility', (string) json_encode($vis + ['ts' => time()]));
+        $scan['visibility'] = $vis;
         $flood = self::detectFloods();
 
         // Escalation, blocking, expiry and the whitelist are BruteForce's, so
@@ -230,7 +283,37 @@ class NetworkGuard
                : ['blocked' => 0];
 
         return ['scan' => $scan, 'flood' => $flood,
-                'blocked' => (int)($acted['blocked'] ?? 0)];
+                'blocked' => (int)($acted['blocked'] ?? 0), 'released_protected' => $freed];
+    }
+
+    /**
+     * Can port scans be seen here, said plainly (Shakaal 63: under CSF and
+     * firewalld nmap -sS counted 0 while the CHANGELOG said scans were seen).
+     * @return array{seen:bool,text:string}
+     */
+    public static function scanVisibility(string $probe): array
+    {
+        if (!self::scanEnabled()) { return ['seen' => false, 'text' => 'Port-scan detection is switched off.']; }
+        $dl = FirewallEngine::dropLogging();
+        $fw = $dl['by'] === 'csf' ? 'CSF' : 'firewalld';
+        switch ($probe) {
+            case 'set':
+                return ['seen' => true, 'text' => 'Port scans are seen: inbound connection attempts are remembered for 15 minutes.'];
+            case 'droplog':
+                if (FirewallEngine::$dropLogProblem !== '') {
+                    return ['seen' => false, 'text' => 'Port scans are not seen: ' . $fw . ' logs what it drops (' . $dl['setting']
+                          . '), but the kernel log could not be read (' . FirewallEngine::$dropLogProblem . ').'];
+                }
+                return ['seen' => true, 'text' => 'Port scans are seen from ' . $fw . '\'s own drop log (' . $dl['setting'] . ').'
+                      . ($dl['by'] === 'csf' ? ' CSF logs at most 30 dropped packets a minute for all sources together, so a fast scan shows only its first few ports, and on a busy server a scan can go unseen.' : '')];
+            case 'off':
+                return ['seen' => false, 'text' => 'Port scans are not seen: ' . $fw . ' owns the firewall and does not log what it drops ('
+                      . $dl['setting'] . '). ServerScrub does not change ' . $fw . '\'s settings. To let it see scans, '
+                      . ($dl['by'] === 'csf' ? 'set DROP_LOGGING = "1" in /etc/csf/csf.conf and run csf -r.' : 'run firewall-cmd --set-log-denied=all.')];
+            case 'conntrack':
+                return ['seen' => false, 'text' => 'Port scans are only partly seen: without ipset, only probes still in connection tracking count.'];
+        }
+        return ['seen' => false, 'text' => 'Port scans are not seen: ServerScrub\'s firewall table is not set up.'];
     }
 
     // ── Egress policy ───────────────────────────────────────────────────────
@@ -396,14 +479,21 @@ class NetworkGuard
         return array_values(array_unique($out));
     }
 
-    /** Remote address/local port pairs for half-open inbound connections. */
-    public static function halfOpenConnections(): array
+    /**
+     * Remote address/local port pairs for half-open or closing INBOUND
+     * connections: SYN_RECV or TIME_WAIT on a port we listen on (SERV-164).
+     * SYN_SENT is always our own connection out and is never counted; nor is
+     * any socket whose local port is not a listening one (an ephemeral port).
+     */
+    public static function halfOpenConnections(?array $listening = null): array
     {
+        $listening = array_flip($listening ?? self::listeningPorts());
         $out = [];
         foreach (['tcp', 'tcp6'] as $f) {
             foreach (self::procNet($f) as $row) {
-                // 03 = SYN_RECV, 02 = SYN_SENT, 06 = TIME_WAIT
-                if (!in_array($row['st'] ?? '', ['03', '02', '06'], true)) continue;
+                // 03 = SYN_RECV, 06 = TIME_WAIT
+                if (!in_array($row['st'] ?? '', ['03', '06'], true)) continue;
+                if (!isset($listening[$row['local_port']])) continue;
                 if ($row['remote_ip'] === '' || $row['remote_ip'] === '0.0.0.0') continue;
                 $out[] = [$row['remote_ip'], $row['local_port']];
             }
@@ -411,18 +501,143 @@ class NetworkGuard
         return $out;
     }
 
-    /** Remote address/local port pairs for established inbound connections. */
-    public static function establishedConnections(): array
+    /** Remote address/local port pairs for established INBOUND connections (to a listening port). */
+    public static function establishedConnections(?array $listening = null): array
     {
+        $listening = array_flip($listening ?? self::listeningPorts());
         $out = [];
         foreach (['tcp', 'tcp6'] as $f) {
             foreach (self::procNet($f) as $row) {
                 if (($row['st'] ?? '') !== '01') continue;   // TCP_ESTABLISHED
+                if (!isset($listening[$row['local_port']])) continue;
                 if ($row['remote_ip'] === '' || $row['remote_ip'] === '0.0.0.0') continue;
                 $out[] = [$row['remote_ip'], $row['local_port']];
             }
         }
         return $out;
+    }
+
+    /** Lines of the connection-tracking table read per pass (bounded, like procNet). */
+    public const CONNTRACK_MAX = 60000;
+
+    /**
+     * Inbound probes of closed ports, from the kernel's connection tracking
+     * (/proc/net/nf_conntrack): entries whose ORIGINAL direction runs from
+     * an address that is not ours to one that is, on a TCP or UDP port
+     * nothing listens on. Unanswered (dropped) SYNs stay there 120 s,
+     * refused ones about 10 s. No table (conntrack not loaded) yields
+     * nothing, never a guess.
+     *
+     * @return array<int,array{0:string,1:int}> [remote address, local port]
+     */
+    public static function closedPortProbes(?array $listening = null): array
+    {
+        $path = rtrim((string) self::$procDir, '/') . '/nf_conntrack';
+        if (!is_readable($path)) { return []; }
+        $fh = @fopen($path, 'r');
+        if (!$fh) { return []; }
+        $listen = array_flip($listening ?? self::listeningPorts());
+        $own = array_flip(self::ownAddresses());
+        if ($own === []) { fclose($fh); return []; }
+        $out = []; $n = 0;
+        while (($line = fgets($fh)) !== false && $n++ < self::CONNTRACK_MAX) {
+            if (!preg_match('/\s(tcp|udp)\s.*?\bsrc=(\S+) dst=(\S+) sport=\d+ dport=(\d+)/', $line, $m)) { continue; }
+            [$src, $dst, $dport] = [$m[2], $m[3], (int) $m[4]];
+            if (!isset($own[$dst]) || isset($own[$src])) { continue; }   // not inbound
+            if (isset($listen[$dport])) { continue; }                     // a real service: the socket table's job
+            $out[] = [$src, $dport];
+        }
+        fclose($fh);
+        return $out;
+    }
+
+    // ── Addresses never blocked (SERV-164) ─────────────────────────────────
+
+    /**
+     * The operator's whitelist, loopback, this server's own addresses, its
+     * DNS resolvers and the update servers it calls. Neither detector acts on
+     * these, whatever the sockets show.
+     */
+    public static function neverBlock(): array
+    {
+        $out = array_keys(BruteForce::whitelist());
+        $out = array_merge($out, self::ALWAYS_SAFE, self::ownAddresses(), self::resolvers(), self::updateServerIps());
+        return array_values(array_unique(array_filter($out, 'strlen')));
+    }
+
+    /** This server's own addresses: the routable ones, plus every local socket address. */
+    public static function ownAddresses(): array
+    {
+        $ips = BlocklistRegistry::serverIps();
+        foreach (['tcp', 'tcp6'] as $f) {
+            foreach (self::procNet($f) as $row) {
+                // Any socket's local address is ours: a listener bound to one,
+                // or the end of a connection in or out.
+                if (($row['local_ip'] ?? '') !== '' && !in_array($row['local_ip'], ['0.0.0.0', '::'], true)) {
+                    $ips[] = $row['local_ip'];
+                }
+            }
+        }
+        return array_values(array_unique($ips));
+    }
+
+    /** nameserver lines of resolv.conf. */
+    public static function resolvers(): array
+    {
+        $out = [];
+        foreach (@file((string) self::$resolvConf, FILE_IGNORE_NEW_LINES) ?: [] as $l) {
+            if (preg_match('/^\s*nameserver\s+(\S+)/', $l, $m) && filter_var($m[1], FILTER_VALIDATE_IP)) {
+                $out[] = $m[1];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Addresses of UPDATE_HOSTS, resolved at most once a day and kept in the
+     * settings, so a run never waits on DNS more than once a day. A failed
+     * lookup keeps the last list rather than emptying it.
+     */
+    public static function updateServerIps(): array
+    {
+        $raw  = json_decode((string) Database::setting('ng_update_ips', ''), true);
+        $have = is_array($raw) && isset($raw['ips']) && is_array($raw['ips']) ? $raw['ips'] : [];
+        $ts   = is_array($raw) ? (int) ($raw['ts'] ?? 0) : 0;
+        if ($ts > time() - 86400 && $have !== []) { return $have; }
+        $got = [];
+        foreach (self::UPDATE_HOSTS as $h) {
+            foreach (@gethostbynamel($h) ?: [] as $ip) { $got[] = $ip; }
+        }
+        $got = array_values(array_unique($got));
+        if ($got === []) { return $have; }
+        Database::setSetting('ng_update_ips', json_encode(['ts' => time(), 'ips' => $got]));
+        return $got;
+    }
+
+    /**
+     * Lift ServerScrub's own automatic blocks of addresses that must never be
+     * blocked (SERV-164: api.wordpress.org stayed blocked for three days).
+     * Runs before detection on every pass, so the first run after an upgrade
+     * clears what the old rule did. Manual blocks are not touched: only rows
+     * the automatic ladder wrote (brute_force_offenders) are.
+     *
+     * @return int addresses released
+     */
+    public static function releaseProtected(): int
+    {
+        BruteForce::ensureSchema();
+        $never = self::neverBlock();
+        $n = 0;
+        foreach (Database::fetchAll('SELECT ip_address FROM brute_force_offenders WHERE blocked = 1') as $r) {
+            $ip = (string) $r['ip_address'];
+            if (!self::isWhitelisted($ip, $never)) { continue; }
+            $res = BruteForce::release($ip);
+            if (!empty($res['success'])) {
+                $n++;
+                Logger::warn("Network guard: released {$ip}: it is this server's own, a DNS resolver or an update server, never an attacker (SERV-164)");
+            }
+        }
+        return $n;
     }
 
     /**
@@ -437,7 +652,7 @@ class NetworkGuard
      */
     public static function procNet(string $which, ?string $path = null): array
     {
-        $path = $path ?? '/proc/net/' . $which;
+        $path = $path ?? rtrim((string) self::$procDir, '/') . '/' . $which;
         if (!is_readable($path)) return [];
 
         $fh = @fopen($path, 'r');
@@ -461,6 +676,7 @@ class NetworkGuard
                 'st'         => strtoupper($p[3]),
                 'local_port' => (int)hexdec(end($loc)),
                 'remote_ip'  => self::hexToIp($rem[0]),
+                'local_ip'   => self::hexToIp($loc[0]),
             ];
         }
         fclose($fh);
@@ -571,6 +787,7 @@ class NetworkGuard
             'egress_enabled' => Database::setting('ng_egress_enabled', '0') === '1',
             'egress_ports'   => Database::setting('ng_egress_ports', ''),
             'backend'        => FirewallEngine::detect(),
+            'scan_visibility' => json_decode((string) Database::setting('ng_scan_visibility', ''), true),
             'recent'         => Database::fetchAll(
                 "SELECT ip_address, service, COUNT(*) AS n, MAX(attempted_at) AS last
                    FROM brute_force_attempts
