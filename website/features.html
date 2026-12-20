@@ -111,6 +111,32 @@
         <p>Infections do not only live in files. This reads the WordPress database for
            injected options, rogue administrator accounts and malicious scheduled tasks,
            the parts a file scan walks straight past.</p>
+        <p>Every sweep re-checks open findings and clears the ones no longer true, with
+           the reason. A bare MD5 password on an administrator is advised as lock, not
+           delete: it is often the owner's own account.</p>
+      </div>
+      <div class="row">
+        <h3>WordPress administrator watch</h3>
+        <p>Compares every site's administrators with the last check, every 10 minutes,
+           one database connection at a time. A round that runs out of time goes on where
+           it stopped in the next one.</p>
+        <ul>
+          <li>Critical: a bare MD5 password, the same password hash on several sites (high
+              for a copy of one site in the same account), or email and password changed
+              within a day</li>
+          <li>High: a changed email, a new administrator, or rights given</li>
+          <li>Critical: a file manager plugin installed within an hour of a login from a new
+              address, or of another critical alert on that site</li>
+          <li>Critical and high alerts are emailed to the server's report address</li>
+          <li>A site it cannot read shows "administrators not checked", never "no changes"</li>
+          <li>The password hash is never stored, only a keyed fingerprint</li>
+        </ul>
+        <p>Lock-out is a button, never automatic. After a backup it sets a random password,
+           ends sessions and application passwords, cancels resets, restores the last known
+           email, removes rights and deactivates the file manager; each part is optional.
+           Undo is beside it. "Give access back" makes a fresh password reset link, shown
+           once to the administrator of the panel and stored nowhere.</p>
+        <p>Email needs a mail server on the server. Note: not yet tested without cPanel</p>
       </div>
     </div>
   </div>
@@ -215,6 +241,29 @@
            the account behind it. Finding that before your server's address is listed is
            the difference between an afternoon and a fortnight.</p>
       </div>
+      <div class="row">
+        <h3>Mail Shield</h3>
+        <p>Checks mail attachments in Exim, with ClamAV. Off until you turn it on.</p>
+        <ul>
+          <li>Malware is refused. Phishing is flagged and delivered</li>
+          <li>Executables, scripts and shortcuts, including double names such as
+              <code>invoice.pdf.exe</code> and inside zips, are quarantined, for 30 days by default</li>
+          <li>Macro documents, password-protected archives, HTML attachments that build a
+              download, and ISO and other disk images are flagged and delivered, with a header
+              and a subject prefix</li>
+          <li>Each rule has its own action. An allow list exempts senders, domains or a file
+              hash from the rules, never from malware</li>
+          <li>Outbound: a mailbox that sends malware, phishing or a burst of bulk mail is
+              alerted and its further mail held until you release it. Mail sent by scripts
+              (PHP <code>mail()</code>) is held only for confirmed malware</li>
+          <li>If ClamAV is down or slow, mail is delivered unscanned and counted as such,
+              with one alert. Every Exim change is tested before it is used and rolled back if
+              it fails</li>
+          <li>Uninstall takes it out of Exim and keeps quarantined mail</li>
+        </ul>
+        <p>Note: Exim on cPanel only. On plain Linux, or with another mail server, it stays
+           off and the page says why</p>
+      </div>
     </div>
   </div>
 </section>
@@ -306,7 +355,7 @@
       </div>
       <div class="row">
         <h3>Brute force protection</h3>
-        <p>SSH from /var/log/secure or /var/log/auth.log. Mail from /var/log/exim_mainlog, /var/log/maillog or /var/log/mail.log, including postfix SASL failures. FTP: pure-ftpd, vsftpd and proFTPD. Any other FTP server is shown as not watched. A server that logs only to the systemd journal gives it nothing to read</p>
+        <p>SSH, mail (Dovecot, Postfix, Exim) and FTP (pure-ftpd, vsftpd, proFTPD), from their log files or, where there is none, from the systemd journal. A source with neither is shown as not watched, and nothing is blocked from it</p>
       </div>
       <div class="row">
         <h3>Web application firewall</h3>
