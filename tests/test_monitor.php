@@ -219,10 +219,7 @@ t_eq(true, $r2['success'] ?? false, 'start() succeeds when the daemon stays up')
 $compat = [];
 $rc = 0;
 @exec(escapeshellarg(PHP_BINARY) . ' -r "echo 1;" >/dev/null 2>&1', $compat, $rc);
-$py = null;
-foreach ([dirname(__DIR__) . '/python/python.exe', 'python3', 'python'] as $cand) {
-    if (strpos($cand, '/') !== false ? is_file($cand) : true) { $py = $cand; break; }
-}
+$py = t_python();
 if ($py) {
     $out = [];
     $code = 0;

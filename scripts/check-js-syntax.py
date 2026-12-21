@@ -15,11 +15,20 @@ Only brackets in actual code are counted.
 
 It is not a parser and cannot find every error -- an unbalanced bracket is what
 it catches, and that is the failure mode a hand-edited template literal actually
-produces.
+produces. It also catches a statement end (';') directly inside an array
+literal or a call's parentheses: 4.42.1's loadBruteForce() had
+`loadWpLogin().catch(...);` inside a Promise.all([...]) array, brackets
+balanced, and app.js did not load at all -- every page blank.
+
+Where Node is installed (the Linux test hosts), every file is also parsed
+with `node --check`, which is a real parse. Where it is not, the output says
+so: the structural checks are not a parse and are not reported as one.
 
 Usage:  python scripts/check-js-syntax.py [file ...]
 """
 import os
+import shutil
+import subprocess
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -175,7 +184,9 @@ def check(path):
 
         # brackets
         if c in '([{':
-            stack.append((c, line))
+            # A '(' after `for` may hold ';' (for (a; b; c)); no other may.
+            is_for = c == '(' and src[max(0, i - 12):i].rstrip().split()[-1:] in (['for'], ['await'])
+            stack.append((c if not is_for else 'for(', line))
             prev_significant = c
             i += 1
             continue
@@ -184,6 +195,7 @@ def check(path):
                 errors.append('%s:%d unexpected %s' % (path, line, c))
             else:
                 opened, oline = stack.pop()
+                opened = '(' if opened == 'for(' else opened
                 if opened != pairs[c]:
                     errors.append('%s:%d %s closes %s opened on line %d'
                                   % (path, line, c, opened, oline))
@@ -191,6 +203,9 @@ def check(path):
             i += 1
             continue
 
+        if c == ';' and stack and stack[-1][0] in ('[', '('):
+            errors.append('%s:%d statement end ";" inside %s opened on line %d: a SyntaxError, the file does not load'
+                          % (path, line, 'an array literal [' if stack[-1][0] == '[' else 'parentheses (', stack[-1][1]))
         if not c.isspace():
             prev_significant = '_ident_' if (c.isalnum() or c in '_$') else c
         i += 1
@@ -211,13 +226,28 @@ def main():
     for t in targets:
         all_errors.extend(check(t))
 
+    node = shutil.which('node') or shutil.which('nodejs')
+    if node:
+        for t in targets:
+            try:
+                r = subprocess.run([node, '--check', t], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   universal_newlines=True, timeout=60)
+            except Exception as e:      # a parse that could not run is a finding, not a pass
+                all_errors.append('%s: node --check could not run: %s' % (t, e))
+                continue
+            if r.returncode != 0:
+                all_errors.append('%s: node --check: %s' % (t, ' '.join(r.stdout.strip().splitlines()[:4])))
+
     print('Checked %d JavaScript file(s)' % len(targets))
     if all_errors:
         for e in all_errors:
             print('  ' + e.replace(REPO + os.sep, ''))
         print('\n%d problem(s).' % len(all_errors))
         return 1
-    print('All brackets balanced.')
+    if node:
+        print('All files parse (node --check) and brackets balance.')
+    else:
+        print('Brackets balanced, no statement inside [ ] or ( ). NOT a full parse: node is not installed here.')
     return 0
 
 

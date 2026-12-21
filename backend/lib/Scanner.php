@@ -24,6 +24,7 @@ require_once __DIR__ . '/Logger.php';
 // only the API remembered to require would fatal in all the others. Pulling its
 // own dependencies in makes the file safe to include from anywhere.
 require_once __DIR__ . '/Verdicts.php';
+require_once __DIR__ . '/HtaccessClean.php';
 require_once __DIR__ . '/ThreatStore.php';
 require_once __DIR__ . '/HtaccessGuard.php';
 require_once __DIR__ . '/LearnedSignatures.php';
@@ -4838,7 +4839,7 @@ class Scanner {
         }
         $short = [];
         $c = CronDaemon::crontabs($users);
-        if (!$c['checked']) { $short[] = 'crontabs: not checked (spool unreadable)'; }
+        if (!$c['checked']) { $short[] = 'crontabs: not checked (' . implode(', ', array_slice($c['not_checked'] ?? ['spool unreadable'], 0, 5)) . ')'; }
         foreach ($c['hits'] as $h) {
             $t = $this->recordReportOnly($h['crontab'], ['name' => 'cron_php_daemon_cron', 'severity' => 'high',
                 'why' => 'The crontab of ' . $h['user'] . ' runs PHP on a hidden hex-named file every time it fires: "' . $h['line']
@@ -4847,11 +4848,15 @@ class Scanner {
         }
         $pr = CronDaemon::processes();
         if (!$pr['checked']) { $short[] = 'processes: not checked (/proc unreadable)'; }
+        $pwOf = function (int $uid): ?array {
+            if (!function_exists('posix_getpwuid')) { return $uid === 0 ? ['name' => 'root', 'dir' => '/root'] : null; }
+            $p = @posix_getpwuid($uid);
+            return is_array($p) ? $p : null;
+        };
         foreach ($pr['hits'] as $h) {
-            $mine = $users === null;
-            foreach ((array) $users as $u) { if (strpos($h['target'], "/$u/") !== false) { $mine = true; } }
-            $own = function_exists('posix_getpwuid') ? (posix_getpwuid($h['uid'])['name'] ?? (string) $h['uid']) : (string) $h['uid'];
-            if (!$mine && ($users === null || !in_array($own, $users, true))) { continue; }
+            // Shakaal 31: a root-run /dev/shm daemon belongs to no account, so a quick scan reports it too.
+            if (!CronDaemon::inScope($h, $users, $pwOf)) { continue; }
+            $own = (string) ($pwOf((int) $h['uid'])['name'] ?? $h['uid']);
             $t = $this->recordReportOnly($h['target'], ['name' => 'cron_php_daemon_process', 'severity' => 'high',
                 // Keyed on the place, not bytes, so "not malware" holds (SERV-165).
                 'hash' => Verdicts::processHash('SG.WP.cron_php_daemon_process', $h['target']),
@@ -6795,9 +6800,26 @@ class Scanner {
         );
         self::publishUserStatus($id);
 
-        // Any clamscan left over from this group after a KILL is worth saying
-        // out loud rather than reporting a clean stop.
+        // The clients themselves (SERV-79). Every batch runs under timeout(1),
+        // which moves itself and the client into a process group of its own,
+        // so the group signal above never reached them: the worker died and
+        // clamscan ran on, at its CPU share, until timeout's 600 s ran out.
+        // They are still in the worker's SESSION, which is how
+        // clamscanPidsForGroup() finds them; cPanel's mail-side clients are
+        // in neither. Killing the client ends cpulimit and timeout with it.
         $stragglers = self::clamscanPidsForGroup($pgid);
+        foreach (['TERM' => 15, 'KILL' => 9] as $name => $num) {
+            if (!$stragglers) { break; }
+            foreach ($stragglers as $cpid) {
+                function_exists('posix_kill') ? @posix_kill($cpid, $num)
+                                              : @exec('kill -' . $name . ' ' . (int) $cpid . ' 2>/dev/null');
+            }
+            for ($i = 0; $i < 10 && $stragglers; $i++) {
+                usleep(100000);
+                $stragglers = array_values(array_filter($stragglers, function (int $p): bool { return self::processAlive($p); }));
+            }
+        }
+        // Whatever survived a KILL is said out loud, not reported as a clean stop.
 
         Logger::info("Scan job {$id} stopped by request"
                    . ($signalled ? ' (process group ' . $pgid . ' signalled)' : '')
@@ -7566,12 +7588,17 @@ class Scanner {
     }
 
     public function getStats(?int $now = null): array {
-        $total    = Database::fetchOne("SELECT COUNT(*) as c FROM threats")['c'];
-        $active   = Database::fetchOne("SELECT COUNT(*) as c FROM threats WHERE status='active'")['c'];
+        // SERV-81 R33: open lock rows for one .htaccess are one threat, as
+        // in the threats list and its count. The dashboard tile and the
+        // sidebar badge (both from `active` here) counted every row, so they
+        // said 4 where the list showed 2.
+        $one      = HtaccessClean::DUP_HIDE;
+        $total    = Database::fetchOne("SELECT COUNT(*) as c FROM threats WHERE $one")['c'];
+        $active   = Database::fetchOne("SELECT COUNT(*) as c FROM threats WHERE status='active' AND $one")['c'];
         $quarant  = Database::fetchOne("SELECT COUNT(*) as c FROM threats WHERE status='quarantined'")['c'];
         $lastScan = Database::fetchOne("SELECT * FROM scan_jobs ORDER BY id DESC LIMIT 1");
         $byType   = Database::fetchAll(
-            "SELECT threat_type, COUNT(*) as count FROM threats WHERE status='active' GROUP BY threat_type"
+            "SELECT threat_type, COUNT(*) as count FROM threats WHERE status='active' AND $one GROUP BY threat_type"
         );
 
         /* ── WHAT THE LAST SCAN ITSELF FOUND ─────────────────────────────────

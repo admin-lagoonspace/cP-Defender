@@ -198,6 +198,9 @@ $shells = [
     'header() of a variable function' => "<?php header(\$_GET['a'](\$_GET['b']));\n",
     'the stub with a line added' => $wpforms . "eval(\$_POST['c']);\n",
 ];
+// Web-shell stand-ins are written to disk only on Linux. Windows keeps the
+// stub check below, which needs no shell.
+if (t_hostile_skip('web shells at WPForms\' cache index.php')) { $shells = []; }
 $mcases = [];
 foreach ($shells as $what => $c) {
     $s = $mk('sh' . count($sites));

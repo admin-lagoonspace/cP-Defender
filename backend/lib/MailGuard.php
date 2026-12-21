@@ -10,6 +10,7 @@ require_once __DIR__ . '/Logger.php';
 // Mail Shield's log lines and per-mailbox baselines ride this module's log
 // read (SERV-115): one reader of exim_mainlog, not two.
 require_once __DIR__ . '/MailShield.php';
+require_once __DIR__ . '/SystemTime.php';
 
 /**
  * ServerScrub — Outbound mail monitoring
@@ -105,6 +106,21 @@ class MailGuard
 
 
     // ── Settings ────────────────────────────────────────────────────────────
+
+    /** When collect() last finished reading the Exim log; null if never. */
+    public static function lastReadAt(): ?int
+    {
+        $t = (int) (Database::setting('mg_last_read_at', '0') ?? 0);
+        return $t > 0 ? $t : null;
+    }
+
+    /** Is there an Exim on this server at all (binary or log)? */
+    public static function eximPresent(): bool
+    {
+        foreach (['/usr/sbin/exim', '/usr/bin/exim', '/usr/sbin/exim4'] as $b) { if (is_file($b)) { return true; } }
+        foreach (self::LOGS as $p) { if (file_exists($p)) { return true; } }
+        return false;
+    }
 
     public static function enabled(): bool
     {
@@ -248,13 +264,17 @@ class MailGuard
     {
         // exim writes "2026-10-20 15:38:37" at the start of every line, and
         // optionally a timezone offset after it.
-        if (!preg_match('/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):/', $line, $m)) {
+        if (!preg_match('/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?: ([+-]\d{4}))?/', $line, $m)) {
             return null;
         }
-        // Hour precision is all a bucket needs, so the minute and second are
-        // read only to confirm the shape.
-        $ts = @mktime((int)$m[4], 0, 0, (int)$m[2], (int)$m[3], (int)$m[1]);
-        if ($ts === false) return null;
+        // In the zone Exim wrote it in: its own offset when log_timezone is on,
+        // else the SERVER's zone -- not PHP's, which is a separate setting and
+        // was UTC against a system in EST on a test server (18 Dec 2026),
+        // putting every send five hours off and out of "the last hour".
+        $d = DateTime::createFromFormat('Y-m-d H:i:s', "$m[1]-$m[2]-$m[3] $m[4]:$m[5]:$m[6]",
+                                        isset($m[7]) ? new DateTimeZone($m[7]) : SystemTime::zone());
+        if ($d === false) return null;
+        $ts = $d->getTimestamp();
 
         // Refuse a timestamp from the future or from before this product could
         // plausibly have been running. A corrupt or mis-parsed line must not
@@ -525,6 +545,7 @@ class MailGuard
         $newOffset = ftell($fh);
         fclose($fh);
         Database::setSetting('mg_offset', (string)$newOffset);
+        Database::setSetting('mg_last_read_at', (string) time());   // mailguard/status last_read_at
 
         self::flush($agg);
         self::flushDelivery($del);
@@ -2100,6 +2121,11 @@ class MailGuard
         return [
             'enabled'        => self::enabled(),
             'log'            => self::logPath(),
+            // Panel review: whether the Exim log can be read at all, and when
+            // it last was (null: never), so "0 findings" is not shown for a
+            // log nothing reads.
+            'log_readable'   => self::logPath() !== null,
+            'last_read_at'   => self::lastReadAt(),
             'queue'          => $q,
             'frozen'         => $fr,
             'queue_threshold'  => self::queueThreshold(),

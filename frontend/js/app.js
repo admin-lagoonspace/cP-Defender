@@ -30,6 +30,12 @@ async function detectMode() {
 
 function applyModeUI(mode) {
   const isStandalone = mode === 'standalone';
+  // Words that name the hosting panel. data-word-cpanel / data-word-linux hold
+  // the two wordings; plain Linux has accounts, not cPanel accounts (P2).
+  document.querySelectorAll('[data-word-linux]').forEach(el => {
+    if (!el.dataset.wordCpanel) { el.dataset.wordCpanel = el.textContent; }
+    el.textContent = isStandalone ? el.dataset.wordLinux : el.dataset.wordCpanel;
+  });
 
   // Login screen labels
   const sub   = document.getElementById('login-mode-sub');
@@ -187,7 +193,7 @@ function startMonitorPolling(name) {
     if (State.currentPage === 'monitor')        { loadMonitor(); }
     else if (State.currentPage === 'dashboard') { loadMonitorStats(); }
     else { clearInterval(_monitorPoll); _monitorPoll = null; }
-  }, 15000);
+  }, 10000);   // SERV-50: queue age at least every 10 s
 }
 
 // The markup every page shows while its data is on the way.
@@ -249,10 +255,15 @@ function openPage(name) {
   const page = document.getElementById(`page-${name}`);
   if (page) page.classList.remove('hidden');
 
-  // Update nav state
+  // Update nav state. aria-current says which page is open to a screen
+  // reader; the class only says it to the eye.
   document.querySelectorAll('.nav-item, .sidebar-item').forEach(el => {
-    el.classList.toggle('active', el.dataset.page === name);
+    const on = el.dataset.page === name;
+    el.classList.toggle('active', on);
+    if (on) { el.setAttribute('aria-current', 'page'); } else { el.removeAttribute('aria-current'); }
   });
+  toggleNav(false);
+  if (page) { labelOrphanFields(page); }
 
   State.currentPage = name;
   startMonitorPolling(name);
@@ -310,10 +321,13 @@ function openPage(name) {
     cms:        ['Loading CMS Guard…', () => loadCMSGuard()],
     wpscan:     ['Loading WP database…', () => loadWPScan()],
     mailqueue:  ['Loading mail queue…', () => loadMailQueue()],
+    // mgTab() after the loads: the cards each show themselves as their data
+    // lands, and the first load used to leave every tab's card on screen at
+    // once, under a "Findings" tab.
     mailguard:  ['Loading spam monitor…', () => Promise.all([loadMailGuard(),
                                                              loadMailSettings(),
                                                              loadFlaggedAttachments(),
-                                                             loadMailShieldOutbound()])],
+                                                             loadMailShieldOutbound()]).then(() => mgTab(MgTab))],
     mailshield: ['Loading Mail Shield…', () => Promise.all([loadMailShield(),
                                                            loadMailShieldSettings()])],
     // The one that was missing. Both halves: the daemon's own status, and the
@@ -366,8 +380,9 @@ function fmtBytes(b) {
   return `${(b/1048576).toFixed(1)} MB`;
 }
 
+// A count that could not be taken is null (panel review H3): "—", never a clean 0.
 function fmtNum(n) {
-  return Number(n).toLocaleString();
+  return n === null || n === undefined ? '\u2014' : Number(n).toLocaleString();
 }
 
 function sevBadge(sev) {
@@ -384,8 +399,174 @@ function sevBadge(sev) {
 // brute-force ladder preview. Defined once, here, where everything can see it.
 function g(id) { return document.getElementById(id); }
 
-function openModal(id)  { document.getElementById(id)?.classList.remove('hidden'); }
-function closeModal(id) { document.getElementById(id)?.classList.add('hidden'); }
+// ── Is a block actually enforced? ───────────────────────────────────────────
+//
+// On a cPanel server without CSF, the installer adds cpanel-csf and leaves it
+// in TESTING mode on purpose. `csf -d` then succeeds, the database records the
+// block, and CSF's TESTING cron flushes the rule a few minutes later. Every
+// page that said "Blocked" was describing a rule CSF had already thrown away.
+//
+// The server sends `enforcement` alongside every block it reports: an object
+// with a `label` when a qualifier applies ("not enforced: CSF is in TESTING
+// mode", or "enforcement unknown: ..." when csf.conf could not be read), and
+// null or an empty label when it does not. These two helpers are the only
+// way a block-reporting surface should show it, so the wording stays the same
+// everywhere.
+function enfLabel(enf) {
+  return (enf && typeof enf.label === 'string') ? enf.label : '';
+}
+
+// A small amber line directly under a count of blocks. Removed again when the
+// qualifier no longer applies, so switching TESTING off clears it on reload.
+function enfMark(el, enf) {
+  if (!el || !el.parentNode) return;
+  let m = el.parentNode.querySelector(':scope > .enf-note');
+  const label = enfLabel(enf);
+  if (!label) { if (m) m.remove(); return; }
+  if (!m) {
+    m = document.createElement('div');
+    m.className = 'enf-note';
+    m.style.cssText = 'font-size:.68rem;color:var(--amber);margin-top:3px;line-height:1.3';
+    el.insertAdjacentElement('afterend', m);
+  }
+  m.textContent = label;
+}
+
+// The same qualifier inline, for a table row or list entry. Escaped: it is our
+// own text, but every interpolation into markup goes through esc().
+function enfInline(enf) {
+  const label = enfLabel(enf);
+  return label
+    ? `<span class="enf-note" style="font-size:.68rem;color:var(--amber)">${esc(label)}</span>`
+    : '';
+}
+
+// R2: the landing-page notice. Shown until TESTING is 0, with the exact fix.
+function renderCsfTestingBanner(enf) {
+  const box = g('csf-testing-banner');
+  if (!box) return;
+  const state = enf && enf.state;
+  if (state !== 'testing' && state !== 'unknown') { box.classList.add('hidden'); return; }
+  const title = state === 'testing'
+    ? 'CSF is in TESTING mode: no ServerScrub or lfd block is being enforced'
+    : 'CSF’s TESTING state could not be read: blocks may not be enforced';
+  box.innerHTML =
+      `<div style="font-weight:700;color:var(--red);margin-bottom:4px">${esc(title)}</div>`
+    + `<div style="font-size:.8rem;color:var(--txt2)">${esc(enf.message || '')}</div>`
+    + (state === 'testing'
+        ? `<div style="font-size:.8rem;margin-top:6px">To enforce blocks, set `
+          + `<code>TESTING = "0"</code> in <code>/etc/csf/csf.conf</code>, then run `
+          + `<code>csf -r</code>. Review CSF's configuration first: this is the step `
+          + `the installer left for you.</div>`
+        : `<div style="font-size:.8rem;margin-top:6px">${esc(enf.fix || '')}</div>`);
+  box.classList.remove('hidden');
+}
+
+/* Dialogs (panel review A2). Opening one moves focus into it and keeps Tab
+ * inside; Escape closes it; closing returns focus to whatever opened it. The
+ * markup's role="dialog" is added here for any dialog that lacks it. */
+const _modalReturn = {};
+function _modalFocusables(el) {
+  return Array.from(el.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])'))
+    .filter(x => x.offsetWidth || x.offsetHeight || x.getClientRects().length);
+}
+function openModal(id) {
+  const el = document.getElementById(id);
+  if (!el) { return; }
+  if (!el.hasAttribute('role')) { el.setAttribute('role', 'dialog'); }
+  el.setAttribute('aria-modal', 'true');
+  if (!el.hasAttribute('aria-labelledby') && !el.hasAttribute('aria-label')) {
+    const t = el.querySelector('.modal-title, [id$="-title"], h2, h3');
+    if (t) { if (!t.id) { t.id = id + '-title'; } el.setAttribute('aria-labelledby', t.id); }
+  }
+  _modalReturn[id] = document.activeElement;
+  el.classList.remove('hidden');
+  labelOrphanFields(el);
+  // After the caller has filled it in (most fill, then open, then focus).
+  setTimeout(() => {
+    if (el.classList.contains('hidden') || el.contains(document.activeElement)) { return; }
+    const f = _modalFocusables(el);
+    const first = f.find(x => x.matches('input,select,textarea')) || f[0];
+    if (first) { first.focus(); } else { el.setAttribute('tabindex', '-1'); el.focus(); }
+  }, 0);
+}
+function closeModal(id) {
+  const el = document.getElementById(id);
+  if (!el) { return; }
+  el.classList.add('hidden');
+  const back = _modalReturn[id];
+  delete _modalReturn[id];
+  if (back && document.contains(back) && typeof back.focus === 'function') { back.focus(); }
+}
+document.addEventListener('keydown', ev => {
+  const open = Object.keys(_modalReturn).map(k => document.getElementById(k))
+    .filter(el => el && !el.classList.contains('hidden'));
+  const top = open[open.length - 1];
+  if (!top) { return; }
+  if (ev.key === 'Escape') {
+    ev.preventDefault();
+    if (top.id === 'ui-dialog' && typeof uiDialogResolve === 'function') { uiDialogResolve(false); }
+    else { closeModal(top.id); }
+    return;
+  }
+  if (ev.key === 'Tab') {
+    const f = _modalFocusables(top);
+    if (!f.length) { ev.preventDefault(); return; }
+    const first = f[0], last = f[f.length - 1];
+    if (!top.contains(document.activeElement)) { ev.preventDefault(); first.focus(); }
+    else if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+    else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+  }
+});
+
+/* Phone and narrow windows: the sidebar is a drawer (panel review C1). */
+function toggleNav(force) {
+  const open = typeof force === 'boolean' ? force : !document.body.classList.contains('nav-open');
+  document.body.classList.toggle('nav-open', open);
+  const b = document.getElementById('nav-toggle');
+  if (b) { b.setAttribute('aria-expanded', open ? 'true' : 'false'); b.setAttribute('aria-label', open ? 'Close menu' : 'Open menu'); }
+  if (open) { document.querySelector('#sidebar .sidebar-item.active, #sidebar .sidebar-item')?.focus(); }
+}
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' && document.body.classList.contains('nav-open')) { toggleNav(false); document.getElementById('nav-toggle')?.focus(); }
+});
+
+/* Tabs carry aria-selected from the same class that shows them as active. */
+function syncTabAria() {
+  document.querySelectorAll('[role="tab"]').forEach(t => t.setAttribute('aria-selected', t.classList.contains('active') ? 'true' : 'false'));
+}
+
+/* Fields with a visible label that is not tied to them (panel review A3).
+ * A <label> without `for` is linked to the field that follows it in the same
+ * group; a field with no label at all gets its placeholder or title as its
+ * accessible name. Runs on each page as it opens and on each dialog. */
+let _orphanSeq = 0;
+function labelOrphanFields(root) {
+  const scope = root || document;
+  const hasName = f => f.getAttribute('aria-label') || f.getAttribute('aria-labelledby') || f.closest('label')
+    || (f.id && document.querySelector('label[for="' + CSS.escape(f.id) + '"]'));
+  scope.querySelectorAll('label:not([for])').forEach(l => {
+    if (l.querySelector('input,select,textarea')) { return; }
+    let n = l.nextElementSibling;
+    while (n && !n.matches('input,select,textarea') && !n.querySelector('input,select,textarea') && !n.matches('label')) { n = n.nextElementSibling; }
+    const f = n && !n.matches('label') ? (n.matches('input,select,textarea') ? n : n.querySelector('input,select,textarea')) : null;
+    if (!f || hasName(f)) { return; }
+    if (!f.id) { f.id = 'fld-' + (++_orphanSeq); }
+    l.setAttribute('for', f.id);
+  });
+  scope.querySelectorAll('input:not([type=hidden]),select,textarea').forEach(f => {
+    if (hasName(f)) { return; }
+    // Nearest short visible text before the field: its sibling, or its
+    // wrapper's sibling. Then the placeholder or title. A select with none of
+    // these is named after its first choice, which is better than nothing.
+    const short = el => { const t = el && el.textContent ? el.textContent.trim() : ''; return t && t.length <= 60 && !el.querySelector('input,select,textarea') ? t : ''; };
+    const txt = f.placeholder || f.title
+      || short(f.previousElementSibling)
+      || (f.tagName === 'SELECT' && f.options.length ? 'Choose: ' + f.options[0].textContent.trim() : '');
+    if (txt) { f.setAttribute('aria-label', txt.slice(0, 80)); }
+  });
+}
+document.addEventListener('DOMContentLoaded', () => { labelOrphanFields(document); syncTabAria(); });
 
 // ── In-app confirm / show ───────────────────────────────────────────────────
 //
@@ -442,7 +623,8 @@ function uiConfirm(o) {
 
     _uiDialogResolve = resolve;
     openModal('ui-dialog');
-    ok.focus();
+    // A destructive choice is never the one Enter lands on (panel review S4).
+    (o.danger && o.cancel !== null ? cancel : ok).focus();
   });
 }
 
@@ -645,7 +827,12 @@ async function loadUpdateSettings() {
   // The reason it will or will not act, verbatim from the server. A panel that
   // says "automatic updates: on" while something is quietly blocking every
   // attempt is the failure this line exists to prevent.
-  setText('au-next', d.next_action || '');
+  // Never checked means the server has not looked: "already on the latest
+  // version" would be a claim nothing verified (panel review H7). Wasooli: a
+  // next_action of null in that case would make this the server's words too.
+  setText('au-next', !d.checked_at
+      ? 'Not checked yet: the server has not looked for a newer version.'
+      : (d.next_action || ''));
 
   setText('au-last-ok', d.last_ok
       ? new Date(d.last_ok * 1000).toLocaleString() : 'never');
@@ -773,7 +960,15 @@ function topStatusFor(sc) {
     return ['never', 'Not yet scanned', title, 'Not yet scanned', String(p.badge || 'No scan yet')];
   }
   if (p.state === 'clean') {
-    return ['clean', 'No open threats', title, 'Protected', 'Protected'];
+    // "Protected" is a claim about the whole server, not about one scan, so
+    // the card may use it only when protection/summary says every layer is
+    // verified (panel review H1). Wording is a placeholder pending Dr. Dang.
+    const all = State.protection && State.protection.protected === true;
+    const n = all ? protCounted(State.protection.layers).length : 0;
+    // Wording approved by Dr. Dang 2026-12-19: a count of checks, not "Protected".
+    return ['clean', 'No open threats', title,
+            all ? 'No open threats, all ' + n + ' checks pass' : 'No open threats',
+            all ? n + ' of ' + n + ' OK' : 'Clean scan'];
   }
   // Anything else the server says, including a state this page does not know,
   // is amber: the scan did not cover everything, or did not finish.
@@ -838,7 +1033,96 @@ function scanCardLines(sc, now) {
 
 function applyTopStatus(sc) {
   const [state, text, title] = topStatusFor(sc);
+  // The pill is the server's headline, so green needs more than a clean scan:
+  // every layer of protection/summary must be verified. A clean scan with a
+  // layer off is amber; with no summary at all (an older backend, a failed
+  // read) it is grey -- never green by default.
+  if (state === 'clean') {
+    const pr = State.protection;
+    if (!pr || !Array.isArray(pr.layers)) {
+      setTopStatus('unknown', 'No open threats', 'The scan is clean. The other protection layers have not been checked yet.');
+      return;
+    }
+    if (pr.protected !== true) {
+      const bad = pr.layers.filter(l => l.state !== 'ok');
+      setTopStatus('partial', 'No open threats · ' + bad.length + ' layer' + (bad.length === 1 ? '' : 's') + ' need attention',
+                   bad.map(l => l.label + ': ' + l.reason).join('\n'));
+      return;
+    }
+  }
   setTopStatus(state, text, title);
+}
+
+/* ── protection/summary (panel review H1) ────────────────────────────────────
+ * The server's one verdict on every layer. Read at most once a minute: it
+ * detects the firewall backend, which is heavier than scanner/stats. */
+let _protAt = 0;
+async function loadProtection(force) {
+  if (!force && State.protection && Date.now() - _protAt < 60000) { return State.protection; }
+  _protAt = Date.now();
+  const r = Demo.active ? null : await API.protectionSummary().catch(() => null);
+  State.protection = (r && r.success && r.data && Array.isArray(r.data.layers)) ? r.data : null;
+  renderProtection();
+  return State.protection;
+}
+
+// Where each layer is fixed. The server names the layer; the panel knows its pages.
+const PROT_PAGES = { monitor: 'monitor', waf: 'waf', firewall: 'firewall',
+                     definitions: 'settings', scan: 'scanner', mail: 'mailguard' };
+// Dr. Dang 2026-12-19. "Not checked yet" is only the markup's state before
+// the first answer; after a failed or missing answer it is "Not confirmed".
+const PROT_WORDS = { ok: 'OK', warn: 'Needs attention', off: 'Not protecting', unknown: 'Not confirmed', na: 'Does not apply' };
+// A layer the server says does not apply (mail on a server with no Exim) is
+// shown, and neither counted nor listed as needing attention, as the server
+// leaves it out of "protected".
+function protCounted(layers) { return (layers || []).filter(l => l.applies !== false); }
+// Protection the summary does not cover, named so "all N" is not read as "all".
+const PROT_NOT_COVERED = [['quarantine', 'auto-quarantine'], ['mail', 'mail'], ['bruteforce', 'brute force']];
+
+function renderProtection() {
+  const list = g('prot-list');
+  if (!list) { return; }
+  const pr = State.protection;
+  const badge = g('prot-badge'), verdict = g('prot-verdict'), when = g('prot-checked');
+  if (!pr) {
+    badge.className = 'badge badge-gray'; badge.textContent = 'Not checked';
+    verdict.textContent = 'Could not check: the server did not report on its protection layers.';
+    verdict.style.color = 'var(--txt2)';
+    list.innerHTML = '';
+    if (when) { when.textContent = ''; }
+    return;
+  }
+  const layers = pr.layers;
+  const counted = protCounted(layers);
+  const bad = counted.filter(l => l.state !== 'ok');
+  if (pr.protected === true) {
+    const n = counted.length;
+    const keys = new Set(layers.map(l => l.key));
+    const missing = PROT_NOT_COVERED.filter(([k]) => !keys.has(k)).map(([, w]) => w);
+    badge.className = 'badge badge-green'; badge.textContent = n + ' of ' + n + ' OK';
+    verdict.textContent = 'All ' + n + ' layers below check out.'
+      + (missing.length ? ' Not included: ' + missing.join(', ') + '.' : '');
+    verdict.style.color = 'var(--green)';
+  } else {
+    const off = counted.filter(l => l.state === 'off').length;
+    badge.className = 'badge ' + (off ? 'badge-red' : 'badge-amber');
+    badge.textContent = bad.length + ' of ' + counted.length + ' need attention';
+    verdict.textContent = 'Partly protected: ' + bad.map(l => l.label.toLowerCase()).join(', ') + '.';
+    verdict.style.color = off ? 'var(--red)' : 'var(--amber)';
+  }
+  if (when) { when.textContent = pr.checked_at ? 'Checked ' + reltime(pr.checked_at) : ''; }
+  const order = { off: 0, unknown: 1, warn: 2, ok: 3 };
+  const rk = l => (l.applies === false ? 9 : (order[l.state] ?? 1));
+  list.innerHTML = layers.slice().sort((a, b) => rk(a) - rk(b)).map(l => {
+    const st = l.applies === false ? 'na' : (['ok', 'warn', 'off', 'unknown'].includes(l.state) ? l.state : 'unknown');
+    const page = PROT_PAGES[l.key] || 'dashboard';
+    return `<li><button type="button" class="prot-item prot-${esc(st)}" onclick="openPage(${jsArg(page)})">
+        <span class="prot-dot" aria-hidden="true"></span>
+        <span><span class="prot-name">${esc(l.label)}</span>
+          <span class="prot-state">${esc(PROT_WORDS[st])}</span>
+          <span style="display:block;margin-top:3px">${esc(l.reason || '')}</span></span>
+      </button></li>`;
+  }).join('');
 }
 
 /**
@@ -862,7 +1146,7 @@ async function refreshTopStatus(force) {
 
   if (Demo.active) { applyTopStatus(Demo.mockDashStats()?.scanner); return; }
 
-  const r = await API.scanStats();
+  const [r] = await Promise.all([API.scanStats(), loadProtection()]);
   if (!r?.success) {
     setTopStatus('down', 'API unreachable',
                  (r && (r.detail || r.error)) || 'The ServerScrub API did not answer.');
@@ -881,9 +1165,10 @@ async function refreshDashboard() {
   // the code believes nothing is running, so the first click calls START.
   // Reported as "I cannot turn it off": it was doing the opposite.
   loadMonitorStats();
-  const data = Demo.active
-    ? Demo.mockDashStats()
-    : await API.dashStats();
+  const [data] = await Promise.all([
+    Demo.active ? Demo.mockDashStats() : API.dashStats(),
+    loadProtection(true),
+  ]);
 
   // A failed load must never leave the page asserting a security posture. The
   // markup ships with "Protected" pre-rendered, so returning silently here left
@@ -927,15 +1212,32 @@ async function refreshDashboard() {
   const fw = data.firewall;
   const waf = data.waf;
 
-  document.getElementById('stat-files').textContent    = fmtNum(sc?.files_scanned || 0);
-  document.getElementById('stat-threats').textContent  = fmtNum(sc?.total_threats || 0);
-  document.getElementById('stat-fw').textContent       = fmtNum(fw?.blocked_today || 0);
-  document.getElementById('stat-waf').textContent      = fmtNum(waf?.events_today || 0);
+  // Unknown stays unknown: `|| 0` turned a missing figure into a clean zero.
+  const num = v => (Number.isFinite(Number(v)) && v !== null && v !== '' ? fmtNum(Number(v)) : '—');
+  document.getElementById('stat-files').textContent    = num(sc?.files_scanned);
+  // The headline is what is OPEN now; the all-time count is the sub-line
+  // (panel review D3). Open is what needs the operator.
+  document.getElementById('stat-threats').textContent  = num(sc?.active);
+  const fwSaved = !!fw?.saved_only;
+  document.getElementById('stat-fw').textContent       = num(fw?.blocked_today);
+  document.getElementById('stat-waf').textContent      = num(waf?.events_today);
 
   document.getElementById('stat-files-sub').textContent   = 'Total scanned';
-  document.getElementById('stat-threats-sub').textContent = `${sc?.active || 0} active`;
-  document.getElementById('stat-fw-sub').textContent      = `${fmtNum(fw?.blocked_ips || 0)} blocked IPs`;
-  document.getElementById('stat-waf-sub').textContent     = 'Today';
+  document.getElementById('stat-threats-sub').textContent = `${num(sc?.total_threats)} found in all`;
+  // Saved is not enforced (panel review H4): say so on the card itself.
+  document.getElementById('stat-fw-sub').textContent      = fwSaved
+    ? `${num(fw?.blocked_ips)} saved, not enforced`
+    : `${num(fw?.blocked_ips)} blocked IPs`;
+  document.getElementById('stat-fw').closest('.stat-card')?.classList.toggle('is-saved-only', fwSaved);
+  if (fwSaved) {
+    document.getElementById('stat-fw-sub').title = (fw?.enforced && fw.enforced.reason) || 'No firewall is enforcing these blocks.';
+  }
+  enfMark(document.getElementById('stat-fw-sub'), fw?.enforcement);
+  document.getElementById('stat-waf-sub').textContent     = 'Today, logged and blocked';
+  // On the landing page, because the installer's warning scrolls away and
+  // the Brute Force banner only appeared when a block was REFUSED -- and in
+  // TESTING mode CSF refuses nothing.
+  renderCsfTestingBanner(fw?.enforcement);
 
   // Update sidebar badges
   const sbT = document.getElementById('sb-threats');
@@ -1023,10 +1325,12 @@ async function refreshDashboard() {
     scanStatus.title = cardTitle;
   } else {
     scanIcon.textContent = '✅';
-    scanStatus.textContent = 'Protected';
+    // "all N checks pass" only when protection/summary verified every layer;
+    // else topStatusFor() hands back the narrower "No open threats".
+    scanStatus.textContent = cardText;
     scanStatus.style.color = 'var(--green)';
     scanBadge.className = 'badge badge-green';
-    scanBadge.textContent = 'Protected';
+    scanBadge.textContent = cardBadge;
     // Green is earned by a complete server scan within 8 days that left
     // nothing open; the title names that scan and any later one that did not
     // finish.
@@ -1105,7 +1409,18 @@ async function refreshDashboard() {
 
   // Threat breakdown
   const byType = sc?.by_type || [];
-  Charts.threatBars(document.getElementById('dash-threat-breakdown'), byType);
+  const tb = document.getElementById('dash-threat-breakdown');
+  if (!sc?.last_finished_scan?.finished_at && !byType.length) {
+    // "No threats detected" on a server nothing has scanned is a claim nobody
+    // checked (panel review H7).
+    if (tb) { tb.innerHTML = '<div class="dim" style="font-size:.8rem;text-align:center;padding:18px 0">'
+      + 'Not checked yet: no scan has finished on this server.</div>'; }
+  } else if (!byType.length) {
+    if (tb) { tb.innerHTML = '<div class="dim" style="font-size:.8rem;text-align:center;padding:18px 0">'
+      + 'Nothing open from the last finished scan.</div>'; }
+  } else {
+    Charts.threatBars(tb, byType);
+  }
 
   // Kept so the alerts panel can be built from what is already known rather
   // than a second round of requests.
@@ -1117,6 +1432,7 @@ async function refreshDashboard() {
   if (bf) {
     setText('dash-bf-24h',     fmtNum(bf.attempts_24h || 0));
     setText('dash-bf-blocked', fmtNum(bf.blocked      || 0));
+    enfMark(g('dash-bf-blocked'), bf.enforcement);
   }
 
   // Timeline chart
@@ -1133,15 +1449,13 @@ async function refreshDashboard() {
   }
 
   // Events table
-  renderEventsTable(data.events || [], 'dash-events-body');
+  renderEventsTable(data.events || [], 'dash-events-body', data.firewall?.enforcement);
   const unresolved = (data.events || []).filter(e => !eventResolved(e)).length;
   document.getElementById('dash-events-badge').textContent = `${unresolved} unresolved`;
 
-  // Sparklines (fake trend data for now)
-  Charts.sparkline(document.getElementById('spark-files'),   [45,52,48,61,58,64,70,68,72,80,76,84], 'var(--c-waf)');
-  Charts.sparkline(document.getElementById('spark-threats'), [2,5,3,8,4,12,7,15,9,11,6,8],          'var(--c-malware)');
-  Charts.sparkline(document.getElementById('spark-fw'),      [30,45,38,55,42,60,52,48,65,58,72,61], 'var(--c-brute)');
-  Charts.sparkline(document.getElementById('spark-waf'),     [92,94,91,95,93,97,95,98,96,99,98,99], 'var(--c-ok)');
+  // No sparklines. The four that sat here were hard-coded arrays drawing a
+  // rising trend over real values of zero (panel review H2). A trend comes
+  // back only when it is drawn from a measured daily series.
 }
 
 // Whether a security event is resolved, from whatever the API sent.
@@ -1155,7 +1469,41 @@ function eventResolved(e) {
   return Number(e && e.resolved) > 0;
 }
 
-function renderEventsTable(events, tbodyId) {
+function evEnfNote(desc, enf, type) {
+  // The dashboard's trimmed events table has no Description column, so a block
+  // event's stored qualifier ("(not enforced: CSF is in TESTING mode)", written
+  // by ExternalDefence::qualify() at block time) was invisible there.
+  //
+  // The stored text is HISTORY: it was true when the block was made. Shown
+  // verbatim it went on saying "not enforced" after the operator set
+  // TESTING = "0" and ran `csf -r`, which applies those csf.deny lines -- a
+  // present-tense claim about a block that is now enforced. So the note is
+  // decided by CSF's state NOW (`enf`, from this request):
+  //   - still testing/unknown: the current amber qualifier, same as every other
+  //     block on the page;
+  //   - live or not CSF: a neutral grey note saying when it was made, because
+  //     the address really was unprotected for that stretch, and hiding that
+  //     would rewrite the record.
+  //
+  // SERV-10 (R3-1): a block event made while CSF was live has no stored
+  // qualifier, so it showed bare once TESTING was switched on, beside rows that
+  // said "not enforced". Block events now carry the current qualifier whether
+  // or not one was stored. (R3-2, a typed reason ending in "(not enforced: ...)"
+  // faking the history note, is left: only an operator can type it.)
+  const EV_BLOCK_TYPES = { block_ip: 1, bot_blocked: 1, http_flood_blocked: 1 };
+  const now = enfLabel(enf);
+  const m = /\(((?:not enforced|enforcement unknown):[^)]*)\)\s*$/.exec(String(desc || ''));
+  if (now && (m || EV_BLOCK_TYPES[type])) {
+    return `<div style="font-size:.66rem;color:var(--amber);font-weight:400">${esc(now)}</div>`;
+  }
+  if (!m) return '';
+  const then = /^enforcement unknown/.test(m[1])
+    ? 'made while CSF’s TESTING state could not be read'
+    : 'made while CSF was in TESTING mode';
+  return `<div class="dim" style="font-size:.66rem;font-weight:400">${esc(then)}</div>`;
+}
+
+function renderEventsTable(events, tbodyId, enf) {
   const tbody = document.getElementById(tbodyId);
   if (!tbody) return;
 
@@ -1179,7 +1527,7 @@ function renderEventsTable(events, tbodyId) {
       ${full ? `<td><input type="checkbox" class="event-check" value="${Number(e.id) || 0}"
                      onchange="updateEventBulkBar()" ${eventResolved(e) ? 'disabled' : ''}></td>` : ''}
       <td>${sevBadge(e.severity)}</td>
-      <td class="primary">${esc(e.type)}</td>
+      <td class="primary">${esc(e.type)}${!full ? evEnfNote(e.description, enf, e.type) : ''}${e.type === 'twin_dir_taken_review' ? TWIN_TAKEN_LINK : ''}${e.type === 'appledouble_taken_review' ? TWIN_TAKEN_LINK : ''}</td>
       <td class="mono">${esc(e.source_ip) || '—'}</td>
       <td class="mono">${esc(e.target) || '—'}</td>
       ${full ? `<td class="dim" style="max-width:320px;overflow:hidden;text-overflow:ellipsis">${esc(e.description)}</td>` : ''}
@@ -1793,7 +2141,8 @@ async function loadScannerQuarantineState() {
 function scanTriggerLabel(by) {
   by = String(by || '');
   if (by === '@schedule') return ['Scheduled scan', 'var(--txt2)'];
-  if (by === '@operator') return ['WHM (this interface)', 'var(--txt2)'];
+  // Only a cPanel install is reached through WHM (panel review P2).
+  if (by === '@operator') return [State.installMode === 'standalone' ? 'This panel' : 'WHM (this interface)', 'var(--txt2)'];
   if (by === '@cli')      return ['Command line', 'var(--txt2)'];
   /* Anything else is an account name: the customer pressed the button in
    * cPanel. Empty means the job predates the column being recorded -- "—" is
@@ -2194,7 +2543,9 @@ async function loadThreats() {
 
   const cb = g('threat-count-badge');
   if (cb) {
-    cb.textContent = outstanding;
+    // "N open", not a bare number: under the Quarantined filter a bare "1"
+    // over three quarantined rows read as a miscount (panel review S5).
+    cb.textContent = outstanding + ' open';
     // Red means "something needs you". Zero outstanding is not an alert, and
     // leaving it red is how a cleared scanner still reads as a compromised one.
     cb.className = outstanding > 0 ? 'badge badge-red' : 'badge badge-gray';
@@ -2242,9 +2593,15 @@ async function loadThreats() {
   // raw into innerHTML made the threats table an XSS sink in the dashboard of
   // a security product. The View button reads such a file deliberately, which
   // makes getting this right more important, not less.
+  // Worst first, then newest (panel review S2). Within this page only: a
+  // server-side order=severity would sort across pages (asked of Wasooli).
+  const SEV_RANK = { critical: 0, high: 1, medium: 2, low: 3 };
+  threats.sort((a, b) => ((SEV_RANK[a.severity] ?? 4) - (SEV_RANK[b.severity] ?? 4))
+                      || (Number(b.detected_at) || 0) - (Number(a.detected_at) || 0));
   tbody.innerHTML = threats.map(t => {
     const path  = String(t.file_path || '');
     const short = path.split('/').slice(-2).join('/');
+    const pathCell = threatPathHtml(path, t.cpanel_user);
     const id    = parseInt(t.id, 10) || 0;
     // A report about a directory tree the scan stopped walking. Nothing in it
     // was scanned, so there is nothing to view, quarantine or delete: the
@@ -2259,9 +2616,7 @@ async function loadThreats() {
     <tr>
       <td style="width:34px"></td>
       <td>${sevBadge(t.severity)}</td>
-      <td class="mono primary" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(path)}">
-        ${esc(short)}
-      </td>
+      <td class="path-cell" title="${esc(path)}">${pathCell}</td>
       <td class="mono" style="color:var(--blue);font-size:.75rem">${esc(t.cpanel_user || '—')}</td>
       <td class="mono" style="color:var(--red)">${esc(t.threat_name || '')}</td>
       <td><span class="badge badge-amber">${esc(t.threat_type || '')}</span></td>
@@ -2280,19 +2635,19 @@ async function loadThreats() {
                onchange="updateBulkBar()" aria-label="Select ${esc(short)}">
       </td>
       <td>${sevBadge(t.severity)}</td>
-      <td class="mono primary" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(path)}">
-        ${esc(short)}
-      </td>
+      <td class="path-cell" title="${esc(path)}">${pathCell}</td>
       <td class="mono" style="color:var(--blue);font-size:.75rem">${esc(t.cpanel_user || '—')}</td>
       <td class="mono" style="color:var(--red)">${esc(t.threat_name || '')}</td>
       <td><span class="badge badge-amber">${esc(t.threat_type || '')}</span></td>
       <td class="dim">${fmtBytes(t.size || 0)}</td>
-      <td class="dim">${reltime(t.detected_at)}</td>
+      <td class="dim">${reltime(t.detected_at)}${t.seen && Number(t.seen.times) > 1
+        ? `<div class="dim" style="font-size:.7rem" title="first seen ${esc(reltime(t.seen.first))}">seen ${Number(t.seen.times)} times</div>` : ''}</td>
       <td>${threatStatusBadge(t.status)}${t.status === 'quarantined' && t.restore_refused
-        ? `<div class="dim" style="max-width:220px;white-space:normal;font-size:.7rem">Kept, not restored: ${esc(t.restore_refused)}</div>` : ''}</td>
+        ? `<div class="dim" style="max-width:220px;white-space:normal;font-size:.7rem">Kept, not restored: ${esc(t.restore_refused)}</div>` : ''}${t.status === 'quarantined'
+        ? `<div class="dim" style="font-size:.7rem">${quarDeadlineText(t)}</div>` : ''}</td>
       <td style="white-space:nowrap">
         <button class="btn btn-ghost btn-xs" onclick="viewThreatFile(${id})"
-                title="View contents (does not run the file)">👁</button>
+                title="View contents (does not run the file)" aria-label="View contents of ${esc(short)}">👁</button>
         <!-- "Not malware" -- the moment the operator is looking at a finding
              is the only moment they have the context to judge it wrong, so the
              exclusion is one click from here rather than buried in settings.
@@ -2302,13 +2657,13 @@ async function loadThreats() {
              the first one and the handler was never bound, so the button did
              nothing at all. A path must never be inlined into an attribute. -->
         <button class="btn btn-ghost btn-xs" onclick="markNotMalware(${id})"
-                title="Not malware — keep scanning this file, but stop reporting it while its contents are unchanged">🚫</button>
+                title="Not malware — keep scanning this file, but stop reporting it while its contents are unchanged" aria-label="Mark ${esc(short)} not malware">🚫</button>
         ${t.status === 'active' && !String(t.threat_name || '').endsWith('product_file_changed') ? `
-          <button class="btn btn-ghost btn-xs" onclick="quarantineThreat(${id})" title="Quarantine">🔒</button>
-          <button class="btn btn-danger btn-xs" onclick="deleteThreat(${id})" title="Delete file">🗑</button>
+          <button class="btn btn-ghost btn-xs" onclick="quarantineThreat(${id})" title="Quarantine" aria-label="Quarantine ${esc(short)}">🔒</button>
+          <button class="btn btn-danger-outline btn-xs" onclick="deleteThreat(${id})" title="Delete file" aria-label="Delete ${esc(short)}">🗑</button>
         ` : ''}
         ${t.status === 'quarantined' || (t.status === 'resolved' && String(t.action_taken || '').startsWith('link removed')) ? `
-          <button class="btn btn-ghost btn-xs" onclick="restoreThreat(${id})" title="Restore">↺</button>
+          <button class="btn btn-ghost btn-xs" onclick="restoreThreat(${id})" title="Restore to where it was found" aria-label="Restore ${esc(short)}">↺ Restore</button>
         ` : ''}
       </td>
     </tr>` + (note ? `<tr><td></td><td colspan="9">${note}</td></tr>` : '');
@@ -2317,6 +2672,17 @@ async function loadThreats() {
   const master = document.getElementById('threat-check-all');
   if (master) { master.checked = false; master.indeterminate = false; }
   updateBulkBar();
+}
+
+/* A path from the account's home down, so the part that tells two findings
+ * apart is not cut off; the home prefix is shown dimmed. Wraps, never clips
+ * (panel review S3). Escaped: a file name is attacker-controlled. */
+function threatPathHtml(path, user) {
+  const m = /^(\/home\d*\/[^/]+\/)(.*)$/.exec(path);
+  if (m && (!user || m[1].endsWith('/' + user + '/'))) {
+    return '<span class="path-home">~/</span>' + esc(m[2]);
+  }
+  return esc(path);
 }
 
 function threatStatusBadge(status) {
@@ -2452,22 +2818,34 @@ async function quarantineThreat(id) {
         'error', 10000);
 }
 
+// SERV-8 R9: the deadline beside each quarantined finding.
+function quarDeadlineText(t) {
+  const at = Number(t.quarantine_expires_at) || 0;
+  if (!at) return 'No deadline: kept until you delete it';
+  return (at * 1000 < Date.now() ? 'Deadline passed: ' : 'Deleted after ') + esc(new Date(at * 1000).toLocaleDateString());
+}
+
 async function restoreThreat(id) {
   const core = (State.threatCore || {})[id];
-  if (!confirm('Restore this file from quarantine?'
+  if (!await uiConfirm({ title: 'Restore this file from quarantine?',
+      body: 'It goes back to where it was found, with the contents it had then.'
       + (core && core.rel !== 'wp-config.php'
-         ? '\n\nThis puts back the file that was found, not the official WordPress file.' : ''))) return;
+         ? '<br><br>This puts back the file that was found, not the official WordPress file.' : ''),
+      ok: 'Restore' })) return;
   let res = Demo.active ? { success: true } : await API.restoreThreat(id);
   if (res?.confirm === 'changed') {
-    if (!confirm(res.error + '\n\nRestore it all the same?')) { loadThreats(); return; }
+    if (!await uiConfirm({ title: 'Restore it all the same?', body: esc(res.error || ''), ok: 'Restore anyway', danger: true })) { loadThreats(); return; }
     res = await API.restoreThreat(id, true);
   }
-  if (res?.success) { toast('File restored', 'success'); loadThreats(); }
-  else { toast(res?.error || 'Restore failed', 'error'); loadThreats(); }
+  // SERV-8: a restore whose owner/mode could not be set, or whose copy could
+  // not be checked, is not reported as a plain success.
+  if (res?.success && res.warning) { toast(res.warning, res.partial ? 'error' : 'warn', 12000); loadThreats(); }
+  else if (res?.success) { toast('File restored', 'success'); loadThreats(); }
+  else { toast(res?.error || 'Restore failed', 'error', 12000); loadThreats(); }
 }
 
 async function deleteThreat(id) {
-  if (!confirm('Permanently delete this file? This cannot be undone.')) return;
+  if (!await uiConfirm({ title: 'Delete this file?', body: 'It is removed for good. This cannot be undone.', ok: 'Delete', danger: true })) return;
   const res = await actOnThreat(id, 'delete');
   if (!res) return;
   if (res.success) { toast(res.note || 'File deleted', 'success'); loadThreats(); }
@@ -2492,6 +2870,40 @@ async function updateSignatures() {
 //
 // The overlay is up for the whole sequence, which is what stops the page being
 // clicked into a queue of overlapping work while it fills in.
+/* Panel review H4. firewall/stats.enforced says whether anything enforces the
+ * saved rules and blocks. When nothing does, the page says so above the
+ * figures, the figures are labelled "saved" and dimmed, and geo-blocking (a
+ * CSF directive) is disabled with the reason. */
+function renderFwEnforcement(d) {
+  const enf = d && d.enforced;
+  const savedOnly = !!(d && d.saved_only);
+  const box = g('fw-enforce-notice');
+  if (box) {
+    if (savedOnly) {
+      box.innerHTML = '<strong>Firewall rules are not enforced.</strong> '
+        + esc(String((enf && enf.reason) || 'No firewall is applying them.').replace(/^not enforced:\s*/i, '').replace(/^./, c => c.toUpperCase())) + '.'
+        + ' The ' + fmtNum(d.active_rules) + ' rule(s) and ' + fmtNum(d.blocked_ips)
+        + ' blocked address(es) below are saved, not active.';
+      box.classList.remove('hidden');
+    } else {
+      box.classList.add('hidden');
+    }
+  }
+  const lbl = (id, on, off) => { const e = g(id); if (e) e.textContent = savedOnly ? off : on; };
+  lbl('fw-lbl-rules', 'Active Rules', 'Saved Rules');
+  lbl('fw-lbl-blocked', 'Blocked IPs', 'Saved Blocks');
+  lbl('fw-lbl-today', 'Blocked Today', 'Saved Today');
+  g('fw-stats-row')?.querySelectorAll('.stat-card').forEach(c => c.classList.toggle('is-saved-only', savedOnly));
+  // Geo-blocking writes CSF's CC_DENY: without CSF it cannot do anything.
+  const csfOn = !!(d && d.csf_status && d.csf_status.installed);
+  const note = g('geo-csf-note'), btn = g('geo-save-btn');
+  if (note) {
+    note.classList.toggle('hidden', csfOn);
+    note.innerHTML = csfOn ? '' : '<strong>Not available:</strong> country blocking is done by CSF, and CSF is not installed on this server.';
+  }
+  if (btn) { btn.disabled = !csfOn; btn.title = csfOn ? '' : 'Needs CSF'; }
+}
+
 async function loadFirewall() {
   return API.withBusy('Loading firewall…', () => loadFirewallStages());
 }
@@ -2507,6 +2919,8 @@ async function loadFirewallStages() {
     document.getElementById('fw-stat-rules').textContent   = fmtNum(stats.data?.active_rules || 0);
     document.getElementById('fw-stat-blocked').textContent = fmtNum(stats.data?.blocked_ips  || 0);
     document.getElementById('fw-stat-today').textContent   = fmtNum(stats.data?.blocked_today || 0);
+    enfMark(g('fw-stat-blocked'), stats.data?.enforcement);
+    enfMark(g('fw-stat-today'),   stats.data?.enforcement);
     // "iptables active" was printed unconditionally -- including when the
     // count could not be taken at all, which reads as a working firewall.
     const csf = stats.data?.csf_status || {};
@@ -2519,9 +2933,11 @@ async function loadFirewallStages() {
       : (stats.data?.iptables_unknown
           ? 'iptables status unavailable (busy)'
           : 'iptables: ' + fmtNum(stats.data?.iptables_rules || 0) + ' rule(s)');
+    renderFwEnforcement(stats.data);
     document.getElementById('fw-status-line').textContent =
       `CSF ${csf.installed ? '✓ installed' : '✗ not found'}`
       + (csf.installed && csf.running === false ? ' (lfd not running)' : '')
+      + (enfLabel(stats.data?.enforcement) ? ' · blocks ' + enfLabel(stats.data.enforcement) : '')
       + ' · ' + ipt
       // Shakaal 63: under CSF/firewalld without drop logging, scans are not
       // seen, and the page says so rather than implying they are.
@@ -2543,8 +2959,13 @@ async function loadFirewallStages() {
   if (recentEl && blocked?.data?.length) {
     recentEl.innerHTML = blocked.data.slice(0, 8).map(b => `
       <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border)">
-        <span class="mono" style="font-size:.72rem">${esc(b.ip_address)}</span>
+        <span style="min-width:0">
+          <span class="mono" style="font-size:.72rem">${esc(b.ip_address)}</span>
+          <span class="dim" style="display:block;font-size:.66rem;white-space:normal">${esc(b.reason || b.source || '')}${
+            Number(b.permanent) ? ' · permanent' : (Number(b.expires_at) > 0 ? ' · until ' + esc(new Date(Number(b.expires_at) * 1000).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'})) : '')}</span>
+        </span>
         <div style="display:flex;gap:6px;align-items:center">
+          ${enfInline(b.enforcement)}
           <span class="dim" style="font-size:.65rem">${reltime(b.blocked_at)}</span>
           <button class="btn btn-ghost btn-xs" onclick="unblockIP(${jsArg(b.ip_address)})">Unblock</button>
         </div>
@@ -2572,7 +2993,13 @@ async function blockIP() {
   if (!ip) { toast('Enter an IP address', 'error'); return; }
 
   const res = Demo.active ? { success: true } : await API.fwBlockIP(ip, reason, false);
-  if (res?.success) { toast(`${ip} blocked`, 'success'); loadFirewall(); }
+  if (res?.success) {
+    // CSF accepted the rule; in TESTING mode it will flush it, and the
+    // toast must not say otherwise.
+    const q = enfLabel(res.enforcement);
+    toast(q ? `${esc(ip)} added to CSF, ${esc(q)}` : `${ip} blocked`, q ? 'warn' : 'success');
+    loadFirewall();
+  }
   else toast(res?.error || 'Block failed', 'error');
 }
 
@@ -2767,8 +3194,9 @@ async function loadWafIngestState() {
     if (detail) {
       detail.textContent =
         'Nothing can be reported until ModSecurity is writing an audit log this '
-        + 'server can read. Looked in: ' + (d.candidates || []).join(', ')
-        + '. If ModSecurity logs somewhere else, set waf_audit_log_override in Settings.';
+        + 'server can read.'
+        + ((d.candidates || []).filter(Boolean).length ? ' Looked in: ' + d.candidates.filter(Boolean).join(', ') + '.' : '')
+        + ' If ModSecurity logs somewhere else, set waf_audit_log_override in Settings.';
     }
     return;
   }
@@ -2863,8 +3291,53 @@ function fillScanBlock(d) {
   document.getElementById('waf-sb-block').value = d.block;
   document.getElementById('waf-sb-allow').value = (d.allow || []).join('\n');
   const b = document.getElementById('waf-sb-badge');
-  b.textContent = d.enabled ? 'On' : 'Off';
-  b.className = 'badge ' + (d.enabled ? 'badge-green' : 'badge-gray');
+  // Scanner blocking is ModSecurity rules: switched on is not the same as
+  // running (panel review H5). `effective` comes from the engine verdict;
+  // without it the badge is grey, never green.
+  const card = g('waf-scanblock-card');
+  let why = g('waf-sb-why');
+  if (!why && card) {
+    why = document.createElement('div');
+    why.id = 'waf-sb-why';
+    why.className = 'notice-amber hidden';
+    why.style.margin = '0 0 12px';
+    card.querySelector('.card-body')?.prepend(why);
+  }
+  if (!d.enabled) {
+    b.textContent = 'Off'; b.className = 'badge badge-gray';
+  } else if (d.effective === true) {
+    b.textContent = 'On'; b.className = 'badge badge-green';
+  } else if (d.effective === false) {
+    b.textContent = 'On, not running'; b.className = 'badge badge-amber';
+  } else {
+    b.textContent = 'On, not checked yet'; b.className = 'badge badge-gray';
+  }
+  if (why) {
+    const show = d.enabled && d.effective === false;
+    why.classList.toggle('hidden', !show);
+    why.innerHTML = show ? '<strong>Not refusing anything:</strong> these are WAF rules, and the WAF is not running. '
+                         + esc(d.effective_reason || '') : '';
+  }
+  card?.querySelector('.card-body > div:nth-of-type(2)')?.classList.toggle('dep-off', d.enabled && d.effective === false);
+}
+
+/* The mode selector at the top of the WAF page sets a mode for an engine.
+ * When the engine is not running there is no mode to set (panel review H5). */
+function renderWafDependents(engine) {
+  State.wafEngine = engine || null;
+  const sel = g('waf-mode-sel');
+  const btn = sel?.parentElement?.querySelector('button[onclick="setWAFMode()"]');
+  const off = !!engine && engine.running === false;
+  if (sel) { sel.disabled = off; sel.title = off ? (engine.reason || 'The WAF is not running') : ''; }
+  if (btn) { btn.disabled = off; btn.title = off ? (engine.reason || 'The WAF is not running') : ''; }
+  let note = g('waf-mode-off-note');
+  if (!note && sel) {
+    note = document.createElement('div');
+    note.id = 'waf-mode-off-note';
+    note.style.cssText = 'font-size:.72rem;color:var(--amber);margin-top:4px;flex-basis:100%;text-align:right';
+    sel.parentElement.appendChild(note);
+  }
+  if (note) { note.textContent = off ? (engine.reason || 'The WAF is not running') : ''; }
 }
 
 async function saveScanBlock() {
@@ -3210,6 +3683,20 @@ async function setWAFMode() {
 // its own says nothing about direction; the comparison is what makes it worth
 // the space.
 
+// The line under a headline figure that says what it is made of.
+function ovCardNote(c) {
+  if (c.key === 'waf' && Number.isFinite(Number(c.logged)) && c.logged !== null) {
+    return `<div class="dim" style="font-size:.68rem;margin-top:2px">${fmtNum(Number(c.logged))} more logged, not blocked</div>`;
+  }
+  if (c.key === 'blocked' && c.enforced === false) {
+    return `<div style="font-size:.68rem;color:var(--amber);margin-top:2px">${fmtNum(c.saved)} saved, none enforced</div>`;
+  }
+  if (c.value === null || c.value === undefined) {
+    return `<div class="dim" style="font-size:.68rem;margin-top:2px">Could not be counted</div>`;
+  }
+  return '';
+}
+
 function ovDelta(d) {
   // null means there was nothing to compare against -- a first month, or a
   // metric that has only just started being collected. "+100%" would be a
@@ -3256,6 +3743,8 @@ async function loadOverview() {
               ${ovDelta(c.delta)}
             </div>
             <div class="dim" style="font-size:.76rem;margin-top:2px">${esc(c.label)}</div>
+            ${ovCardNote(c)}
+            ${c.qualifier ? `<div style="font-size:.68rem;color:var(--amber);margin-top:2px">${esc(c.qualifier)}</div>` : ''}
           </div>
           <div style="text-align:right;flex:none">
             <div style="font-weight:700;font-size:.95rem">${fmtNum(c.overall)}</div>
@@ -3269,9 +3758,12 @@ async function loadOverview() {
   const slices = [
     { label: 'Web attacks',   value: d.cards[1].value, color: 'var(--c-waf)' },
     { label: 'Threats',       value: d.cards[0].value, color: 'var(--c-malware)' },
-    { label: 'Blocked IPs',   value: d.cards[2].value, color: 'var(--c-ok)' },
+    // The same blocks the "Connections blocked" card counts, so the same
+    // qualifier: in CSF TESTING mode none of them is enforced.
+    { label: 'Blocked IPs',   value: d.cards[2].value, color: 'var(--c-ok)',
+      qualifier: d.cards[2].qualifier || '' },
   ];
-  const total = slices.reduce((a, s) => a + s.value, 0);
+  const total = slices.reduce((a, s) => a + (s.value ?? 0), 0);
   const donut = document.getElementById('ov-donut');
   if (donut && typeof Charts !== 'undefined' && Charts.donut) {
     Charts.donut(donut, slices, { value: fmtNum(total), caption: `last ${d.days} days` });
@@ -3281,7 +3773,8 @@ async function loadOverview() {
     legend.innerHTML = slices.map(s => `
       <div style="display:flex;align-items:center;gap:7px">
         <span style="width:9px;height:9px;border-radius:2px;background:${esc(s.color)};flex:none"></span>
-        <span style="flex:1">${esc(s.label)}</span>
+        <span style="flex:1">${esc(s.label)}${s.qualifier
+          ? `<div style="font-size:.66rem;color:var(--amber)">${esc(s.qualifier)}</div>` : ''}</span>
         <span class="dim">${fmtNum(s.value)}</span>
       </div>`).join('');
   }
@@ -3289,21 +3782,22 @@ async function loadOverview() {
   // ── This period against the last, as bars ───────────────────────────────
   const cmp = document.getElementById('ov-compare');
   if (cmp) {
-    const mx = Math.max(...d.cards.map(c => Math.max(c.value, c.prev)), 1);
+    const mx = Math.max(...d.cards.map(c => Math.max(c.value ?? 0, c.prev ?? 0)), 1);
     cmp.innerHTML = d.cards.map(c => `
       <div style="margin-bottom:14px">
         <div style="display:flex;justify-content:space-between;font-size:.76rem;margin-bottom:5px">
-          <span>${esc(c.label)}</span>
+          <span>${esc(c.label)}${c.qualifier
+            ? ` <span style="font-size:.68rem;color:var(--amber)">(${esc(c.qualifier)})</span>` : ''}</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:3px">
           <div style="flex:1;height:9px;border-radius:5px;background:var(--alu-2);overflow:hidden">
-            <div style="width:${(c.value / mx) * 100}%;height:100%;background:var(--c-waf)"></div>
+            <div style="width:${((c.value ?? 0) / mx) * 100}%;height:100%;background:var(--c-waf)"></div>
           </div>
           <span style="font-size:.74rem;min-width:62px;text-align:right">${fmtNum(c.value)}</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px">
           <div style="flex:1;height:9px;border-radius:5px;background:var(--alu-2);overflow:hidden">
-            <div style="width:${(c.prev / mx) * 100}%;height:100%;background:var(--c-prev)"></div>
+            <div style="width:${((c.prev ?? 0) / mx) * 100}%;height:100%;background:var(--c-prev)"></div>
           </div>
           <span class="dim" style="font-size:.74rem;min-width:62px;text-align:right">${fmtNum(c.prev)}</span>
         </div>
@@ -3334,17 +3828,26 @@ async function loadOverview() {
   }
 
   // ── Summary ─────────────────────────────────────────────────────────────
+  // A row whose module never ran, or whose count failed, says so instead of
+  // showing a zero that reads as "looked, found nothing" (panel review H7).
+  // `checked: false` is sent by the server where it knows; null always means
+  // the count could not be taken.
   const sum = document.getElementById('ov-summary');
   if (sum) {
-    sum.innerHTML = d.summary.map(r => `
-      <div onclick="openPage(${jsArg(r.page)})"
-           style="display:flex;align-items:center;justify-content:space-between;
-                  padding:13px 18px;border-bottom:1px solid var(--line);
-                  cursor:pointer;font-size:.84rem">
-        <span>${esc(r.label)}</span>
-        <span style="font-weight:800;font-size:1.05rem;
-                     color:${r.value > 0 ? 'var(--amber)' : 'var(--txt2)'}">${fmtNum(r.value)}</span>
-      </div>`).join('');
+    sum.innerHTML = d.summary.map(r => {
+      const unknown = r.checked === false || r.value === null || r.value === undefined;
+      return `
+      <button type="button" class="ov-sum-row" onclick="openPage(${jsArg(r.page)})"
+           style="display:flex;align-items:center;justify-content:space-between;width:100%;
+                  padding:13px 18px;border:0;border-bottom:1px solid var(--line);background:none;
+                  color:inherit;font:inherit;text-align:left;cursor:pointer;font-size:.84rem">
+        <span>${esc(r.label)}${r.qualifier
+          ? `<div style="font-size:.68rem;color:var(--amber);margin-top:2px">${esc(r.qualifier)}</div>` : ''}</span>
+        ${unknown
+          ? `<span class="dim" style="font-size:.78rem">Not checked yet</span>`
+          : `<span style="font-weight:800;font-size:1.05rem;
+                     color:${r.value > 0 ? 'var(--amber)' : 'var(--txt2)'}">${fmtNum(r.value)}</span>`}
+      </button>`; }).join('');
   }
 
   renderOverviewAlerts();
@@ -3359,6 +3862,14 @@ function renderOverviewAlerts() {
 
   const push = (tone, text, page) => items.push({ tone, text, page });
 
+  // Above everything else: while CSF is in TESTING mode, every block on the
+  // server is flushed, so "Nothing needs attention" would be false.
+  const enf = State.lastDash?.firewall?.enforcement;
+  if (enf && (enf.state === 'testing' || enf.state === 'unknown')) {
+    push('red', enf.state === 'testing'
+      ? 'CSF is in TESTING mode, so no block is enforced. ' + (enf.fix || '')
+      : enf.message || 'CSF’s TESTING state could not be read', 'firewall');
+  }
   if (State.lastDash?.firewall && State.lastDash.firewall.active_rules === 0) {
     push('red', 'No firewall rules are active', 'firewall');
   }
@@ -3372,21 +3883,37 @@ function renderOverviewAlerts() {
                 + (State.lastMonitor.suspend_reason || 'a backup')
                 + ' runs — the service is still running', 'monitor');
   }
-  if (State.lastDash?.scanner?.last_scan) {
-    const age = (Date.now() / 1000) - Number(State.lastDash.scanner.last_scan);
-    if (age > 7 * 86400) { push('amber', 'No scan in over a week', 'scanner'); }
+  // last_scan is a job row, not a time: Number() of it was NaN, so this alert
+  // could never fire. The finished time is what ages.
+  const lastDone = Number(State.lastDash?.scanner?.last_finished_scan?.finished_at);
+  if (lastDone > 0 && (Date.now() / 1000) - lastDone > 7 * 86400) {
+    push('amber', 'No scan in over a week', 'scanner');
+  }
+  // Every layer protection/summary reports as not verified, so the Alerts list
+  // and the Protection card cannot disagree (panel review H8). The monitor is
+  // already covered above with its own wording.
+  const seen = new Set(items.map(i => i.page));
+  (State.protection?.layers || []).forEach(l => {
+    if (l.state === 'ok') { return; }
+    const page = PROT_PAGES[l.key] || 'dashboard';
+    if (l.key === 'monitor' && seen.has('monitor')) { return; }
+    push(l.state === 'off' ? 'red' : 'amber', l.label + ': ' + (l.reason || PROT_WORDS[l.state] || ''), page);
+  });
+  if (!State.protection) {
+    push('amber', 'Could not check: the server did not report on its protection layers', 'dashboard');
   }
 
   el.innerHTML = items.length
     ? items.map(i => `
-        <div onclick="openPage(${jsArg(i.page)})"
-             style="display:flex;align-items:center;gap:11px;padding:12px 14px;border-radius:9px;
+        <button type="button" onclick="openPage(${jsArg(i.page)})"
+             style="display:flex;align-items:center;gap:11px;padding:12px 14px;border-radius:9px;width:100%;
+                    color:inherit;font:inherit;text-align:left;
                     cursor:pointer;font-size:.82rem;
                     background:${i.tone === 'red' ? 'var(--bad-bg)' : 'var(--warn-bg)'};
                     border:1px solid ${i.tone === 'red' ? 'var(--bad)' : 'var(--warn)'}">
           <span style="font-size:1rem">${i.tone === 'red' ? '\u26d4' : '\u26a0\ufe0f'}</span>
           <span style="flex:1">${esc(i.text)}</span>
-        </div>`).join('')
+        </button>`).join('')
     : '<div class="dim" style="font-size:.82rem;padding:6px 0">Nothing needs attention.</div>';
 }
 
@@ -3403,6 +3930,9 @@ async function loadBruteForce() {
     API.bfOffenders().catch(() => null),
     API.bfTargets().catch(() => null),
   ]);
+  // Outside the array: a statement inside the literal was a SyntaxError that
+  // stopped app.js from loading at all (every page blank, "Auth is not defined").
+  loadWpLogin().catch(() => {});
 
   const d = statsRes?.data;
   if (d) {
@@ -3410,13 +3940,19 @@ async function loadBruteForce() {
     setText('bf-7d',        fmtNum(d.attempts_7d  || 0));
     setText('bf-offenders', fmtNum(d.offenders    || 0));
     setText('bf-blocked',   fmtNum(d.blocked      || 0));
+    enfMark(g('bf-blocked'), d.enforcement);
 
     const state = document.getElementById('bf-state');
     if (state) {
+      // "blocking automatically" is a claim about the firewall, so it carries
+      // the same qualifier as the blocks themselves.
+      const q = enfLabel(d.enforcement);
       state.textContent = d.enabled
-        ? (d.auto_block ? 'detecting and blocking automatically' : 'detecting only')
+        ? (d.auto_block
+            ? 'detecting and blocking automatically' + (q ? ' (' + q + ')' : '')
+            : 'detecting only')
         : 'detection is switched off';
-      state.style.color = d.enabled ? 'var(--ok)' : 'var(--amber)';
+      state.style.color = (d.enabled && !(d.auto_block && q)) ? 'var(--ok)' : 'var(--amber)';
     }
 
     // Settings, filled from what the server actually has rather than from
@@ -3439,6 +3975,7 @@ async function loadBruteForce() {
     // Kept for the banner, which must be able to say "CSF is in TESTING mode"
     // without re-fetching.
     State.bfCsf = d.csf || {};
+    State.bfEnf = d.enforcement || null;
 
     // Say plainly what else is defending this box. The panel used to imply it
     // was the only thing between the server and the internet, which on a
@@ -3448,8 +3985,12 @@ async function loadBruteForce() {
     if (peers) {
       const bits = [];
       const csf = d.csf || {};
+      // Unknown is not "defending": with csf.conf unreadable we cannot say
+      // whether CSF or lfd is holding anything, so the line says that.
+      const csfUnknown = (d.enforcement || {}).state === 'unknown';
       if (csf.installed) {
-        bits.push('CSF/lfd' + (csf.testing ? ' (TESTING mode — blocks do not hold)' : '')
+        bits.push('CSF/lfd' + (csf.testing ? ' (TESTING mode — blocks do not hold)'
+                             : csfUnknown ? ' (TESTING state could not be read — may not be enforcing)' : '')
                   + (csf.deny_count ? ' · ' + fmtNum(csf.deny_count) + ' denied' : ''));
       }
       const hulk = d.cphulk || {};
@@ -3460,7 +4001,7 @@ async function loadBruteForce() {
       peers.textContent = bits.length
         ? 'Also defending this server: ' + bits.join('  ·  ')
         : 'No other brute-force defence detected on this server.';
-      peers.style.color = (csf.testing || !bits.length) ? 'var(--amber)' : 'var(--txt3)';
+      peers.style.color = (csf.testing || csfUnknown || !bits.length) ? 'var(--amber)' : 'var(--txt3)';
     }
 
     val('bf-set-retention', d.retention_days || 7);
@@ -3507,7 +4048,8 @@ async function loadBruteForce() {
   if (svg && tl.length && typeof Charts !== 'undefined' && Charts.timeline) {
     Charts.timeline(svg, tl.map(x => x.date), [
       { values: tl.map(x => x.attempts), color: 'var(--c-brute)', label: 'Failed logins' },
-      { values: tl.map(x => x.blocked),  color: 'var(--c-malware)', label: 'Blocked' },
+      { values: tl.map(x => x.blocked),  color: 'var(--c-malware)',
+        label: 'Blocked' + (enfLabel(State.bfEnf) ? ' (' + enfLabel(State.bfEnf) + ')' : '') },
     ]);
   }
 
@@ -3559,8 +4101,9 @@ async function bfScanNow() {
   const d = res.data || {};
   toast(d.enabled === false
     ? 'Detection is switched off'
-    : `${d.collected || 0} failure(s) read, ${d.blocked || 0} address(es) blocked`,
-    'success');
+    : `${d.collected || 0} failure(s) read, ${d.blocked || 0} address(es) blocked`
+      + (d.blocked && enfLabel(State.bfEnf) ? ` (${esc(enfLabel(State.bfEnf))})` : ''),
+    d.blocked && enfLabel(State.bfEnf) ? 'warn' : 'success');
   loadBruteForce();
 }
 
@@ -3586,12 +4129,17 @@ function bfStatusBadge(r) {
   const nth = strike > 0 ? ` &middot; offence ${strike}` : '';
   const dim = (t) => `<span class="dim" style="font-size:.72rem">${t}</span>`;
 
+  // In CSF TESTING mode (or when its state cannot be read) "Blocked" is a
+  // rule CSF accepted and will flush, so the badge says so on the row itself.
+  const enf = enfInline(r.enforcement);
+  const enfBr = enf ? '<br>' + enf : '';
+
   if (Number(r.blocked)) {
     if (Number(r.permanent)) {
-      return `<span class="badge badge-red">Blocked &middot; permanent</span>` + dim(nth);
+      return `<span class="badge badge-red">Blocked &middot; permanent</span>` + dim(nth) + enfBr;
     }
     return `<span class="badge badge-red">Blocked</span>`
-         + dim(` ${esc(bfTermLeft(r.expires_in))}${nth}`);
+         + dim(` ${esc(bfTermLeft(r.expires_in))}${nth}`) + enfBr;
   }
 
   // NOT blocked — and the reason matters more than the fact.
@@ -3609,8 +4157,11 @@ function bfStatusBadge(r) {
   // where lfd had been doing the work all along.
   if (r.state === 'blocked_external') {
     const by = /lfd/i.test(String(r.state_reason || '')) ? 'lfd' : 'CSF';
-    return `<span class="badge badge-green" title="${esc(String(r.state_reason || ''))}">`
-         + `Blocked by ${by}</span>` + dim(nth);
+    // Green only when lfd/CSF is actually holding it. In TESTING mode lfd is
+    // not running and the rule is flushed, so green would contradict the note.
+    const tone = r.enforcement ? 'badge-amber' : 'badge-green';
+    return `<span class="badge ${tone}" title="${esc(String(r.state_reason || ''))}">`
+         + `Blocked by ${by}</span>` + dim(nth) + enfBr;
   }
   // And the reason our own blocks will never stick for this address.
   if (r.state === 'allowlisted_csf') {
@@ -3655,12 +4206,25 @@ function bfBlockAlert(rows) {
   if (!box) return;
 
   const failed = (rows || []).filter(r => r.state === 'block_failed');
-  if (failed.length < 1) { box.classList.add('hidden'); return; }
 
   // If CSF is in TESTING mode, that is the answer and nothing else matters:
   // it writes every rule we ask for and a cron flushes them minutes later,
   // so "blocked" and "not blocked" are equally meaningless until it is off.
+  //
+  // Checked BEFORE the "nothing failed" exit. This banner used to appear only
+  // when a block was refused, and in TESTING mode CSF refuses nothing: `csf
+  // -d` exits 0, so the page showed a column of "Blocked" and no warning.
   const csf = (State.bfCsf || {});
+  const enf = State.bfEnf || {};
+  if (enf.state === 'unknown') {
+    box.innerHTML =
+        `<div style="font-weight:700;color:var(--red);margin-bottom:5px">`
+      + `CSF’s TESTING state could not be read</div>`
+      + `<div>${esc(enf.message || '')} The blocks below may not be enforced.</div>`;
+    box.classList.remove('hidden');
+    return;
+  }
+  if (failed.length < 1 && !csf.testing) { box.classList.add('hidden'); return; }
   if (csf.testing) {
     box.innerHTML =
         `<div style="font-weight:700;color:var(--red);margin-bottom:5px">`
@@ -3941,7 +4505,7 @@ async function loadBotBlocked() {
   // text straight into the page.
   tbody.innerHTML = rows.map((b, i) => `
     <tr>
-      <td class="mono">${esc(b.ip_address || '')}</td>
+      <td class="mono">${esc(b.ip_address || '')}${b.enforcement ? '<br>' + enfInline(b.enforcement) : ''}</td>
       <td>
         <span class="badge badge-red" style="font-size:.65rem">${esc(b.threat_type || 'unclassified')}</span>
         <div class="dim" style="font-size:.68rem;margin-top:3px;line-height:1.3"
@@ -4026,15 +4590,19 @@ async function loadHttpFlood() {
   set('hf-endpoint',  d.endpoint_threshold || 200);
   set('hf-blocksecs', d.block_secs || 3600);
 
+  // Kept for hfAnalyse(), whose "will block" column is the same claim.
+  State.hfEnf = d.enforcement || null;
+  const q = enfLabel(d.enforcement);
+
   const st = g('hf-state');
   if (st) {
     st.textContent = !d.enabled ? '— switched off'
       : (d.monitor_only ? '— monitor only, nothing is blocked'
-                        : '— blocking enabled')
+                        : '— blocking enabled' + (q ? ' (' + q + ')' : ''))
         + (d.logs_found ? ' · ' + d.logs_found + ' log(s)' : ' · no web logs found')
         + (d.last_run ? ' · last scan ' + reltime(d.last_run) : ' · never scanned');
     st.style.color = !d.enabled ? 'var(--txt3)'
-      : (d.monitor_only || !d.logs_found) ? 'var(--amber)' : 'var(--ok)';
+      : (d.monitor_only || !d.logs_found || q) ? 'var(--amber)' : 'var(--ok)';
   }
 
   // State who can never be blocked. An automatic blocker that locks the
@@ -4084,7 +4652,14 @@ async function hfAnalyse() {
         + '<td>' + (d.monitor_only
             ? '<span class="badge badge-gray" title="Monitor only is on, so '
               + 'nothing is blocked">would block</span>'
-            : '<span class="badge badge-blue">will block</span>') + '</td>'
+            : (enfLabel(State.hfEnf)
+                ? '<span class="badge badge-amber" title="' + esc(enfLabel(State.hfEnf))
+                  // "not enforced" is only known in TESTING; with csf.conf
+                  // unreadable it is "may not be", as everywhere else.
+                  + '">will be added to CSF, '
+                  + ((State.hfEnf || {}).state === 'unknown' ? 'may not be enforcing' : 'not enforced')
+                  + '</span>'
+                : '<span class="badge badge-blue">will block</span>')) + '</td>'
         + '<td><button class="btn btn-ghost btn-xs" onclick="hfAllow(' + i + ')"'
         + ' title="Add to the Brute Force allow list so it is never blocked">'
         + 'Never block</button></td>'
@@ -4124,9 +4699,13 @@ async function hfRun() {
 
   const bits = [fmtNum(r.scanned || 0) + ' request(s) read'];
   if (r.findings)  bits.push(fmtNum(r.findings) + ' address(es) over threshold');
-  if (r.blocked)   bits.push(fmtNum(r.blocked) + ' blocked');
+  if (r.blocked)   bits.push(fmtNum(r.blocked) + ' blocked'
+                     + (enfLabel(r.enforcement) ? ' (' + esc(enfLabel(r.enforcement)) + ')' : ''));
   if (r.monitor_only && r.findings) bits.push('monitor only — nothing blocked');
-  toast(bits.join(', '), r.blocked ? 'success' : 'info', 9000);
+  // Same tone as the manual-block and Brute Force toasts: a block CSF will
+  // flush is not a success.
+  toast(bits.join(', '),
+        r.blocked ? (enfLabel(r.enforcement) ? 'warn' : 'success') : 'info', 9000);
 
   // A refused block must never be silent. This product spent a week saying
   // "Watching" against addresses it had never managed to block.
@@ -4505,6 +5084,7 @@ function mgTab(name) {
     card.style.display = card.dataset.mgHidden === '1' ? 'none' : '';
   });
   if (name === 'logs') { loadFlaggedAttachments(); }
+  syncTabAria();
 }
 
 // Cards that hide themselves record it here, so a tab switch can honour it.
@@ -4722,6 +5302,67 @@ async function bfRelease(ip) {
   const res = await API.bfRelease(ip);
   if (res?.success) { toast('Released ' + ip, 'success'); loadBruteForce(); }
   else { toast(res?.error || 'Could not release that address', 'error'); }
+}
+
+// ── WordPress sign-in brute force (SERV-135) ──────────────────────────────────
+// Never "blocked" unless the address was read back from the firewall's deny
+// list: a block the firewall did not keep must not look like protection.
+const WPL_STATE = {
+  blocked:     ['badge badge-red',   'Blocked'],
+  unconfirmed: ['badge badge-amber', 'Not confirmed'],
+  not_blocked: ['badge badge-amber', 'NOT blocked'],
+  skipped:     ['badge badge-gray',  'Protected, not blocked'],
+};
+
+function wplCard() {
+  let c = document.getElementById('wpl-card');
+  if (c) return c;
+  const page = document.getElementById('page-bruteforce');
+  if (!page) return null;
+  c = document.createElement('div');
+  c.className = 'card';
+  c.id = 'wpl-card';
+  c.style.marginTop = '16px';
+  c.innerHTML = '<div class="card-header"><div class="card-title">WordPress sign-in tries (HTTP and HTTPS)</div>'
+    + '<div class="badge badge-gray" id="wpl-badge">\u2014</div></div><div class="card-body" id="wpl-body" style="padding:0"></div>';
+  page.appendChild(c);
+  return c;
+}
+
+async function loadWpLogin() {
+  if (Demo.active || !wplCard()) return;
+  const body = document.getElementById('wpl-body');
+  const r = await API.bfWpLogin();
+  if (!r || r.success === false) {
+    body.innerHTML = '<div style="padding:16px;color:var(--red)">Could not read the WordPress sign-in guard: ' + esc((r && r.error) || 'no answer') + '</div>';
+    return;
+  }
+  const d = r.data || {}, last = d.last || {};
+  const blocks = d.blocks || [];
+  const badge = document.getElementById('wpl-badge');
+  if (badge) badge.textContent = blocks.length + ' address(es)';
+  let h = '<div style="padding:12px 16px;border-bottom:1px solid var(--rule);color:var(--txt2)">';
+  if (!d.enabled) h += '<b style="color:var(--amber)">Switched off.</b> ';
+  h += 'Over ' + Number(d.tries) + ' tries to wp-login.php or xmlrpc.php in ' + Number(d.minutes) + ' minutes from one address, over all sites: '
+    + (d.auto_block ? 'blocked for ' + Number(d.block_minutes) + ' minutes.' : 'reported only (automatic blocking is off).');
+  h += d.last_run ? ' Last run ' + esc(reltime(d.last_run)) + ': ' + Number(last.logs || 0) + ' log(s) read.' : ' Not run yet.';
+  const nw = d.not_watched || [];
+  if (nw.length) h += '<div style="color:var(--red);margin-top:4px"><b>Not watched (' + Number(nw.length) + ' log(s) unreadable):</b> '
+    + nw.slice(0, 10).map(x => esc(x)).join(', ') + (nw.length > 10 ? ' \u2026' : '') + '</div>';
+  h += '</div>';
+  if (!blocks.length) {
+    h += '<div style="padding:18px;text-align:center;color:var(--txt3)">' + (nw.length ? 'No address over the limit in the logs that could be read.' : 'No address over the limit.') + '</div>';
+  } else {
+    h += '<table class="table"><thead><tr><th>Address</th><th>Tries</th><th>HTTP / HTTPS</th><th>Sites</th><th>Result</th><th>When</th></tr></thead><tbody>'
+      + blocks.map(b => {
+          const [cls, label] = WPL_STATE[b.status] || WPL_STATE.not_blocked;
+          return '<tr><td class="mono">' + esc(b.ip) + '</td><td>' + Number(b.tries || 0) + '</td><td>' + Number(b.http || 0) + ' / ' + Number(b.https || 0)
+            + '</td><td class="mono" style="font-size:.72rem;max-width:220px;overflow:hidden;text-overflow:ellipsis" title="' + esc(b.sites || '') + '">' + esc(b.sites || '')
+            + '</td><td><span class="' + cls + '">' + esc(label) + '</span>' + (b.reason ? '<div class="dim" style="font-size:.72rem">' + esc(b.reason) + '</div>' : '')
+            + '</td><td>' + esc(reltime(b.at)) + '</td></tr>';
+        }).join('') + '</tbody></table>';
+  }
+  body.innerHTML = h;
 }
 
 async function bfSave() {
@@ -5147,6 +5788,140 @@ async function loadPreventPanel(page) {
     + (rows ? `<div style="max-height:320px;overflow:auto"><table class="table" style="font-size:.72rem"><thead><tr><th>When</th><th>Status</th><th>Kind</th><th>Path</th><th>Rule</th><th>What</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
             : '<div style="font-size:.75rem;color:var(--txt3)">Nothing has been handled automatically yet.</div>')
     + nv;
+  loadTwinTaken();
+  loadHtCleanPanel();
+}
+
+// SERV-81: one row per site .htaccess the lock was removed from. Built with
+// the DOM, never innerHTML: the removed text is an attacker's (R36).
+function htEl(tag, text, style) {
+  const e = document.createElement(tag);
+  if (text !== undefined && text !== null) e.textContent = String(text);
+  if (style) e.style.cssText = style;
+  return e;
+}
+function htBtn(label, fn) {
+  const b = htEl('button', label);
+  b.className = 'btn btn-ghost btn-xs';
+  b.addEventListener('click', fn);
+  return b;
+}
+const HT_BADGE = { 'Cleaned': 'badge-green', 'Quarantined after 3 strikes': 'badge-green', 'Held': 'badge-red',
+  'Cleaning undone': 'badge-red', 'Waiting to clean': 'badge-gray', 'Kept by administrator': 'badge-gray' };
+
+async function loadHtCleanPanel() {
+  const box = document.getElementById('prevent-htclean');
+  if (!box || Demo.active) return;
+  const res = await API.htClean();
+  box.textContent = '';
+  if (!res?.success) { box.appendChild(htEl('div', 'Could not read the .htaccess cleanings: ' + (res?.error || 'no answer'), 'font-size:.75rem;color:var(--danger)')); return; }
+  const rows = res.data.rows || [];
+  box.appendChild(htEl('div', 'Site .htaccess files: attacker\'s lock removed (' + rows.length + ')' + (res.data.enabled === false ? '  -  automatic cleaning is OFF' : ''),
+    'font-size:.78rem;font-weight:600;margin-bottom:4px'));
+  if (!rows.length) { box.appendChild(htEl('div', 'None yet.', 'font-size:.75rem;color:var(--txt3)')); return; }
+  const t = htEl('table'); t.className = 'table'; t.style.fontSize = '.72rem';
+  const head = htEl('tr');
+  ['State', 'File', 'Seen', 'Last', ''].forEach(h => head.appendChild(htEl('th', h)));
+  t.appendChild(htEl('thead')).appendChild(head);
+  const body = t.appendChild(htEl('tbody'));
+  rows.forEach(r => {
+    const tr = htEl('tr');
+    const st = htEl('td'); const b = htEl('span', r.state); b.className = 'badge ' + (HT_BADGE[r.state] || 'badge-gray');
+    st.appendChild(b); st.appendChild(htEl('div', r.why, 'color:var(--txt3);max-width:340px'));
+    tr.appendChild(st);
+    const f = htEl('td', r.path, 'word-break:break-all'); f.className = 'mono';
+    // "Cleaned" is about this file only (R35).
+    if (r.state === 'Cleaned') f.appendChild(htEl('div', 'This file is clean; the site may not be.', 'color:var(--txt3)'));
+    tr.appendChild(f);
+    tr.appendChild(htEl('td', (+r.times) + ' time(s)'));
+    tr.appendChild(htEl('td', r.last ? new Date((+r.last) * 1000).toLocaleString() : ''));
+    const act = htEl('td');
+    act.appendChild(htBtn('Details', () => htCleanDetails(r.path, tr)));
+    if (+r.undo > 0) act.appendChild(htBtn('Undo', () => undoPrevent(+r.undo)));
+    if (r.state === 'Held' || r.state === 'Waiting to clean') act.appendChild(htBtn(r.state === 'Held' ? 'Clean anyway' : 'Clean now', () => htCleanNow(r.path)));
+    if (r.state === 'Quarantined after 3 strikes') act.appendChild(htBtn('Start again', () => htCleanStart(r.path)));
+    tr.appendChild(act);
+    body.appendChild(tr);
+  });
+  const wrap = htEl('div', null, 'max-height:360px;overflow:auto'); wrap.appendChild(t); box.appendChild(wrap);
+}
+
+async function htCleanDetails(path, tr) {
+  const next = tr.nextSibling;
+  if (next && next.dataset && next.dataset.ht === '1') { next.remove(); return; }
+  const res = await API.htCleanHistory(path);
+  const row = htEl('tr'); row.dataset.ht = '1';
+  const td = htEl('td'); td.colSpan = 5; row.appendChild(td);
+  (res?.success ? res.data : []).forEach(h => {
+    td.appendChild(htEl('div', new Date((+h.at) * 1000).toLocaleString() + '  ' + h.action + '  ' + h.status + (h.undone ? '  (undone)' : ''), 'font-weight:600;margin-top:4px'));
+    const pre = htEl('pre', h.text, 'white-space:pre-wrap;word-break:break-all;font-size:.7rem;max-height:200px;overflow:auto;margin:2px 0');
+    td.appendChild(pre);
+  });
+  if (!res?.success) td.appendChild(htEl('div', 'Could not read the history: ' + (res?.error || 'no answer')));
+  tr.parentNode.insertBefore(row, tr.nextSibling);
+}
+
+async function htCleanNow(path) {
+  if (!confirm('Remove the attacker\'s lines from this file now?\n' + path + '\nThe file is backed up first and can be put back with Undo.')) return;
+  const res = await API.htCleanNow(path);
+  toast(res?.success ? 'Cleaned' : ('Not cleaned: ' + (res?.error || 'no answer')), res?.success ? 'success' : 'error');
+  loadHtCleanPanel();
+}
+
+async function htCleanStart(path) {
+  if (!confirm('Clear the strikes for this file and clean it automatically again?\n' + path)) return;
+  const res = await API.htCleanStart(path);
+  toast(res?.success ? 'Strikes cleared' : ('Not changed: ' + (res?.error || 'no answer')), res?.success ? 'success' : 'error');
+  loadHtCleanPanel();
+}
+
+// Shakaal 1 minor 42: the SERV-133 event names the files only in raw_data,
+// which no page shows, and said "Check each in Quarantine". The list with a
+// Restore button per file is under Settings (loadTwinTaken), read from the
+// threats table, so it outlives the event being pruned. The event links to it.
+const TWIN_TAKEN_LINK = ' <button class="btn btn-ghost btn-xs" onclick="goTwinTaken()">Show the files</button>';
+function goTwinTaken() {
+  openPage('settings');
+  loadTwinTaken().then(() => {
+    const box = document.getElementById('prevent-twin-taken');
+    if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+}
+
+// SERV-133: files 4.41.2's look-alike folder rule quarantined, some genuine
+// libraries. Listed to check and restore; nothing is restored automatically.
+async function loadTwinTaken() {
+  const box = document.getElementById('prevent-twin-taken');
+  if (!box || Demo.active) return;
+  // Two lists, same shape: SERV-133's look-alike folder files, and SERV-149's
+  // macOS metadata files (found by content at upgrade) the font-payload rule took.
+  const [res, ad] = await Promise.all([API.twinTaken(), API.appleDoubleTaken()]);
+  box.textContent = '';
+  if (!res?.success) { box.appendChild(htEl('div', 'Could not read the look-alike folder list: ' + (res?.error || 'no answer'), 'font-size:.75rem;color:var(--danger)')); }
+  if (!ad?.success) { box.appendChild(htEl('div', 'Could not read the macOS metadata list: ' + (ad?.error || 'no answer'), 'font-size:.75rem;color:var(--danger)')); }
+  const groups = [
+    [res?.success ? (res.data || []) : [], ' file(s) quarantined by 4.41.2\'s look-alike folder rule. Some were genuine library files: check each and restore the genuine ones.'],
+    [ad?.success ? (ad.data || []) : [], ' macOS metadata file(s) (__MACOSX/._*) quarantined as a font payload. They hold no code: check each and restore it.'],
+  ];
+  groups.forEach(([rows, what]) => {
+  if (!rows.length) return;
+  box.appendChild(htEl('div', rows.length + what,
+    'font-size:.78rem;font-weight:600;color:var(--warn);margin-bottom:4px'));
+  const list = htEl('div', null, 'max-height:240px;overflow:auto;font-size:.72rem');
+  rows.forEach(r => {
+    const line = htEl('div', null, 'display:flex;gap:8px;align-items:center;margin:2px 0');
+    const p = htEl('span', r.file_path, 'word-break:break-all'); p.className = 'mono';
+    line.appendChild(p);
+    line.appendChild(htBtn('Restore', async () => {
+      if (!confirm('Restore this file to where it was?\n' + r.file_path)) return;
+      const x = await API.restoreThreat(+r.id);
+      toast(x?.success ? 'Restored' : ('Not restored: ' + (x?.error || 'no answer')), x?.success ? 'success' : 'error');
+      loadTwinTaken();
+    }));
+    list.appendChild(line);
+  });
+  box.appendChild(list);
+  });
 }
 
 async function undoPrevent(id) {
@@ -5364,6 +6139,12 @@ function scanStateLabel(d) {
              cls: 'badge-amber' };
   }
   if (d.stale)       { return { text: '● Running, no activity', cls: 'badge-amber' }; }
+  // SERV-50: a monitor reading files queued more than a minute ago is not
+  // watching in real time, and says by how much.
+  if (Number(d.queue_oldest_age) > 60) {
+    return { text: 'Monitor is behind by ' + Number(d.queue_oldest_age) + ' s ('
+                   + fmtNum(Number(d.queue_depth) || 0) + ' files waiting)', cls: 'badge-amber' };
+  }
   return { text: '● Scanning', cls: 'badge-green' };
 }
 
@@ -6560,6 +7341,8 @@ async function loadBotShield() {
     const d = statsRes.data;
     document.getElementById('bot-stat-today').textContent    = fmtNum(d?.bots_blocked_today || 0);
     document.getElementById('bot-stat-total').textContent    = fmtNum(d?.total_blocked || 0);
+    enfMark(g('bot-stat-today'), d?.enforcement);
+    enfMark(g('bot-stat-total'), d?.enforcement);
     document.getElementById('bot-stat-white').textContent    = fmtNum(d?.whitelisted || 0);
     const an = document.getElementById('bot-stat-analyzed');
     // SERV-118: with no readable access log, 0 means "not watched", never "no bots".
@@ -7020,6 +7803,12 @@ function renderCrossAccount(d) {
     return;
   }
   if (when) when.textContent = 'last checked ' + new Date((d.checked_at || 0) * 1000).toLocaleString();
+  // SERV-163: where to switch it on depends on the server; WHM's setting exists only on cPanel.
+  const XACCT_LINK_WHERE = {
+    cpanel: 'WHM, Apache Configuration, Global Configuration, "Symlink Protection", then rebuild and restart Apache.',
+    apache: 'in Apache\'s configuration, for each site folder named above: Options -FollowSymLinks +SymLinksIfOwnerMatch, and an AllowOverride that does not include Options; then reload Apache.',
+    nginx: 'in nginx\'s configuration, "disable_symlinks if_not_owner;" in the http block (or each server named above); then reload nginx.',
+  };
   const L = d.link || {}, W = d.wp || {};
   const lb = XACCT_LINK[L.state] || XACCT_LINK.unknown;
   let h = '';
@@ -7035,8 +7824,8 @@ function renderCrossAccount(d) {
     '<div style="font-weight:700;font-size:.82rem">Link protection between accounts: <span class="badge ' + lb[0] + '">' + esc(lb[1]) + '</span></div>' +
     '<div style="font-size:.75rem;color:var(--txt2);margin-top:4px">' + esc(L.detail || '') + '</div>';
   if (L.state === 'off') {
-    h += '<div style="font-size:.75rem;color:var(--txt2);margin-top:6px">Apache will follow a link one account makes to another account\'s files, so a hacked site can read files it should never see. ' +
-      'Switching it on stops that.<br>Where: WHM, Apache Configuration, Global Configuration, "Symlink Protection", then rebuild and restart Apache. ' +
+    h += '<div style="font-size:.75rem;color:var(--txt2);margin-top:6px">' + (L.server === 'nginx' ? 'nginx' : 'Apache') + ' will follow a link one account makes to another account\'s files, so a hacked site can read files it should never see. ' +
+      'Switching it on stops that.<br>Where: ' + (XACCT_LINK_WHERE[L.server] || XACCT_LINK_WHERE.cpanel) + ' ' +
       'Sites that use links between accounts may stop working. ServerScrub does not change this or restart Apache.</div>';
   }
   h += '</div>';
@@ -7691,6 +8480,7 @@ async function loadWafEngine() {
                     : d.mode === 'off'              ? 'Engine off'
                     : 'Mode unknown';
 
+  renderWafDependents(d.engine);
   const summary = document.getElementById('waf-engine-summary');
   summary.textContent = d.claim
     || 'The state of the WAF engine could not be established.';
@@ -7713,6 +8503,27 @@ async function loadWafEngine() {
                               + ' — ' + d.crs_rule_files + ' rule file(s)'
                             : 'directory present, NO rule files'));
   set('waf-mode-val', d.mode === 'unknown' ? '—' : wafModeLabel(d.mode));
+  // SERV-148: how much of a request is checked. Without regex JIT a large
+  // form held a CPU for over a minute, so inspection is bounded, and the
+  // operator is told where the bound is rather than left to assume "all".
+  const meta = document.getElementById('waf-engine-meta');
+  if (meta && d.inspection && d.inspection.text) {
+    let v = document.getElementById('waf-insp-val');
+    if (!v) {
+      const l = document.createElement('span');
+      l.style.color = 'var(--txt3)';
+      l.textContent = 'Checked';
+      v = document.createElement('span');
+      v.id = 'waf-insp-val';
+      const mode = document.getElementById('waf-mode-val');
+      const after = mode ? mode : null;
+      if (after && after.parentNode === meta) {
+        after.insertAdjacentElement('afterend', l);
+        l.insertAdjacentElement('afterend', v);
+      } else { meta.appendChild(l); meta.appendChild(v); }
+    }
+    v.textContent = d.inspection.text;
+  }
 
   // Offer install only when it can actually succeed — a button that always
   // fails is worse than no button.
@@ -8195,7 +9006,11 @@ async function bulkThreatAction(action) {
   const warn = action === 'delete'
     ? '\n\nThis permanently removes the files. It cannot be undone.'
     : '\n\nFiles are moved into quarantine and can be restored.';
-  if (!confirm(verb + ' ' + ids.length + ' selected file(s)?' + warn)) { return; }
+  // In-page dialog, not confirm(): the browser's own box cannot be styled to
+  // say which choice destroys, and some embedded panes cancel it unseen.
+  if (!await uiConfirm({ title: verb + ' ' + ids.length + ' selected file(s)?',
+                         body: esc(warn.trim()), ok: verb + ' ' + ids.length,
+                         danger: action === 'delete' })) { return; }
 
   const btns = Array.from(document.querySelectorAll('.threat-bulk-btn'));
   btns.forEach(b => { b.disabled = true; });
@@ -8722,7 +9537,21 @@ async function loadMailGuard() {
   setText('mg-stat-limit', fmtNum(d.hourly_threshold) + '/hr');
 
   const f = d.findings || [];
-  setText('mg-stat-findings', f.length);
+  // Findings come from reading the exim log. With monitoring off, or no log
+  // to read, "0 needing a look" would claim a check that never ran (panel
+  // review H7). Wasooli: a log_readable / last_read_at pair would let a
+  // readable-but-unread log say so too.
+  const fSub = document.querySelector('#mg-stat-findings + .stat-sub');
+  if (r && r.success && d.enabled === false) {
+    setText('mg-stat-findings', 'Off');
+    if (fSub) { fSub.textContent = 'outgoing mail is not monitored'; }
+  } else if (!r || !r.success || !d.log) {
+    setText('mg-stat-findings', 'Not checked');
+    if (fSub) { fSub.textContent = 'no exim log could be read'; }
+  } else {
+    setText('mg-stat-findings', f.length);
+    if (fSub) { fSub.textContent = f.length ? 'needing a look' : 'none in the mail log'; }
+  }
 
   const card = g('mg-findings-card');
   const fbody = g('mg-findings-body');
@@ -9331,6 +10160,7 @@ function msTab(name) {
   document.querySelectorAll('.ms-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('[data-mstab]').forEach(c => { c.style.display = c.dataset.mstab === name ? '' : 'none'; });
   if (name === 'rules') { loadMailShieldSettings(); }
+  syncTabAria();
 }
 
 function msWhen(ts) {

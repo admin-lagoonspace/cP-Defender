@@ -233,7 +233,7 @@ class VaultKit
                 : ['name' => 'vault_kit_file', 'severity' => 'critical',
                    'why'  => 'A file in nested hidden hex folders, where the "vault" attack kit keeps its files under image and font names'];
         }
-        if (preg_match(self::DOTFONT, $p) && !self::isFont($p)) {
+        if (preg_match(self::DOTFONT, $p) && !self::isFont($p) && !self::appleDoubleWithoutCode($p)) {
             return ['name' => 'vault_kit_payload', 'severity' => 'critical',
                     'why'  => 'A hidden file named as a font (' . basename($p) . ') that is not one: the "vault" attack kit\'s payload'];
         }
@@ -359,6 +359,43 @@ class VaultKit
         }
         $site = self::siteOf(str_replace('\\', '/', $manifest), self::manifest($manifest));
         return array_merge($out, self::targets($manifest, $site . '/wp-content/uploads'));
+    }
+
+    /** AppleDouble files read whole for the check; anything larger is judged as before. */
+    public const APPLEDOUBLE_MAX = 1048576;
+
+    /**
+     * SERV-149: macOS metadata, not a payload. A zip made on a Mac carries
+     * __MACOSX/.../._name.woff2 beside each font: an AppleDouble file of
+     * about 550 bytes (00 05 16 07). The kit rule took nine on one site
+     * because "._x.woff2" is a hidden file named as a font that is not one.
+     *
+     * Decided by content only, never by the ._ name or the __MACOSX folder,
+     * which anyone can copy: a valid header (magic, version 2, an entry table
+     * that fits, every entry inside the file) and no PHP anywhere in it. With
+     * PHP, or a header that does not hold together, it is still taken.
+     */
+    public static function appleDoubleWithoutCode(string $p): bool
+    {
+        $size = @filesize($p);
+        if ($size === false || $size < 26 || $size > self::APPLEDOUBLE_MAX) { return false; }
+        $b = @file_get_contents($p, false, null, 0, self::APPLEDOUBLE_MAX);
+        return is_string($b) && strlen($b) === (int) $size && self::appleDoubleBytes($b);
+    }
+
+    /** The content test of appleDoubleWithoutCode(), on bytes. */
+    public static function appleDoubleBytes(string $b): bool
+    {
+        $len = strlen($b);
+        if ($len < 26 || substr($b, 0, 8) !== "\x00\x05\x16\x07\x00\x02\x00\x00") { return false; }
+        $n = unpack('n', substr($b, 24, 2))[1];
+        if ($n < 1 || $n > 64 || 26 + 12 * $n > $len) { return false; }
+        for ($i = 0; $i < $n; $i++) {
+            $e = unpack('Nid/Noff/Nlen', substr($b, 26 + 12 * $i, 12));
+            if ($e['id'] === 0 || $e['off'] < 26 + 12 * $n || $e['off'] + $e['len'] > $len) { return false; }
+        }
+        // No code anywhere: <?php, <?= or a short open tag.
+        return !preg_match('/<\?(?:php|=|\s)/i', $b);
     }
 
     private static function isFont(string $p): bool

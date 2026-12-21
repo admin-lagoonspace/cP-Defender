@@ -56,6 +56,7 @@ require_once __DIR__ . '/ProxyRanges.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/LogTrust.php';
+require_once __DIR__ . '/ExternalDefence.php';
 
 class HttpFlood
 {
@@ -507,12 +508,12 @@ class HttpFlood
 
             $fw  = new Firewall();
             $out = $fw->blockIP($ip, 'HTTP ' . $f['kind'] . ': ' . $f['reason'],
-                                false, self::blockSeconds());
+                                false, self::blockSeconds(), false, 'http_flood');
             if (!empty($out['success'])) {
                 $blocked++;
-                Logger::warn('HttpFlood: blocked ' . $ip . ' — ' . $f['reason']);
+                Logger::warn(ExternalDefence::qualify('HttpFlood: blocked ' . $ip . ' — ' . $f['reason']));
                 Logger::event('http_flood_blocked', 'high', $ip, '',
-                              'Blocked ' . $ip . ': ' . $f['reason']);
+                              ExternalDefence::qualify('Blocked ' . $ip . ': ' . $f['reason']));
                 Database::query(
                     'UPDATE http_flood_offenders SET blocked = 1, block_error = NULL
                       WHERE ip_address = ?', [$ip]);
@@ -532,7 +533,9 @@ class HttpFlood
                 'findings' => count($res['findings']),
                 'endpoints' => count($res['endpoints']),
                 'scanned' => $res['scanned'], 'logs' => $res['logs'],
-                'monitor_only' => $monitor, 'failed' => $failed];
+                'monitor_only' => $monitor, 'failed' => $failed,
+                // So "N blocked" is never reported bare in CSF TESTING mode.
+                'enforcement' => $blocked > 0 ? ExternalDefence::enforcement() : null];
     }
 
     /** Acted on in the last window already. */
@@ -570,9 +573,18 @@ class HttpFlood
     public static function offenders(int $limit = 100): array
     {
         self::ensureSchema();
-        return Database::fetchAll(
+        $rows = Database::fetchAll(
             'SELECT * FROM http_flood_offenders ORDER BY last_seen DESC LIMIT '
             . max(1, min(500, $limit))) ?: [];
+        // blocked=1 is "CSF accepted the rule", which in TESTING mode is not
+        // "blocked". One read of CSF's state for the page.
+        $enf  = ExternalDefence::enforcement();
+        $qual = $enf['qualified'] ? ['state' => $enf['state'], 'label' => $enf['label']] : null;
+        foreach ($rows as &$r) {
+            $r['enforcement'] = !empty($r['blocked']) ? $qual : null;
+        }
+        unset($r);
+        return $rows;
     }
 
     public static function release(string $ip): array
@@ -620,6 +632,8 @@ class HttpFlood
             'last_run'           => (int) (Database::setting('hf_last_run', '0') ?? 0),
             'logs_found'         => count(self::logFiles()),
             'protected'          => self::neverBlock(),
+            // Qualifies "blocking enabled" and the findings' "will block".
+            'enforcement'        => ExternalDefence::enforcement(),
         ];
     }
 }

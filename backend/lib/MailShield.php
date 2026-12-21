@@ -40,9 +40,12 @@ require_once __DIR__ . '/MailGuard.php';
  *
  * ── WHAT IT WILL NOT DO ──────────────────────────────────────────────────────
  * Touch clamd's config or restart it (OwnClamd's boundary stands), rewrite or
- * strip a message, hold script-sent mail (PHP mail() is the transactional path
- * of every shop on the server), or report a message as scanned when the engine
- * did not answer.
+ * strip a message, hold script-sent mail for anything short of confirmed
+ * malware (PHP mail() is the transactional path of every shop on the server:
+ * it is scanned from acl_not_smtp since SERV-146, and only a ClamAV official
+ * signature or a ServerScrub fingerprint holds it; other hits are delivered
+ * with a header), or report a message as scanned when the engine did not
+ * answer.
  */
 class MailShield
 {

@@ -245,6 +245,41 @@ function t_hostile_skip(string $what): bool
     return true;
 }
 
+/**
+ * A Python 3 that really runs, for tests that start one.
+ *
+ * Eight tests picked `$repo/python/python.exe` and otherwise 'python3'
+ * without trying it. In a git worktree there is no python/ folder, and on
+ * Windows 'python3' is the Microsoft Store stub: it prints "Python was not
+ * found" and exits 9009. Every developer running preflight from a worktree got
+ * about 40 failures that said nothing about the product (18 Dec 2026).
+ *
+ * Order: $PYTHON_BIN (preflight sets it to its own interpreter), the repo's
+ * python/, then python3 and python from PATH -- each one run before it is
+ * trusted. Null when there is none, so the caller fails, never skips.
+ */
+function t_python(): ?string
+{
+    static $found = false;
+    if ($found !== false) { return $found; }
+    $repo = dirname(__DIR__);
+    $cands = [];
+    if ((string) getenv('PYTHON_BIN') !== '') { $cands[] = (string) getenv('PYTHON_BIN'); }
+    $cands[] = $repo . '/python/python.exe';
+    $cands[] = $repo . '/python/python';
+    $cands[] = 'python3';
+    $cands[] = 'python';
+    $found = null;
+    foreach ($cands as $c) {
+        $path = strpbrk($c, '/\\') !== false;
+        if ($path && !is_file($c)) { continue; }
+        $o = []; $rc = 1;
+        @exec(escapeshellarg($c) . ' -c "import sys; print(sys.version_info[0])" 2>&1', $o, $rc);
+        if ($rc === 0 && trim((string) ($o[0] ?? '')) === '3') { $found = $c; break; }
+    }
+    return $found;
+}
+
 function t_inert_payload(string $note = 'stands in for a malicious file'): string
 {
     return "<?php\n// INERT TEST FIXTURE - " . $note . "\n"

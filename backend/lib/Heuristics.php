@@ -268,8 +268,11 @@ class Heuristics
             if (!is_string($f) || ++$n > 20000 || !is_file($f) || strpos(basename($f), '.') === false || @filesize($f) > 65536) { continue; }
             if (preg_match('/^documentroot:\s*(\S+)/m', (string) @file_get_contents($f), $mm) && $mm[1][0] === '/') { $out[] = rtrim($mm[1], '/'); }
         }
-        // A home that is / or /root would refuse everything or nothing useful; / is never a root here.
-        return self::$accountRoots = array_values(array_unique(array_filter($out, function ($r) { return $r !== '' && $r !== '/'; })));
+        // A home that is / would refuse everything: never a root here. Nor is
+        // /root (Shakaal 1, finding 24): EL8's `operator` (uid 11) has /root as
+        // its home, so /root counted as an account and evidence kept under it
+        // was never honoured. /root is root's; whoever can write there is root.
+        return self::$accountRoots = array_values(array_unique(array_filter($out, function ($r) { return $r !== '' && $r !== '/' && $r !== '/root'; })));
     }
 
     /** Tests only: forget cached answers. */
@@ -417,17 +420,17 @@ class Heuristics
                 'name'     => 'remote_code_loader',
                 'pre'      => ['eval'],
                 'severity' => 'critical',
-                'why'      => 'Downloads PHP from a remote server and runs it - '
+                'why'      => 'Runs PHP code it fetches from another server or takes from the request - '
                             . 'the attacker can change what this file does at any time',
-                // SERV-64: also eval of a variable that holds a download
-                // (1.6 KB loader pages dropped at site roots, 9-10 Dec 2026).
-                'all'      => ['/eval\s*\(\s*[\'"]\?>[\'"]\s*\.|\$(\w+)\s*=\s*@?(?:curl_exec\s*\(|file_get_contents\s*\(|stream_get_contents\s*\()[\s\S]{0,4000}?(?<![\w$>:])(?:eval|assert)\s*\(\s*(?:[\'"]\?>[\'"]\s*\.\s*)?\$\1\b/i'],
-                'any'      => [
-                    '/curl_exec\s*\(/i',
-                    '/file_get_contents\s*\(\s*[\'"]?https?:/i',
-                    '/fopen\s*\(\s*[\'"]https?:/i',
-                    '/(?:file_get_contents|fopen)\s*\(\s*\$\w+\s*[,)][\s\S]{0,2000}?https?:\/\/|https?:\/\/[\s\S]{0,2000}?(?:file_get_contents|fopen)\s*\(\s*\$/i',
-                ],
+                // SERV-64: also eval of a variable that holds a download (1.6 KB
+                // loader pages dropped at site roots, 9-10 Dec 2026). SERV-179 /
+                // Shakaal 4.42.1 #83: read with comments blanked (flow
+                // code_loader). CodeIgniter's core and HMVC loaders eval a local
+                // view file, and their only web address is in a docblock; a URL
+                // in an array or built with sprintf still counts, as in 4.42.0.
+                'all'      => [self::REMOTE_ALL],
+                'any'      => self::REMOTE_ANY,
+                'flow'     => 'code_loader',
             ],
             [
                 // SERV-71: replaced index.php pages (8 and 22 KB, Dec 2026)
@@ -2987,11 +2990,32 @@ class Heuristics
                               'llama' . 'rpc', 'polygon' . '-rpc', 'ad' . 'spect', 'eth_' . 'call'];
     /** A blockchain RPC node, a cloaking service, or a contract read. Kept in step with _CHAIN_* in monitor.py. */
     public const CHAIN_HOST = '/publicnode\.com|binance\.org|infura\.io|alchemy(?:api)?\.(?:com|io)|rpc\.ankr\.com|cloudflare-eth\.com|llamarpc\.com|polygon-rpc\.com|adspect\.(?:net|ai)|[\'"]eth_call[\'"]/i';
+    /** remote_code_loader (SERV-64, SERV-179, #83): eval of a download or of request input. */
+    public const REMOTE_ALL = '/eval\s*\(\s*[\'"]\?>[\'"]\s*\.|\$(\w+)\s*=\s*@?(?:curl_exec\s*\(|file_get_contents\s*\(|stream_get_contents\s*\()[\s\S]{0,4000}?(?<![\w$>:])(?:eval|assert)\s*\(\s*(?:[\'"]\?>[\'"]\s*\.\s*)?\$\1\b|(?<![\\w$>:])(?:eval|assert)\\s*\\(\\s*[\'"]\\?>[\'"]\\s*\\.\\s*\\$\\w+\\s*\\)|(?<![\\w$>:])(?:eval|assert)\\s*\\(\\s*(?:[\'"]\\?>[\'"]\\s*\\.\\s*)?(?:@?[a-z_]\\w*\\s*\\(\\s*){0,3}@?(?:curl_exec\\s*\\(|wp_remote_(?:get|post|request|retrieve_body)\\s*\\(|(?:file_get_contents|fopen|readfile|stream_get_contents)\\s*\\(\\s*(?:[\'"](?:https?|ftps?|data|php):|\\$_(?:GET|POST|REQUEST|COOKIE)\\b)|\\$_(?:GET|POST|REQUEST|COOKIE)\\b)|\\$(\\w+)\\s*=\\s*@?(?:curl_exec\\s*\\(|wp_remote_retrieve_body\\s*\\(|(?:file_get_contents|stream_get_contents)\\s*\\(\\s*(?:[\'"](?:https?|ftps?|data|php):|\\$_(?:GET|POST|REQUEST|COOKIE)\\b))[\\s\\S]{0,4000}?(?<![\\w$>:])(?:eval|assert)\\s*\\(\\s*(?:[\'"]\\?>[\'"]\\s*\\.\\s*)?\\$\\2\\b|\\$(\\w+)\\s*=\\s*[\'"](?:https?|ftps?):\/\/[^\'"]*[\'"]\\s*;[\\s\\S]{0,2000}?\\$(\\w+)\\s*=\\s*@?file_get_contents\\s*\\(\\s*\\$\\3\\b[\\s\\S]{0,4000}?(?<![\\w$>:])(?:eval|assert)\\s*\\(\\s*(?:[\'"]\\?>[\'"]\\s*\\.\\s*)?\\$\\4\\b/i';
+    public const REMOTE_ANY = [
+        '/curl_exec\s*\(/i',
+        '/file_get_contents\s*\(\s*[\'"]?https?:/i',
+        '/fopen\s*\(\s*[\'"]https?:/i',
+        '/(?:file_get_contents|fopen)\s*\(\s*\$\w+\s*[,)][\s\S]{0,2000}?https?:\/\/|https?:\/\/[\s\S]{0,2000}?(?:file_get_contents|fopen)\s*\(\s*\$/i',
+        '/(?:file_get_contents|fopen|readfile)\\s*\\(\\s*\\$_(?:GET|POST|REQUEST|COOKIE)\\b/i',
+        '/wp_remote_(?:get|post|request)\\s*\\(/i',
+    ];
+
     public const CHAIN_EVAL = '/(?<![\w$>:])(?:eval|assert)\s*\(/i';
     public const CHAIN_INCLUDE = '/(?<![\w$>:])(?:include|require)(?:_once)?\s*\(?\s*\$/i';
     private const CHAIN_TEMP = '/(?<![\w$>:])(?:tempnam|sys_get_temp_dir|tmpfile)\s*\(|[\'"](?:data:|php:\/\/(?:memory|temp))/i';
 
     /** eval/assert, or an include of a temporary file, outside comments (a raw answer stands when the file cannot be masked). */
+    /** remote_code_loader asked again with comments and inline HTML blanked (#83). */
+    private static function codeLoader(string $c): bool
+    {
+        $mk = strlen($c) <= self::UPL_MAX ? PhpFlow::masks($c) : null;
+        $t = $mk[0] ?? $c;
+        if (!self::rx(self::REMOTE_ALL, $t)) { return false; }
+        foreach (self::REMOTE_ANY as $re) { if (self::rx($re, $t)) { return true; } }
+        return false;
+    }
+
     private static function chainRun(string $c): bool
     {
         $mk = strlen($c) <= self::UPL_MAX ? PhpFlow::masks($c) : null;
@@ -4081,6 +4105,8 @@ class Heuristics
                 if (!self::keyGatedUpload($content)) return false;
             } elseif ($rule['flow'] === 'chain_run') {
                 if (!self::chainRun($content)) return false;
+            } elseif ($rule['flow'] === 'code_loader') {
+                if (!self::codeLoader($content)) return false;
             } else {
                 return false;
             }

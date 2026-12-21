@@ -82,7 +82,7 @@ $ask = function (array $files, array $seen = []) use ($ctx, $sb, $put): array {
         . "m.apply_policy = lambda conn, p, tid, sev: calls.append([p, m._threat_name(conn, tid), sev])\nm._seen_before = lambda p: p in seen\n"
         . "out = []\nfor p in files:\n    h = m.scan(p); out.append([p, h[0] if h else None])\n    if h: m.judge(c, p, h)\n"
         . "print('JSON' + json.dumps([out, calls, [[p, m.learned_match(open(p, 'rb').read()) is not None] for p in files]]))\n");
-    $py = is_file($ctx['repo'] . '/python/python.exe') ? $ctx['repo'] . '/python/python.exe' : 'python3';
+    $py = (t_python() ?? 'python3');
     exec(escapeshellarg($py) . ' ' . escapeshellarg("$sb/judge.py") . ' ' . escapeshellarg($ctx['repo'] . '/backend/daemon/monitor.py') . ' ' . escapeshellarg($sb) . ' 2>&1', $o);
     $r = json_decode(substr((string) end($o), 4), true);
     t_ok(is_array($r), 'the monitor ran: ' . substr((string) end($o), 0, 120));

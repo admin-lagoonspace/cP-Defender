@@ -182,7 +182,9 @@ t_contains($card, "scanBadge.textContent = 'No scan yet'",
    . 'colour');
 
 // The green state must be reachable only after a scan that actually ran.
-$greenPos  = strpos($card, "scanStatus.textContent = 'Protected'");
+// CHANGED 2026-12-19: the card no longer says "Protected" (Dr. Dang, panel
+// wording review); the green branch is found by its tick instead.
+$greenPos  = strpos($card, "scanIcon.textContent = '✅'");
 $neverPos  = strpos($card, "scanStatus.textContent = 'Not yet scanned'");
 t_ok($neverPos !== false && $greenPos !== false && $neverPos < $greenPos,
      'the never-scanned branch is tested BEFORE the green one, so green is '
@@ -195,3 +197,36 @@ $greenBody = substr($card, (int) $greenPos, 600);
 t_contains($greenBody, 'scanStatus.title = cardTitle;',
      'and the green state says what it is relative to, rather than asserting a '
    . 'standing condition');
+
+// ── Before the first answer: the markup itself (Shakaal 2, finding 34 note) ──
+// The dashboard's static HTML said "SCANNER STATUS Protected ✅" in green before
+// any data loaded, and kept saying it while signed out or if the script never
+// ran. The JS paints every state once it has an answer; what ships in the HTML
+// is what shows before that, so it must claim nothing.
+$html = (string) file_get_contents(dirname(__DIR__) . '/frontend/index.html');
+$el = function (string $id) use ($html): array {
+    preg_match('#<div([^>]*)\bid="' . $id . '"([^>]*)>([^<]*)</div>#u', $html, $m);
+    return $m ? [$m[1] . $m[2], trim($m[3])] : ['', ''];
+};
+[$badgeAttr, $badgeText] = $el('dash-scan-badge');
+[, $iconText]            = $el('dash-scan-icon');
+[$statusAttr, $statusText] = $el('dash-scan-status');
+t_ok($badgeText !== '' && $statusText !== '', 'the three scanner-status elements are found in the markup');
+t_ok(stripos($badgeText . $statusText, 'Protected') === false,
+     'BEFORE ANY DATA, NOTHING SAYS PROTECTED: the card claims no posture it has not read');
+t_ok(strpos($badgeAttr, 'badge-green') === false, 'the badge is not green before data arrives');
+t_ok(strpos($iconText, '✅') === false, 'and there is no green tick');
+t_ok(strpos($statusAttr, 'var(--green)') === false, 'and the status line is not green');
+
+// SERV-134: the coverage figure shipped as a green "0%" -- a measurement the
+// product does not make (loadDashboard() writes "—", "Not measured"), shown
+// green before anything loaded. Neutral, like the card above it.
+[$pctAttr, $pctText] = (function () use ($html): array {
+    preg_match('#<span([^>]*)\bid="dash-coverage-pct"([^>]*)>([^<]*)</span>#u', $html, $m);
+    return $m ? [$m[1] . $m[2], trim($m[3])] : ['', ''];
+})();
+preg_match('#<div[^>]*\bid="dash-coverage-bar"[^>]*>#', $html, $bar);
+t_ok($pctText !== '' && strpos($pctText, '%') === false,
+     'BEFORE ANY DATA, NO COVERAGE FIGURE: not "0%", which reads as measured');
+t_ok(strpos($pctAttr, 'var(--green)') === false, 'and the coverage figure is not green');
+t_ok(!empty($bar[0]) && strpos($bar[0], 'var(--green)') === false, 'nor is the coverage bar');

@@ -41,6 +41,7 @@ require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../lib/Database.php';
 require_once __DIR__ . '/../lib/Auth.php';
 require_once __DIR__ . '/../lib/SignInLimit.php';
+require_once __DIR__ . '/../lib/ProtectionSummary.php';
 require_once __DIR__ . '/../lib/PanelAccessGate.php';
 require_once __DIR__ . '/../lib/Logger.php';
 require_once __DIR__ . '/../lib/Heuristics.php';
@@ -52,6 +53,7 @@ require_once __DIR__ . '/../lib/Quarantine.php';
 require_once __DIR__ . '/../lib/QuarantineRestore.php';
 require_once __DIR__ . '/../lib/GenuineQuarantine.php';
 require_once __DIR__ . '/../lib/LinkWatch.php';
+require_once __DIR__ . '/../lib/ExternalDefence.php';
 require_once __DIR__ . '/../lib/WAF.php';
 require_once __DIR__ . '/../lib/BruteForce.php';
 require_once __DIR__ . '/../lib/IPReputation.php';
@@ -68,6 +70,7 @@ require_once __DIR__ . '/../lib/MailQueue.php';
 require_once __DIR__ . '/../lib/MailShield.php';
 require_once __DIR__ . '/../lib/MailShieldStore.php';
 require_once __DIR__ . '/../lib/HttpFlood.php';
+require_once __DIR__ . '/../lib/WPLoginGuard.php';
 require_once __DIR__ . '/../lib/RootkitScanner.php';
 require_once __DIR__ . '/../lib/FileIntegrity.php';
 require_once __DIR__ . '/../lib/PHPHardening.php';
@@ -80,6 +83,7 @@ require_once __DIR__ . '/../lib/BlocklistRegistry.php';
 require_once __DIR__ . '/../lib/WAFInstaller.php';
 require_once __DIR__ . '/../lib/SignatureSuppressions.php';
 require_once __DIR__ . '/../lib/Prevent.php';
+require_once __DIR__ . '/../lib/HtaccessClean.php';
 require_once __DIR__ . '/../lib/CoreFiles.php';
 
 // ── CORS & Headers ────────────────────────────────────────────────────────────
@@ -310,6 +314,12 @@ try {
         case 'rootkit':    $response = routeRootkit($action, $method, $body, $query, $id, $user); break;
         case 'bruteforce': $response = routeBruteForce($action, $method, $body, $query, $user); break;
         case 'overview':   $response = routeOverview($action, $method, $query, $user); break;
+        // Panel review H1: one row per layer, "protected" only when every layer is verified.
+        case 'protection':
+            Auth::requireRole('admin', $user);
+            $response = $action === 'summary' ? ['success' => true, 'data' => ProtectionSummary::get()]
+                                              : ['success' => false, 'error' => 'Not found', 'code' => 404];
+            break;
         case 'integrity':  $response = routeIntegrity($action, $method, $body, $query, $id, $user); break;
         case 'phphard':    $response = routePHPHard($action, $method, $body, $query, $user); break;
         case 'update':     $response = routeUpdate($action, $method, $body, $user); break;
@@ -826,6 +836,11 @@ function routeScanner(string $action, string $method, array $body, array $q, ?st
                 if (isset($q['job_id']) && ctype_digit((string) $q['job_id'])) {
                     $sqlWhere = 'WHERE scan_job_id = ?';
                     $params   = [(int) $q['job_id']];
+                } else {
+                    // SERV-81 R33: one row per .htaccess with the lock,
+                    // however often found. Not in the per-scan drill-down,
+                    // which is about what that scan found.
+                    $sqlWhere = ($sqlWhere === '' ? 'WHERE ' : $sqlWhere . ' AND ') . HtaccessClean::DUP_HIDE;
                 }
                 /* PAGING. The query was a bare `LIMIT 200` with no offset and
                  * no total, so a server with months of findings showed its
@@ -847,9 +862,16 @@ function routeScanner(string $action, string $method, array $body, array $q, ?st
                     "SELECT COUNT(*) AS c FROM threats $sqlWhere", $params
                 )['c'] ?? 0);
 
+                // order=severity (panel review): worst first across every page,
+                // not only within the page the panel happens to hold.
+                // The default stays spelled out: newest first is pinned by
+                // test_quarantine_rescan.
+                $listSql = ($q['order'] ?? '') === 'severity'
+                    ? "SELECT * FROM threats $sqlWhere ORDER BY "
+                    . "CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, detected_at DESC, id DESC "
+                    : "SELECT * FROM threats $sqlWhere ORDER BY detected_at DESC ";
                 $threats  = Database::fetchAll(
-                    "SELECT * FROM threats $sqlWhere ORDER BY detected_at DESC "
-                  . "LIMIT {$limit} OFFSET {$offset}",
+                    $listSql . "LIMIT {$limit} OFFSET {$offset}",
                     $params
                 );
                 // How many findings are still OUTSTANDING, independent of the
@@ -865,11 +887,19 @@ function routeScanner(string $action, string $method, array $body, array $q, ?st
                 // the sidebar already use, so there is ONE definition of
                 // "outstanding" rather than a second one invented in JavaScript.
                 $active = (int) (Database::fetchOne(
-                    "SELECT COUNT(*) AS c FROM threats WHERE status = 'active'"
+                    "SELECT COUNT(*) AS c FROM threats WHERE status = 'active' AND " . HtaccessClean::DUP_HIDE
                 )['c'] ?? 0);
                 // A file WordPress cannot do without: what it is, whether it is
                 // there, and what does not work while it is not.
                 foreach ($threats as &$t) { $t['core'] = CoreFiles::note($t); }
+                unset($t);
+                $locks = array_column(array_filter($threats, function ($t) {
+                    return strpos((string) ($t['threat_name'] ?? ''), 'lock_htaccess') !== false;
+                }), 'file_path');
+                $seen = HtaccessClean::seen($locks);
+                foreach ($threats as &$t) {
+                    if (isset($seen[$t['file_path']])) { $t['seen'] = $seen[$t['file_path']]; }
+                }
                 unset($t);
                 return ['success' => true, 'data' => $threats,
                         'meta' => ['active' => $active,
@@ -1038,28 +1068,40 @@ function routeOverview(string $action, string $method, array $q, ?array $user): 
     $curFrom  = $now - ($days * 86400);
     $prevFrom = $now - (2 * $days * 86400);
 
-    $count = function (string $sql, array $p): int {
-        try { return (int) (Database::fetchOne($sql, $p)['c'] ?? 0); }
-        catch (Throwable $e) { return 0; }   // a table a module has not created yet
+    // null, never 0, when a count could not be taken (panel review H3): "could
+    // not count" rendered as a clean 0.
+    $count = function (string $sql, array $p): ?int {
+        try { $r = Database::fetchOne($sql, $p); return isset($r['c']) ? (int) $r['c'] : null; }
+        catch (Throwable $e) { return null; }
     };
 
-    // ── The three headline numbers ──────────────────────────────────────────
-    $threatsCur  = $count("SELECT COUNT(*) c FROM threats WHERE detected_at >= CAST(? AS INTEGER)", [$curFrom]);
-    $threatsPrev = $count("SELECT COUNT(*) c FROM threats WHERE detected_at >= CAST(? AS INTEGER) AND detected_at < CAST(? AS INTEGER)", [$prevFrom, $curFrom]);
-    $threatsAll  = $count("SELECT COUNT(*) c FROM threats", []);
+    // ── The three headline numbers: outcomes only (panel review H3) ─────────
+    // "Threats stopped" was every threat row, open and not-malware included;
+    // "Web attacks blocked" every WAF event, logged-only included (400
+    // "blocked" on a server with no WAF engine); "Connections blocked" every
+    // saved block, with no firewall to enforce it.
+    $stopped = "status IN ('quarantined','deleted')";
+    $threatsCur  = $count("SELECT COUNT(*) c FROM threats WHERE $stopped AND detected_at >= CAST(? AS INTEGER)", [$curFrom]);
+    $threatsPrev = $count("SELECT COUNT(*) c FROM threats WHERE $stopped AND detected_at >= CAST(? AS INTEGER) AND detected_at < CAST(? AS INTEGER)", [$prevFrom, $curFrom]);
+    $threatsAll  = $count("SELECT COUNT(*) c FROM threats WHERE $stopped", []);
 
-    $wafCur  = $count("SELECT COUNT(*) c FROM waf_events WHERE timestamp >= CAST(? AS INTEGER)", [$curFrom]);
-    $wafPrev = $count("SELECT COUNT(*) c FROM waf_events WHERE timestamp >= CAST(? AS INTEGER) AND timestamp < CAST(? AS INTEGER)", [$prevFrom, $curFrom]);
-    $wafAll  = $count("SELECT COUNT(*) c FROM waf_events", []);
+    $wafCur  = $count("SELECT COUNT(*) c FROM waf_events WHERE action = 'block' AND timestamp >= CAST(? AS INTEGER)", [$curFrom]);
+    $wafPrev = $count("SELECT COUNT(*) c FROM waf_events WHERE action = 'block' AND timestamp >= CAST(? AS INTEGER) AND timestamp < CAST(? AS INTEGER)", [$prevFrom, $curFrom]);
+    $wafAll  = $count("SELECT COUNT(*) c FROM waf_events WHERE action = 'block'", []);
+    $wafLogged = $count("SELECT COUNT(*) c FROM waf_events WHERE action != 'block' AND timestamp >= CAST(? AS INTEGER)", [$curFrom]);
 
-    $blkCur  = $count("SELECT COUNT(*) c FROM blocked_ips WHERE blocked_at >= CAST(? AS INTEGER)", [$curFrom]);
-    $blkPrev = $count("SELECT COUNT(*) c FROM blocked_ips WHERE blocked_at >= CAST(? AS INTEGER) AND blocked_at < CAST(? AS INTEGER)", [$prevFrom, $curFrom]);
-    $blkAll  = $count("SELECT COUNT(*) c FROM blocked_ips", []);
+    // A block is an outcome only where a firewall enforces it.
+    $fwEnf = Firewall::enforcing();
+    $blkCur  = $fwEnf['enforced'] ? $count("SELECT COUNT(*) c FROM blocked_ips WHERE blocked_at >= CAST(? AS INTEGER)", [$curFrom]) : null;
+    $blkPrev = $fwEnf['enforced'] ? $count("SELECT COUNT(*) c FROM blocked_ips WHERE blocked_at >= CAST(? AS INTEGER) AND blocked_at < CAST(? AS INTEGER)", [$prevFrom, $curFrom]) : null;
+    $blkAll  = $fwEnf['enforced'] ? $count("SELECT COUNT(*) c FROM blocked_ips", []) : null;
+    $blkSaved = $count("SELECT COUNT(*) c FROM blocked_ips", []);
 
     // Percentage change, with the awkward cases spelled out: from nothing to
     // something is not "infinity percent", and nothing to nothing is not a
-    // change at all.
-    $delta = function (int $cur, int $prev): ?float {
+    // change at all. Unknown in, unknown out.
+    $delta = function (?int $cur, ?int $prev): ?float {
+        if ($cur === null || $prev === null) { return null; }
         if ($prev === 0) { return $cur === 0 ? 0.0 : null; }
         return round((($cur - $prev) / $prev) * 100, 2);
     };
@@ -1070,26 +1112,39 @@ function routeOverview(string $action, string $method, array $q, ?array $user): 
         $d0 = strtotime('today -' . $i . ' days');
         $d1 = $d0 + 86400;
         $labels[]    = date('Y-m-d', $d0);
-        $wafDay[]    = $count("SELECT COUNT(*) c FROM waf_events WHERE timestamp >= CAST(? AS INTEGER) AND timestamp < CAST(? AS INTEGER)", [$d0, $d1]);
-        $threatDay[] = $count("SELECT COUNT(*) c FROM threats WHERE detected_at >= CAST(? AS INTEGER) AND detected_at < CAST(? AS INTEGER)", [$d0, $d1]);
+        $wafDay[]    = $count("SELECT COUNT(*) c FROM waf_events WHERE action = 'block' AND timestamp >= CAST(? AS INTEGER) AND timestamp < CAST(? AS INTEGER)", [$d0, $d1]);
+        $threatDay[] = $count("SELECT COUNT(*) c FROM threats WHERE $stopped AND detected_at >= CAST(? AS INTEGER) AND detected_at < CAST(? AS INTEGER)", [$d0, $d1]);
         $bfDay[]     = $count("SELECT COUNT(*) c FROM brute_force_attempts WHERE attempted_at >= CAST(? AS INTEGER) AND attempted_at < CAST(? AS INTEGER)", [$d0, $d1]);
     }
 
+    // In CSF TESTING mode every block counted above was accepted by CSF and
+    // then flushed, so the count carries the qualifier wherever it is shown.
+    // '' when no qualifier applies. One read of csf.conf for the request.
+    // With no firewall enforcing at all, the reason is the qualifier instead.
+    $blkQual = $fwEnf['enforced'] ? ExternalDefence::enforcement()['label'] : $fwEnf['reason'];
+
     // ── Summary: only things we actually look at ────────────────────────────
+    // checked:false and a null value where the module has never run (panel
+    // review H7): "0 outdated applications" from a discovery that never ran
+    // is a claim, not a reading.
+    $cmsRan = (int) (Database::setting('cms_last_scan_at', '0') ?? 0) > 0;
+    $fiRan  = (int) ($count("SELECT COUNT(*) c FROM file_integrity", []) ?? 0) > 0;
     $summary = [
-        ['label' => 'Outdated applications', 'value' => $count("SELECT COUNT(*) c FROM cms_installs WHERE outdated = 1", []), 'page' => 'cms'],
-        ['label' => 'Applications with issues', 'value' => $count("SELECT COUNT(*) c FROM cms_installs WHERE status != 'ok'", []), 'page' => 'cms'],
-        ['label' => 'Addresses blocked',     'value' => $blkAll, 'page' => 'firewall'],
-        ['label' => 'Files in quarantine',   'value' => $count("SELECT COUNT(*) c FROM threats WHERE status = 'quarantined'", []), 'page' => 'scanner'],
-        ['label' => 'Changed system files',  'value' => $count("SELECT COUNT(*) c FROM file_integrity WHERE status != 'clean'", []), 'page' => 'integrity'],
+        ['label' => 'Outdated applications', 'value' => $cmsRan ? $count("SELECT COUNT(*) c FROM cms_installs WHERE outdated = 1", []) : null, 'page' => 'cms', 'checked' => $cmsRan],
+        ['label' => 'Applications with issues', 'value' => $cmsRan ? $count("SELECT COUNT(*) c FROM cms_installs WHERE status != 'ok'", []) : null, 'page' => 'cms', 'checked' => $cmsRan],
+        ['label' => $fwEnf['enforced'] ? 'Addresses blocked' : 'Addresses saved, not enforced', 'value' => $fwEnf['enforced'] ? $blkAll : $blkSaved,
+         'page' => 'firewall', 'qualifier' => $blkQual, 'checked' => true],
+        ['label' => 'Files in quarantine',   'value' => $count("SELECT COUNT(*) c FROM threats WHERE status = 'quarantined'", []), 'page' => 'scanner', 'checked' => true],
+        ['label' => 'Changed system files',  'value' => $fiRan ? $count("SELECT COUNT(*) c FROM file_integrity WHERE status != 'clean'", []) : null, 'page' => 'integrity', 'checked' => $fiRan],
     ];
 
     return ['success' => true, 'data' => [
         'days' => $days,
         'cards' => [
             ['key' => 'threats', 'label' => 'Threats stopped',    'value' => $threatsCur, 'overall' => $threatsAll, 'delta' => $delta($threatsCur, $threatsPrev), 'prev' => $threatsPrev],
-            ['key' => 'waf',     'label' => 'Web attacks blocked','value' => $wafCur,     'overall' => $wafAll,     'delta' => $delta($wafCur, $wafPrev),         'prev' => $wafPrev],
-            ['key' => 'blocked', 'label' => 'Connections blocked','value' => $blkCur,     'overall' => $blkAll,     'delta' => $delta($blkCur, $blkPrev),         'prev' => $blkPrev],
+            ['key' => 'waf',     'label' => 'Web attacks blocked','value' => $wafCur,     'overall' => $wafAll,     'delta' => $delta($wafCur, $wafPrev),         'prev' => $wafPrev, 'logged' => $wafLogged],
+            ['key' => 'blocked', 'label' => 'Connections blocked','value' => $blkCur,     'overall' => $blkAll,     'delta' => $delta($blkCur, $blkPrev),         'prev' => $blkPrev,
+             'qualifier' => $blkQual, 'enforced' => $fwEnf['enforced'], 'saved' => $blkSaved],
         ],
         'series'  => ['labels' => $labels, 'waf' => $wafDay, 'threats' => $threatDay, 'brute' => $bfDay],
         'summary' => $summary,
@@ -1108,6 +1163,8 @@ function routeBruteForce(string $action, string $method, array $body, array $q, 
             return ['success' => true,
                             'data' => BruteForce::offenders((int)($q['limit'] ?? 100))];
         case 'targets': return ['success' => true, 'data' => BruteForce::topTargets()];
+        // WordPress sign-in tries per address, HTTP and HTTPS together (SERV-135).
+        case 'wplogin': return ['success' => true, 'data' => WPLoginGuard::panel()];
         // Run the detector now rather than waiting for the next tick.
         case 'scan':
             return $method === 'POST'
@@ -1127,7 +1184,9 @@ function routeWAF(string $action, string $method, array $body, array $q, ?array 
     // Provisioning — install and manage ModSecurity + OWASP CRS ourselves, so
     // the operator does not have to set the engine up before the WAF page works.
     if ($action === 'engine-status') {
-        return ['success' => true, 'data' => WAFInstaller::status()];
+        $s = WAFInstaller::status();
+        $s['engine'] = WAFInstaller::engineState($s);   // panel review H5: one verdict the page and the summary share
+        return ['success' => true, 'data' => $s];
     }
     if ($action === 'engine-install' && $method === 'POST') {
         Auth::requireRole('admin', $user);
@@ -1144,7 +1203,10 @@ function routeWAF(string $action, string $method, array $body, array $q, ?array 
             $r['apply'] = WAFInstaller::reapplyConfig();
             return ['success' => true, 'data' => $r];
         }
-        return ['success' => true, 'data' => WAFScanBlock::settings()];
+        // Scanner blocking is ModSecurity rules: with no engine it is a saved
+        // setting, not a protection (panel review H5).
+        $e = WAFInstaller::engineState(WAFInstaller::status());
+        return ['success' => true, 'data' => WAFScanBlock::settings() + ['effective' => $e['running'], 'effective_reason' => $e['reason']]];
     }
     if ($action === 'engine-mode' && $method === 'POST') {
         Auth::requireRole('admin', $user);
@@ -1451,6 +1513,35 @@ function routePrevent(string $action, string $method, array $body, array $q, ?ar
                 'not_verified'   => $nv,
                 'core_progress'  => json_decode((string) Database::setting('core_check_progress', 'null'), true),
             ]];
+        // SERV-81: site .htaccess files the lock was removed from, one row each.
+        case 'htclean':
+            return ['success' => true, 'data' => ['rows' => HtaccessClean::rows(), 'enabled' => HtaccessClean::enabled()]];
+        case 'htclean-history':
+            return ['success' => true, 'data' => HtaccessClean::history((string) ($q['path'] ?? ''))];
+        case 'htclean-now':
+        case 'htclean-start':
+            if ($method !== 'POST') { return ['success' => false, 'code' => 405]; }
+            $p = (string) ($body['path'] ?? '');
+            // Only a path this feature already knows: the panel never names a file to write.
+            if ($p === '' || !Database::fetchOne("SELECT id FROM prevent_actions WHERE kind LIKE 'htaccess_clean%' AND path=?", [$p])) {
+                return ['success' => false, 'error' => 'not a .htaccess this server has handled'];
+            }
+            $by = 'panel:' . (string) ($user['username'] ?? $user['sub'] ?? 'admin');
+            if ($action === 'htclean-start') { HtaccessClean::startAgain($p, $by); return ['success' => true]; }
+            $t = Database::fetchOne("SELECT id FROM threats WHERE file_path=? AND status='active' ORDER BY id DESC LIMIT 1", [$p]);
+            $r = HtaccessClean::clean($p, (int) ($t['id'] ?? 0), true);
+            return ['success' => $r['state'] === 'cleaned', 'data' => $r, 'error' => $r['state'] === 'cleaned' ? null : $r['why']];
+        // SERV-133: what 4.41.2's look-alike folder rule quarantined, to check and restore.
+        case 'twin-taken':
+            return ['success' => true, 'data' => Database::fetchAll("SELECT id, file_path, detected_at, cpanel_user FROM threats WHERE status='quarantined'
+                AND (threat_name='SG.WP.php_in_twin_dir' OR threat_name='SG.WP.php_in_twin_dir.recurring') ORDER BY id LIMIT 500")];
+        // SERV-149: macOS metadata the kit-payload rule took, found by content at upgrade.
+        case 'appledouble-taken':
+            $ids = array_values(array_filter(array_map('intval', (array) json_decode((string) Database::setting('appledouble_taken_ids', '[]'), true))));
+            if (!$ids) { return ['success' => true, 'data' => []]; }
+            $ids = array_slice($ids, 0, 500);
+            return ['success' => true, 'data' => Database::fetchAll("SELECT id, file_path, detected_at, cpanel_user FROM threats WHERE status='quarantined'
+                AND id IN (" . implode(',', array_fill(0, count($ids), '?')) . ") ORDER BY id", $ids)];
         case 'undo':
             if ($method !== 'POST') { return ['success' => false, 'code' => 405]; }
             $r = Prevent::undo((int) ($body['id'] ?? 0), 'panel:' . (string) ($user['username'] ?? $user['sub'] ?? 'admin'));

@@ -67,8 +67,9 @@ foreach ($files as $file) {
     // A harness that cannot fail is not a harness.
     if (substr($file, -3) === '.py') {
         $python = null;
-        foreach ([$repo . '/python/python.exe', $repo . '/python/python',
-                  'python3', 'python'] as $cand) {
+        foreach (array_merge(array_filter([(string) getenv('PYTHON_BIN')]),
+                             [$repo . '/python/python.exe', $repo . '/python/python',
+                              'python3', 'python']) as $cand) {
             if (strpos($cand, '/') !== false || strpos($cand, DIRECTORY_SEPARATOR) !== false) {
                 if (is_file($cand)) { $python = $cand; break; }
             } else {
@@ -97,8 +98,10 @@ foreach ($files as $file) {
     $out = implode("
 ", $lines);
 
-    if ($exit !== 0 || stripos($out, 'Fatal error') !== false
-                    || stripos($out, 'Parse error') !== false) {
+    // PHP's own form, with the colon: an assertion message that says "is a
+    // parse error" (waf_inspection_bounds) is a PASS, not a crash.
+    if ($exit !== 0 || stripos($out, 'Fatal error:') !== false
+                    || stripos($out, 'Parse error:') !== false) {
         $total++; $failed++;
         $first = '';
         foreach ($lines as $l) {

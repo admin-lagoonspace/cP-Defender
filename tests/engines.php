@@ -13,12 +13,7 @@
  */
 function t_monitor(array $ctx, array $cases, bool $files = false): array
 {
-    $py = null;
-    foreach ([$ctx['repo'] . '/python/python.exe', 'python3', 'python'] as $cand) {
-        if (strpos($cand, '/') !== false && !is_file($cand)) { continue; }
-        $o = []; $rc = 1; @exec(escapeshellarg($cand) . ' -c "print(1)" 2>&1', $o, $rc);
-        if ($rc === 0) { $py = $cand; break; }
-    }
+    $py = t_python();
     if ($py === null) { t_ok(false, 'a Python to run the monitor with'); return []; }
     $in = [];
     foreach ($cases as $c) { $in[] = [$c[0], base64_encode($c[1])]; }

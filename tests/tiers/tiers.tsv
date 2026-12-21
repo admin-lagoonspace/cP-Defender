@@ -351,3 +351,32 @@ critical	unit	hosting_software_silence_monitor	18 Dec 2026 prod: the monitor mir
 critical	unit	networkguard_droplog	Shakaal 63: under CSF/firewalld nmap -sS counted 0 and the CHANGELOG said scans were seen
 critical	unit	log_injection	Shakaal 64: any account could get any address blocked by writing fake log lines with logger
 critical	unit	log_parser_fuzz	Shakaal 66/67: a crafted recipient or FTP user name chose the address brute force blocked
+cosmetic	unit	install_mode_prompt	prompt said any Linux and the pre-4.41.1 public address (SERV-119)
+major	unit	mailguard_log_timezone	SERV-145: Exim log read in PHP's zone, not the server's: times off by hours
+major	unit	no_hostile_on_windows	18 Dec 2026: tests wrote back-door stand-ins to the Windows disk; Defender removed them
+major	unit	python_found	18 Dec 2026: preflight from a worktree reported ~50 failures, none about the product
+major	unit	uninstall_stops_scans	uninstall left a scan worker and its clamscan running (SERV-80)
+critical	unit	waf_inspection_bounds	SERV-148: unbounded Apache WAF inspection; slow requests exhausted CPU
+cosmetic	unit	noscan_root_home	Shakaal 1 #24: EL8 operator (uid 11) made /root an account, evidence marker ignored
+critical	unit	js_syntax_gate	4.42.1: ';' inside an array literal in loadBruteForce(); app.js did not load, every page blank
+major	unit	admin_watch_clones	SERV-177: cloned sites raised critical shared-hash alerts with lock advice; attack pattern must stay critical
+major	unit	plain_linux_accounts	SERV-175: plain Linux site owners outside /home were trusted log writers (parity)
+major	unit	dovecot_rip_position	SERV-174: Dovecot rip= could be spoofed through user=<...>; an innocent address blocked
+critical	unit	protection_summary	panel review H1/H3: "Protected" with monitor stopped, no WAF, no firewall; counters counted non-outcomes
+major	unit	link_protection_plain	SERV-163: link protection always 'off' on plain Apache, 'does not apply' on nginx
+major	unit	cron_debian_layout	SERV-162: Debian/Ubuntu crontabs/<user> never read, cron check still shown as checked
+major	unit	vault_kit_appledouble	SERV-149: kit-payload rule quarantined macOS AppleDouble metadata, a genuine file taken
+major	unit	twin_taken_event_link	Shakaal 1 #42: SERV-133 review event listed its files nowhere in the panel
+major	unit	quickscan_root_daemon	Shakaal 31: quick scan missed a root-run /dev/shm daemon
+major	unit	wp_login_guard	SERV-135: WordPress sign-in brute force over HTTP(S) not counted or blocked
+major	unit	htaccess_clean_panel	SERV-81 R33-R36 and SERV-133 R4: one row per cleaned .htaccess, text only; twin-taken list
+major	unit	serv8_restore_lookup	SERV-8: restore looked only near resolved_at; sweep rewrote it
+major	unit	monitor_backlog_lanes	SERV-50: dropper waited 34 s behind a WordPress update (AC3 target 10 s)
+major	unit	monitor_queue_age	SERV-50: card stayed green while the monitor was minutes behind
+major	unit	csf_testing_enforcement	SERV-10: blocks in CSF TESTING mode shown as enforced
+cosmetic	unit	uninstall_docs_honest	SERV-10: KB said quarantine origins are lost on uninstall
+major	unit	htaccess_clean_r30_r31	SERV-81 R30/R31: strikes ended by a 30-day window; site-check rollback called kept by administrator
+major	unit	htaccess_clean_rows_customer	SERV-81 R33/R37: one threat row per .htaccess; customer panel shows state only, own files
+major	unit	dashboard_threat_counts	SERV-81 R33: dashboard and sidebar counted every lock row the list merged
+critical	unit	remote_loader_local_view	SERV-179 + 4.42.1 #83: CodeIgniter view loader flagged as remote loader; array/sprintf loaders lost
+critical	unit	waf_deny_marker_last_link	4.42.1 #84: first-link deny mark refused every form post to a WordPress pretty URL, both modes

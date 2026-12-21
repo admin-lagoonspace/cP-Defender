@@ -400,12 +400,15 @@ _sg_selinux_logs() {
   esac
   return 0
 }
+# The systems ServerScrub is tested on (SERV-110). One string, used by the
+# warning below and the mode prompt, so the two cannot disagree (SERV-119).
+SS_OS_SUPPORTED="AlmaLinux 8, 9 | Rocky Linux 8, 9 | Debian 12, 13 | Ubuntu 22.04, 24.04"
 _SG_CPANEL_HOST=false
 [[ -d /usr/local/cpanel || "$INSTALL_MODE" == "cpanel" ]] && _SG_CPANEL_HOST=true
 
 if ! $REGISTER_ONLY && ! $_SG_CPANEL_HOST && [[ "$SS_OS_TESTED" != "1" ]]; then
   warn "${SS_OS_NAME:-This system} is not one of the systems ServerScrub is tested on:"
-  warn "  AlmaLinux 8, 9 | Rocky Linux 8, 9 | Debian 12, 13 | Ubuntu 22.04, 24.04"
+  warn "  ${SS_OS_SUPPORTED}"
   if $ANY_OS; then
     warn "--any-os given: installing anyway"
   elif [[ -t 0 ]]; then
@@ -615,9 +618,11 @@ else
   echo "     Accessed via: WHM → Plugins → ServerScrub"
   echo ""
   echo -e "  ${CYAN}2)${NC} ${BOLD}Standalone Linux Server${NC} (no cPanel)"
-  echo "     Self-contained browser dashboard on port ${SG_PORT}."
-  echo "     Works on any Linux distro. No cPanel required."
-  echo "     Accessed via: http://YOUR_SERVER_IP:${SG_PORT}"
+  echo "     Self-contained browser dashboard. No cPanel required."
+  echo "     Tested on: ${SS_OS_SUPPORTED}"
+  # Since 4.41.1 a new panel answers on 127.0.0.1 only; it is reached
+  # through an SSH tunnel, printed in full at the end of the install.
+  echo "     Accessed via: SSH tunnel to 127.0.0.1:${SG_PORT} (shown at the end)"
   echo ""
   read -rp "  Enter choice [1/2]: " MODE_CHOICE
   case "$MODE_CHOICE" in
@@ -1141,6 +1146,7 @@ chmod +x "$INSTALL_DIR/backend/cron/scan.php"
 chmod +x "$INSTALL_DIR/backend/cron/scheduler.php" 2>/dev/null || true
 chmod +x "$INSTALL_DIR/backend/cron/user-scans.php" 2>/dev/null || true
 chmod +x "$INSTALL_DIR/backend/cron/admin-watch.php" 2>/dev/null || true
+chmod +x "$INSTALL_DIR/backend/cron/wp-login-guard.php" 2>/dev/null || true
 chmod +x "$INSTALL_DIR/backend/daemon/monitor.py"
 [[ -f "$INSTALL_DIR/backend/cli/serverscrub.php" ]] && chmod +x "$INSTALL_DIR/backend/cli/serverscrub.php"
 ok "Permissions set"
@@ -1594,6 +1600,8 @@ MAILTO=""
 # WordPress administrator watch: every site every 10 minutes, lock-outs checked
 # again after 1 and 10. Each minute it usually only reads two settings.
 * * * * * root ${SG_PHP} ${INSTALL_DIR}/backend/cron/admin-watch.php >> ${LOG_DIR}/cron.log 2>&1
+# WordPress sign-in brute force, per address over every site: new log bytes only.
+* * * * * root ${SG_PHP} ${INSTALL_DIR}/backend/cron/wp-login-guard.php >> ${LOG_DIR}/cron.log 2>&1
 #
 # There is deliberately NO separate update-check entry here any more. There used
 # to be one at 08:00 that only cached a notice, while the scheduler's
@@ -1614,7 +1622,7 @@ chmod 644 "${CRON_FILE}"
 # installed" on its way past. The write is the easy part; whether the line is
 # there afterwards is the part worth checking.
 _cron_missing=""
-for _need in scheduler.php user-scans.php admin-watch.php; do
+for _need in scheduler.php user-scans.php admin-watch.php wp-login-guard.php; do
   grep -q "cron/${_need}" "${CRON_FILE}" 2>/dev/null || _cron_missing="${_cron_missing} ${_need}"
 done
 if [[ -n "$_cron_missing" ]]; then
@@ -1663,6 +1671,21 @@ if [[ -f "${CRON_FILE}" ]] && ! grep -q 'cron/admin-watch\.php' "${CRON_FILE}" 2
   } >> "${CRON_FILE}"
   chmod +x "${INSTALL_DIR}/backend/cron/admin-watch.php" 2>/dev/null || true
   ok "Administrator watch scheduled in ${CRON_FILE}"
+fi
+
+# The WordPress sign-in guard line (SERV-135). Here, outside the install-only
+# span, because update.sh runs the OLD copy of itself: a line it is meant to
+# add arrives one release late. install.sh --register-only is the new copy.
+if [[ -f "${CRON_FILE}" ]] && ! grep -q 'cron/wp-login-guard\.php' "${CRON_FILE}" 2>/dev/null; then
+  _sg_php_wpl="$(grep -m1 -o '^[^#]*root [^ ]*php[^ ]*' "${CRON_FILE}" 2>/dev/null | awk '{print $NF}' || true)"
+  _sg_php_wpl="${_sg_php_wpl:-${SG_PHP:-/usr/bin/php}}"
+  {
+    echo "#"
+    echo "# WordPress sign-in brute force, per address over every site: new log bytes only."
+    echo "* * * * * root ${_sg_php_wpl} ${INSTALL_DIR}/backend/cron/wp-login-guard.php >> ${INSTALL_DIR}/logs/cron.log 2>&1"
+  } >> "${CRON_FILE}"
+  chmod +x "${INSTALL_DIR}/backend/cron/wp-login-guard.php" 2>/dev/null || true
+  ok "WordPress sign-in guard scheduled in ${CRON_FILE}"
 fi
 
 # An update reaches servers installed before the label existed (see above).

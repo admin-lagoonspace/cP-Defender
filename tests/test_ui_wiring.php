@@ -107,7 +107,9 @@ t_contains($app, 'API.getSettings()', 'the saved values are read back from the s
 // no threats -- rendered as a broken panel.
 $charts = file_get_contents($repo . '/frontend/js/charts.js');
 t_contains($charts, 'empty(container, message)', 'charts have a shared empty state');
-t_contains($charts, "'No threats detected.'", 'an empty breakdown says so');
+// CHANGED 2026-12-19 (panel review H7): "No threats detected" claimed a check;
+// the empty breakdown now says it is about the last finished scan.
+t_contains($charts, "'Nothing open from the last finished scan.'", 'an empty breakdown says so');
 t_ok(strpos($charts, 'if (!container || !data?.length) return;') === false,
     'threatBars no longer bails silently on empty data');
 t_ok(strpos($charts, 'if (!svgEl || !data?.length) return;') === false,

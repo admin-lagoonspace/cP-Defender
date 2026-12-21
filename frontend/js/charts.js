@@ -82,10 +82,17 @@ const Charts = {
     const cH  = H - PAD.top  - PAD.bottom;
 
     const allVals = datasets.flatMap(d => d.values);
-    const mx = Math.max(...allVals, 1);
+    const raw = Math.max(...allVals, 1);
+    // The axis top is four whole, round steps, and points and labels use the
+    // same scale. They did not: points were drawn at 90% of the max while the
+    // labels claimed other values, and a max of 2 labelled itself 1,1,1,0,0.
+    const step0 = raw / 4;
+    const mag   = Math.pow(10, Math.floor(Math.log10(Math.max(step0, 1))));
+    const step  = Math.max(1, [1, 2, 2.5, 5, 10].map(m => m * mag).find(c => c >= step0) || 10 * mag);
+    const mx    = step * 4;
 
     const ptX = i => PAD.left + (i / (data.length - 1)) * cW;
-    const ptY = v  => PAD.top  + cH - (v / mx) * cH * 0.9;
+    const ptY = v  => PAD.top  + cH - (v / mx) * cH;
 
     // Thousands separators: an unseparated 97400 beside a 3174 is hard to
     // compare at a glance, which is the whole point of putting it there.
@@ -96,7 +103,7 @@ const Charts = {
     // Grid lines + Y labels
     for (let i = 0; i <= 4; i++) {
       const y = PAD.top + (i / 4) * cH;
-      const val = Math.round(mx * (1 - i / 4) * 0.9);
+      const val = Math.round(mx * (1 - i / 4));
       svg += `<line x1="${PAD.left}" y1="${y}" x2="${W - PAD.right}" y2="${y}"
                 class="ch-grid" stroke-width="1"/>`;
       svg += `<text x="${PAD.left - 6}" y="${y + 4}" text-anchor="end"
@@ -345,7 +352,7 @@ const Charts = {
   threatBars(container, data) {
     if (!container) return;
     if (!data?.length) {
-      return this.empty(container, 'No threats detected.');
+      return this.empty(container, 'Nothing open from the last finished scan.');
     }
     const total = data.reduce((s, d) => s + d.count, 0) || 1;
     const colors = {

@@ -110,13 +110,39 @@ t_eq($WP, (string) file_get_contents($f), 'with the same result');
 
 // Three strikes.
 $d = $site('strikes'); $f = "$d/.htaccess";
-for ($k = 1; $k <= 4; $k++) {
-    file_put_contents($f, $DENY . $WP);
-    Database::query("UPDATE prevent_actions SET at=at-7200 WHERE kind='htaccess_clean' AND path=?", [$f]);
+// Changed on purpose (R28, branch fix/serv-81-panel): strike 3 now
+// quarantines and replaces instead of only stopping; was
+// ['cleaned', 'cleaned', 'cleaned', 'stopped'] for four detections.
+$HANDLER = "# php -- BEGIN cPanel-generated handler, do not edit\n# Set the \u{201C}ea-php82\u{201D} package as the default \u{201C}PHP\u{201D} programming language.\n<IfModule mime_module>\n  AddHandler application/x-httpd-ea-php82 .php .php8 .phtml\n</IfModule>\n# php -- END cPanel-generated handler, do not edit\n";
+for ($k = 1; $k <= 5; $k++) {
+    file_put_contents($f, $DENY . $WP . $HANDLER);
+    Database::query("UPDATE prevent_actions SET at=at-7200 WHERE kind LIKE 'htaccess_clean%' AND path=?", [$f]);
     $res[$k] = HtaccessClean::clean($f, 0)['state'];
+    if ($k === 4) { $replaced = (string) file_get_contents($f); }
+    if ($k === 4) { Database::query("UPDATE prevent_actions SET at=at+7200 WHERE kind='htaccess_clean_stop' AND path=?", [$f]); }
 }
-t_eq(['cleaned', 'cleaned', 'cleaned', 'stopped'], array_values($res), 'cleaned three times, then automatic cleaning stops');
+t_eq(['cleaned', 'cleaned', 'cleaned', 'replaced', 'stopped'], array_values($res),
+     'cleaned three times; at strike 3 quarantined and replaced; then at most one replacement a day');
+t_contains($replaced, "# BEGIN WordPress\n<IfModule mod_rewrite.c>\nRewriteEngine On\nRewriteBase /\n", 'R28: single-site WordPress gets the standard WordPress block');
+t_contains($replaced, 'AddHandler application/x-httpd-ea-php82 .php .php8 .phtml', 'and keeps cPanel\'s PHP handler section, so the PHP version stays');
+t_ok(strpos($replaced, 'Deny from all') === false, 'and holds none of the attacker\'s lines');
 t_eq(1, count(Database::fetchAll("SELECT id FROM security_events WHERE type='htaccess_reinfected' AND severity='critical' AND target=?", [$f])), 'with one critical alert');
+t_eq('Quarantined after 3 strikes', HtaccessClean::row($f)['state'], 'R34: the panel says "Quarantined after 3 strikes"');
+t_eq('left the active count', HtaccessClean::row($f)['counts'], 'and it leaves the active count');
+HtaccessClean::startAgain($f, 'test');
+file_put_contents($f, $DENY . $WP);
+t_eq('cleaned', HtaccessClean::clean($f, 0)['state'], '"Start again" clears the strikes: the next find is cleaned at once');
+
+// R28: a file with access rules gets our last cleaned version, never a guessed one.
+$d3 = $site('strikes-acl'); $f3 = "$d3/.htaccess";
+$ACL = "<Files wp-login.php>\nOrder deny,allow\nDeny from all\nAllow from 192.0.2.10\n</Files>\n";
+for ($k = 1; $k <= 4; $k++) {
+    file_put_contents($f3, $DENY . $ACL . $WP);
+    Database::query("UPDATE prevent_actions SET at=at-7200 WHERE kind LIKE 'htaccess_clean%' AND path=?", [$f3]);
+    $r3 = HtaccessClean::clean($f3, 0)['state'];
+}
+t_eq('replaced', $r3, 'strike 3 on a file with an address limit is replaced too');
+t_eq($ACL . $WP, (string) file_get_contents($f3), 'R28: with access rules, the replacement is our last cleaned version: the address limit stays');
 file_put_contents($f, $DENY . $WP);
 Database::query("UPDATE prevent_actions SET at=at-60 WHERE kind='htaccess_clean' AND path=?", [$f]);
 $d2 = $site('wait'); $f2 = "$d2/.htaccess"; file_put_contents($f2, $DENY . $WP);

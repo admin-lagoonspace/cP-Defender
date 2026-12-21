@@ -51,7 +51,7 @@ file_put_contents("$dir/ask.py", "import sys, os, time, importlib.util\nos.envir
     . "s = importlib.util.spec_from_file_location('m', sys.argv[1] + '/backend/daemon/monitor.py'); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
     . "m.log.disabled = True\nfor i in range($n):\n    d = open('%s/%d.php' % (sys.argv[2], i), 'rb').read(); t = time.time()\n"
     . "    m.heuristic('/home/a/public_html/shop/%d.php' % i, d); m.learned_shape(d)\n    print(round(time.time() - t, 2), flush=True)\n");
-$py = is_file($ctx['repo'] . '/python/python.exe') ? $ctx['repo'] . '/python/python.exe' : 'python3';
+$py = (t_python() ?? 'python3');
 foreach (['the scan' => [PHP_BINARY, '-d', 'memory_limit=256M', "$dir/ask.inc"], 'the monitor' => [$py, '-B', "$dir/ask.py"]] as $who => $cmd) {
     // In a process of its own: a pattern that has started cannot be stopped from inside.
     $out = "$dir/out"; @unlink($out);

@@ -298,6 +298,7 @@ $card = t_fn_body($js, 'refreshDashboard', 'js');
 // CHANGED 2026-11-26: the card renders topStatusFor()'s state instead of its
 // own `lastJob.status === 'incomplete'` test, so the amber branch is 'partial'.
 $cPos = strpos($card, "} else if (cardState === 'partial') {");
-t_ok($cPos !== false && $cPos < strpos($card, "scanStatus.textContent = 'Protected'"),
+// CHANGED 2026-12-19: no "Protected" literal any more; the green branch is the tick.
+t_ok($cPos !== false && $cPos < strpos($card, "scanIcon.textContent = '✅'"),
     'THE CARD: the incomplete branch comes before "Protected", same order as the pill');
 t_contains($card, "scanBadge.className = 'badge badge-amber'", 'and is amber, not green');

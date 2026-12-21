@@ -21,6 +21,7 @@ require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/UserScanRequest.php';
 require_once __DIR__ . '/AccountFiles.php';
 require_once __DIR__ . '/ToolkitFolder.php';
+require_once __DIR__ . '/HtaccessClean.php';
 
 /**
  * Per-user security reports for the cPanel-side plugin.
@@ -229,6 +230,7 @@ class UserReport
                FROM threats
               WHERE (cpanel_user = ? OR file_path LIKE ?)
                 AND status != 'deleted'
+                AND " . HtaccessClean::DUP_HIDE . "
               ORDER BY detected_at DESC
               LIMIT " . self::LIMIT,
             [$user, $prefix . '%']
@@ -496,6 +498,9 @@ class UserReport
                 'file_changes'   => count($changes),
             ],
             'threats'      => $threats,
+            // SERV-81 R37: the state of each .htaccess ServerScrub cleaned
+            // in this account, and nothing else about it.
+            'htaccess'     => self::htaccessRows($home),
             'cms'          => $cms,
             'file_changes' => $changes,
             // What the page needs to render the Scan button honestly: whether
@@ -519,6 +524,21 @@ class UserReport
     /**
      * Write one user's report. Returns the path written, or null.
      */
+    /** @return array<int,array{relative_path:string,state:string,last:int}> */
+    private static function htaccessRows(?string $home): array
+    {
+        if ($home === null) { return []; }
+        try {
+            $rows = HtaccessClean::customerRows($home, self::LIMIT);
+        } catch (Throwable $e) {
+            return [];
+        }
+        $prefix = rtrim($home, '/') . '/';
+        return array_map(function ($r) use ($prefix) {
+            return ['relative_path' => substr($r['path'], strlen($prefix)), 'state' => $r['state'], 'last' => $r['last']];
+        }, $rows);
+    }
+
     public static function writeFor(string $user): ?string
     {
         $home = self::homeDir($user);

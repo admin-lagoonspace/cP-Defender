@@ -8,6 +8,7 @@
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/LogTrust.php';
+require_once __DIR__ . '/ExternalDefence.php';
 
 /**
  * ServerScrub — Bot Shield Module
@@ -102,6 +103,9 @@ class BotShield {
             // Read nothing is not "no bots".
             'log_empty'           => $log !== '' && $log !== 'none' && (int) $lastParse === 0,
             'log_tried'           => self::logPaths(),
+            // Qualifies both blocked counts: in CSF TESTING mode they are
+            // addresses CSF accepted and then flushed.
+            'enforcement'         => ExternalDefence::enforcement(),
         ];
     }
 
@@ -174,9 +178,14 @@ class BotShield {
              ORDER BY last_seen DESC
              LIMIT ? OFFSET ?", [$limit, $offset]
         ) ?: [];
+        // Every row here is a block, so every row carries the same qualifier.
+        // Read once for the page.
+        $enf  = ExternalDefence::enforcement();
+        $qual = $enf['qualified'] ? ['state' => $enf['state'], 'label' => $enf['label']] : null;
         foreach ($rows as &$r) {
             $r['description'] = self::describe($r['threat_type'] ?? null,
                                                $r['user_agent'] ?? null);
+            $r['enforcement'] = $qual;
         }
         unset($r);
         return ['items' => $rows, 'total' => $total,
@@ -277,7 +286,7 @@ class BotShield {
             // security tool can be.
             require_once __DIR__ . '/Firewall.php';
             $fw  = new Firewall();
-            $res = $fw->blockIP($ip, 'Bot Shield: ' . $reason);
+            $res = $fw->blockIP($ip, 'Bot Shield: ' . $reason, false, 86400, false, 'bot_shield');
             if (empty($res['success'])) {
                 $why = trim((string) ($res['error'] ?? '')) ?: 'the firewall refused the block';
                 Logger::warn("BotShield: could NOT block {$ip} — {$why}");
@@ -303,8 +312,9 @@ class BotShield {
                 ]);
             }
 
-            Logger::info("BotShield: blocked bot IP $ip — $reason");
-            Logger::event('bot_blocked', 'medium', $ip, 'web', "Bot blocked: {$reason}");
+            Logger::info(ExternalDefence::qualify("BotShield: blocked bot IP $ip — $reason"));
+            Logger::event('bot_blocked', 'medium', $ip, 'web',
+                          ExternalDefence::qualify("Bot blocked: {$reason}"));
             return true;
         } catch (Exception $e) {
             Logger::error('BotShield::blockBot — ' . $e->getMessage());

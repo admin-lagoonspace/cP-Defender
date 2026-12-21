@@ -19,7 +19,7 @@ $ctx  = require __DIR__ . '/bootstrap.php';
 $repo = str_replace('\\', '/', $ctx['repo']);
 $sb   = str_replace('\\', '/', $ctx['sandbox']) . '/own';
 @mkdir($sb, 0700, true);
-$py = is_file($repo . '/python/python.exe') ? $repo . '/python/python.exe' : 'python3';
+$py = (t_python() ?? 'python3');
 $put = function (string $f, string $c): string { @mkdir(dirname($f), 0755, true); file_put_contents($f, $c); return $f; };
 
 // ══ 1. Nothing that ships matches a rule ════════════════════════════════════

@@ -556,7 +556,10 @@ t_contains($gmq, "mq-state", 'which carries the frozen filter across');
 
 $nowB = (int)(floor(time() / 3600) * 3600);
 
-$old  = date('Y-m-d H:i:s', time() - 86400 * 3)
+// Exim writes the SERVER's local time, so the sample lines are written in it
+// too (SystemTime::zone()), not in PHP's zone; the two differ on real hosts.
+$eximTime = function (int $ts) { return (new DateTime('@' . $ts))->setTimezone(SystemTime::zone())->format('Y-m-d H:i:s'); };
+$old  = $eximTime(time() - 86400 * 3)
       . ' 1xJFfR-00000008NEJ-2fc1 <= a@b U=accti P=local S=1208 for c@d.com';
 $b = MailGuard::lineBucket($old);
 t_ok($b !== null, 'a dated log line yields a bucket');
@@ -565,7 +568,7 @@ t_ok($b < $nowB - 3600,
 t_eq((int)(floor((time() - 86400 * 3) / 3600) * 3600), $b,
      'it is bucketed into its own hour');
 
-$recent = date('Y-m-d H:i:s') . ' 1x-00000000000-01 <= a@b U=x P=local S=1 for c@d';
+$recent = $eximTime(time()) . ' 1x-00000000000-01 <= a@b U=x P=local S=1 for c@d';
 t_eq($nowB, MailGuard::lineBucket($recent),
      'and a line from this hour lands in this hour');
 

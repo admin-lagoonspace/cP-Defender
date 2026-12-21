@@ -347,7 +347,7 @@ try {
         if ($sub === 'plan') { $c = @file_get_contents($p); out($c === false ? ['error' => 'unreadable'] : HtaccessClean::plan($c)); break; }
         need_root();
         if ($sub === 'start-again') {
-            Database::query("UPDATE prevent_actions SET reverted_at=? WHERE kind='htaccess_clean_stop' AND path=? AND reverted_at IS NULL", [time(), $p]);
+            HtaccessClean::startAgain($p, 'cli');
             out(['started_again' => $p]);
             break;
         }

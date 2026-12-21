@@ -93,9 +93,11 @@ t_eq('low', $row['severity'], 'and lowered to low');
 foreach (['a dropper in includes/includes' => "$mx/includes/includes/index.php",
           'a dropper in vendor/phpmailer/phpmailer' => "$mx/vendor/phpmailer/phpmailer/class.smtp-cache.php",
           'a dropper with a composer.json planted beside it' => "$mx/assets/assets/index.php"] as $k => $p) {
+    // Asked BEFORE the dropper is written: asked after, it was already on the
+    // Windows disk, and the antivirus took all three (18 Dec 2026).
+    if (t_hostile_skip($k)) { continue; }
     file_put_contents($p, $dropper);
     if (strpos($k, 'composer') !== false) { file_put_contents(dirname($p) . '/composer.json', '{"name":"assets/assets"}'); }
-    if (t_hostile_skip($k)) { continue; }
     [$r] = $take($p, 'php_in_twin_dir', 'high');
     t_ok(!is_file($p), "$k: request input to eval is a second sign, so it is taken: " . json_encode($r));
 }

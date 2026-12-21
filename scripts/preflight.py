@@ -411,7 +411,8 @@ def main():
                 fail(line.strip())
         problems += 1
     else:
-        ok("front-end JavaScript is bracket-balanced")
+        last = (r.stdout.strip().splitlines() or [''])[-1]
+        ok("front-end JavaScript: " + last)
 
     # 2c-js2. a helper called outside the function that declares it
     # Bracket balance and handler resolution both passed while three shipped
@@ -662,6 +663,10 @@ def main():
     want_ver = open(os.path.join(REPO, "VERSION"), encoding="utf-8").read().strip()
     want_zip = os.path.join(REPO, "dist", "serverscrub-%s.zip" % want_ver)
     suite_env = dict(os.environ)
+    # The tests start Python too. Hand them this one: in a worktree there is no
+    # python/ folder, and on Windows 'python3' on PATH is the Store stub, which
+    # turned ~40 assertions red on every developer's machine (18 Dec 2026).
+    suite_env.setdefault("PYTHON_BIN", sys.executable)
     pkg_stage = None
     # Test files that could not run on this host (tests/run.php prints them on
     # one "needs Linux, not counted as passed:" line). Skipped is not passed:

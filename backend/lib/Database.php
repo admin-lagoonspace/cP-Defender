@@ -7,6 +7,9 @@
 // SG_ROOT but not SG_DB, so every cron run died with "Undefined constant SG_DB".
 // update.sh does not rewrite those cron files, so a corrected installer is not
 // enough on its own — derive the path when it is absent.
+// SERV-149's one-time listing reads quarantined copies with VaultKit's content test.
+require_once __DIR__ . '/VaultKit.php';
+
 if (!defined('SG_DB') && defined('SG_ROOT')) {
     define('SG_DB', SG_ROOT . '/database/serverscrub.db');
 }
@@ -1062,8 +1065,33 @@ class Database {
             $db->prepare("INSERT INTO security_events (type, severity, source_ip, target, description, raw_data, timestamp)
                           VALUES ('twin_dir_taken_review', 'high', '', '', ?, ?, strftime('%s','now'))")
                ->execute([count($rows) . (count($rows) >= 500 ? '+' : '') . ' file(s) were quarantined by the look-alike folder rule of 4.41.2, '
-                          . 'which also took genuine library files. Check each in Quarantine and restore the genuine ones; '
+                          . 'which also took genuine library files. Check each in the list under Settings (Show the files) and restore the genuine ones; '
                           . 'nothing was restored automatically', $list]);
+        });
+
+        // SERV-149: the kit-payload rule took macOS AppleDouble metadata
+        // (__MACOSX/.../._x.woff2, about 550 bytes, no PHP). The quarantined
+        // copies are read, by content as the rule now is, and the genuine
+        // ones are listed once for the operator; nothing is restored here.
+        self::once($db, 'appledouble_taken_4421', function (PDO $db) {
+            $rows = $db->query("SELECT id, file_path, quarantine_path FROM threats WHERE status='quarantined'
+                                AND threat_name LIKE '%vault_kit_payload%' AND quarantine_path IS NOT NULL
+                                ORDER BY id LIMIT 500")->fetchAll(PDO::FETCH_ASSOC);
+            $ids = [];
+            $list = [];
+            foreach ($rows as $r) {
+                $q = (string) $r['quarantine_path'];
+                if (!is_file($q) || is_link($q) || (int) @filesize($q) > VaultKit::APPLEDOUBLE_MAX) { continue; }
+                $b = @file_get_contents($q, false, null, 0, VaultKit::APPLEDOUBLE_MAX);
+                if (is_string($b) && VaultKit::appleDoubleBytes($b)) { $ids[] = (int) $r['id']; $list[] = '#' . $r['id'] . ' ' . $r['file_path']; }
+            }
+            $db->prepare("INSERT OR REPLACE INTO settings (key,value) VALUES ('appledouble_taken_ids', ?)")->execute([json_encode($ids)]);
+            if (!$ids) { return; }
+            $db->prepare("INSERT INTO security_events (type, severity, source_ip, target, description, raw_data, timestamp)
+                          VALUES ('appledouble_taken_review', 'medium', '', '', ?, ?, strftime('%s','now'))")
+               ->execute([count($ids) . ' macOS metadata file(s) (__MACOSX/._*) were quarantined as a font payload by mistake: '
+                          . 'they hold no code. Check each in the list under Settings (Show the files) and restore them; '
+                          . 'nothing was restored automatically', implode("\n", $list)]);
         });
 
         self::once($db, 'quarantine_records_v1', function (PDO $db) {
@@ -1208,6 +1236,12 @@ class Database {
                 PRIMARY KEY (install_path, user_id)
             )");
         $db->exec("CREATE INDEX IF NOT EXISTS idx_wpas_fp ON wp_admin_state(fp)");
+        // SERV-177: what tells a cloned site from a copied hash -- the
+        // administrator's user_registered and the site's first post date.
+        $wpasCols = array_column($db->query("PRAGMA table_info(wp_admin_state)")->fetchAll(PDO::FETCH_ASSOC), 'name');
+        if (!in_array('registered', $wpasCols)) { $db->exec("ALTER TABLE wp_admin_state ADD COLUMN registered TEXT"); }
+        $wpaCols = array_column($db->query("PRAGMA table_info(wp_admin_sites)")->fetchAll(PDO::FETCH_ASSOC), 'name');
+        if (!in_array('first_post', $wpaCols)) { $db->exec("ALTER TABLE wp_admin_sites ADD COLUMN first_post TEXT"); }
         $db->exec("
             CREATE TABLE IF NOT EXISTS wp_admin_logins (
                 install_path TEXT    NOT NULL,

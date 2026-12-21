@@ -9,6 +9,7 @@ require_once __DIR__ . '/FirewallEngine.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/GoodBots.php';
+require_once __DIR__ . '/ExternalDefence.php';
 
 /**
  * ServerScrub — Firewall Module
@@ -56,8 +57,15 @@ class Firewall {
 
     // ── IP Management ─────────────────────────────────────────────────────────
 
+    /**
+     * $source: who asked, recorded in blocked_ips.source so the Firewall page
+     * can tell automatic blocks from an operator's. Every caller used to be
+     * recorded as 'manual' (SERV-121 P4: 20 Bot Shield blocks on a test
+     * server looked like the operator's own).
+     */
     public function blockIP(string $ip, string $reason = '', bool $permanent = false,
-                           int $ttl = 86400, bool $force = false): array {
+                           int $ttl = 86400, bool $force = false, string $source = 'manual'): array {
+        $source = preg_match('/^[a-z_]{1,32}$/', $source) ? $source : 'manual';
         $this->validateIP($ip);
 
         // A shared proxy is not a visitor.
@@ -143,8 +151,8 @@ class Firewall {
         $existing = Database::fetchOne("SELECT id FROM blocked_ips WHERE ip_address = ?", [$ip]);
         if ($existing) {
             Database::query(
-                "UPDATE blocked_ips SET reason=?, permanent=?, blocked_at=?, expires_at=? WHERE ip_address=?",
-                [$reason, (int)$permanent, time(), $permanent ? null : time() + $ttl, $ip]
+                "UPDATE blocked_ips SET reason=?, permanent=?, blocked_at=?, expires_at=?, source=? WHERE ip_address=?",
+                [$reason, (int)$permanent, time(), $permanent ? null : time() + $ttl, $source, $ip]
             );
         } else {
             Database::insert('blocked_ips', [
@@ -153,14 +161,20 @@ class Firewall {
                 'permanent'  => (int) $permanent,
                 'blocked_at' => time(),
                 'expires_at' => $permanent ? null : time() + $ttl,
-                'source'     => 'manual',
+                'source'     => $source,
             ]);
         }
 
 
-        $this->logEvent('block_ip', "Blocked IP $ip — $reason");
+        // CSF accepts a block in TESTING mode (exit 0) and flushes it minutes
+        // later. The caller still gets success -- the rule WAS written, and it
+        // holds once TESTING is off -- but it also gets the qualifier, so no
+        // caller can report this address as plainly blocked.
+        $enf = ExternalDefence::enforcement();
+        $this->logEvent('block_ip', ExternalDefence::qualify("Blocked IP $ip — $reason"));
         return ['success' => true, 'output' => implode("\n", $out),
-                'backend' => FirewallEngine::detect()];
+                'backend' => FirewallEngine::detect(),
+                'enforcement' => $enf['qualified'] ? $enf : null];
     }
 
     /**
@@ -235,10 +249,17 @@ class Firewall {
     }
 
     public function getBlockedIPs(int $limit = 100, int $offset = 0): array {
-        return Database::fetchAll(
+        $rows = Database::fetchAll(
             "SELECT * FROM blocked_ips ORDER BY blocked_at DESC LIMIT ? OFFSET ?",
             [$limit, $offset]
-        );
+        ) ?: [];
+        // Every row is qualified the same way, so CSF's state is read once for
+        // the page, not per row. null means no CSF TESTING qualifier applies.
+        $enf = ExternalDefence::enforcement();
+        $q   = $enf['qualified'] ? ['state' => $enf['state'], 'label' => $enf['label']] : null;
+        foreach ($rows as &$r) { $r['enforcement'] = $q; }
+        unset($r);
+        return $rows;
     }
 
     // ── Rule Management ───────────────────────────────────────────────────────
@@ -415,9 +436,47 @@ class Firewall {
     public function getCSFStatus(): array {
         // Reads what the scheduler measured. Spawning pgrep and csf --version
         // here put two process launches on a page load.
-        $csf = self::cachedOnly('csf_status', null);
-        if ($csf !== null) { return $csf; }
-        return ['installed' => file_exists(CSF_BIN), 'running' => null, 'version' => ''];
+        return self::csfStatusNow();
+    }
+
+    /**
+     * The cached CSF measurement, unless the disk has since contradicted it.
+     *
+     * install.sh takes its one firewall measurement BEFORE its CSF section
+     * installs cpanel-csf, so on exactly the servers where the TESTING
+     * qualifier matters the cache said installed=false until the scheduler's
+     * next probe. The Firewall page then read "CSF ✗ not found · blocks not
+     * enforced: CSF is in TESTING mode" -- two claims on one line that cannot
+     * both be true. The same staleness follows an operator installing or
+     * removing CSF by hand.
+     *
+     * Whether the binary exists is one stat(), so it is checked on every read.
+     * When it disagrees with the cache, `installed` comes from the disk and
+     * `running`/`version` become unknown (null / '') until the next probe,
+     * rather than carrying over a measurement of a different situation. No
+     * process is started here; pgrep and `csf --version` stay in the scheduler.
+     *
+     * @return array{installed:bool,running:?bool,version:string}
+     */
+    public static function csfStatusNow(): array
+    {
+        return self::reconcileCsfStatus(self::cachedOnly('csf_status', null),
+                                        file_exists(CSF_BIN));
+    }
+
+    /**
+     * The decision in csfStatusNow(), apart from the disk and the cache, so
+     * both directions can be tested without a csf binary on the test machine.
+     *
+     * @param mixed $cached  the decoded fwcache_csf_status, or null
+     */
+    public static function reconcileCsfStatus($cached, bool $onDisk): array
+    {
+        if (is_array($cached) && (bool) ($cached['installed'] ?? false) === $onDisk) {
+            return $cached;
+        }
+        return ['installed' => $onDisk, 'running' => null, 'version' => '',
+                'stale' => $cached !== null];
     }
 
     private function getCSFVersion(): string {
@@ -533,10 +592,46 @@ class Firewall {
         return ['iptables_rules' => $ipt, 'csf_status' => $csf];
     }
 
+    /**
+     * Is a firewall enforcing the blocks ServerScrub records? (panel review H4)
+     * The page showed "10 active rules" and "5 blocked IPs" under "CSF not
+     * found, iptables: 0 rules". Enforced only when verified: CSF installed,
+     * lfd seen running and not in TESTING; or a built-in backend with
+     * ServerScrub's table in it. Otherwise false, with the reason.
+     * @return array{enforced:bool,backend:string,reason:string}
+     */
+    public static function enforcing(): array
+    {
+        try {
+            $b = FirewallEngine::detect();
+            if ($b === 'none') {
+                return ['enforced' => false, 'backend' => $b, 'reason' => 'not enforced: no firewall found (CSF, firewalld, nftables or iptables)'];
+            }
+            if ($b === 'csf') {
+                $e = ExternalDefence::enforcement();
+                if (!empty($e['qualified'])) { return ['enforced' => false, 'backend' => $b, 'reason' => (string) $e['label']]; }
+                $run = self::csfStatusNow()['running'] ?? null;
+                if ($run !== true) {
+                    return ['enforced' => false, 'backend' => $b, 'reason' => $run === false ? 'not enforced: CSF\'s lfd is not running'
+                                                                                             : 'not verified: whether CSF\'s lfd runs has not been checked yet'];
+                }
+                return ['enforced' => true, 'backend' => $b, 'reason' => ''];
+            }
+            if (!FirewallEngine::isInitialised()) {
+                return ['enforced' => false, 'backend' => $b, 'reason' => 'not enforced: ' . $b . ' has no ServerScrub rules set up'];
+            }
+            return ['enforced' => true, 'backend' => $b, 'reason' => ''];
+        } catch (Throwable $e) {
+            return ['enforced' => false, 'backend' => '', 'reason' => 'not verified: ' . $e->getMessage()];
+        }
+    }
+
     public function getStats(): array {
-        // Three indexed counts. Nothing on this path spawns a process, opens a
-        // socket or waits on a kernel lock, so the page cannot be slow because
-        // of something else on the server.
+        // Three indexed counts. Nothing else on this path spawns a process,
+        // opens a socket or waits on a kernel lock, except enforcing(): the
+        // backend probe (systemctl is-active, nft/iptables list of our own
+        // table), cached for the request, which the "saved, not active"
+        // answer needs (panel review H4).
         $blocked  = Database::fetchOne("SELECT COUNT(*) as c FROM blocked_ips")['c'];
         $rules    = Database::fetchOne("SELECT COUNT(*) as c FROM firewall_rules WHERE enabled=1")['c'];
         $today    = mktime(0, 0, 0);
@@ -545,7 +640,8 @@ class Firewall {
         )['c'];
 
         $ipt = self::cachedOnly('iptables_rules', null);
-        $csf = self::cachedOnly('csf_status', null);
+        // Reconciled with the disk: see csfStatusNow().
+        $csf = self::csfStatusNow();
 
         return [
             'blocked_ips'   => (int) $blocked,
@@ -557,13 +653,20 @@ class Firewall {
             // firewall rules", which is a very different claim.
             'iptables_rules'   => $ipt === null ? 0 : (int) $ipt,
             'iptables_unknown' => $ipt === null || (int) $ipt < 0,
-            'csf_status'       => $csf ?? ['installed' => file_exists(CSF_BIN),
-                                           'running' => null, 'version' => ''],
+            'csf_status'       => $csf,
             'probe_age'        => self::probeAge(),
             'probe_pending'    => $ipt === null,
             // Whether port scans can be seen under this firewall, as the last
             // NetworkGuard pass found it (Shakaal 63). Null: not run yet.
             'scan_visibility'  => json_decode((string) Database::setting('ng_scan_visibility', ''), true),
+            // Whether blocked_ips / blocked_today are being enforced, as far
+            // as CSF's TESTING switch goes. Read from csf.conf with a byte
+            // cap; no process is started.
+            'enforcement'      => ExternalDefence::enforcement(),
+            // Whether blocked_ips and active_rules are in force at all, by any
+            // backend (panel review H4): false shows them as saved, not active.
+            'enforced'         => $enf = self::enforcing(),
+            'saved_only'       => !$enf['enforced'],
         ];
     }
 

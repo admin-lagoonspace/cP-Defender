@@ -25,7 +25,7 @@ cat > /tmp/wp.php <<'P'
 <?php
 $u = $_SERVER['REQUEST_URI'] ?? ''; $p = parse_url($u, PHP_URL_PATH) ?: '/';
 file_put_contents('/tmp/canary.log', ($_SERVER['HTTP_HOST'] ?? '') . '|' . $_SERVER['REQUEST_METHOD'] . '|' . $u . '|' . ($_SERVER['REDIRECT_STATUS'] ?? '-') . "\n", FILE_APPEND);
-if (preg_match('#^(/blog)?/(about-us/|checkout/|wp-admin/admin-ajax\.php)?$#', $p) || isset($_GET['wc-ajax'])) { echo "WP-OK"; exit; }
+if (preg_match('#^(/blog)?/(about-us/|checkout/|cart/|contact/|product/shirt/|wp-json/wp/v2/pages/42|wp-admin/admin-ajax\.php)?$#', $p) || isset($_GET['wc-ajax'])) { echo "WP-OK"; exit; }
 http_response_code(404); echo "WP-THEMED-404";
 P
 wpht(){ printf '# BEGIN WordPress\n<IfModule mod_rewrite.c>\nRewriteEngine On\nRewriteRule .* - [E=HTTP_AUTHORIZATION:%%{HTTP:Authorization}]\nRewriteBase %s\nRewriteRule ^index\\.php$ - [L]\nRewriteCond %%{REQUEST_FILENAME} !-f\nRewriteCond %%{REQUEST_FILENAME} !-d\nRewriteRule . %sindex.php [L]\n</IfModule>\n# END WordPress\n' $1 $1; }
@@ -67,6 +67,22 @@ for P in 8091 8092 8094; do
   pr $P a_lfi deny GET "/?pagename=templates%252f..%252f..%252fusr%252fshare%252fpear%252fpearcmd"; pr $P a_tpl deny GET "/?template=../../wp-config"
   pr $P a_missing deny GET "/no-such-page/?+config-create+/a+/tmp/b.php"; pr $P a_post deny POST "/" "file=/usr/local/lib/php/pearcmd.php"
   pr $P a_post_ajax deny POST "/wp-admin/admin-ajax.php" "pagename=a/../../x"; pr $P a_post_cc deny POST "/?+config-create+/a+/tmp/b.php" "x=1"
+done
+# #84 (4.42.1): a deny rule's first chain link ("the body is a form") marked
+# every POST as refused; WordPress's rewrite to index.php then hit the
+# error-page guard and Apache answered 403 in BOTH modes. Posts to rewritten
+# URLs -- a form on its page, Woo cart, a form plugin, Gutenberg -- must reach
+# WordPress; a real refusal on such a URL must still keep PHP out (Blocking).
+big=$(head -c 20000 /dev/zero | tr '\0' a); JH='-H Content-Type:application/json'
+for P in 8091 8092 8094; do
+  pr $P perma_form wp POST "/about-us/" "your-name=Sean+O%27Brien&your-email=sean%40example.test&your-message=Hello%2C+can+you+call+me%3F&_wpcf7=12"
+  pr $P perma_form_big wp POST "/about-us/" "your-name=Sean&your-message=$big"
+  pr $P perma_woo_add wp POST "/product/shirt/" "quantity=2&add-to-cart=12&attribute_pa_size=large&variation_id=34"
+  pr $P perma_woo_cart wp POST "/cart/" "cart%5Babc123%5D%5Bqty%5D=3&coupon_code=&update_cart=Update+cart&woocommerce-cart-nonce=0a1b2c3d4e"
+  pr $P perma_gform wp POST "/contact/" "input_1=Sean&input_2=sean%40example.test&input_3=I+need+a+quote+for+3+rooms&is_submit_1=1&gform_submit=1&gform_unique_id=&state_1=WyJbXSIsIjZkNGQ3In0%3D&gform_target_page_number_1=0"
+  pr $P perma_gutenberg wp POST "/wp-json/wp/v2/pages/42?_locale=user" '{"id":42,"title":"About","content":"<!-- wp:paragraph -->\n<p>Hi <a href=\"/x/\">our team</a></p>\n<!-- /wp:paragraph -->","status":"publish"}' "$JH -H X-HTTP-Method-Override:PUT"
+  pr $P perma_json wp POST "/about-us/" '{"name":"Sean","msg":"hello"}' "$JH"
+  pr $P perma_a_big_php $CRSEXP POST "/about-us/" "your-message=$big&x=%3C%3Fphp+system%28%24_GET%5B1%5D%29%3B"
 done
 pr 8091 blog_front wp GET "/blog/"; pr 8091 blog_missing wp404 GET "/blog/nope/"; pr 8091 blog_a_cc deny GET "/blog/?+config-create+/a+/tmp/b.php"; pr 8091 blog_a_post deny POST "/blog/" "file=/usr/share/pear/pearcmd.php"
 pr 8091 secret_noauth a401 GET "/secret/"; pr 8091 secret_auth static GET "/secret/" "" "-u tester:$BASIC"; pr 8091 secret_a_noauth a401 GET "/secret/?+config-create+/a+/tmp/b.php"; pr 8091 secret_a_auth deny GET "/secret/?+config-create+/a+/tmp/b.php" "" "-u tester:$BASIC"

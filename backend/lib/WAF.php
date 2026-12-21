@@ -418,14 +418,15 @@ class WAF {
     public static function auditLogCandidates(): array
     {
         $configured = (string) (Database::setting('waf_audit_log_override', '') ?? '');
-        $list = $configured !== '' ? [$configured] : [];
-        return array_merge($list, [
+        $list = trim($configured) !== '' ? [trim($configured)] : [];
+        // Never an empty entry: the banner printed "Looked in: ." (panel review).
+        return array_values(array_unique(array_filter(array_merge($list, [
             '/var/log/apache2/modsec_audit.log',        // EasyApache 4 (cPanel)
             '/usr/local/apache/logs/modsec_audit.log',  // older cPanel
             '/var/log/httpd/modsec_audit.log',          // RHEL-family httpd
             MODSEC_AUDIT,                               // our own config / Debian
             '/var/log/modsec/modsec_audit.log',
-        ]);
+        ]), function ($p) { return is_string($p) && trim($p) !== ''; })));
     }
 
     /**

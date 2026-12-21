@@ -3,6 +3,7 @@
 # ServerScrub — Uninstaller
 # Removes services, cron, Apache config, WHM plugin registration, firewall
 # rules, the panel port rule, data (database, logs) and the install directory.
+# With CSF as the firewall, its csf.deny entries marked "ServerScrub" stay.
 #
 # The QUARANTINE is kept unless you ask for it to go: those files are what a
 # scan took off websites, and a false positive can only be put back from there.
@@ -193,6 +194,51 @@ stop_service() {
     [[ -n "${svc_file}" && -f "${svc_file}" ]] && \
         rm -f "${svc_file}" && ok "Removed service file: ${svc_file}" || true
 }
+
+# Running scans (SERV-80). A scan worker is not part of any of our services:
+# the scheduler starts it from cron, the panel from its helper, and it leaves
+# both with setsid. Stopping the services left it running against a database
+# and a quarantine that were about to be deleted, with its clamscan beside it.
+# First through the product, which also marks the jobs stopped; then anything
+# still running whose command line is this install's scan.php, with every
+# process in its session (timeout, cpulimit, clamscan). Only sessions the
+# worker leads: a worker that could not setsid shares a session with whatever
+# started it, and that is not ours to signal, so only the worker goes.
+stop_scans() {
+    if [[ -x "${SG_CLI}" ]] && command -v timeout >/dev/null 2>&1; then
+        timeout 60 "${SG_CLI}" scan-stop-all 2>&1 | sed 's/^/  /' || true
+    fi
+    [[ -d /proc/self ]] || { warn "No /proc: cannot check for scan workers left running"; return 0; }
+    local p pid sid st me left=0 sessions=() lone=()
+    # This uninstall's own session is never touched: the grep below names
+    # the same path on its command line.
+    me=$(cat /proc/$$/stat 2>/dev/null); me=${me##*) }; me=$(echo "${me}" | awk '{print $4}')
+    for p in /proc/[0-9]*; do
+        pid=${p#/proc/}
+        tr '\0' ' ' < "${p}/cmdline" 2>/dev/null | grep -qF "${INSTALL_DIR}/backend/cron/scan.php" || continue
+        st=$(cat "${p}/stat" 2>/dev/null) || continue
+        st=${st##*) }
+        sid=$(echo "${st}" | awk '{print $4}')
+        [[ -z "${sid}" || "${sid}" == "${me}" ]] && continue
+        if [[ "${sid}" == "${pid}" ]]; then sessions+=("${sid}"); else lone+=("${pid}"); fi
+    done
+    (( ${#sessions[@]} + ${#lone[@]} == 0 )) && return 0
+    local sig
+    for sig in TERM KILL; do
+        for sid in "${sessions[@]}"; do pkill "-${sig}" -s "${sid}" 2>/dev/null || true; done
+        for pid in "${lone[@]}";     do kill "-${sig}" "${pid}" 2>/dev/null || true; done
+        sleep 1
+    done
+    # A zombie is dead, only not yet collected by its parent: not counted.
+    for sid in "${sessions[@]}"; do ps -s "${sid}" -o stat= 2>/dev/null | grep -qv '^Z' && left=$((left + 1)); done
+    for pid in "${lone[@]}";     do [[ -e "/proc/${pid}" ]] && ! grep -q ') Z ' "/proc/${pid}/stat" 2>/dev/null && left=$((left + 1)); done
+    if (( left > 0 )); then
+        warn "${left} scan worker(s) are still running after KILL: check ps for ${INSTALL_DIR}/backend/cron/scan.php"
+    else
+        ok "Stopped $(( ${#sessions[@]} + ${#lone[@]} )) scan worker(s) left running, with their clamscan"
+    fi
+}
+stop_scans
 
 stop_service "serverscrub-firewall" "/etc/systemd/system/serverscrub-firewall.service"
 stop_service "serverscrub-web"     "${WEB_SERVICE}"
@@ -390,6 +436,8 @@ section "Removing cron jobs"
 for _CRON in "${CRON_FILE}" /etc/cron.d/serverscrub "${CRON_FILE}".* /etc/cron.d/serverscrub.*; do
     [[ -f "${_CRON}" ]] && rm -f "${_CRON}" && ok "Removed ${_CRON}" || true
 done
+# Cron could have started one between the first look and now.
+stop_scans
 
 # ── 3. Remove Apache config ────────────────────────────────────────────────────
 section "Removing Apache config"

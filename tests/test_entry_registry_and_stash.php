@@ -19,6 +19,9 @@
 
 require_once __DIR__ . '/assert.php';
 $ctx = require __DIR__ . '/bootstrap.php';
+// The stash stand-in (eval of decoded request input) is written to disk by
+// nearly every case below: Docker only, like test_two_signs_cases.php.
+if (t_hostile_skip('the entry registry and its shell stash')) { return; }
 
 $sb   = str_replace('\\', '/', $ctx['sandbox']);
 $site = "$sb/home/acctr/public_html";

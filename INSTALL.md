@@ -11,7 +11,7 @@ file monitoring.
 | | |
 |---|---|
 | Access | **root** (SSH). The WHM plugin registers system-wide. |
-| OS | Any Linux. cPanel hosts are RHEL-family (AlmaLinux, CloudLinux, CentOS, RHEL). |
+| OS | AlmaLinux 8/9, Rocky Linux 8/9, Debian 12/13, Ubuntu 22.04/24.04 (what the installer is tested on; others ask before installing). cPanel hosts are RHEL-family (AlmaLinux, CloudLinux, CentOS, RHEL). |
 | PHP | 7.4 or newer, with `sqlite3` and `pdo` |
 | Tools | `curl` or `wget`, and `unzip` — the installer fetches these if missing |
 | Disk | ~50 MB, plus room for quarantine and logs |
@@ -64,7 +64,7 @@ Sign in with your existing WHM credentials — no separate account.
 
 **Standalone Linux**
 
-> `http://your-server-ip:31150`
+> From your computer: `ssh -N -L 31150:127.0.0.1:31150 root@your-server`, then open `http://localhost:31150/`. Since 4.41.1 a new install answers on 127.0.0.1 only; `serverscrub panel` shows the address.
 
 The installer prints the admin username and password when it finishes. If you
 did not choose a password it generates one and shows it in a box at the end —

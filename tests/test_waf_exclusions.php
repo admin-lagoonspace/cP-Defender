@@ -247,3 +247,20 @@ t_eq(3, substr_count($cli, 'WAFInstaller::reapplyConfig()'),
 t_ok(strpos($cli, 'setMode(WAFInstaller::currentMode())') === false,
      'and none of them passes currentMode() straight back into setMode(), '
    . 'which is what produced "Invalid mode" from a value the CLI generated');
+
+// ── Shakaal 4.42.1 #73: excluding a CRS libinjection rule excludes its stand-in ──
+// Past 16 KB of upload form text, 30105/30106 do the work of 941100/942100.
+// Without this, an operator's exclusion for 941100 on /shop would stop working
+// the moment a form on /shop carried 17 KB of text.
+foreach (WAFExclusions::all() as $r) { WAFExclusions::remove((int) $r['id']); }
+WAFExclusions::add('941100');
+WAFExclusions::add('942100', '', '/shop');
+WAFExclusions::add('941110', 'example.com');
+$tw = WAFExclusions::render();
+t_ok((bool) preg_match('/^\s*SecRuleRemoveById 941100\n\s*SecRuleRemoveById 30105$/m', $tw),
+     'a server-wide 941100 exclusion also removes 30105, its stand-in for large uploads');
+t_contains($tw, 'ctl:ruleRemoveById=942100,ctl:ruleRemoveById=30106',
+     'a path exclusion of 942100 also removes 30106 on that path');
+t_ok(strpos($tw, '941110,ctl:ruleRemoveById=30105') === false,
+     'a CRS rule with no stand-in removes only itself');
+foreach (WAFExclusions::all() as $r) { WAFExclusions::remove((int) $r['id']); }

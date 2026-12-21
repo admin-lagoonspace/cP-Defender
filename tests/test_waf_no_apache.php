@@ -52,6 +52,12 @@ $ran = [];
 $r = WAFInstaller::install();
 t_ok(empty($r['success']) && strpos((string) ($r['error'] ?? ''), 'modsecurity-crs') !== false, 'an install asked for anyway is refused, naming the package');
 t_ok(strpos((string) ($r['error'] ?? ''), 'Re-apply') === false, 'without the advice to re-apply, which fails the same way');
+// SERV-120: the refusal said "this is planned for 4.41.1" while 4.41.1 was
+// live and still refusing. Messages promise no version.
+foreach (['card' => (string) $s['claim'], 'refusal' => (string) ($r['error'] ?? '')] as $where => $msg) {
+    t_ok(stripos($msg, 'planned') === false && !preg_match('/\b\d+\.\d+\.\d+\b/', $msg),
+         "the $where promises no release: a version named here goes stale the day it ships");
+}
 t_eq([], array_values(array_filter($ran, function ($c) { return (bool) preg_match('/\b(?:apt-get|dnf|yum|apache2ctl|apachectl)\b/', $c); })), 'and Apache is not touched');
 
 WAFInstaller::setRoot(null); WAFInstaller::setRunner(null); WAFInstaller::setConfDir(null);

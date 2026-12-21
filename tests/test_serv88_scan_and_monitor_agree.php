@@ -116,7 +116,7 @@ t_eq($want(array_merge($bad, ["$W/late"])), $rows('attack_toolkit_dir'), 'the Cl
 $py = $mk("$sb/q.py", "import sys, os, importlib.util\nos.environ['SG_ROOT'] = sys.argv[2]\n"
     . "s = importlib.util.spec_from_file_location('m', sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
     . "for p in sys.argv[3:]:\n    m._toolkit_q.clear(); m.toolkit_note(p); print('Q' + ','.join(os.path.basename(d) for d in m._toolkit_q))\n");
-$bin = is_file($ctx['repo'] . '/python/python.exe') ? $ctx['repo'] . '/python/python.exe' : 'python3';
+$bin = (t_python() ?? 'python3');
 $o = []; exec(implode(' ', array_map('escapeshellarg', [$bin, $py, $ctx['repo'] . '/backend/daemon/monitor.py', $sb, "$W/zzq9/.htaccess", "$W/zzq9/a.pl",
     "$W/tools/a.pl", "$W/cgi-bin/a.pl", "$W/cgi-bin/.htaccess", "$W/static/a.css"])) . ' 2>&1', $o);
 t_eq(['Qzzq9', 'Qzzq9', 'Q', 'Q', 'Q', 'Qstatic'], $o, 'the .htaccess or the script last: the folder is judged; nothing for a cgi-bin or a folder nothing runs in');

@@ -86,7 +86,7 @@ class CrossAccount
         }
         if ($conf === null) {
             return is_dir("$r/etc/nginx")
-                ? ['state' => 'na', 'detail' => 'This server runs nginx without Apache: Apache\'s link protection does not apply']
+                ? self::nginx()
                 : ['state' => 'unknown', 'detail' => 'No Apache configuration was found, so whether links between accounts are followed could not be determined'];
         }
         $seen = [];
@@ -94,6 +94,11 @@ class CrossAccount
         // ServerRoot: /etc/apache2 for cPanel's conf/httpd.conf, /etc/httpd for
         // the distribution's, /etc/apache2 for Debian's apache2.conf.
         $server = substr($conf, -strlen('/apache2.conf')) === '/apache2.conf' ? dirname($conf) : dirname($conf, 2);
+        // SymlinkProtect is cPanel's (SERV-90); the distribution's Apache has
+        // no such directive, so it is judged from Options instead.
+        if (substr($conf, -strlen('/etc/apache2/conf/httpd.conf')) !== '/etc/apache2/conf/httpd.conf') {
+            return self::plainApache($conf, $server);
+        }
         $err = self::readConf($conf, $server, $seen, $vals);
         if ($err !== '') {
             return ['state' => 'unknown', 'detail' => 'Apache\'s configuration could not be read (' . $err . '), so this could not be determined'];
@@ -105,6 +110,243 @@ class CrossAccount
         $more = count(array_unique($vals)) > 1
             ? ' It is set ' . count($vals) . ' times with different values; the last one Apache reads applies.' : '';
         return ['state' => $last === 'on' ? 'on' : 'off', 'detail' => 'SymlinkProtect ' . ucfirst($last) . ' in Apache\'s configuration.' . $more];
+    }
+
+    /** Config lines read for plain Apache or nginx, all files together. */
+    public const MAX_CONF_LINES = 200000;
+
+    /**
+     * Plain Apache (SERV-163): there is no SymlinkProtect outside cPanel, so
+     * the page said "off" whatever the server did. Judged instead from the
+     * Options each site folder gets: protected where FollowSymLinks is off or
+     * SymLinksIfOwnerMatch is on. Server, VirtualHost and <Directory> Options
+     * are merged as Apache does, shortest path first, from its default
+     * (FollowSymLinks). A regex section, Options where this cannot follow
+     * them, or a folder named with a variable: unknown, never a guess.
+     * @return array{state:string,detail:string}
+     */
+    private static function plainApache(string $conf, string $server): array
+    {
+        $seen = []; $lines = [];
+        $err = self::confLines($conf, $server, $seen, $lines, '#^Include(?:Optional)?\s+"?([^"\s]+)"?#i');
+        if ($err !== '') {
+            return ['state' => 'unknown', 'detail' => 'Apache\'s configuration could not be read (' . $err . '), so this could not be determined'];
+        }
+        $top = []; $vh = []; $dirs = []; $stack = []; $mainRoot = ''; $userDir = '';
+        $why = function (string $s): array {
+            return ['state' => 'unknown', 'detail' => 'Apache\'s configuration ' . $s . ', so whether links between accounts are followed could not be determined'];
+        };
+        foreach ($lines as $l) {
+            if (preg_match('#^</\s*([A-Za-z]+)#', $l, $m)) {
+                $t = array_pop($stack);
+                if ($t !== null && $t['tag'] === 'directory' && isset($t['dir'])) { $dirs[] = $t['dir']; }
+                continue;
+            }
+            if (preg_match('#^<\s*([A-Za-z]+)\s*([^>]*)>#', $l, $m)) {
+                $tag = strtolower($m[1]); $arg = trim($m[2], " \t\"'");
+                $e = ['tag' => $tag];
+                if ($tag === 'virtualhost') { $vh[] = ['root' => '', 'name' => $arg, 'ops' => []]; $e['vh'] = count($vh) - 1; }
+                if ($tag === 'directory') {
+                    if ($arg === '' || $arg[0] === '~') { $e['regex'] = true; }
+                    else { $e['dir'] = ['path' => rtrim($arg, '/') ?: '/', 'ops' => [], 'ao' => null, 'n' => count($dirs) + count($stack)]; }
+                }
+                if ($tag === 'directorymatch') { $e['regex'] = true; }
+                $stack[] = $e;
+                continue;
+            }
+            $in = array_values(array_filter($stack, function ($e) { return !in_array($e['tag'], ['ifmodule', 'ifdefine', 'ifversion'], true); }));
+            $cur = $in ? $in[count($in) - 1] : null;
+            if (preg_match('#^Options\s+(.+)$#i', $l, $m)) {
+                $ops = preg_split('/\s+/', trim($m[1])) ?: [];
+                if ($cur === null) { $top[] = $ops; continue; }
+                if ($cur['tag'] === 'virtualhost') { $vh[$cur['vh']]['ops'][] = $ops; continue; }
+                if ($cur['tag'] === 'directory' && empty($cur['regex'])) {
+                    $k = count($stack) - 1;
+                    while ($stack[$k]['tag'] !== 'directory') { $k--; }
+                    $stack[$k]['dir']['ops'][] = $ops;
+                    continue;
+                }
+                // Apache ignores the link options inside <Location>; elsewhere
+                // (<Files>, regex sections) only a line that touches them matters.
+                if (in_array($cur['tag'], ['location', 'locationmatch'], true)) { continue; }
+                if (!preg_match('/(FollowSymLinks|SymLinksIfOwnerMatch|\bAll\b|\bNone\b)/i', $m[1]) && preg_match('/^[+-]/', trim($m[1]))) { continue; }
+                return $why('sets the link options inside <' . $cur['tag'] . '>');
+            }
+            if (preg_match('#^AllowOverride\s+(.+)$#i', $l, $m) && $cur !== null && $cur['tag'] === 'directory' && empty($cur['regex'])) {
+                $k = count($stack) - 1;
+                while ($stack[$k]['tag'] !== 'directory') { $k--; }
+                $stack[$k]['dir']['ao'] = trim($m[1]);
+                continue;
+            }
+            if (preg_match('#^DocumentRoot\s+"?([^"\s]+)"?#i', $l, $m)) {
+                $vi = null;
+                foreach ($stack as $e) { if (isset($e['vh'])) { $vi = $e['vh']; } }
+                if ($vi === null) { $mainRoot = $m[1]; } else { $vh[$vi]['root'] = $m[1]; }
+                continue;
+            }
+            if (preg_match('#^ServerName\s+"?([^"\s]+)#i', $l, $m)) {
+                foreach ($stack as $e) { if (isset($e['vh'])) { $vh[$e['vh']]['name'] = $m[1]; } }
+                continue;
+            }
+            if ($cur === null && preg_match('#^UserDir\s+(\S+)#i', $l, $m)) { $userDir = trim($m[1], '"'); }
+        }
+        $roots = [];
+        foreach ($vh as $v) { if ($v['root'] !== '') { $roots[] = ['path' => $v['root'], 'name' => $v['name'], 'ops' => $v['ops']]; } }
+        if (!$roots && $mainRoot !== '') { $roots[] = ['path' => $mainRoot, 'name' => 'the main server', 'ops' => []]; }
+        if ($userDir !== '' && strcasecmp($userDir, 'disabled') !== 0 && strcasecmp($userDir, 'enabled') !== 0 && $userDir[0] !== '/') {
+            $roots[] = ['path' => '/home/*/' . $userDir, 'name' => 'UserDir', 'ops' => []];
+        }
+        if (!$roots) { return $why('names no site folder (DocumentRoot)'); }
+        $open = [];
+        foreach ($roots as $r) {
+            $d = rtrim($r['path'], '/') ?: '/';
+            if (strpos($d, '${') !== false || strpos($d, '$') !== false) { return $why('names a site folder with a variable (' . $d . ')'); }
+            $f = ['follow' => true, 'owner' => false];
+            foreach (array_merge($top, $r['ops']) as $ops) { $f = self::applyOptions($f, $ops); }
+            $hit = array_values(array_filter($dirs, function ($x) use ($d) { return self::dirCovers($x['path'], $d); }));
+            usort($hit, function ($a, $b) {
+                return [substr_count($a['path'], '/'), $a['n']] <=> [substr_count($b['path'], '/'), $b['n']];
+            });
+            $ao = 'None';   // Apache 2.4's default
+            foreach ($hit as $x) {
+                foreach ($x['ops'] as $ops) { $f = self::applyOptions($f, $ops); }
+                if ($x['ao'] !== null) { $ao = $x['ao']; }
+            }
+            if ($f['follow'] && !$f['owner']) { $open[] = $r['name'] . ' (' . $d . ')'; }
+            // A site's own .htaccess may switch FollowSymLinks back on when
+            // AllowOverride lets it set Options: the account decides, not the server.
+            elseif (self::overrideFollows($ao)) { $open[] = $r['name'] . ' (' . $d . ', its .htaccess may turn FollowSymLinks on: AllowOverride ' . $ao . ')'; }
+        }
+        if ($open) {
+            return ['state' => 'off', 'server' => 'apache', 'detail' => 'Apache follows links in ' . count($open) . ' of ' . count($roots) . ' site folder(s) without checking the owner (FollowSymLinks): '
+                    . implode(', ', array_slice($open, 0, 3)) . (count($open) > 3 ? ', and ' . (count($open) - 3) . ' more' : '')];
+        }
+        return ['state' => 'on', 'detail' => 'In Apache\'s configuration every site folder (' . count($roots) . ') has FollowSymLinks off or SymLinksIfOwnerMatch on'];
+    }
+
+    /** One Options line applied to {follow, owner}: bare words replace, +/- modify. */
+    private static function applyOptions(array $f, array $ops): array
+    {
+        $rel = $ops && ($ops[0][0] === '+' || $ops[0][0] === '-');
+        if (!$rel) { $f = ['follow' => false, 'owner' => false]; }
+        foreach ($ops as $o) {
+            $sign = ($o[0] === '+' || $o[0] === '-') ? $o[0] : '+';
+            $w = strtolower(ltrim($o, '+-'));
+            $on = $sign === '+';
+            if ($w === 'followsymlinks' || $w === 'all') { $f['follow'] = $on; }
+            elseif ($w === 'symlinksifownermatch') { $f['owner'] = $on; }
+            elseif ($w === 'none' && !$rel) { $f = ['follow' => false, 'owner' => false]; }
+        }
+        return $f;
+    }
+
+    /** Does AllowOverride $v let a .htaccess turn FollowSymLinks on? */
+    private static function overrideFollows(string $v): bool
+    {
+        foreach (preg_split('/\s+/', strtolower(trim($v))) ?: [] as $t) {
+            if ($t === 'all' || $t === 'options') { return true; }
+            if (strpos($t, 'options=') === 0 && preg_match('/(^|[=,])(followsymlinks|all)(,|$)/', $t)) { return true; }
+        }
+        return false;
+    }
+
+    /** Does <Directory $p> (wildcards allowed) apply to folder $d? */
+    private static function dirCovers(string $p, string $d): bool
+    {
+        if ($p === '/') { return true; }
+        $pp = explode('/', trim($p, '/')); $dp = explode('/', trim($d, '/'));
+        if (count($pp) > count($dp)) { return false; }
+        return fnmatch(implode('/', $pp), implode('/', array_slice($dp, 0, count($pp))), FNM_PATHNAME);
+    }
+
+    /**
+     * nginx (SERV-163): on where every server has disable_symlinks on or
+     * if_not_owner (its own, else the http block's); nginx's default is off.
+     * A location that sets it otherwise, or a config that cannot be read: unknown.
+     * @return array{state:string,detail:string}
+     */
+    private static function nginx(): array
+    {
+        $r = self::root();
+        $conf = "$r/etc/nginx/nginx.conf";
+        if (!is_file($conf)) {
+            return ['state' => 'unknown', 'detail' => 'nginx is installed but /etc/nginx/nginx.conf was not found, so this could not be determined'];
+        }
+        $seen = []; $lines = [];
+        $err = self::confLines($conf, "$r/etc/nginx", $seen, $lines, '#^include\s+"?([^";\s]+)"?\s*;#i');
+        if ($err !== '') {
+            return ['state' => 'unknown', 'detail' => 'nginx\'s configuration could not be read (' . $err . '), so this could not be determined'];
+        }
+        $text = implode("\n", $lines);
+        $stack = []; $http = null; $servers = []; $tok = '';
+        foreach (preg_split('/([{};])/', $text, -1, PREG_SPLIT_DELIM_CAPTURE) ?: [] as $p) {
+            if ($p === '{') {
+                $w = strtolower((string) strtok(trim($tok), " \t\n"));
+                $stack[] = $w;
+                if ($w === 'server' && in_array('http', $stack, true)) { $servers[] = ['val' => null, 'name' => '', 'loc' => false]; }
+                $tok = ''; continue;
+            }
+            if ($p === '}') { array_pop($stack); $tok = ''; continue; }
+            if ($p !== ';') { $tok .= $p; continue; }
+            $d = preg_split('/\s+/', trim($tok)) ?: []; $tok = '';
+            $key = strtolower($d[0] ?? '');
+            $here = $stack ? end($stack) : '';
+            $inServer = in_array('server', $stack, true) && $servers;
+            if ($key === 'disable_symlinks') {
+                $v = strtolower($d[1] ?? '');
+                if ($here === 'http') { $http = $v; }
+                elseif ($here === 'server' && $inServer) { $servers[count($servers) - 1]['val'] = $v; }
+                elseif ($inServer) { $servers[count($servers) - 1]['loc'] = true; }
+            } elseif ($key === 'server_name' && $here === 'server' && $inServer) {
+                $servers[count($servers) - 1]['name'] = (string) ($d[1] ?? '');
+            }
+        }
+        if (!$servers) {
+            return ['state' => 'unknown', 'detail' => 'nginx\'s configuration has no server block that this could read, so this could not be determined'];
+        }
+        $open = []; $loc = [];
+        foreach ($servers as $i => $s) {
+            $name = $s['name'] !== '' ? $s['name'] : 'server ' . ($i + 1);
+            if ($s['loc']) { $loc[] = $name; }
+            if (!in_array($s['val'] ?? $http ?? 'off', ['on', 'if_not_owner'], true)) { $open[] = $name; }
+        }
+        if ($open) {
+            return ['state' => 'off', 'server' => 'nginx', 'detail' => 'nginx follows links without checking the owner in ' . count($open) . ' of ' . count($servers)
+                    . ' server(s) (disable_symlinks off, nginx\'s default): ' . implode(', ', array_slice($open, 0, 3)) . (count($open) > 3 ? ', and ' . (count($open) - 3) . ' more' : '')];
+        }
+        if ($loc) {
+            return ['state' => 'unknown', 'detail' => 'nginx sets disable_symlinks inside a location in ' . implode(', ', array_slice($loc, 0, 3)) . ', so this could not be determined for every folder'];
+        }
+        return ['state' => 'on', 'detail' => 'In nginx\'s configuration every server (' . count($servers) . ') has disable_symlinks on or if_not_owner'];
+    }
+
+    /** Non-comment lines in load order, following includes; '' or why not. */
+    private static function confLines(string $file, string $server, array &$seen, array &$lines, string $inc): string
+    {
+        if (isset($seen[$file])) { return ''; }
+        if (count($seen) >= self::MAX_CONF) { return 'more than ' . self::MAX_CONF . ' files'; }
+        $seen[$file] = true;
+        $c = @file_get_contents($file, false, null, 0, 2097152);
+        if ($c === false) { return 'cannot read ' . self::shown($file); }
+        $c = preg_replace('/\\\\\r?\n/', ' ', $c);
+        foreach (preg_split('/\r\n|\r|\n/', (string) $c) ?: [] as $line) {
+            $l = trim($line);
+            if ($l === '' || $l[0] === '#') { continue; }
+            if (count($lines) >= self::MAX_CONF_LINES) { return 'more than ' . self::MAX_CONF_LINES . ' lines'; }
+            if (preg_match($inc, $l, $m)) {
+                $pat = $m[1][0] === '/' ? self::root() . $m[1] : $server . '/' . $m[1];
+                $hits = glob($pat) ?: [];
+                if (!$hits && strpbrk($m[1], '*?[') === false && stripos($l, 'includeoptional') !== 0) { return 'cannot read ' . self::shown($pat); }
+                sort($hits);
+                foreach ($hits as $h) {
+                    if (is_dir($h)) { continue; }
+                    if (($e = self::confLines($h, $server, $seen, $lines, $inc)) !== '') { return $e; }
+                }
+                continue;
+            }
+            $lines[] = preg_replace('/\s+#.*$/', '', $l);
+        }
+        return '';
     }
 
     /** Collect SymlinkProtect values in load order, following Include/IncludeOptional. '' or why not. */

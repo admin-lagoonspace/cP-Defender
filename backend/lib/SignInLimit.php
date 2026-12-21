@@ -79,8 +79,15 @@ class SignInLimit
      * timeout (finding 48): a migration, a scan's writes or a prune switched
      * the limit off for the whole internet. The refusal is not a failure, so
      * it cannot hold the owner out once the database answers again; and the
-     * SSH tunnel (uid:N, told apart by the kernel) stays open.
+     * SSH tunnel stays open: root's, uid:0, the one the install and the
+     * docs tell the owner to open (ssh -N -L ... root@server). Any other
+     * account on this machine is refused like an address (finding 50): a web
+     * shell as a site user reached 127.0.0.1 and got the owner's uncounted
+     * tries for as long as the lock lasted.
      */
+    /** The owner's SSH tunnel as the kernel names it: root's connection. */
+    public const TUNNEL = 'uid:0';
+
     public static function claim(string $ip, string $user): int
     {
         self::$uncounted = '';
@@ -125,7 +132,7 @@ class SignInLimit
             return 0;
         } catch (Throwable $e) {
             try { $db->exec('ROLLBACK'); } catch (Throwable $x) { }
-            if (strpos($addr, 'uid:') === 0) {
+            if ($addr === self::TUNNEL) {
                 // A full disk is when the owner needs the panel: through the
                 // tunnel, slow, not shut.
                 Logger::warn('Failed sign-ins could not be counted (tunnel try allowed, slowed): ' . $e->getMessage());

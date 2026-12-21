@@ -21,7 +21,7 @@
  *                           never edited (high).
  *   cron_php_daemon_process a php process running such a file, parent PID 1:
  *                           reported with PID and owner, never killed (high).
- * Bounds: /var/spool/cron only, 1,000 files of 64 KB; one /proc pass of argv
+ * Bounds: /var/spool/cron and Debian's /var/spool/cron/crontabs only, 1,000 files of 64 KB; one /proc pass of argv
  * per scan; 1 MB of a file. Unreadable crontabs or /proc: "not checked".
  * Mirrored by cron_daemon_*() in backend/daemon/monitor.py.
  */
@@ -104,43 +104,59 @@ class CronDaemon
     /**
      * Crontab lines that run php on a hidden hex file. Remembers the targets.
      * @param string[]|null $users only these crontabs (null: all)
-     * @return array{checked:bool,hits:array<int,array{crontab:string,user:string,line:string,target:string}>}
+     * Both layouts (SERV-162): RHEL keeps a user's crontab at <spool>/<user>,
+     * Debian and Ubuntu at <spool>/crontabs/<user>. Only the first was read,
+     * so on Debian nothing was read and the scan still said "checked".
+     * A layout that cannot be listed, a crontab that cannot be read, or more
+     * than CRON_FILES of them is named in not_checked, and checked is false.
+     * @return array{checked:bool,not_checked:string[],hits:array<int,array{crontab:string,user:string,line:string,target:string}>}
      */
     public static function crontabs(?array $users = null, string $dir = ''): array
     {
-        $dir = $dir !== '' ? $dir : (getenv('SG_CRON_SPOOL') ?: '/var/spool/cron');
+        $dir = rtrim($dir !== '' ? $dir : (getenv('SG_CRON_SPOOL') ?: '/var/spool/cron'), '/');
+        $hits = []; $n = 0; $miss = [];
         // No spool at all is no crontab to find; one that cannot be listed is not checked.
-        if (!file_exists($dir)) { return ['checked' => true, 'hits' => []]; }
-        $names = @scandir($dir);
-        if ($names === false) { return ['checked' => false, 'hits' => []]; }
-        $hits = []; $n = 0;
-        foreach ($names as $u) {
-            if ($u === '.' || $u === '..' || ($users !== null && !in_array($u, $users, true))) { continue; }
-            if (++$n > self::CRON_FILES) { break; }
-            $f = "$dir/$u";
-            if (is_link($f) || !is_file($f)) { continue; }
-            $txt = (string) @file_get_contents($f, false, null, 0, self::CRON_BYTES);
-            foreach (preg_split('/\R/', $txt) ?: [] as $line) {
-                $t = trim($line);
-                if ($t === '' || $t[0] === '#') { continue; }
-                $target = '';
-                if (preg_match(self::CRON_LINE, $t, $m) && preg_match(self::PLACE, $m[1])) {
-                    $target = $m[1];
-                } elseif (preg_match(self::CRON_REL, $t, $m)) {
-                    $home = '/home/' . $u;
-                    $d = $m[1] === '' || $m[1] === '~' || $m[1] === '$HOME' ? $home
-                       : (strpos($m[1], '~/') === 0 ? $home . substr($m[1], 1) : ($m[1][0] === '/' ? $m[1] : $home . '/' . $m[1]));
-                    $cand = rtrim($d, '/') . '/' . $m[2];
-                    if (preg_match(self::PLACE, $cand)) { $target = $cand; }
-                }
-                if ($target !== '') {
-                    $hits[] = ['crontab' => $f, 'user' => $u, 'line' => substr($t, 0, 300), 'target' => $target];
-                    self::$targets[$target] = substr($t, 0, 300);
-                }
+        foreach ([$dir, "$dir/crontabs"] as $layout) {
+            if (!file_exists($layout)) { continue; }
+            $names = is_dir($layout) ? @scandir($layout) : false;
+            if ($names === false) { $miss[] = $layout; continue; }
+            foreach ($names as $u) {
+                if ($u === '.' || $u === '..' || ($users !== null && !in_array($u, $users, true))) { continue; }
+                $f = "$layout/$u";
+                if (is_link($f) || !is_file($f)) { continue; }
+                if (++$n > self::CRON_FILES) { $miss[] = "$layout: more than " . self::CRON_FILES . ' crontabs'; break 2; }
+                $txt = @file_get_contents($f, false, null, 0, self::CRON_BYTES);
+                if ($txt === false) { $miss[] = $f; continue; }
+                $hits = array_merge($hits, self::crontabHits($f, $u, $txt));
             }
         }
         if (count(self::$targets) > 5000) { self::$targets = array_slice(self::$targets, -2500, null, true); }
-        return ['checked' => true, 'hits' => $hits];
+        return ['checked' => !$miss, 'not_checked' => $miss, 'hits' => $hits];
+    }
+
+    /** The lines of one crontab that run php on a hidden hex file. */
+    private static function crontabHits(string $f, string $u, string $txt): array
+    {
+        $hits = [];
+        foreach (preg_split('/\R/', $txt) ?: [] as $line) {
+            $t = trim($line);
+            if ($t === '' || $t[0] === '#') { continue; }
+            $target = '';
+            if (preg_match(self::CRON_LINE, $t, $m) && preg_match(self::PLACE, $m[1])) {
+                $target = $m[1];
+            } elseif (preg_match(self::CRON_REL, $t, $m)) {
+                $home = '/home/' . $u;
+                $d = $m[1] === '' || $m[1] === '~' || $m[1] === '$HOME' ? $home
+                   : (strpos($m[1], '~/') === 0 ? $home . substr($m[1], 1) : ($m[1][0] === '/' ? $m[1] : $home . '/' . $m[1]));
+                $cand = rtrim($d, '/') . '/' . $m[2];
+                if (preg_match(self::PLACE, $cand)) { $target = $cand; }
+            }
+            if ($target !== '') {
+                $hits[] = ['crontab' => $f, 'user' => $u, 'line' => substr($t, 0, 300), 'target' => $target];
+                self::$targets[$target] = substr($t, 0, 300);
+            }
+        }
+        return $hits;
     }
 
     /**
@@ -246,6 +262,36 @@ class CronDaemon
         }
         closedir($h);
         return $hit;
+    }
+
+    /**
+     * Does a process hit belong in a scan of these accounts?
+     *
+     * Shakaal 31 (18 Dec 2026): a per-account scan kept only processes whose
+     * file sat in a scanned home or whose owner was a scanned account, so
+     * `php /dev/shm/.<hex>` run by root, parent PID 1, was in the full scan
+     * and in no account's quick scan. A process outside every home and owned
+     * by root, a system user or an owner that cannot be named belongs to no
+     * account, so every scan that looks reports it. Another account's file or
+     * another account's process stays out: one customer's scan must not name
+     * a second customer.
+     *
+     * @param string[]|null $users scanned accounts (null: the whole server)
+     * @param callable(int):?array $owner uid => ['name'=>..,'dir'=>..] or null
+     */
+    public static function inScope(array $hit, ?array $users, callable $owner): bool
+    {
+        if ($users === null) { return true; }
+        $target = str_replace('\\', '/', (string) $hit['target']);
+        $pw = (int) $hit['uid'] >= 0 ? $owner((int) $hit['uid']) : null;
+        $name = (string) ($pw['name'] ?? '');
+        if (preg_match('#^/home\d*/([^/]+)(/|$)#', $target, $m)) {
+            return in_array($m[1], $users, true) || in_array($name, $users, true);
+        }
+        if ($name !== '' && in_array($name, $users, true)) { return true; }
+        if ((int) $hit['uid'] === 0) { return true; }
+        // Owned by another account (its home is under /home*): that account's scan reports it.
+        return !($pw && preg_match('#^/home\d*/[^/]+/?$#', str_replace('\\', '/', (string) ($pw['dir'] ?? ''))));
     }
 
     /** Tests only. */

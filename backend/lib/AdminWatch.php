@@ -298,6 +298,7 @@ class AdminWatch
             $read = $this->readAdmins($pdo, $cfg);
             $logins = $this->readSessions($pdo, $cfg, array_keys($read['admins']));
             $active = $this->activePlugins($pdo, $cfg);
+            $first  = $this->firstPost($pdo, $cfg);
         } catch (Throwable $e) {
             $pdo = null;
             return $fail('database not readable: ' . self::clean($e->getMessage()));
@@ -313,8 +314,8 @@ class AdminWatch
             Database::query("UPDATE wp_admin_sites SET status = 'ok', last_ok_at = ?, last_try_at = ?,
                                last_error = NULL, admin_count = ?, db_name = ?, prefix = ?,
                                baseline_at = COALESCE(baseline_at, ?), missing_since = NULL,
-                               cpanel_user = ?, seconds = ? WHERE install_path = ?",
-                            [$now, $now, $read['total'], $cfg['db'], $cfg['prefix'], $now, $user, round($secs, 2), $root]);
+                               cpanel_user = ?, seconds = ?, first_post = ? WHERE install_path = ?",
+                            [$now, $now, $read['total'], $cfg['db'], $cfg['prefix'], $now, $user, round($secs, 2), $first, $root]);
             Database::get()->exec('COMMIT');
         } catch (Throwable $e) {
             try { Database::get()->exec('ROLLBACK'); } catch (Throwable $x) {}
@@ -390,6 +391,22 @@ class AdminWatch
         foreach ($admins as &$a) { $a['roles'] = implode(',', array_unique($a['roles'])); }
         unset($a);
         return ['admins' => array_slice($admins, 0, self::MAX_ADMINS, true), 'total' => $total];
+    }
+
+    /**
+     * The date of the site's first post (lowest ID; the primary key, so one
+     * row read). WordPress writes it at install, so a cloned site keeps it.
+     * '' when it cannot be read: then nothing is called a clone (SERV-177).
+     */
+    private function firstPost(PDO $pdo, array $cfg): string
+    {
+        try {
+            $st = $pdo->query("SELECT post_date FROM `{$cfg['prefix']}posts` ORDER BY ID LIMIT 1");
+            $d = $st ? (string) ($st->fetchColumn() ?: '') : '';
+        } catch (Throwable $e) {
+            return '';
+        }
+        return preg_match('/^[1-9]\d{3}-\d\d-\d\d \d\d:\d\d:\d\d$/', $d) ? $d : '';
     }
 
     /** Role names whose capabilities include managing users, read textually from {prefix}user_roles. */
@@ -748,44 +765,70 @@ class AdminWatch
     {
         if (!$o) {
             Database::query('INSERT OR REPLACE INTO wp_admin_state (install_path, user_id, login, email, roles, fp, fmt,
-                               prev_fp, prev_email, first_seen, last_seen, pass_changed_at, email_changed_at)
-                             VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL, NULL)',
-                            [$root, $a['id'], $a['login'], $a['email'], $a['roles'], $fp, $fmt, $prevEmail, $now, $now]);
+                               prev_fp, prev_email, first_seen, last_seen, pass_changed_at, email_changed_at, registered)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL, NULL, ?)',
+                            [$root, $a['id'], $a['login'], $a['email'], $a['roles'], $fp, $fmt, $prevEmail, $now, $now,
+                             (string) ($a['registered'] ?? '')]);
             return;
         }
         Database::query('UPDATE wp_admin_state SET login = ?, email = ?, roles = ?, fp = ?, fmt = ?,
                            prev_fp = CASE WHEN fp <> ? THEN fp ELSE prev_fp END,
                            prev_email = COALESCE(?, prev_email), last_seen = ?,
                            pass_changed_at = COALESCE(?, pass_changed_at),
-                           email_changed_at = COALESCE(?, email_changed_at)
+                           email_changed_at = COALESCE(?, email_changed_at), registered = ?
                          WHERE install_path = ? AND user_id = ?',
                         [$a['login'], $a['email'], $a['roles'], $fp, $fmt, $fp, $prevEmail, $now,
-                         $passAt, $emailAt, $root, $a['id']]);
+                         $passAt, $emailAt, (string) ($a['registered'] ?? ''), $root, $a['id']]);
     }
 
     /**
      * The same hash on administrators of two or more sites. A salted hash is
-     * unique: identical ones were copied. Copies inside one hosting account
-     * with the same login and email are a staging copy -- high. Anything else
-     * is critical. One alert per group, naming every site.
+     * unique: identical ones were copied. One alert per group, naming every site.
+     *
+     * A cloned site (SERV-177) -- the same user row (ID, login, email,
+     * user_registered) and the same first post date on every site, a normal
+     * salted hash, never seen to change -- is low: prod raised 20 alerts, 12
+     * critical, for staging and client copies, each with lock advice. It is
+     * still critical when any of that differs, when a hash is MD5 (written
+     * into the database, not by WordPress), or when a hash was seen to change
+     * into the shared value: the 13 Dec stolen-database-password pattern.
+     * Copies inside one hosting account with the same login and email, and
+     * no clone evidence, stay high.
      */
     public function sharedHashes(): void
     {
         $groups = Database::fetchAll('SELECT fp, COUNT(DISTINCT install_path) AS n FROM wp_admin_state
                                        WHERE fmt <> \'empty\' GROUP BY fp HAVING n >= 2 LIMIT 200');
         foreach ($groups as $g) {
-            $rows = Database::fetchAll('SELECT s.install_path, s.user_id, s.login, s.email, w.cpanel_user
+            $rows = Database::fetchAll('SELECT s.install_path, s.user_id, s.login, s.email, s.registered, s.fmt,
+                                               s.pass_changed_at, w.cpanel_user, w.first_post
                                           FROM wp_admin_state s JOIN wp_admin_sites w ON w.install_path = s.install_path
                                          WHERE s.fp = ? ORDER BY s.install_path LIMIT 100', [$g['fp']]);
             $accounts = array_unique(array_column($rows, 'cpanel_user'));
             $ids = array_unique(array_map(function ($r) { return strtolower($r['login'] . '|' . $r['email']); }, $rows));
             $copy = count($accounts) === 1 && count($ids) === 1;
+            $clone = self::isClone($rows);
             $names = array_map(function ($r) { return $r['install_path'] . ' ("' . $r['login'] . '")'; }, $rows);
             $tg = array_map(function ($r) {
                 return ['install_path' => $r['install_path'], 'user_id' => (int) $r['user_id'], 'login' => $r['login']];
             }, $rows);
+            $dedupe = 'shared:' . $g['fp'] . ':' . count($rows);
+            if ($clone) {
+                $what = sprintf('The same password hash is set for administrators on %d sites that are copies of one '
+                              . 'site (same administrator account, registration time and first post): %s.',
+                                (int) $g['n'], implode(', ', $names));
+                $advice = 'A cloned site carries its password with it. Change the password on one copy so a '
+                        . 'leak of one does not open the other.';
+                // An alert raised before the clone evidence was recorded: the same group, corrected in place.
+                Database::query("UPDATE wp_admin_alerts SET severity = 'low', what = ?, advice = ?, targets = '[]'
+                                  WHERE dedupe = ? AND kind = 'shared_hash' AND status = 'open' AND severity <> 'low'",
+                                [$what, $advice, $rows[0]['install_path'] . '|shared_hash|' . $dedupe]);
+                $this->raise('low', 'shared_hash', (string) $rows[0]['install_path'], (string) $rows[0]['cpanel_user'],
+                             0, '', $dedupe, $what, $advice, []);
+                continue;
+            }
             $this->raise($copy ? 'high' : 'critical', 'shared_hash', (string) $rows[0]['install_path'],
-                (string) $rows[0]['cpanel_user'], 0, '', 'shared:' . $g['fp'] . ':' . count($rows),
+                (string) $rows[0]['cpanel_user'], 0, '', $dedupe,
                 sprintf('The same password hash is set for administrators on %d sites%s: %s.',
                         (int) $g['n'], $copy ? ', all in one hosting account with the same login and email' : '',
                         implode(', ', $names)),
@@ -793,6 +836,24 @@ class AdminWatch
                       : 'A salted hash is never the same twice by chance: it was copied directly in the database. '
                       . 'If nobody did this on purpose, lock the accounts.', $tg);
         }
+    }
+
+    /** Every site a copy of one: same user row and first post, normal hash, never changed. */
+    private static function isClone(array $rows): bool
+    {
+        if (count($rows) < 2) { return false; }
+        $sig = function ($r) {
+            return implode('|', [(int) $r['user_id'], strtolower((string) $r['login']), strtolower((string) $r['email']),
+                                 (string) $r['registered'], (string) $r['first_post']]);
+        };
+        $first = $sig($rows[0]);
+        foreach ($rows as $r) {
+            if ((string) $r['registered'] === '' || strpos((string) $r['registered'], '0000') === 0) { return false; }
+            if ((string) $r['first_post'] === '') { return false; }
+            if (in_array((string) $r['fmt'], ['md5', 'other', 'empty'], true) || $r['pass_changed_at'] !== null) { return false; }
+            if ($sig($r) !== $first) { return false; }
+        }
+        return true;
     }
 
     // ── File managers ───────────────────────────────────────────────────────

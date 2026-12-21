@@ -14,7 +14,7 @@ nothing to download or configure beforehand.
 | | |
 |---|---|
 | **Access** | root, via SSH |
-| **Operating system** | Any Linux. cPanel hosts are RHEL-family — AlmaLinux, CloudLinux, CentOS, RHEL |
+| **Operating system** | AlmaLinux 8/9, Rocky Linux 8/9, Debian 12/13, Ubuntu 22.04/24.04 — what the installer is tested on; others ask before installing. cPanel hosts are RHEL-family — AlmaLinux, CloudLinux, CentOS, RHEL |
 | **PHP** | 8.0 or newer, with the `sqlite3` and `pdo` extensions |
 | **Disk space** | ~50 MB, plus room for quarantine and logs |
 | **Network** | Outbound HTTPS to `serverscrub.com` |
@@ -107,7 +107,7 @@ caches its navigation. If it is still missing:
 
 ### Standalone Linux
 
-> `http://your-server-ip:31150`
+> From your computer: `ssh -N -L 31150:127.0.0.1:31150 root@your-server`, then open `http://localhost:31150/`. Since 4.41.1 a new install answers on 127.0.0.1 only; `serverscrub panel` shows the address.
 
 The installer prints the admin username and password when it finishes. If you
 did not choose a password, one is generated and displayed in a box at the end of
@@ -121,7 +121,7 @@ hash and cannot be recovered.
 | Feature | Notes |
 |---|---|
 | **Malware scanning** | ClamAV plus a built-in pattern engine that needs no signature database |
-| **Firewall** | Built in. Uses CSF or firewalld if already present, otherwise manages nftables or iptables directly |
+| **Firewall** | Built in. Uses CSF or firewalld if already present. On a cPanel server without CSF, the installer adds cPanel's maintained `cpanel-csf`, left in CSF's TESTING mode until you review it and switch it live; until then no block is enforced, and the panel says so. `--no-csf` declines this, and ServerScrub then manages nftables or iptables itself, as it does on servers that are not cPanel |
 | **Web application firewall** | Installs and configures ModSecurity with the OWASP Core Rule Set |
 | **Rootkit detection** | Built-in engine; also uses rkhunter when installed |
 | **IP reputation** | Checks your server against 25 public blocklists |
@@ -230,24 +230,62 @@ A backup is written to `/var/backups/serverscrub/` before anything is changed.
 bash /usr/local/serverscrub/uninstall.sh
 ```
 
-> **This does not ask for confirmation and removes everything**, including your
-> scan history and anything held in quarantine. Take a copy of
-> `/usr/local/serverscrub/database/` first if you want to keep that data.
+> It deletes the database, which holds your scan history and the record of
+> where each quarantined file came from.
+>
+> The quarantine directory is **left on disk** unless you run with
+> `--delete-quarantine` or type `delete` when asked. The default is
+> `/home/.serverscrub/quarantine`; `serverscrub quarantine status` shows where
+> yours is. The original path of every quarantined file is written first to
+> `/root/serverscrub-quarantine-originals-<date>.tsv`. Once the database is
+> gone, ServerScrub can no longer restore those files; that list is how to put
+> one back by hand.
+>
+> To keep the ability to restore through ServerScrub, copy the database and
+> the quarantine **before** uninstalling:
+>
+> ```bash
+> cp -a /usr/local/serverscrub/database /root/serverscrub-database-backup
+> cp -a /home/.serverscrub/quarantine   /root/serverscrub-quarantine-backup
+> ```
 
 ### What is removed
 
 - The monitor, web and firewall services
 - Scheduled scan cron jobs
 - The Apache configuration, alias, and the WAF include
-- The ServerScrub firewall rules — only ours; anything belonging to CSF,
-  firewalld or you is left untouched
+- Without CSF: the ServerScrub firewall rules, that is its own `serverscrub`
+  nftables table, `SERVERSCRUB` iptables chain or firewalld ipset. Anything
+  belonging to firewalld or you is left untouched
 - WHM plugin registration and the per-account plugin from both themes
-- `/usr/local/serverscrub/` and all data within it
+- `/usr/local/serverscrub/` and all data within it, including the database. A
+  quarantine inside that directory goes with it; the default one, under
+  `/home/.serverscrub/`, does not
 - The `serverscrub` command-line tool
 
+### What is left in place
+
+- **With CSF, ServerScrub's blocks.** When CSF is the firewall, every
+  ServerScrub block is an ordinary `csf.deny` entry with the comment
+  `ServerScrub`, permanent blocks included, and the uninstaller leaves them
+  there. To list them, and to remove one address:
+
+  ```bash
+  grep ServerScrub /etc/csf/csf.deny
+  csf -dr 203.0.113.10
+  ```
+
+- **The quarantine directory**, when it is outside `/usr/local/serverscrub`
+  (the default). Without the database it cannot be restored through
+  ServerScrub; see above.
+- **CSF itself**, if the installer added `cpanel-csf`, along with its
+  configuration.
+
 The uninstaller reads `/usr/local/serverscrub/install-manifest.env`, which
-records every path the installer touched, so it removes exactly what was added
-and nothing else.
+records every path the installer touched. It removes what the installer added
+and nothing else, except for what is listed under "What is left in place": the
+`cpanel-csf` package if the installer added it, ServerScrub's `csf.deny`
+entries, and the quarantine.
 
 ### After uninstalling on cPanel
 
@@ -300,7 +338,7 @@ bash /usr/local/serverscrub/test.sh
 ```
 
 **The dashboard will not load on a standalone server**
-Confirm the service is running and port `31150` is open:
+Confirm the service is running, and that you are coming in through the SSH tunnel above (a new install does not answer on the public address):
 
 ```bash
 systemctl status serverscrub-web
@@ -318,7 +356,8 @@ systemctl status serverscrub-web
 
 | Path | Contents |
 |---|---|
-| `/usr/local/serverscrub/` | Application, database, quarantine, logs |
+| `/usr/local/serverscrub/` | Application, database, logs |
+| `/home/.serverscrub/quarantine/` | Quarantined files — on the large volume, not under the install directory. Overridable in Settings |
 | `/etc/cron.d/serverscrub` | Scheduled tasks |
 | `/etc/systemd/system/serverscrub-monitor.service` | Real-time file monitor |
 | `/etc/systemd/system/serverscrub-firewall.service` | Restores firewall rules at boot |

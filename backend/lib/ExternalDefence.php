@@ -86,6 +86,105 @@ class ExternalDefence
         return $out;
     }
 
+    // ── Are our blocks actually enforced? ───────────────────────────────────
+
+    /**
+     * Whether a block this product reports is being enforced, as far as CSF's
+     * TESTING switch is concerned.
+     *
+     * WHY: on a cPanel server with no CSF, install.sh adds cpanel-csf and
+     * forces TESTING = "1" on purpose, so the operator can review it before it
+     * goes live. From then on FirewallEngine::detect() picks 'csf' and every
+     * block goes through `csf -d`, which exits 0 in TESTING mode: the
+     * csf.deny line is written, blocked=1 is recorded, and CSF's TESTING cron
+     * flushes the rule a few minutes later. The panel then listed the address
+     * as "Blocked" while packets from it arrived normally. That is the same
+     * class of fault as the WAF writing action = 'block' in DetectionOnly.
+     *
+     * Read at RENDER time, not stored with the block: when the operator sets
+     * TESTING = "0" and runs `csf -r`, the csf.deny lines written during
+     * TESTING are applied, and from then on those blocks ARE enforced. A flag
+     * saved at block time would keep calling them unenforced for ever.
+     *
+     * States:
+     *   not_csf  CSF is not the firewall backend; TESTING does not apply and
+     *            no qualifier is shown. This is NOT a claim that the block is
+     *            verified, only that this particular reason does not apply.
+     *   live     CSF is the backend and csf.conf says TESTING is off.
+     *   testing  CSF is the backend and TESTING = "1": nothing is enforced.
+     *   unknown  CSF is the backend and csf.conf could not be read. Shown as
+     *            "could not be read", never as enforced.
+     *
+     * One read of csf.conf per request: this goes through csf(), which is
+     * cached for the life of the process. Never call it per row.
+     *
+     * @return array{state:string,qualified:bool,label:string,message:string,fix:string}
+     */
+    public static function enforcement(): array
+    {
+        // csf()['installed'] is exactly the test FirewallEngine::detect() uses
+        // to choose 'csf' (csfPath() resolves and /etc/csf exists), and it is
+        // answered from the filesystem. Calling detect() here instead would
+        // probe systemctl/nft on a non-CSF box, and this sits on paths
+        // (Firewall::getStats, the dashboard) that promise not to spawn a
+        // process.
+        return self::enforcementFor(self::csf());
+    }
+
+    /**
+     * The decision itself, separated from the file reads so it can be tested
+     * without /etc/csf on the test machine.
+     *
+     * @param array<string,mixed> $csf  the shape csf() returns
+     * @return array{state:string,qualified:bool,label:string,message:string,fix:string}
+     */
+    public static function enforcementFor(array $csf): array
+    {
+        $fix = 'Set TESTING = "0" in /etc/csf/csf.conf, then run csf -r.';
+
+        if (empty($csf['installed'])) {
+            return ['state' => 'not_csf', 'qualified' => false,
+                    'label' => '', 'message' => '', 'fix' => ''];
+        }
+        if (empty($csf['conf_readable'])) {
+            return [
+                'state'     => 'unknown',
+                'qualified' => true,
+                'label'     => 'enforcement unknown: CSF TESTING state could not be read',
+                'message'   => 'CSF\'s TESTING state could not be read from '
+                             . '/etc/csf/csf.conf, so ServerScrub cannot tell whether '
+                             . 'its blocks are being enforced.',
+                'fix'       => 'Check that /etc/csf/csf.conf exists and is readable by root.',
+            ];
+        }
+        if (!empty($csf['testing'])) {
+            return [
+                'state'     => 'testing',
+                'qualified' => true,
+                'label'     => 'not enforced: CSF is in TESTING mode',
+                'message'   => 'CSF is in TESTING mode (TESTING = "1" in '
+                             . '/etc/csf/csf.conf). CSF flushes its rules every few '
+                             . 'minutes in this mode and lfd does not run, so no '
+                             . 'ServerScrub or lfd block is being enforced.',
+                'fix'       => $fix,
+            ];
+        }
+        return ['state' => 'live', 'qualified' => false,
+                'label' => '', 'message' => '', 'fix' => ''];
+    }
+
+    /**
+     * $text with the enforcement qualifier appended, when one applies.
+     *
+     * For log lines and security events, which are written once and read
+     * later: they record what was true when the block was made.
+     */
+    public static function qualify(string $text): string
+    {
+        $e = self::enforcement();
+        return $e['qualified'] ? $text . ' (' . $e['label'] . ')' : $text;
+    }
+
     /** For tests, and for a long-running process that must not cache forever. */
     public static function resetCache(): void
     {

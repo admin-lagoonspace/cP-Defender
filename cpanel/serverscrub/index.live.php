@@ -1069,6 +1069,29 @@ if (isset($CARDS[$want])) {
     exit;
 }
 
+// ── .htaccess files ServerScrub cleaned (SERV-81 R37): state only ───────────
+$renderHtaccess = function (array $rows) {
+  if (!$rows) { return; }
+?>
+  <div class="card">
+    <h2>.htaccess files cleaned by your host</h2>
+    <table>
+      <thead><tr><th>File</th><th>State</th><th class="hide-sm">When</th></tr></thead>
+      <tbody>
+      <?php foreach (array_slice($rows, 0, 100) as $h): ?>
+        <tr>
+          <td class="mono"><?= e($h['relative_path'] ?? '') ?></td>
+          <td><?= e($h['state'] ?? '') ?></td>
+          <td class="hide-sm dimc"><?= e(ago((int)($h['last'] ?? 0))) ?></td>
+        </tr>
+      <?php endforeach; ?>
+      </tbody>
+    </table>
+    <div class="dimc">"Cleaned" is about that file only; it does not mean the site is clean. Ask your host for details.</div>
+  </div>
+<?php
+};
+
 // ── The threats table, shown on Home and on Virus scanner ───────────────────
 $renderThreats = function (array $rows) {
 ?>
@@ -1152,6 +1175,7 @@ $renderThreats = function (array $rows) {
 
   <?php $renderScanCard(); ?>
   <?php $renderThreats($threats); ?>
+  <?php $renderHtaccess($report['htaccess'] ?? []); ?>
 
 <?php /* ── SCANNER LOGS ─────────────────────────────────────────────────── */ ?>
 <?php elseif ($tab === 'logs'): ?>

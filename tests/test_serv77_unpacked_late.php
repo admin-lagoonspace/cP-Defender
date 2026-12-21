@@ -92,7 +92,7 @@ out['known'] = [m.known_official(j['own'].encode()), m.known_official((j['own'] 
 print('JSON' + json.dumps(out))
 PY
 );
-$py = is_file($ctx['repo'] . '/python/python.exe') ? $ctx['repo'] . '/python/python.exe' : 'python3';
+$py = (t_python() ?? 'python3');
 OfficialChecksums::pluginList('demo', '11.3.2'); OfficialChecksums::known('build the index');
 $mk("$sb/j.json", json_encode(['up' => $up, 'w' => $W, 'bare' => "$W/upgrade/door2.php", 'own' => $blob('11.3.2'), 'main' => $head('11.3.2'), 'shell' => $shell]));
 @mkdir($root);

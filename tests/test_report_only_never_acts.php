@@ -129,8 +129,7 @@ foreach ($names as $n) {
 }
 t_eq([], $moved, 'no rule of the ' . count($names) . ' marked report only is acted on by the policy, as found or as .recurring');
 $mon = (string) file_get_contents($ctx['repo'] . '/backend/daemon/monitor.py');
-$py = null;
-foreach ([$ctx['repo'] . '/python/python.exe', 'python3'] as $cand) { $o = []; $rc = 1; @exec(escapeshellarg($cand) . ' -c "import sys" 2>&1', $o, $rc); if ($rc === 0) { $py = $cand; break; } }
+$py = t_python();
 if ($py !== null) {
     $pf = $ctx['sandbox'] . '/sets.py';
     file_put_contents($pf, "import re, sys\ns = open(sys.argv[1], encoding='utf-8').read()\nn = set()\n"

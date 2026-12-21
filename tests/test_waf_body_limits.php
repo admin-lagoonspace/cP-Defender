@@ -31,9 +31,19 @@ $limit = function (string $directive) use ($conf): ?int {
 };
 
 $nofiles = $limit('SecRequestBodyNoFilesLimit');
-t_ok($nofiles !== null && $nofiles >= 10 * 1024 * 1024,
+/* SERV-148 changed HOW a large save gets through, not whether: form/JSON
+ * bodies are no longer inspected to 10 MB (a 455 KB one held a CPU 15-26 s
+ * without PCRE JIT). They are inspected to the 30101 cap and delivered
+ * whole (ProcessPartial), so the no-files limit only bounds multipart text
+ * and is no longer the thing that keeps a save from a 413. The assertion
+ * checks that guarantee rather than the old number. */
+$partial = (bool) preg_match('/^\s*SecRequestBodyLimitAction\s+ProcessPartial\s*$/m', $conf);
+$bodyCap = preg_match('/id:30101,phase:1,pass,nolog,ctl:requestBodyLimit=(\d+)/', $conf, $bm) ? (int) $bm[1] : null;
+t_ok(($nofiles !== null && $nofiles >= 10 * 1024 * 1024)
+     || ($partial && $bodyCap !== null && $nofiles !== null && $bodyCap <= $nofiles),
      'a page-builder save of up to 10 MB is not rejected -- 128 KB was the 413 on '
-   . 'usefulblogs.com (got ' . var_export($nofiles, true) . ')');
+   . 'usefulblogs.com (no-files ' . var_export($nofiles, true) . ', partial cap '
+   . var_export($bodyCap, true) . ')');
 
 $total = $limit('SecRequestBodyLimit');
 t_ok($total !== null && $total >= 128 * 1024 * 1024,
@@ -70,23 +80,17 @@ t_ok(strpos($inst . $upd, 'setMode(WAFInstaller::currentMode())') === false,
 t_ok(strpos($upd, 'install.sh" --register-only') !== false,
      'update.sh still calls install.sh --register-only, which is what makes this run');
 
-/* Large WordPress editor saves skip body inspection -- the CRS rules that
- * scan them are quadratic in field length. The exact four-link chain below
- * was run against ModSecurity 2 + CRS 4.7.0: large+logged-in on an editor
- * endpoint uninspected; small, cookieless and non-editor requests inspected. */
-$expected = <<<'RULE'
-    SecRule REQUEST_FILENAME "@rx /(?:wp-admin/(?:admin-ajax|post)\.php|wp-json/wp/v2/)" \
-        "id:30100,phase:1,pass,nolog,chain"
-        SecRule REQUEST_HEADERS:Content-Length "@gt 65536" "chain"
-        SecRule REQUEST_HEADERS:Content-Type "!@rx ^multipart/" "chain"
-        SecRule REQUEST_COOKIES_NAMES "@rx ^wordpress_logged_in_" "ctl:requestBodyAccess=Off"
-RULE;
-t_contains(str_replace("\r\n", "\n", $conf), $expected,
-           'the editor-save rule is rendered exactly as it was validated against ModSecurity');
-$starter = preg_match('/"id:30100,[^"]*"/', $conf, $m) ? $m[0] : '';
-t_ok($starter !== '' && strpos($starter, 'ctl:') === false,
-     'ctl is not on the chain starter -- there it fires on the first link alone and '
-   . 'switched body inspection off for every admin-ajax.php request');
-t_ok(30100 > WAFExclusions::CUSTOM_ID_MAX && 30100 > WAFExclusions::ID_CEIL,
-     'id 30100 is outside both the generated-exclusion and the custom-rule bands, so '
-   . 'neither can collide with it');
+/* Shakaal 4.42.1 #75 (blocker): rule 30100 switched body inspection off for
+ * any non-multipart body over 64 KB to admin-ajax.php, post.php or
+ * /wp-json/wp/v2/ that carried a cookie NAMED wordpress_logged_in_*. Anyone
+ * can send that name: a 70 KB padded SQL injection got 403 without it and
+ * 200 with "Cookie: wordpress_logged_in_x=1", from 4.37.2 to 4.42.0. Its
+ * reason -- the CRS is quadratic on large editor bodies -- went with #73/#74
+ * (past 16 KB the CRS attack rules stand down). The assertions that pinned
+ * the exact 30100 chain here were reversed with that finding. */
+$c = str_replace("\r\n", "\n", $conf);
+t_ok(strpos($c, 'id:30100') === false, 'rule 30100, the cookie-name bypass, is gone');
+t_ok(strpos($c, 'requestBodyAccess=Off') === false,
+     'NO rule switches body inspection off -- whatever the request claims about itself');
+t_ok(!preg_match('/REQUEST_COOKIES(?:_NAMES)?[^\n]*"@rx \^?wordpress_logged_in/', $c),
+     'and no rule decides anything from a WordPress login cookie, which ModSecurity cannot verify');

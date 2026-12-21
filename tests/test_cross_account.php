@@ -13,8 +13,9 @@
  *  1. link protection is read from the configuration Apache loads, following
  *     Include, last value wins; missing is "off" (Apache's default), an
  *     unreadable include is "could not be determined" and never a colour;
- *     CloudLinux/kernel protection is "protected another way"; LiteSpeed and
- *     nginx are "does not apply" -- never "off" by guess;
+ *     CloudLinux/kernel protection is "protected another way"; LiteSpeed is
+ *     "does not apply"; nginx is judged from disable_symlinks (SERV-163);
+ *     never "off" by guess;
  *  2. the wp-config.php list matches what a second REAL account can read
  *     (runuser ... cat), for 600/640/644 and an access list, behind an open
  *     and a closed folder; a closed folder is "protected by its folder", not
@@ -78,7 +79,9 @@ t_eq('na', $state(), 'LiteSpeed: Apache\'s setting does not apply; never reporte
 @unlink("$SYS/usr/local/lsws/bin/litespeed");
 $rmrf("$SYS/etc/apache2");
 @mkdir("$SYS/etc/nginx", 0777, true);
-t_eq('na', $state(), 'nginx without Apache: does not apply');
+// Changed by SERV-163: nginx is judged from its own disable_symlinks now
+// (test_link_protection_plain.php); a folder with no nginx.conf is unknown.
+t_eq('unknown', $state(), 'nginx without Apache and no nginx.conf: could not be determined, never "off" by guess');
 $w('etc/apache2/conf/httpd.conf', "SymlinkProtect Off\n");
 
 // ── 5a. Bounds and the site list (no root needed) ───────────────────────────

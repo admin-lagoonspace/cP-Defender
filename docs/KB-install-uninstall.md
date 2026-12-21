@@ -19,7 +19,7 @@ Every installation includes a 14-day trial with full protection active.
 | | |
 |---|---|
 | **Access** | root, via SSH |
-| **Operating system** | Any Linux. cPanel hosts are RHEL-family — AlmaLinux, CloudLinux, CentOS, RHEL |
+| **Operating system** | AlmaLinux 8/9, Rocky Linux 8/9, Debian 12/13, Ubuntu 22.04/24.04 — what the installer is tested on; others ask before installing. cPanel hosts are RHEL-family — AlmaLinux, CloudLinux, CentOS, RHEL |
 | **PHP** | 7.4 or newer, with the `sqlite3` and `pdo` extensions |
 | **Disk space** | ~50 MB for the application. Quarantine and logs are separate — see below |
 | **Network** | Outbound HTTPS to `serverscrub.com`, or to `raw.githubusercontent.com` as a fallback |
@@ -119,7 +119,7 @@ caches its navigation. If it is still missing:
 
 ### Standalone Linux
 
-`http://your-server-ip:31150`
+From your computer: `ssh -N -L 31150:127.0.0.1:31150 root@your-server`, then open `http://localhost:31150/`. Since 4.41.1 a new install answers on 127.0.0.1 only; `serverscrub panel` shows the address.
 
 The installer prints the admin username and password when it finishes. If you
 did not choose a password, one is generated and displayed in a box at the end of
@@ -134,7 +134,7 @@ hash and cannot be recovered.
 |---|---|
 | Malware scanning | ClamAV plus a built-in pattern and heuristic engine that needs no signature database |
 | WordPress database scanning | Finds rogue administrators, fabricated roles, login backdoors and mail relays — compromises that leave no trace in any file |
-| Firewall | Built in. Uses CSF or firewalld if already present, otherwise manages nftables or iptables directly |
+| Firewall | Built in. Uses CSF or firewalld if already present. On a cPanel server without CSF, the installer adds cPanel's maintained `cpanel-csf`, left in CSF's TESTING mode until you review it and switch it live; until then no block is enforced, and the panel says so. `--no-csf` declines this, and ServerScrub then manages nftables or iptables itself, as it does on servers that are not cPanel |
 | Web application firewall | Installs and configures ModSecurity with the OWASP Core Rule Set |
 | Rootkit detection | Built-in engine; also uses rkhunter when installed |
 | Brute-force protection | Escalating blocks: 3 hours, 6 hours, 24 hours, then permanent |
@@ -282,11 +282,21 @@ nobody notices is behind.
 bash /usr/local/serverscrub/uninstall.sh
 ```
 
-This does not ask for confirmation and removes everything, including your scan
-history and anything held in quarantine.
+It deletes the database, which holds your scan history and the record of
+where each quarantined file came from.
 
-If you want to keep that data, copy it first — note that quarantine is **not**
-inside the install directory:
+The quarantine directory is **left on disk** unless you ask for it to go: run
+with `--delete-quarantine`, or type `delete` when asked (`--keep-quarantine`
+never asks). The default one is `/home/.serverscrub/quarantine`. Before the
+database is removed, the uninstaller writes the original path of every
+quarantined file to `/root/serverscrub-quarantine-originals-<date>.tsv`, and
+a copy named `quarantine-originals.tsv` into the quarantine directory. Once the
+database is gone ServerScrub can no longer restore them; that list is what lets
+you copy a file back by hand.
+
+If you want ServerScrub to restore quarantined files later, after reinstalling,
+copy the database and the quarantine **before** uninstalling. Note that
+quarantine is **not** inside the install directory:
 
 ```
 cp -a /usr/local/serverscrub/database /root/serverscrub-database-backup
@@ -304,16 +314,39 @@ serverscrub quarantine status
 - The monitor, web and firewall services
 - Scheduled scan cron jobs
 - The Apache configuration, alias, and the WAF include
-- The ServerScrub firewall rules — only ours; anything belonging to CSF,
-  firewalld or you is left untouched
+- Without CSF: the ServerScrub firewall rules, that is its own `serverscrub`
+  nftables table, `SERVERSCRUB` iptables chain or firewalld ipset. Anything
+  belonging to firewalld or you is left untouched
 - WHM plugin registration and the per-account plugin from both themes
-- `/usr/local/serverscrub/` and all data within it, and the quarantine directory
-  wherever it lives
+- `/usr/local/serverscrub/` and all data within it, including the database. A
+  quarantine inside that directory goes with it; the default one, under
+  `/home/.serverscrub/`, does not
 - The `serverscrub` command-line tool
 
+### What is left in place
+
+- **With CSF, ServerScrub's blocks.** When CSF is the firewall, every
+  ServerScrub block is an ordinary `csf.deny` entry with the comment
+  `ServerScrub`, permanent blocks included, and the uninstaller leaves them
+  there. To list them, and to remove one address:
+
+  ```
+  grep ServerScrub /etc/csf/csf.deny
+  csf -dr 203.0.113.10
+  ```
+
+- **The quarantine directory**, when it is outside `/usr/local/serverscrub`
+  (the default), unless you chose to delete it. Without the database it cannot
+  be restored through ServerScrub; the list of original paths in `/root` says
+  where each file came from. See above.
+- **CSF itself**, if the installer added `cpanel-csf`, along with its
+  configuration.
+
 The uninstaller reads `/usr/local/serverscrub/install-manifest.env`, which
-records every path the installer touched, so it removes exactly what was added
-and nothing else.
+records every path the installer touched. It removes what the installer added
+and nothing else, except for what is listed under "What is left in place": the
+`cpanel-csf` package if the installer added it, ServerScrub's `csf.deny`
+entries, and the quarantine.
 
 ### After uninstalling on cPanel
 
@@ -368,7 +401,7 @@ bash /usr/local/serverscrub/test.sh
 ```
 
 **The dashboard will not load on a standalone server**
-Confirm the service is running and port 31150 is open:
+Confirm the service is running, and that you are coming in through the SSH tunnel above (a new install does not answer on the public address):
 
 ```
 systemctl status serverscrub-web

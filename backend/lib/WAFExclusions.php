@@ -227,6 +227,14 @@ class WAFExclusions
      *         armed against a live site, which is the one outcome this
      *         mechanism exists to prevent.
      */
+    /**
+     * Our libinjection rules for large uploads (Shakaal 4.42.1 #73) do the
+     * work of these CRS rules when the CRS stands down: excluding the CRS
+     * rule excludes its stand-in too, or the operator's exclusion would stop
+     * at 16 KB of form text. 30146 is 30105's form for editor saves (#79).
+     */
+    public const TWINS = ['941100' => ['30105', '30146'], '941101' => ['30105', '30146'], '942100' => ['30106', '30150', '30151']];
+
     public static function render(): string
     {
         $rows = self::all();
@@ -247,8 +255,12 @@ class WAFExclusions
             $uri    = (string) $row['uri_prefix'];
             $out[]  = '    # [' . $row['id'] . '] ' . self::describe($row);
 
+            $twins = self::TWINS[$rid] ?? [];
+            $ctl  = 'ctl:ruleRemoveById=' . $rid;
+            foreach ($twins as $t) { $ctl .= ',ctl:ruleRemoveById=' . $t; }
             if ($domain === '' && $uri === '') {
                 $out[] = '    SecRuleRemoveById ' . $rid;
+                foreach ($twins as $t) { $out[] = '    SecRuleRemoveById ' . $t; }
                 $out[] = '';
                 continue;
             }
@@ -268,15 +280,15 @@ class WAFExclusions
                 $out[] = '    SecRule REQUEST_HEADERS:Host "@streq ' . $domain . '" \\';
                 $out[] = '        "id:' . $genId . ',phase:1,pass,nolog,chain"';
                 $out[] = '        SecRule REQUEST_URI "@beginsWith ' . $uri . '" \\';
-                $out[] = '            "ctl:ruleRemoveById=' . $rid . '"';
+                $out[] = '            "' . $ctl . '"';
             } elseif ($domain !== '') {
                 $out[] = '    SecRule REQUEST_HEADERS:Host "@streq ' . $domain . '" \\';
                 $out[] = '        "id:' . $genId
-                       . ',phase:1,pass,nolog,ctl:ruleRemoveById=' . $rid . '"';
+                       . ',phase:1,pass,nolog,' . $ctl . '"';
             } else {
                 $out[] = '    SecRule REQUEST_URI "@beginsWith ' . $uri . '" \\';
                 $out[] = '        "id:' . $genId
-                       . ',phase:1,pass,nolog,ctl:ruleRemoveById=' . $rid . '"';
+                       . ',phase:1,pass,nolog,' . $ctl . '"';
             }
             $out[] = '';
         }

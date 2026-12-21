@@ -99,9 +99,9 @@ class BruteForce
                     '/^[\w-]+ authenticator failed for (?:H=)?(?:[\w.-]+ )?(?:\([^\s()]*\) )?\[' . $ip . '\](?::\d+)?(?: I=\[[0-9a-fA-F:.]+\](?::\d+)?)?: 535\b/i',
                     // dovecot: imap-login: Disconnected (auth failed, ...): user=<x>, ...,
                     // rip=IP, lip=... -- "auth failed" in the daemon's lead, before any
-                    // field; the address is the last rip before lip, since user=<>
-                    // comes first and holds anything
-                    '/^[\w-]+-login: [^<=]*\(auth failed\b[^<=]*: .*\brip=' . $ip . ',\s*lip=/i',
+                    // field. The field list is read by dovecotRip() (SERV-174), not
+                    // by a regex: user=<> comes first and holds anything, ">" too.
+                    '/^[\w-]+-login: [^<=]*\(auth failed\b[^<=]*: (?P<dovecot>user=<.*)$/i',
                 ],
             ],
             'ftp' => [
@@ -352,11 +352,50 @@ class BruteForce
     }
 
     /** One line: the first pattern that matches, as [ip, user], or null. */
+    /** Dovecot field lists that could not be read for certain this run: counted, never blocked. */
+    public static int $unparsable = 0;
+
+    /**
+     * The client address from Dovecot's field list, by position (SERV-174).
+     *
+     * user=<...> comes first and is the client's: Dovecot does not escape ">"
+     * in it, so a user name ">, method=PLAIN, rip=9.9.9.9, lip=..." reads
+     * like the daemon's own fields. The daemon's fields are read from the END
+     * of the line, where they have a fixed grammar (method, rip, lip, mpid,
+     * TLS/SSL/secured, optionally "TLS: <error>" or "TLS handshaking: <error>"
+     * with no comma in it (Shakaal 4.42.1 #72), session=<id>); the user value
+     * is whatever lies between
+     * "user=<" and that tail, opaque. The tail is the leftmost ">" from which
+     * the whole rest of the line parses as daemon fields: text a client typed
+     * is followed by the daemon's own ">, method=" and so never parses to the
+     * end, which is why a second rip= inside the user name is skipped, not
+     * counted, and the line still counts the client's real address. Not
+     * "unparsable" as SERV-174 asked: a brute forcer would then put "rip=" in
+     * every user name and never be counted. A tail this grammar does not know,
+     * or a newline: null, never an address.
+     */
+    public static function dovecotRip(string $fields): ?string
+    {
+        if (strpbrk($fields, "\r\n\0") !== false) { return null; }
+        $ipc = '[0-9a-fA-F:.]+';
+        $tail = '/>(?:, method=[\w-]+)?, rip=(' . $ipc . '), lip=' . $ipc
+              . '(?:, mpid=\d+)?(?:, (?:secured|(?:TLS|SSL)(?: handshaking)?(?:: [^,]*)?))*(?:, session=<[A-Za-z0-9+\/=]*>)?\s*\z/';
+        if (strpos($fields, 'user=<') !== 0 || !preg_match($tail, $fields, $t, PREG_OFFSET_CAPTURE)) { return null; }
+        $ip = $t[1][0];
+        return filter_var($ip, FILTER_VALIDATE_IP) !== false ? $ip : null;
+    }
+
     private static function match(array $patterns, string $line): ?array
     {
         $msg = (string) preg_replace(self::LINE_PREFIX, '', $line, 1);
         foreach ($patterns as $re) {
-            if (preg_match($re, $msg, $m) && !empty($m['ip'])) {
+            if (!preg_match($re, $msg, $m)) { continue; }
+            if (isset($m['dovecot']) && $m['dovecot'] !== '') {
+                $ip = self::dovecotRip($m['dovecot']);
+                if ($ip === null) { self::$unparsable++; return null; }
+                return [$ip, null];
+            }
+            if (!empty($m['ip'])) {
                 if (filter_var($m['ip'], FILTER_VALIDATE_IP) === false) { return null; }
                 return [$m['ip'], ($m['user'] ?? '') !== '' ? $m['user'] : null];
             }
@@ -652,9 +691,10 @@ class BruteForce
                         [time(), $perm ? null : time() + $ttl, $offence, time(), $ip]
                     );
                     $blocked++;
-                    Logger::warn("Brute force: blocked {$ip} after {$r['attempts']} failures"
+                    Logger::warn(ExternalDefence::qualify(
+                        "Brute force: blocked {$ip} after {$r['attempts']} failures"
                         . ' — offence ' . $offence . ', '
-                        . ($perm ? 'permanent' : self::humanTerm($ttl)));
+                        . ($perm ? 'permanent' : self::humanTerm($ttl))));
                 } else {
                     // THE FAILURE THAT USED TO VANISH.
                     //
@@ -856,6 +896,9 @@ class BruteForce
             // internet, which on a cPanel box is simply untrue.
             'csf'            => ExternalDefence::csf(),
             'cphulk'         => ExternalDefence::cphulk(),
+            // Qualifies 'blocked' below: in CSF TESTING mode that count is
+            // addresses we asked CSF to block, not addresses being blocked.
+            'enforcement'    => ExternalDefence::enforcement(),
             'whitelist'      => (string) (Database::setting('bf_whitelist', '') ?? ''),
             'retention_days' => max(1, min(90,
                                    (int) (Database::setting('bf_retention_days', '7') ?? 7))),
@@ -919,6 +962,13 @@ class BruteForce
         $external = ExternalDefence::reconcile(
             array_map(fn($x) => (string) ($x['ip_address'] ?? ''), $rows));
 
+        // Whether a block shown here is actually holding. In CSF TESTING mode
+        // `csf -d` succeeds and the rule is flushed minutes later, and lfd
+        // does not run -- so neither our "Blocked" nor "Blocked by lfd" is
+        // true of the packets. Read once for the page (csf() is cached).
+        $enf  = ExternalDefence::enforcement();
+        $qual = $enf['qualified'] ? ['state' => $enf['state'], 'label' => $enf['label']] : null;
+
         foreach ($rows as &$r) {
             $off   = (int) ($r['offences'] ?? 0);
             $until = $r['blocked_until'] === null ? null : (int) $r['blocked_until'];
@@ -966,6 +1016,9 @@ class BruteForce
                 $r['state'] = 'watching';
             }
             if (!isset($r['state_reason'])) { $r['state_reason'] = $err; }
+            // Only on the states that claim the address is blocked.
+            $r['enforcement'] = in_array($r['state'], ['blocked', 'permanent', 'blocked_external'], true)
+                ? $qual : null;
             // What it would take to act, so "watching" is a number rather
             // than a mood.
             $r['threshold']    = self::threshold();

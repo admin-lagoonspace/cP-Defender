@@ -356,8 +356,10 @@ class Updater
             'run'              => $st,
             // Shown verbatim in the panel. "Will not update" with no reason is
             // the thing this field exists to prevent.
-            'next_action'      => $dec['go'] ? 'will apply on the next check'
-                                             : $dec['reason'],
+            // null when no check has ever run (panel review): there is no
+            // next action to state from a check that never happened.
+            'next_action'      => (int) ($check['checked_at'] ?? 0) <= 0 ? null
+                                  : ($dec['go'] ? 'will apply on the next check' : $dec['reason']),
             'can_launch'       => self::canRunShell(),
         ];
     }

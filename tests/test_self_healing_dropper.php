@@ -330,16 +330,7 @@ t_ok(!Heuristics::matches($rule, '/x.php', 'a'),
 
 // ── 3. Both engines, same answer ───────────────────────────────────────────
 
-$python = null;
-foreach ([$repo . '/python/python.exe', $repo . '/python/python', 'python3', 'python'] as $cand) {
-    if (strpos($cand, '/') !== false) {
-        if (is_file($cand)) { $python = $cand; break; }
-    } else {
-        $o = []; $rc = 1;
-        @exec(escapeshellarg($cand) . ' --version 2>&1', $o, $rc);
-        if ($rc === 0) { $python = $cand; break; }
-    }
-}
+$python = t_python();
 t_ok($python !== null, 'a Python interpreter is available to run the monitor — without it parity is unchecked');
 
 if ($python !== null) {

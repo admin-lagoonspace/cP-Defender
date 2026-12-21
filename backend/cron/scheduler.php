@@ -102,6 +102,7 @@ require_once SG_ROOT . '/backend/lib/PreventReport.php';
 // Links between accounts and readable wp-config.php, daily advice (SERV-90).
 require_once SG_ROOT . '/backend/lib/CrossAccount.php';
 require_once SG_ROOT . '/backend/lib/TrustedSoftware.php';
+require_once SG_ROOT . '/backend/lib/ExternalDefence.php';
 
 $force  = null;
 $dryRun = false;
@@ -494,8 +495,9 @@ $tasks = [
                      $r['flood']['offenders'], NetworkGuard::floodLimit()));
             }
             if (!empty($r['blocked'])) {
-                slog(sprintf('  %d address(es) blocked through the brute-force ladder',
-                     $r['blocked']));
+                slog(ExternalDefence::qualify(sprintf(
+                     '  %d address(es) blocked through the brute-force ladder',
+                     $r['blocked'])));
             }
         },
     ],
@@ -735,10 +737,12 @@ $tasks = [
         'run'      => function () {
             $r = HttpFlood::enforce();
             if (!empty($r['skipped'])) { slog('  http flood: ' . $r['skipped']); return; }
-            slog('  http flood: ' . (int) $r['scanned'] . ' request(s) read from '
+            $line = '  http flood: ' . (int) $r['scanned'] . ' request(s) read from '
                . (int) $r['logs'] . ' log(s), ' . (int) $r['findings'] . ' over '
                . 'threshold, ' . (int) $r['blocked'] . ' blocked'
-               . (!empty($r['monitor_only']) ? ' (monitor only)' : ''));
+               . (!empty($r['monitor_only']) ? ' (monitor only)' : '');
+            // A count of blocks made while CSF is in TESTING mode says so.
+            slog(!empty($r['blocked']) ? ExternalDefence::qualify($line) : $line);
             // A refused block is the failure that matters, so it is logged
             // loudly rather than folded into a count.
             foreach (($r['failed'] ?? []) as $f) {
@@ -754,9 +758,10 @@ $tasks = [
         'run'      => function () {
             $r = BruteForce::run();
             if (!$r['enabled']) { slog('  brute force: disabled'); return; }
-            slog('  brute force: ' . $r['collected'] . ' failure(s), '
+            $line = '  brute force: ' . $r['collected'] . ' failure(s), '
                . $r['offenders'] . ' offender(s), ' . $r['blocked'] . ' blocked, '
-               . (int) ($r['released'] ?? 0) . ' released');
+               . (int) ($r['released'] ?? 0) . ' released';
+            slog(!empty($r['blocked']) ? ExternalDefence::qualify($line) : $line);
 
             // Blocks placed by anything else -- the operator, another module --
             // carry a deadline too, and until 4.2.0 nothing anywhere acted on

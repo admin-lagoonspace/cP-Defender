@@ -37,6 +37,19 @@ class RealTimeMonitor {
         return '';
     }
 
+    /**
+     * Seconds the longest-waiting file has been queued, 0 when the queue is
+     * empty, null when the daemon has not published within 30 s (not known).
+     */
+    public static function queueOldestAge(?int $now = null): ?int
+    {
+        $now = $now ?? time();
+        $pub = (int) (Database::setting('rt_queue_published_at', '0') ?? 0);
+        if ($pub <= 0 || $now - $pub > 30) { return null; }
+        $at = (int) (Database::setting('rt_queue_oldest_at', '0') ?? 0);
+        return $at > 0 ? max(0, $now - $at) : 0;
+    }
+
     private string $daemonScript;
     private string $pidFile;
     private string $logFile;
@@ -240,6 +253,10 @@ class RealTimeMonitor {
             // What is scanning, and whether THAT process is under the limit. The
             // mode above is only what this host can do.
             'scan_engine'       => Scanner::engineReport(),
+            // SERV-50: the queue, published by the daemon every 5 s. The
+            // oldest wait is only believed while the figure is fresh.
+            'queue_depth'       => (int) (Database::setting('rt_queue_depth', '0') ?? 0),
+            'queue_oldest_age'  => self::queueOldestAge(),
             'watch_count'       => (int) (Database::setting('rt_watch_count', '0') ?? 0),
             'watch_capped'      => Database::setting('rt_watch_capped', '0') === '1',
             // Folders the set-up walk found, watched or not (SERV-46).

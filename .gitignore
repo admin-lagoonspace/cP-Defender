@@ -56,3 +56,14 @@ php/
 # Plugin fixtures keep their upstream paths, some of which contain lib/php/.
 !/tests/fixtures/plugin-fp/**/php/
 backend/data/package-files.sha256
+
+# Internal specs and reviews: kept out of the public repo (copies in
+# C:\tmp\cpd-private-docs\<version>\). 4.41.3: removed in b76cafc; 4.42.1: below.
+/docs/design/2026-12-19-panel-review.md
+/docs/specs/2026-11-27-csf-testing-mode-not-enforcing.md
+/docs/specs/2026-11-27-website-kb-false-claims.md
+/docs/specs/2026-11-29-quarantine-restore.md
+/docs/specs/2026-12-13-clean-infected-htaccess.md
+/docs/specs/2026-12-18-monitor-backlog-latency.md
+/docs/specs/2026-12-18-preflight-windows-trustworthy.md
+/docs/specs/2026-12-18-serv-135-wp-login-bruteforce.md

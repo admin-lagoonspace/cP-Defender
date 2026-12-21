@@ -8,7 +8,7 @@
  */
 require_once __DIR__ . '/assert.php';
 $ctx = require __DIR__ . '/bootstrap.php';
-$py  = is_file($ctx['repo'] . '/python/python.exe') ? $ctx['repo'] . '/python/python.exe' : 'python3';
+$py  = (t_python() ?? 'python3');
 $run = function (string $code) use ($ctx, $py): array {
     $f = $ctx['sandbox'] . '/p.py';
     file_put_contents($f, "import sys, os\nsys.path.insert(0, " . json_encode($ctx['repo'] . '/scripts', JSON_UNESCAPED_SLASHES) . ")\nimport preflight as p\n" . $code);

@@ -125,11 +125,25 @@ class LogTrust
         return false;
     }
 
+    /** Web roots looked at for their owner, at most (plain Linux, SERV-175). */
+    public const WEB_ROOTS_MAX = 2000;
+    /** Where plain Linux keeps sites when they are not under /home. */
+    public const WEB_ROOT_GLOBS = ['/var/www/*', '/srv/www/*', '/srv/*', '/home*/*/public_html', '/var/www/vhosts/*'];
+    /** Tests only: path => owner uid (stat() on the test machine says root for all). */
+    public static $owner = null;
+
     /**
-     * Why a uid is not a trusted writer, or null: a hosting account (cPanel's
-     * account list, or on plain Linux a user whose home is in /home), or a
+     * Why a uid is not a trusted writer, or null: a hosting account, or a
      * user websites run as. Root and system services (magicspam, mailnull,
      * dovecot) are trusted whatever their number.
+     *
+     * Hosting accounts: cPanel's account list. On plain Linux (SERV-175,
+     * Shakaal 4.42.0 #70) only users with a home under /home counted, so a
+     * site owner whose home is /var/www/site or /srv/site could write log
+     * lines as a trusted user. Now: a home under /home*, or uid >= 1000 with
+     * a login shell, or the owner of a web root (a folder in WEB_ROOT_GLOBS or
+     * a discovered site's folder) whatever its number. A uid >= 1000 with
+     * no shell and no web root is a service, and trusted.
      */
     public static function untrustedUid(int $uid): ?string
     {
@@ -139,18 +153,54 @@ class LogTrust
             $cp = $root . '/var/cpanel/users';
             $names = is_dir($cp) ? array_flip(array_filter((array) @scandir($cp), function ($n) { return $n !== '' && $n[0] !== '.'; })) : null;
             self::$untrusted = [];
+            $owners = $names === null ? self::webRootOwners($root) : [];
             foreach (@file($root . '/etc/passwd', FILE_IGNORE_NEW_LINES) ?: [] as $l) {
                 $p = explode(':', $l);
                 if (count($p) < 7) { continue; }
                 $u = (int) $p[2];
                 if (in_array($p[0], self::WEB_USERS, true)) { self::$untrusted[$u] = 'the web server user ' . $p[0] . ', which every website runs as'; }
-                elseif ($names !== null ? isset($names[$p[0]]) : (bool) preg_match('#^/home\d*/[^/]+/?$#', $p[5])) {
-                    self::$untrusted[$u] = 'the hosting account ' . $p[0];
+                elseif ($names !== null) {
+                    if (isset($names[$p[0]])) { self::$untrusted[$u] = 'the hosting account ' . $p[0]; }
+                } elseif ($u !== 0 && (preg_match('#^/home\d*/[^/]+/?$#', $p[5]) || isset($owners[$u])
+                          || ($u >= 1000 && $u !== 65534 && !preg_match('#/(?:nologin|false|sync|shutdown|halt)$#', trim($p[6]))))) {
+                    self::$untrusted[$u] = 'the account ' . $p[0] . (isset($owners[$u]) ? ', which owns the site folder ' . $owners[$u] : '');
                 }
             }
             self::$untrusted[65534] = self::$untrusted[65534] ?? 'nobody, which websites run as';
         }
         return self::$untrusted[$uid] ?? null;
+    }
+
+    /**
+     * uid => the first web root it owns, on plain Linux. Metadata only (one
+     * stat per folder), at most WEB_ROOTS_MAX folders: the globs above and
+     * the folders CMS discovery found. Root-owned folders name nobody.
+     * @return array<int,string>
+     */
+    private static function webRootOwners(string $root): array
+    {
+        $dirs = [];
+        foreach (self::WEB_ROOT_GLOBS as $g) {
+            foreach (glob($root . $g, GLOB_ONLYDIR) ?: [] as $d) {
+                if (count($dirs) >= self::WEB_ROOTS_MAX) { break 2; }
+                if (strpos($d, '/home/virtfs/') === false) { $dirs[] = $d; }
+            }
+        }
+        try {
+            foreach (Database::fetchAll('SELECT DISTINCT install_path FROM cms_installs LIMIT ' . self::WEB_ROOTS_MAX) as $r) {
+                if (count($dirs) >= self::WEB_ROOTS_MAX) { break; }
+                $dirs[] = $root . (string) $r['install_path'];
+            }
+        } catch (Throwable $e) { }   // discovery has not run: the globs alone
+        $out = [];
+        foreach ($dirs as $d) {
+            if (is_link($d)) { continue; }
+            $u = self::$owner !== null ? (self::$owner)($d) : @fileowner($d);
+            if ($u !== false && $u !== null && (int) $u !== 0 && !isset($out[(int) $u])) {
+                $out[(int) $u] = $root !== '' && strpos($d, $root) === 0 ? substr($d, strlen($root)) : $d;
+            }
+        }
+        return $out;
     }
 
     private static function accountGroup(int $gid): bool
@@ -159,7 +209,7 @@ class LogTrust
     }
 
     /** Tests only. */
-    public static function reset(): void { self::$untrusted = null; self::$runner = null; }
+    public static function reset(): void { self::$untrusted = null; self::$runner = null; self::$owner = null; }
 
     /** @return array{code:int,out:string} */
     private static function run(string $cmd): array

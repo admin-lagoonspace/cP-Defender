@@ -9,6 +9,7 @@ require_once __DIR__ . '/Verdicts.php';
 // legacyQuarantineDirs(): a file quarantined before the rename, or
 // before quarantine was relocated, is not under the active directory.
 require_once __DIR__ . '/Scanner.php';
+require_once __DIR__ . '/Quarantine.php';
 require_once __DIR__ . '/AccountFiles.php';
 // isDocroot(): what a file with no recorded mode gets depends on it.
 require_once __DIR__ . '/Prevent.php';
@@ -90,6 +91,8 @@ class QuarantineRestore
 
     /** The mode a restored file gets when nothing better was recorded: in a
      *  web folder, and everywhere else. See keepPrivate(). */
+    /** SERV-8: the panel hashes one file per request, at most this big; larger goes to the CLI. */
+    const PANEL_MAX_BYTES = 536870912;
     const FALLBACK_MODE = 0644;
     const PRIVATE_MODE  = 0600;
 
@@ -449,6 +452,16 @@ class QuarantineRestore
         if (!$row) { return ['success' => false, 'error' => 'Threat ' . $id . ' not found.']; }
         $out = self::report(false, 'id ' . $id, 1);
         self::$done = [];
+        // SERV-8 bound: the panel hashes one file per request; above 512 MB it
+        // hands over to the CLI, which checks it the same way.
+        if ($by === 'panel') {
+            $why = '';
+            $src = self::quarantinedCopy($row, $why);
+            if ($src !== null && (int) (@filesize($src) ?: 0) > self::PANEL_MAX_BYTES) {
+                return ['success' => false, 'error' => 'Not restored here: the file is larger than 512 MB. Run on the server: '
+                        . 'serverscrub quarantine restore --id=' . $id . ' --apply'];
+            }
+        }
         // The panel's Restore is an operator's decision, as on the CLI.
         self::one($row, true, null, $by, true, $acceptChanged, $out);
         self::endHelper();
@@ -459,7 +472,20 @@ class QuarantineRestore
             return ['success' => false, 'error' => 'Not restored: ' . (string) (array_keys($out['failed'] + $out['skipped'])[0] ?? 'unknown reason')];
         }
         Logger::event('quarantine_restored', 'medium', '', (string) $row['file_path'], 'Restored from quarantine by ' . $by);
-        return ['success' => true];
+        // SERV-8 R5-R7: a restore that is not the whole story says so.
+        $notes = [];
+        if ($out['ownership']['not_changed'] > 0) {
+            $notes[] = 'its owner or mode could not be set, so the site may not be able to read it';
+        } elseif ($out['ownership']['inferred'] > 0 || $out['default_mode'] > 0) {
+            $notes[] = 'no owner or mode was recorded, so they were inferred (the folder\'s owner, mode 0644)';
+        }
+        if (!empty($out['unchecked'])) {
+            $notes[] = 'no hash was recorded, so the copy could not be checked';
+        }
+        return $notes
+            ? ['success' => true, 'partial' => $out['ownership']['not_changed'] > 0,
+               'warning' => 'Restored, but ' . implode('; ', $notes) . '.']
+            : ['success' => true];
     }
 
     /**
@@ -475,9 +501,11 @@ class QuarantineRestore
             if ($apply) { self::noteRefusal((int) $row['id'], $why); }
         };
         $dest = (string) $row['file_path'];
-        $src  = self::quarantinedCopy($row);
+        $lookWhy = '';
+        $src  = self::quarantinedCopy($row, $lookWhy);
 
         if ($src === null) {
+            if ($lookWhy !== '') { $no('skipped', $lookWhy); return; }
             self::tally($out, 'skipped',
                         'the quarantined copy is not on disk any more', $dest);
             return;
@@ -509,6 +537,7 @@ class QuarantineRestore
         $taken  = strtolower(trim((string) ($row['quarantine_hash'] ?? '')));
         $wanted = $taken !== '' ? $taken : strtolower(trim((string) ($row['hash'] ?? '')));
         $actual = '';
+        if ($wanted === '') { $out['unchecked'] = ($out['unchecked'] ?? 0) + 1; }
         if ($wanted !== '') {
             $actual = strtolower((string) (@hash_file('sha256', $src) ?: ''));
             // With only the hash from the detection, the difference may be the
@@ -553,7 +582,10 @@ class QuarantineRestore
             $out['ownership'][$id['recorded'] ? 'from_record' : 'inferred']++;
         }
         Database::query(
+            // SERV-8 R10: the old copy's path, time and deadline go, so a
+            // second quarantine of this finding starts a new clock.
             "UPDATE threats SET status='restored', restore_refused=NULL, resolved_at=?,"
+          . " quarantine_path=NULL, quarantined_at=NULL, quarantine_expires_at=NULL,"
           . " action_taken=? WHERE id=?",
             [time(), 'restored from quarantine by ' . $by, (int) $row['id']]
         );
@@ -586,10 +618,28 @@ class QuarantineRestore
      * resolved_at landed on a different day from the directory it was written
      * into.
      */
-    private static function quarantinedCopy(array $row): ?string
+    private static function quarantinedCopy(array $row, ?string &$why = null): ?string
     {
+        $why = '';
         $p = trim((string) ($row['quarantine_path'] ?? ''));
         if ($p !== '' && is_file($p)) { return $p; }
+
+        // SERV-8 R2: by its exact name in ANY dated directory of the active
+        // and legacy quarantines (bounded by Quarantine::dirs()), not only
+        // the day of resolved_at, which the sweep rewrites. Two candidates:
+        // refuse rather than guess.
+        $c = Quarantine::copiesOf($row);
+        if (count($c['files']) === 1) { return $c['files'][0]; }
+        if (count($c['files']) > 1 || count($c['unsure']) > 1) {
+            $why = 'more than one quarantined copy matches this finding ('
+                 . (count($c['files']) + count($c['unsure'])) . '); restore it by hand from: '
+                 . implode(', ', array_slice(array_merge($c['files'], $c['unsure']), 0, 3));
+            return null;
+        }
+        if (count($c['unsure']) === 1) { return $c['unsure'][0]; }
+        if (!$c['complete']) {
+            $why = 'the quarantine is not available: a quarantine directory could not be read';
+        }
 
         $when = (int) ($row['resolved_at'] ?? 0) ?: (int) ($row['detected_at'] ?? 0);
         $name = basename((string) $row['file_path']) . '_' . (int) $row['id'] . '.quarantine';

@@ -52,10 +52,10 @@ plug = '/home/a/public_html/wp-content/plugins/woocommerce/'
 for i in range(300):
     q.add(plug + 'f%03d.php' % i, t)
 q.add('/home/a/public_html/.123456789012345.php', t)
-first = [q.pop() for _ in range(mon.BULK_EVENTS)]
-ok(all(p.startswith(plug) for p in first), 'the first %d files of an update are ordinary events' % mon.BULK_EVENTS)
+# SERV-50 changed this on purpose: the first %d files used to stay in the fast
+# lane after the folder turned out to be updating, and were read first.
 ok(q.pop() == '/home/a/public_html/.123456789012345.php',
-   'then a dropper in the site root jumps the remaining %d update files' % (300 - mon.BULK_EVENTS))
+   'a dropper in the site root jumps all 300 update files, the first %d included' % mon.BULK_EVENTS)
 n = len(q)
 q.add(plug + 'f299.php', t)
 ok(len(q) == n, 'a path already waiting is not queued twice (MODIFY storms coalesce)')

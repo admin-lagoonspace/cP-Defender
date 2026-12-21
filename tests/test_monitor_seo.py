@@ -49,14 +49,20 @@ ok(mon.REPORT_ONLY == {'seo_gambling_doorway', 'seo_gambling_stuffed', 'seo_gamb
 src = open(DAEMON).read()
 ok("if t.split('.')[-1] in REPORT_ONLY:" in src and src.index("if t.split('.')[-1] in REPORT_ONLY:") < src.index('    apply_policy(conn, path, tid, sev)'),
    'monitor: report-only findings return before the policy is applied')
-bd = OPN + b'ev' + b'al(' + b'base64' + b'_decode($' + b'_PO' + b'ST["x"]));'
-import tempfile as _t
+# A back-door stand-in written to disk: on Windows the antivirus takes the
+# file away before the monitor reads it, and scan() answers None. That is the
+# host, not the monitor (it passes on Linux), and the policy is never to touch
+# the antivirus and never to write such samples to a Windows disk -- so here it
+# is deferred, as t_hostile_skip() does in PHP. Inert: the encoded text is
+# "echo 1;"; the heuristic sees only the doorway, the eval_base64 pattern
+# must still win.
+bd = OPN + b'ev' + b'al(base' + b'64_decode("ZWNobyAxOw=="));'
+ok(mon.heuristic(P + 'shielded.php', spam + b'\n' + bd) == ('seo_gambling_doorway', 'medium'),
+   'the heuristic alone sees only the doorway, so the pattern pass must find the backdoor')
 if os.name == 'nt':
-    # Windows Defender's definitions of 18 Dec block reading this stand-in
-    # (os.open gives EINVAL), so scan() returned None on Windows only. The
-    # file is written and judged in the Docker step instead.
-    print('NEEDS-LINUX the backdoor-after-gambling-page stand-in is blocked by Windows Defender: run in the Docker step')
+    print('NEEDS-LINUX monitor: a backdoor appended to a gambling page: a back-door stand-in is written only on Linux')
 else:
+    import tempfile as _t
     fpath = os.path.join(_t.mkdtemp(), 'shielded.php')
     open(fpath, 'wb').write(spam + b'\n' + bd)
     r = mon.scan(fpath)

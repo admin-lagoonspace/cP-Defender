@@ -79,12 +79,7 @@ foreach ($G as $i => [$what, $c, $want]) {
 }
 
 // ── The monitor, on the same bytes ───────────────────────────────────────────
-$py = null;
-foreach ([$ctx['repo'] . '/python/python.exe', 'python3', 'python'] as $cand) {
-    if (strpos($cand, '/') !== false && !is_file($cand)) { continue; }
-    $o = []; $rc = 1; @exec(escapeshellarg($cand) . ' -c "print(1)" 2>&1', $o, $rc);
-    if ($rc === 0) { $py = $cand; break; }
-}
+$py = t_python();
 t_ok($py !== null, 'a Python to run the monitor with');
 $jf = $ctx['sandbox'] . '/cases.json';
 file_put_contents($jf, json_encode($cases));

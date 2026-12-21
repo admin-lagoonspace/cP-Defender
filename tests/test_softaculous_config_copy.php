@@ -21,7 +21,7 @@ $plain = "<?php\n/** The base configuration for WordPress */\ndefine( 'DB_NAME',
        . "define( 'DB_PASSWORD', 'Xy7-pass' );\ndefine( 'DB_HOST', 'localhost' );\ndefine( 'AUTH_KEY', 'a(b)c;d\$e' );\n"
        . "\$table_prefix = 'wpqz_';\ndefine( 'WP_DEBUG', false );\nif ( ! defined( 'ABSPATH' ) ) {\n\tdefine( 'ABSPATH', dirname( __FILE__ ) . '/' );\n}\n"
        . "require_once ABSPATH . 'wp-settings.php';\n";
-$py = is_file($ctx['repo'] . '/python/python.exe') ? $ctx['repo'] . '/python/python.exe' : 'python3';
+$py = (t_python() ?? 'python3');
 $mf = $ctx['sandbox'] . '/softcfg/ask.py';
 file_put_contents($mf, "import sys, os, importlib.util\nos.environ['SG_ROOT'] = sys.argv[3]\n"
     . "s = importlib.util.spec_from_file_location('m', sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"

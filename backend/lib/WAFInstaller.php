@@ -106,6 +106,29 @@ class WAFInstaller
 
     // ── Status ───────────────────────────────────────────────────────────────
 
+    /**
+     * What the engine does, from status(): ok | warn | off | unknown and why
+     * (panel review H1/H5). Scanner blocking and the mode selector are
+     * ModSecurity rules, so they do nothing unless this is ok or warn.
+     * @return array{state:string,reason:string,running:bool}
+     */
+    public static function engineState(array $w): array
+    {
+        $r = function (string $s, string $why): array { return ['state' => $s, 'reason' => $why, 'running' => in_array($s, ['ok', 'warn'], true)]; };
+        if ((string) ($w['not_available'] ?? '') !== '') { return $r('off', 'Not running: ' . $w['not_available']); }
+        if (empty($w['modsecurity_installed'])) { return $r('off', 'Not running: ModSecurity is not installed'); }
+        if (empty($w['rules_loaded'])) { return $r('off', 'Not running: no rule files are loaded'); }
+        if (array_key_exists('include_present', $w) && !$w['include_present']) {
+            return $r('off', 'Not running: Apache does not load ServerScrub\'s WAF configuration');
+        }
+        switch ((string) ($w['mode'] ?? 'unknown')) {
+            case 'on':            return $r('ok', 'Enforcing: matching requests are blocked');
+            case 'detectiononly': return $r('warn', 'Watching only: attacks are logged, not blocked');
+            case 'off':           return $r('off', 'Switched off');
+        }
+        return $r('unknown', 'Its mode could not be read from the configuration');
+    }
+
     public static function status(): array
     {
         $modsec = self::modsecPresent();
@@ -162,6 +185,7 @@ class WAFInstaller
             'include_path'          => $inc,
             'include_present'       => $inc !== null && is_file($inc),
             'validator'             => self::validatorBinary(),
+            'inspection'            => self::inspectionLimits(),
         ];
     }
 
@@ -443,7 +467,7 @@ class WAFInstaller
         if (self::distroCrs() !== null && !is_file(self::confDir() . '/serverscrub-waf.conf')) {
             return 'ModSecurity and the distribution\'s rule set (the modsecurity-crs package) are '
                  . 'installed and in use. ServerScrub\'s WAF is not enabled beside it, because Apache '
-                 . 'refuses two copies of the same rules; this is planned for 4.41.1. Apache is left as it is.';
+                 . 'refuses two copies of the same rules. Running both is not supported yet; no release is promised. Apache is left as it is.';
         }
         return '';
     }
@@ -945,6 +969,101 @@ class WAFInstaller
     }
 
     /** Write our include, and reference it from Apache. */
+    /**
+     * How much of a request the WAF inspects (SERV-148).
+     *
+     * ModSecurity 2 on cPanel (EA4) and on EL8 has no PCRE JIT, and several
+     * CRS 4.7 rules cost roughly the square of a field's length. With the old
+     * limits (10 MB of form data inspected), on AlmaLinux 8, mod_security
+     * 2.9.6, our ruleset: a 455 KB form body took 15-26 s and a 455 KB
+     * single value more than 60 s; a 455 KB text field in a multipart upload
+     * more than 70 s. Each one holds an Apache worker and a CPU for that
+     * long, and anyone can send them -- no login needed.
+     *
+     * Bounded now, measured on the same box (every crafted body 0.65 s or
+     * less, 455 KB and 2.1 MB):
+     *  - form/JSON bodies: read to MULTIPART_TEXT_CAP (30101, ProcessPartial
+     *    past it); the WHOLE body still reaches the site, so no save is
+     *    refused for its size. Cutting at BODY_CAP instead let anything
+     *    behind 20 KB of padding pass every rule (Shakaal 4.42.1 #74);
+     *  - uploads (multipart): files up to 128 MB, and MULTIPART_TEXT_CAP
+     *    (10 MB, as before SERV-148) of form text. ModSecurity 2 cannot
+     *    inspect part of a multipart body (a truncated one is a parse error:
+     *    the upload failed with 500), so an upload with more text, or one it
+     *    cannot parse, is refused (413) in Blocking mode and logged in
+     *    Watching mode. SERV-148 set this to 32 KB and refused in every mode:
+     *    a classic-editor save with a multipart field plugin, or a ticket
+     *    with an attachment and a long message, got 400/413 even in Watching
+     *    (Shakaal 4.42.1 #71).
+     *  - past BODY_CAP bytes of form data, any body: the CRS attack rules
+     *    930-944 stand down for the request (30104, 30107), quadratic in a
+     *    field's length (#73, 455 KB = 106 s); by rule range, not target
+     *    removal, which cost 12 s on 9990 fields (#76). libinjection
+     *    (30105/30106) and our traversal+shell (30108) and PHP-tag (30114)
+     *    rules read every field instead. JSON is parsed up to 2 MB (30141);
+     *    past that it cannot be checked and 30144 refuses it (#77). Floods
+     *    -- runs of "&", > 25000 fields, > 1000 fields with > 1 MB, a name
+     *    > 1 KB -- are refused first (30140/30116/30143/30142+30117).
+     *    Exact editor saves excuse the page field from XSS checks only
+     *    (30145/30148/30149, #79/#81). No rule
+     *    trusts a cookie (#75). Every 10 MB shape measured: 1.4 s or less,
+     *    but bare "&" x 10 MB, which ModSecurity splits into ten million
+     *    fields before phase 2 (1.2-3.3 s with no rule loaded).
+     *  - regexes: SecPcreMatchLimit / Recursion 1500, ModSecurity's own
+     *    built-in default, set explicitly so a build without it is bounded.
+     */
+    const BODY_CAP = 16384;
+
+    /**
+     * OWASP rules outside the XSS family that refused ordinary Elementor and
+     * block-editor page content (Shakaal 4.42.1 #79, measured in Docker on
+     * Elementor/Elementor Pro and Gutenberg request shapes). Excused only on
+     * the page field of an exact editor save (30145/30148/30149, #81).
+     */
+    const EDITOR_FP_RULES = ['932370', '934100'];
+    // #82: OWASP libinjection SQLi read a quoted link in block HTML
+    // (<a href="/x/">) as SQL. Gutenberg's page field only; our 30151 reads it instead.
+    const GUTENBERG_FP_RULES = ['942100'];
+    const MULTIPART_TEXT_CAP = 10485760;
+    const CAP_MIN = 8192;
+    const CAP_MAX = 10485760;
+
+    /** @return array{body:int,multipart_text:int,uploads:int,text:string} */
+    public static function inspectionLimits(): array
+    {
+        $clamp = function (string $key, int $def): int {
+            $v = (int) Database::setting($key, (string) $def);
+            return max(self::CAP_MIN, min(self::CAP_MAX, $v));
+        };
+        $body = $clamp('waf_body_cap', self::BODY_CAP);
+        $mp   = max($body, $clamp('waf_multipart_text_cap', self::MULTIPART_TEXT_CAP));
+        $kb = function (int $b): string { return (int) round($b / 1024) . ' KB'; };
+        return ['body' => $body, 'multipart_text' => $mp, 'uploads' => 134217728,
+                'text' => 'What the WAF checks: URLs, headers and cookies in full; form bodies up to '
+                        . '2048 KB, and up to ' . $kb($mp) . ' in a save from the WordPress editors (Elementor, the '
+                        . 'classic editor, menus; a larger form body elsewhere is refused in Blocking mode and '
+                        . 'passed unchecked, and logged, in Watching mode); JSON bodies up to '
+                        . '2048 KB (a larger one cannot be checked, so it is refused in Blocking mode and '
+                        . 'logged in Watching mode); uploads up to 128 MB, with at most ' . $kb($mp) . ' of form '
+                        . 'text (an upload with more is refused in Blocking mode and logged in Watching mode, '
+                        . 'because its fields cannot be checked). Past ' . $kb($body) . ' of form data the OWASP '
+                        . 'attack rules stand down for that request: every field is still checked by '
+                        . 'ServerScrub\'s own rules, by libinjection for XSS and SQL injection, and for path '
+                        . 'traversal, shell commands and PHP code; the OWASP checks for remote file inclusion, '
+                        . 'Java, Node.js and session fixation are not replaced. In an Elementor or block-editor '
+                        . 'save (the exact editor request, nothing else) the page content is not checked for '
+                        . 'XSS, because pages carry HTML and scripts; it is still checked for PHP code, SQL '
+                        . 'injection (in a block-editor save, where SQL words appear as well), path traversal '
+                        . 'and shell commands. A body of more than 25000 '
+                        . 'fields, of more than 1000 fields with over 1 MB of data, or with a field name over '
+                        . '1 KB, is refused in Blocking mode and logged in Watching mode. In our tests these '
+                        . 'bounds kept a request under two seconds of WAF time, except a body of millions of '
+                        . 'empty fields sent to one of those editor screens, which ModSecurity itself takes up '
+                        . 'to about three seconds to split (longer on a busy server) before any rule can run; '
+                        . 'the OWASP rules alone held a CPU for over a minute on one '
+                        . 'large field.'];
+    }
+
     private static function writeConfig(string $mode, ?string $crsDir): array
     {
         @mkdir(self::confDir(), 0750, true);
@@ -971,6 +1090,40 @@ class WAFInstaller
                    . "IncludeOptional " . $crsDir . "/rules/*.conf\n";
         }
 
+        $lim = self::inspectionLimits();
+        $capBody = $lim['body'];
+        // #79/#81: the non-XSS OWASP rules that refused genuine editor HTML,
+        // excused on the page field only (see 30145).
+        $editorFp = implode(', ', self::EDITOR_FP_RULES);
+        $fpCtl = function (string $field): string {
+            $o = '';
+            foreach (self::EDITOR_FP_RULES as $id) { $o .= ',ctl:ruleRemoveTargetById=' . $id . ';ARGS:' . $field; }
+            return $o;
+        };
+        $fpActions = $fpCtl('actions');
+        $fpContent = $fpCtl('content');
+        foreach (self::GUTENBERG_FP_RULES as $id) { $fpContent .= ',ctl:ruleRemoveTargetById=' . $id . ';ARGS:content'; }
+        $capMp   = $lim['multipart_text'];
+        // Follows the mode (Shakaal 4.42.1 #71): refused in Blocking, logged
+        // in Watching. Forcing it in every mode with a 32 KB cap refused
+        // ordinary saves. Past the no-files limit ModSecurity does not parse
+        // the fields, so in Watching mode such an upload passes unseen -- at
+        // 10 MB of form text, not 32 KB. Matched on REQBODY_ERROR, not its
+        // message: in DetectionOnly ModSecurity 2.9.6 leaves the message empty.
+        $mpAction = 'deny,status:413,log,auditlog';
+        // Shakaal 4.42.1 #84: the mark that refuses the error page is set on
+        // the LAST link of a chain -- ModSecurity runs a link's setenv as soon
+        // as that link matches, and "REQBODY_PROCESSOR is URLENCODED" or
+        // "TX:SG_OWN is 1" matches ordinary posts; WordPress's rewrite to
+        // index.php then saw REDIRECT_SG_WAF_DENIED and Apache refused every
+        // form post to a pretty URL. And only in Blocking: in Watching nothing
+        // is refused, so nothing may mark the request as refused.
+        $den = $mode === 'On' ? ',setenv:SG_WAF_DENIED=1' : '';
+        $denBare = $mode === 'On' ? ' "setenv:SG_WAF_DENIED=1"' : '';
+        // 30155 in Watching only: the oversized form body is not read, so not
+        // split (#85). Never in Blocking, where 30155 refuses it, and where no
+        // rule may switch body inspection off (#75).
+        $offW = $mode === 'On' ? '' : ',ctl:requestBodyAccess=Off';
         $body = <<<CONF
 # ServerScrub — WAF configuration
 # Generated automatically. Change the mode from the dashboard, not here:
@@ -989,10 +1142,86 @@ class WAFInstaller
     #  - 10 MB without files: page builders (Elementor, Gutenberg) save a
     #    whole page as one JSON/form body. At the old 128 KB every save of a
     #    mid-sized page was rejected with a 413 (usefulblogs.com, 4.37.0).
+    #  How much is inspected (SERV-148; WAFInstaller::inspectionLimits()):
+    #  without PCRE JIT -- EA4 and EL8 have none -- a 455 KB form took 15-26 s
+    #  and a 455 KB value over 60 s, per request, for anyone. Form/JSON bodies
+    #  are read to {$capMp} bytes (30101; a cut at 16 KB let one padding field
+    #  hide any payload, #74) and delivered whole past that (ProcessPartial);
+    #  past {$capBody} bytes the CRS stands down (30104). Uploads keep
+    #  128 MB (30102): a truncated multipart body is a parse error, and the
+    #  upload failed. Their form text is bounded by the no-files limit (30103).
     SecRequestBodyLimit 134217728
-    SecRequestBodyNoFilesLimit 10485760
+    SecRequestBodyNoFilesLimit {$capMp}
     SecRequestBodyInMemoryLimit 131072
-    SecRequestBodyLimitAction Reject
+    SecRequestBodyLimitAction ProcessPartial
+    SecPcreMatchLimit 1500
+    SecPcreMatchLimitRecursion 1500
+    SecAction "id:30101,phase:1,pass,nolog,ctl:requestBodyLimit={$capMp}"
+    SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^multipart/form-data" \
+        "id:30102,phase:1,pass,nolog,ctl:requestBodyLimit=134217728"
+    # A form body over 2 MB is refused in phase 1, before ModSecurity splits
+    # it (Shakaal 4.42.1 #85): the split runs before any phase-2 rule, and
+    # 10 MB of bare "&" -- ten million empty fields -- cost 1.2-3.3 s of
+    # httpd CPU alone and 9.6 s under load, unauthenticated, per request.
+    # Except the three WordPress editor screens whose saves can be that
+    # large (Elementor's admin-ajax.php, the classic editor's post.php, the
+    # menu editor); there the split stays, and with it that cost. In
+    # Watching nothing is refused: the body is not read, and the log says so.
+    SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^\s*application/x-www-form-urlencoded" \
+        "id:30155,phase:1,deny,status:413,log,auditlog,t:none,chain,msg:'ServerScrub: a form body over 2 MB outside the WordPress editors; refused before it is split (in Watching: passed, not inspected)'"
+        SecRule REQUEST_HEADERS:Content-Length "@gt 2097152" "chain"
+        SecRule REQUEST_URI_RAW "!@rx ^/(?:[A-Za-z0-9_-]+/)*wp-admin/(?:admin-ajax|post|nav-menus)\.php(?:\?[^#]*)?$" "t:none{$offW}{$den}"
+    # A JSON body up to 2 MB is parsed into fields (#74, #77), so every rule
+    # that reads fields reads it -- before, nothing set the JSON processor
+    # and a 62-byte JSON SQL injection passed. Needs ModSecurity built with
+    # yajl (EL8's is). The parser is superlinear (2 MB 0.5 s, 10 MB 5 s), and
+    # libinjection only fingerprints the start of what it is given, so it
+    # cannot check a raw document: JSON past 2 MB cannot be checked, and 30144
+    # refuses it in Blocking mode and logs it in Watching mode.
+    SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^application/(?:[\w.+-]*\+)?json" \
+        "id:30141,phase:1,pass,nolog,t:none,chain"
+        SecRule REQUEST_HEADERS:Content-Length "@le 2097152" "ctl:requestBodyProcessor=JSON"
+    SecRule REQUEST_HEADERS:Content-Type "!@rx (?i)^multipart/" \
+        "id:30139,phase:1,pass,nolog,t:none,chain"
+        SecRule REQUEST_HEADERS:Content-Length "@gt {$capBody}" "ctl:forceRequestBodyVariable=On"
+    # The first phase-2 rules: a body no rule can read in bounded time (#74).
+    # Every field is a loop over every rule -- 3.5 million ("a=&a=&...",
+    # 10 MB) held Apache for minutes -- and a field NAME is copied whole for
+    # every rule that checks it, so one 10 MB name cost 6 s even with the
+    # OWASP targets removed. PHP itself reads 1000 fields (max_input_vars);
+    # real names are short. EL8's ModSecurity 2.9.6 has no SecArgumentsLimit.
+    # Refused in Blocking; in both modes the rest of this phase is skipped,
+    # and in Watching nothing is refused anyway.
+    # Counting is itself a pass over every field: 10 MB of bare "&" is ten
+    # million empty fields and cost 4.9 s before 30116 could answer, "a&a&"
+    # 2 s. No form sends 64 fields in a row of two characters or less (a
+    # value's own "&" is %26), so that is refused first, from the raw body.
+    # Possessive and 64 long, so a match stays far inside the 1500 PCRE limit.
+    SecRule REQBODY_PROCESSOR "@streq URLENCODED" \
+        "id:30140,phase:2,deny,status:413,log,auditlog,t:none,ctl:auditLogParts=-I,skipAfter:SERVERSCRUB_PHASE2_END,chain,msg:'ServerScrub: a form body of empty or one-letter fields'"
+        SecRule REQUEST_BODY "@rx (?:[^&]{0,2}+&){64}" "t:none{$den}"
+    # 25000 fields: a WordPress menu of 900 items is 10,817 (Shakaal 4.42.1
+    # #80), and PHP needs max_input_vars raised to that size anyway.
+    SecRule &ARGS "@gt 25000" \
+        "id:30116,phase:2,deny,status:413{$den},log,auditlog,t:none,ctl:auditLogParts=-I,skipAfter:SERVERSCRUB_PHASE2_END,msg:'ServerScrub: more than 25000 form fields in one request'"
+    # Many fields AND much data (#76): 9990 fields with 1 KB names cost 12 s
+    # of CPU, 9000 fields of 1.1 KB values 4.9 s -- every rule reads every
+    # field. A form of over 1000 fields (PHP's default max_input_vars) is a
+    # menu or a bulk list, made of short values; with over 1 MB of data it is
+    # refused. One large field (an editor save) is a single field.
+    SecRule &ARGS "@gt 1000" \
+        "id:30143,phase:2,deny,status:413,log,auditlog,t:none,ctl:auditLogParts=-I,skipAfter:SERVERSCRUB_PHASE2_END,chain,msg:'ServerScrub: more than 1000 form fields and more than 1 MB of form data in one request'"
+        SecRule ARGS_COMBINED_SIZE "@gt 1048576" "t:none{$den}"
+    # A field name over 1 KB. Found by 30142 and refused by 30117 on the TX
+    # flag, because a refusal matched on the name itself logs the name, and
+    # ModSecurity cut that line before the rule id (Shakaal 4.42.1 #78).
+    SecRule ARGS_NAMES "@gt 1024" \
+        "id:30142,phase:2,pass,nolog,t:none,t:length,setvar:tx.sg_longname=1"
+    SecRule TX:SG_LONGNAME "@eq 1" \
+        "id:30117,phase:2,deny,status:413{$den},log,auditlog,t:none,ctl:auditLogParts=-I,skipAfter:SERVERSCRUB_PHASE2_END,msg:'ServerScrub: a form field name longer than 1 KB'"
+    SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^application/(?:[\w.+-]*\+)?json" \
+        "id:30144,phase:2,deny,status:413,log,auditlog,t:none,ctl:auditLogParts=-I,chain,msg:'ServerScrub: a JSON body over 2 MB, which the WAF cannot check'"
+        SecRule REQUEST_BODY_LENGTH "@gt 2097152" "t:none{$den}"
 
     SecAuditEngine RelevantOnly
     SecAuditLogRelevantStatus "^(?:5|4(?!04))"
@@ -1010,22 +1239,6 @@ class WAFInstaller
     <LocationMatch "^/serverscrub">
         SecRuleEngine Off
     </LocationMatch>
-
-    # WordPress editor saves (Elementor, Gutenberg, classic) post the whole
-    # page as one form/JSON field. Several CRS 4.7 rules (941160, 941330,
-    # 933110, 944140, ...) are quadratic in field length, and on EA4's
-    # ModSecurity -- no PCRE JIT -- a 200 KB save took 26 s and 500 KB hit
-    # the 60 s proxy timeout. So a large non-file body to an editor endpoint
-    # from a logged-in session is not body-inspected. Everything else is,
-    # including every editor request under 64 KB. ctl sits on the LAST link:
-    # on the chain starter ModSecurity runs it as soon as that link matches,
-    # which disabled body inspection for every admin-ajax.php request
-    # (reproduced against ModSecurity 2 + CRS 4.7.0).
-    SecRule REQUEST_FILENAME "@rx /(?:wp-admin/(?:admin-ajax|post)\.php|wp-json/wp/v2/)" \\
-        "id:30100,phase:1,pass,nolog,chain"
-        SecRule REQUEST_HEADERS:Content-Length "@gt 65536" "chain"
-        SecRule REQUEST_HEADERS:Content-Type "!@rx ^multipart/" "chain"
-        SecRule REQUEST_COOKIES_NAMES "@rx ^wordpress_logged_in_" "ctl:requestBodyAccess=Off"
 
     # These four switch the engine on for the request they match
     # (a ctl action setting ruleEngine to On) and deny, in DetectionOnly too: 4.40.4 on prod sat in
@@ -1052,8 +1265,143 @@ class WAFInstaller
     SecRule ARGS:pagename|ARGS:template|ARGS:page_template|ARGS:tpl|ARGS:layout|ARGS:view "@rx \.\.[\\\\/]" \
         "id:30113,phase:2,ctl:ruleEngine=On,deny,status:403,setenv:SG_WAF_DENIED=1,log,auditlog,t:none,t:urlDecodeUni,t:urlDecodeUni,t:urlDecodeUni,t:urlDecodeUni,msg:'ServerScrub: ../ in a template parameter'"
 
+    # After our own four, before the CRS: multipart form text past the cap.
+    # An upload ModSecurity could not read in full -- more than {$capMp} bytes
+    # of form text, or a body it could not parse -- has fields nothing has
+    # checked: refused in Blocking mode, logged in Watching mode.
+    SecRule REQBODY_PROCESSOR "@streq MULTIPART" \
+        "id:30103,phase:2,{$mpAction},t:none,chain,msg:'ServerScrub: an upload whose form fields could not be read (more than {$capMp} bytes of form text, or malformed)'"
+        SecRule REQBODY_ERROR "!@eq 0"{$denBare}
+
+    # A body with more than {$capBody} bytes of form data (Shakaal 4.42.1 #73,
+    # #74). The OWASP CRS regexes cost the square of a field's length without
+    # PCRE JIT: one unauthenticated 455 KB multipart field held Apache for
+    # 106 s, and 2 MB for minutes (CRS 941140/941170 on 'aaaa...', others on
+    # ' ', '<', 'a='). ModSecurity 2 cannot inspect part of a field. So the
+    # WHOLE body is read (to {$capMp} bytes) and, past {$capBody} bytes, the
+    # CRS stops reading the fields and the raw body and its XSS rules stand
+    # down. In their place, over every field: libinjection (linear; the
+    # engine of CRS 941100/942100) and linear stand-ins for the CRS classes
+    # that go -- traversal and system files (930), shell commands (932), PHP
+    # code (933) -- besides our own rules above, which read everything.
+    # Cutting the body at 16 KB instead (the first version) let one padding
+    # field hide any payload, ours included (#74). All follow the mode.
+    # The audit log keeps no body (part I) for these requests: a 10 MB body
+    # in every audit entry is 10 MB of disk per request, and rebuilding it
+    # from millions of fields cost seconds.
+    # An Elementor or block-editor save (Shakaal 4.42.1 #79, #81). The page is
+    # one field -- "actions" (Elementor, a JSON string in a form) or
+    # "content" (the REST API) -- and its ordinary HTML, links, iframes and
+    # tracking scripts were refused by the OWASP XSS rules and a few others
+    # ({$editorFp}) even under 16 KB. For that one field only, and only
+    # those rules and our libinjection XSS check (30146 skips it) stand
+    # aside. Our PHP-tag (30114), traversal and shell (30108) and SQL
+    # injection (30106; 30151 on Gutenberg's field, #82) checks, and every
+    # other OWASP rule but 942100 there, still read it.
+    # The request must be EXACTLY the editor's: POST, to the path itself as
+    # sent (REQUEST_URI_RAW: no PATH_INFO, no "//", no %-encoding, no "." in
+    # a folder name), so /any-script.php/wp-admin/admin-ajax.php -- which
+    # runs any-script.php -- does not qualify (#81). This is NOT a login
+    # check; ModSecurity cannot see one and a cookie proves nothing (#75).
+    # WordPress refuses these requests without a logged-in editor and nonce.
+    SecRule REQUEST_METHOD "@streq POST" \
+        "id:30145,phase:2,pass,nolog,t:none,chain"
+        SecRule REQUEST_URI_RAW "@rx ^/(?:[A-Za-z0-9_-]+/)*wp-admin/admin-ajax\.php$" "chain"
+        SecRule &ARGS:action "@eq 1" "chain"
+        SecRule ARGS_POST:action "@streq elementor_ajax" "chain"
+        SecRule &ARGS "@lt 50" "setvar:tx.sg_own=1,setvar:tx.sg_editor=1,ctl:ruleRemoveTargetByTag=attack-xss;ARGS:actions{$fpActions}"
+    # Gutenberg (Shakaal 4.42.1 #82): @wordpress/api-fetch adds ?_locale=user
+    # to every call and sends an update as POST with X-HTTP-Method-Override:
+    # PUT. Any post type's route (posts, pages, blocks, a custom type), not
+    # users, comments, settings, plugins, themes or media. The query may be
+    # that one argument and nothing else. Phase 1 (#84): a server that loads
+    # the OWASP rules BEFORE this file runs all of their phase-2 rules first,
+    # so an exemption made in phase 2 came too late and every save with a
+    # link was refused there. Phase 1 precedes every phase-2 rule in either
+    # order. The body is not read yet: JSON by its Content-Type, as 30141
+    # decides, and no larger than the 2 MB JSON cap.
+    # The OWASP XSS rules (941xxx) are named by id range, not by tag: a
+    # removal is checked for every rule and field, and by tag it cost 2.6 s
+    # more on a 24000-field body with the OWASP rules first; by range 1.1 s
+    # (1.9 s without any exemption). A genuine save has a few dozen fields.
+    SecRule REQUEST_METHOD "@streq POST" \
+        "id:30148,phase:1,pass,nolog,t:none,chain"
+        SecRule REQUEST_URI_RAW "@rx ^/(?:[A-Za-z0-9_-]+/)*wp-json/wp/v2/(?!(?:users|comments|settings|plugins|themes|media)/)[a-z0-9_-]+/[0-9]+(?:/autosaves)?/?(?:\?_locale=user)?$" "chain"
+        SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^application/json" "chain"
+        SecRule REQUEST_HEADERS:Content-Length "@le 2097152" "setvar:tx.sg_own=1,setvar:tx.sg_editor=1,ctl:ruleRemoveTargetById=941000-941999;ARGS:content{$fpContent}"
+    # Plain permalinks: the front controller with ONE rest_route naming the
+    # same routes. Only / or /index.php -- not ?rest_route on any script.
+    SecRule REQUEST_METHOD "@streq POST" \
+        "id:30149,phase:1,pass,nolog,t:none,chain"
+        SecRule REQUEST_URI_RAW "@rx ^/(?:[A-Za-z0-9_-]+/)*(?:index\.php)?\?rest_route=[^&#]*(?:&_locale=user)?$" "chain"
+        SecRule REQUEST_FILENAME "@rx ^/(?:[A-Za-z0-9_-]+/)*(?:index\.php)?$" "chain"
+        SecRule &ARGS_GET:rest_route "@eq 1" "chain"
+        SecRule ARGS_GET:rest_route "@rx ^/wp/v2/(?!(?:users|comments|settings|plugins|themes|media)/)[a-z0-9_-]+/[0-9]+(?:/autosaves)?/?$" "chain"
+        SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^application/json" "chain"
+        SecRule REQUEST_HEADERS:Content-Length "@le 2097152" "setvar:tx.sg_own=1,setvar:tx.sg_editor=1,ctl:ruleRemoveTargetById=941000-941999;ARGS:content{$fpContent}"
+    # The same two Gutenberg requests carry X-HTTP-Method-Override: PUT,
+    # which OWASP 920450 refuses as a restricted header. For them alone, and
+    # only that one header name, 920450 stands aside; any other restricted
+    # header, or this one on any other request, is still refused (#82).
+    SecRule REQUEST_METHOD "@streq POST" \
+        "id:30152,phase:1,pass,nolog,t:none,chain"
+        SecRule REQUEST_HEADERS:X-HTTP-Method-Override "@rx ^(?:PUT|PATCH)$" "chain"
+        SecRule REQUEST_HEADERS:Content-Type "@rx ^application/json" "chain"
+        SecRule REQUEST_URI_RAW "@rx ^/(?:[A-Za-z0-9_-]+/)*wp-json/wp/v2/(?!(?:users|comments|settings|plugins|themes|media)/)[a-z0-9_-]+/[0-9]+(?:/autosaves)?/?(?:\?_locale=user)?$" "ctl:ruleRemoveTargetById=920450;REQUEST_HEADERS_NAMES:X-HTTP-Method-Override"
+    SecRule REQUEST_METHOD "@streq POST" \
+        "id:30153,phase:1,pass,nolog,t:none,chain"
+        SecRule REQUEST_HEADERS:X-HTTP-Method-Override "@rx ^(?:PUT|PATCH)$" "chain"
+        SecRule REQUEST_HEADERS:Content-Type "@rx ^application/json" "chain"
+        SecRule REQUEST_URI_RAW "@rx ^/(?:[A-Za-z0-9_-]+/)*(?:index\.php)?\?rest_route=[^&#]*(?:&_locale=user)?$" "chain"
+        SecRule REQUEST_FILENAME "@rx ^/(?:[A-Za-z0-9_-]+/)*(?:index\.php)?$" "chain"
+        SecRule &ARGS_GET:rest_route "@eq 1" "chain"
+        SecRule ARGS_GET:rest_route "@rx ^/wp/v2/(?!(?:users|comments|settings|plugins|themes|media)/)[a-z0-9_-]+/[0-9]+(?:/autosaves)?/?$" "ctl:ruleRemoveTargetById=920450;REQUEST_HEADERS_NAMES:X-HTTP-Method-Override"
+    SecRule REQBODY_PROCESSOR "!@streq MULTIPART" \
+        "id:30104,phase:2,pass,nolog,t:none,chain"
+        SecRule REQUEST_BODY_LENGTH "@gt {$capBody}" "setvar:tx.sg_own=1,ctl:auditLogParts=-I,ctl:ruleRemoveById=930000-944999"
+    SecRule REQBODY_PROCESSOR "@streq MULTIPART" \
+        "id:30107,phase:2,pass,nolog,t:none,chain"
+        SecRule ARGS_COMBINED_SIZE "@gt {$capBody}" "setvar:tx.sg_own=1,ctl:auditLogParts=-I,ctl:ruleRemoveById=930000-944999"
+    SecRule TX:SG_OWN "@eq 1" \
+        "id:30105,phase:2,deny,status:403,log,auditlog,t:none,chain,msg:'ServerScrub: XSS in a large request body (libinjection)'"
+        SecRule &TX:SG_EDITOR "@eq 0" "chain"
+        SecRule ARGS|ARGS_NAMES|REQUEST_COOKIES|!REQUEST_COOKIES:/__utm/|REQUEST_COOKIES_NAMES|REQUEST_HEADERS:User-Agent|REQUEST_HEADERS:Referer "@detectXSS" "t:none,t:utf8toUnicode,t:urlDecodeUni,t:htmlEntityDecode,t:jsDecode,t:cssDecode,t:removeNulls{$den}"
+    SecRule TX:SG_EDITOR "@eq 1" \
+        "id:30146,phase:2,deny,status:403,log,auditlog,t:none,chain,msg:'ServerScrub: XSS in a large request body (libinjection)'"
+        SecRule ARGS|!ARGS:actions|!ARGS:content|ARGS_NAMES|REQUEST_COOKIES|!REQUEST_COOKIES:/__utm/|REQUEST_COOKIES_NAMES|REQUEST_HEADERS:User-Agent|REQUEST_HEADERS:Referer "@detectXSS" "t:none,t:utf8toUnicode,t:urlDecodeUni,t:htmlEntityDecode,t:jsDecode,t:cssDecode,t:removeNulls{$den}"
+    SecRule TX:SG_OWN "@eq 1" \
+        "id:30106,phase:2,deny,status:403,log,auditlog,t:none,chain,msg:'ServerScrub: SQL injection in a large request body (libinjection)'"
+        SecRule &TX:SG_EDITOR "@eq 0" "chain"
+        SecRule ARGS|ARGS_NAMES "@detectSQLi" "t:none,t:utf8toUnicode,t:urlDecodeUni,t:removeNulls{$den}"
+    SecRule TX:SG_EDITOR "@eq 1" \
+        "id:30150,phase:2,deny,status:403,log,auditlog,t:none,chain,msg:'ServerScrub: SQL injection in a large request body (libinjection)'"
+        SecRule ARGS|!ARGS:content|ARGS_NAMES "@detectSQLi" "t:none,t:utf8toUnicode,t:urlDecodeUni,t:removeNulls{$den}"
+    # Gutenberg's page field: libinjection reads a quoted link in
+    # ordinary HTML (<a href="/x/">) as SQL (#82), so there it must ALSO
+    # find SQL words -- UNION SELECT, SLEEP(, a quote then OR/AND, a
+    # stacked statement and the like.
+    SecRule TX:SG_EDITOR "@eq 1" \
+        "id:30151,phase:2,deny,status:403,log,auditlog,t:none,chain,msg:'ServerScrub: SQL injection in an editor save (libinjection)'"
+        SecRule ARGS:content "@detectSQLi" "t:none,t:utf8toUnicode,t:urlDecodeUni,t:removeNulls,chain"
+            SecRule MATCHED_VAR "@rx (?i)\bunion\b[\s(]+(?:all\s+|distinct\s+)?select\b|\b(?:sleep|benchmark|pg_sleep|extractvalue|updatexml|load_file)\s*\(|\bwaitfor\s+delay\b|\binformation_schema\b|\binto\s+(?:out|dump)file\b|\b(?:drop|truncate)\s+table\b|\binsert\s+into\s+[\w\\x60.]+\s*(?:\(|values\b|select\b|set\b)|\bdelete\s+from\s+[\w\\x60.]+\s*(?:where\b|;|--|#|\$)|\(\s*select\b|[\\x22\\x27\\x60]\s*(?:;|\))?\s*select\b[^<>]{1,200}?\bfrom\b|[\\x22\\x27\\x60]\s*(?:or|and|xor|\|\||&&)\s*(?:[\\x22\\x27\\x60\d(]|true\b|false\b|not\b)[^<>]{0,40}?(?:=|\blike\b|\bbetween\b|\bregexp\b|--|#|/\*|\$)|;\s*(?:select\b[^<>]{1,200}?\bfrom\b|insert\s+into\b|update\s+[\w\\x60.]+\s+set\b|delete\s+from\b|drop\s+\w|shutdown\b)" "t:none{$den}"
+    SecRule TX:SG_OWN "@eq 1" \
+        "id:30108,phase:2,deny,status:403,log,auditlog,t:none,chain,msg:'ServerScrub: path traversal, a system file or a shell command in a request body'"
+        SecRule ARGS|ARGS_NAMES "@rx (?i)(?:\.\.[\\\\/]){2}|[\\\\/](?:etc[\\\\/](?:passwd|shadow|group|hosts)|proc[\\\\/]self[\\\\/]|windows[\\\\/]win\.ini)|(?:[;|`\\n]|&&|\\\$\()\s*+(?:cat|wget|curl|bash|sh|zsh|nc|ncat|netcat|python[23]?|perl|php|chmod|uname|whoami|id|base64|busybox|rm)\b(?:\s++(?:[-/.~$]|https?:)|\s*+(?:[;|`)]|\$))" "t:none,t:utf8toUnicode,t:urlDecodeUni,t:removeNulls{$den}"
+    SecRule TX:SG_OWN "@eq 1" \
+        "id:30118,phase:2,deny,status:403,log,auditlog,t:none,chain,msg:'ServerScrub: an attack in a large body that has no fields (JSON past 2 MB, text)'"
+        SecRule REQBODY_PROCESSOR "!@rx ^(?:URLENCODED|MULTIPART|JSON)$" "chain"
+        SecRule REQUEST_BODY "@rx (?:\.\.[\\\\/]){2}|[\\\\/]etc[\\\\/](?:passwd|shadow)|(?:[;|`]|&&|\\\$\()\s*+(?:cat|wget|curl|bash|nc|python[23]?|perl|chmod|uname|whoami|base64)\b\s++(?:[-/.~\$]|https?:)|<\?(?:php\b|=)" "t:none,t:utf8toUnicode,t:urlDecodeUni,t:jsDecode,t:removeNulls,t:lowercase{$den}"
+    SecRule TX:SG_OWN "@eq 1" \
+        "id:30119,phase:2,deny,status:403,log,auditlog,t:none,chain,msg:'ServerScrub: XSS in a large body that has no fields (libinjection)'"
+        SecRule REQBODY_PROCESSOR "!@rx ^(?:URLENCODED|MULTIPART|JSON)$" "chain"
+        SecRule REQUEST_BODY "@detectXSS" "t:none,t:utf8toUnicode,t:urlDecodeUni,t:jsDecode,t:htmlEntityDecode,t:removeNulls{$den}"
+    SecRule TX:SG_OWN "@eq 1" \
+        "id:30114,phase:2,deny,status:403,log,auditlog,t:none,chain,msg:'ServerScrub: PHP code in a large request body'"
+        SecRule ARGS|ARGS_NAMES "@rx (?i)<\?(?:php\b|=)" "t:none,t:utf8toUnicode,t:urlDecodeUni,t:removeNulls{$den}"
+
 {$scan}
 {$rules}{$excl}
+    SecMarker SERVERSCRUB_PHASE2_END
 </IfModule>
 
 # A refused request must never reach PHP through the error page (4.40.6).

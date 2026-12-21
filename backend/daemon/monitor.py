@@ -9,7 +9,7 @@ Environment: SG_ROOT must be set (defaults to 2 dirs up from this script)
 """
 
 import os, re, sys, time, signal, logging, sqlite3, shutil, datetime, hashlib, errno
-import json, subprocess, stat, bisect, collections, binascii
+import json, subprocess, stat, bisect, collections, binascii, struct
 from itertools import islice
 from pathlib import Path
 from typing import Optional, List, Dict
@@ -1150,6 +1150,18 @@ def key_gated_upload(data):
     return False
 
 
+# Heuristics::REMOTE_ALL / REMOTE_ANY (remote_code_loader).
+_REMOTE_ALL = re.compile(b'eval\\s*\\(\\s*[\\\'"]\\?>[\\\'"]\\s*\\.|\\$(\\w+)\\s*=\\s*@?(?:curl_exec\\s*\\(|file_get_contents\\s*\\(|stream_get_contents\\s*\\()[\\s\\S]{0,4000}?(?<![\\w$>:])(?:eval|assert)\\s*\\(\\s*(?:[\\\'"]\\?>[\\\'"]\\s*\\.\\s*)?\\$\\1\\b|(?<![\\w$>:])(?:eval|assert)\\s*\\(\\s*[\\\'"]\\?>[\\\'"]\\s*\\.\\s*\\$\\w+\\s*\\)|(?<![\\w$>:])(?:eval|assert)\\s*\\(\\s*(?:[\\\'"]\\?>[\\\'"]\\s*\\.\\s*)?(?:@?[a-z_]\\w*\\s*\\(\\s*){0,3}@?(?:curl_exec\\s*\\(|wp_remote_(?:get|post|request|retrieve_body)\\s*\\(|(?:file_get_contents|fopen|readfile|stream_get_contents)\\s*\\(\\s*(?:[\\\'"](?:https?|ftps?|data|php):|\\$_(?:GET|POST|REQUEST|COOKIE)\\b)|\\$_(?:GET|POST|REQUEST|COOKIE)\\b)|\\$(\\w+)\\s*=\\s*@?(?:curl_exec\\s*\\(|wp_remote_retrieve_body\\s*\\(|(?:file_get_contents|stream_get_contents)\\s*\\(\\s*(?:[\\\'"](?:https?|ftps?|data|php):|\\$_(?:GET|POST|REQUEST|COOKIE)\\b))[\\s\\S]{0,4000}?(?<![\\w$>:])(?:eval|assert)\\s*\\(\\s*(?:[\\\'"]\\?>[\\\'"]\\s*\\.\\s*)?\\$\\2\\b|\\$(\\w+)\\s*=\\s*[\\\'"](?:https?|ftps?)://[^\\\'"]*[\\\'"]\\s*;[\\s\\S]{0,2000}?\\$(\\w+)\\s*=\\s*@?file_get_contents\\s*\\(\\s*\\$\\3\\b[\\s\\S]{0,4000}?(?<![\\w$>:])(?:eval|assert)\\s*\\(\\s*(?:[\\\'"]\\?>[\\\'"]\\s*\\.\\s*)?\\$\\4\\b', re.I)
+_REMOTE_ANY = [re.compile(b'curl_exec\\s*\\(', re.I), re.compile(b'file_get_contents\\s*\\(\\s*[\\\'"]?https?:', re.I), re.compile(b'fopen\\s*\\(\\s*[\\\'"]https?:', re.I), re.compile(b'(?:file_get_contents|fopen)\\s*\\(\\s*\\$\\w+\\s*[,)][\\s\\S]{0,2000}?https?://|https?://[\\s\\S]{0,2000}?(?:file_get_contents|fopen)\\s*\\(\\s*\\$', re.I), re.compile(b'(?:file_get_contents|fopen|readfile)\\s*\\(\\s*\\$_(?:GET|POST|REQUEST|COOKIE)\\b', re.I), re.compile(b'wp_remote_(?:get|post|request)\\s*\\(', re.I)]
+
+
+def code_loader(data):
+    """Heuristics::codeLoader(): remote_code_loader with comments and inline HTML blanked."""
+    mk = PhpFlow.masks(data.decode('latin-1')) if len(data) <= _UPL_MAX else None
+    t = mk[0].encode('latin-1') if mk is not None else data
+    return bool(_REMOTE_ALL.search(t) and any(r.search(t) for r in _REMOTE_ANY))
+
+
 def chain_run(data):
     """Heuristics::chainRun(): eval/assert, or an include of a temporary file, outside comments."""
     mk = PhpFlow.masks(data.decode('latin-1')) if len(data) <= _UPL_MAX else None
@@ -1260,13 +1272,9 @@ HEUR = [
      [re.compile(rb'\(\s*\$\w+\s*\(\s*__FILE__\s*\)\s*,\s*-\d+\s*\)', re.I),
       re.compile(rb'eval\s*\(', re.I)], [], [], None),
     ('remote_code_loader', 'critical',
-     # Heuristics.php: also eval of a variable that holds a download (SERV-64).
-     [re.compile(rb'eval\s*\(\s*[\'"]\?>[\'"]\s*\.|\$(\w+)\s*=\s*@?(?:curl_exec\s*\(|file_get_contents\s*\(|stream_get_contents\s*\()'
-                 rb'[\s\S]{0,4000}?(?<![\w$>:])(?:eval|assert)\s*\(\s*(?:[\'"]\?>[\'"]\s*\.\s*)?\$\1\b', re.I)],
-     [re.compile(rb'curl_exec\s*\(', re.I),
-      re.compile(rb'file_get_contents\s*\(\s*[\'"]?https?:', re.I),
-      re.compile(rb'fopen\s*\(\s*[\'"]https?:', re.I),
-      re.compile(rb'(?:file_get_contents|fopen)\s*\(\s*\$\w+\s*[,)][\s\S]{0,2000}?https?://|https?://[\s\S]{0,2000}?(?:file_get_contents|fopen)\s*\(\s*\$', re.I)], [], None),
+     # Heuristics.php: REMOTE_ALL / REMOTE_ANY, asked again without comments
+     # (HEUR_FLOW code_loader; SERV-179, Shakaal 4.42.1 #83).
+     [_REMOTE_ALL], _REMOTE_ANY, [], None),
     # Heuristics.php goto_cloaker (SERV-71).
     ('goto_cloaker', 'critical',
      [re.compile(rb'\bgoto\s+[A-Za-z_]\w*\s*;(?:[\s\S]{0,20000}?\bgoto\s+[A-Za-z_]\w*\s*;){4}'), re.compile(rb'(?:curl_exec|file_get_contents)\s*\(', re.I),
@@ -2159,6 +2167,7 @@ def charmap_bound(c):
 
 
 HEUR_FLOW = {'goto_flattened_dropper': goto_scrambled,
+             'remote_code_loader': code_loader,
              'charmap_obfuscation': charmap_bound,
              'eval_decoded_payload': eval_hidden,
              'blockchain_payload_eval': chain_run,
@@ -5786,6 +5795,38 @@ def _er_register(reg, j):
         _er_planted.clear()
 
 
+_VK_AD_MAX = 1048576
+_VK_AD_CODE = re.compile(br'<\?(?:php|=|\s)', re.I)
+
+
+def appledouble_bytes(b):
+    """VaultKit::appleDoubleBytes(): a valid AppleDouble header and no PHP anywhere (SERV-149)."""
+    n_len = len(b)
+    if n_len < 26 or b[:8] != b'\x00\x05\x16\x07\x00\x02\x00\x00':
+        return False
+    n = struct.unpack('>H', b[24:26])[0]
+    if n < 1 or n > 64 or 26 + 12 * n > n_len:
+        return False
+    for i in range(n):
+        eid, off, ln = struct.unpack('>III', b[26 + 12 * i:38 + 12 * i])
+        if eid == 0 or off < 26 + 12 * n or off + ln > n_len:
+            return False
+    return not _VK_AD_CODE.search(b)
+
+
+def _vk_appledouble(p):
+    """macOS metadata (__MACOSX/._x.woff2), by content only, never by name: VaultKit::appleDoubleWithoutCode()."""
+    try:
+        sz = os.path.getsize(p)
+        if sz < 26 or sz > _VK_AD_MAX:
+            return False
+        with account_open(p) as fh:
+            b = fh.read(_VK_AD_MAX + 1)
+    except Exception:
+        return False
+    return len(b) == sz and appledouble_bytes(b)
+
+
 def vault_kit(path):
     """VaultKit::judge(): (rule, severity) for a kit file, or None."""
     p = path.replace('\\', '/')
@@ -5808,7 +5849,7 @@ def vault_kit(path):
                 head = fh.read(4)
         except Exception:
             head = b''
-        if head not in _VK_FONT:
+        if head not in _VK_FONT and not _vk_appledouble(p):
             return ('vault_kit_payload', 'critical')
     parts = p.split('/')[:-1]
     if p.lower().endswith('.json') and any(x.startswith('.') for x in parts) and vault_manifest(p):
@@ -6881,19 +6922,31 @@ def cron_daemon_sweep(root=''):
     """CronDaemon::crontabs() and ::processes(): [(kind, what)]; ('not_checked', where) when unreadable."""
     out = []
     # No spool at all is no crontab to find; one that cannot be listed is not checked.
-    try:
-        names = os.listdir(root + '/var/spool/cron') if os.path.exists(root + '/var/spool/cron') else []
-    except OSError:
-        names = None
-        out.append(('not_checked', '/var/spool/cron'))
-    for n in (names or [])[:1000]:
-        f = root + '/var/spool/cron/' + n
-        if os.path.islink(f) or not os.path.isfile(f):
+    # Both layouts (SERV-162): RHEL /var/spool/cron/<user>, Debian and Ubuntu
+    # /var/spool/cron/crontabs/<user>. Only the first was read. 1,000 files in all.
+    crontabs = []
+    for layout in ('/var/spool/cron', '/var/spool/cron/crontabs'):
+        if not os.path.exists(root + layout):
             continue
+        try:
+            names = sorted(os.listdir(root + layout))
+        except OSError:
+            out.append(('not_checked', layout))
+            continue
+        for n in names:
+            f = root + layout + '/' + n
+            if os.path.islink(f) or not os.path.isfile(f):
+                continue
+            crontabs.append((layout, n, f))
+    if len(crontabs) > 1000:
+        out.append(('not_checked', '/var/spool/cron: more than 1000 crontabs'))
+        crontabs = crontabs[:1000]
+    for layout, n, f in crontabs:
         try:
             with open(f, 'rb') as fh:
                 txt = fh.read(65536).decode('utf-8', 'replace')
         except OSError:
+            out.append(('not_checked', layout + '/' + n))
             continue
         for line in txt.splitlines():
             t = line.strip()
@@ -6914,7 +6967,7 @@ def cron_daemon_sweep(root=''):
                         target = cand
             if target:
                 _cron_targets[target] = t[:300]
-                out.append(('cron_php_daemon_cron', '/var/spool/cron/%s: %s' % (n, t[:300])))
+                out.append(('cron_php_daemon_cron', '%s/%s: %s' % (layout, n, t[:300])))
     try:
         pids = [d for d in os.listdir(root + '/proc') if d.isdigit()] if os.path.exists(root + '/proc') else []
     except OSError:
@@ -7898,6 +7951,10 @@ BULK_EVENTS = 50            # ... this many events in BULK_WINDOW is updating
 RESCAN_DIRS_PER_STEP = 400  # folders listed per loop pass during a rescan
 LOST_SHOWN = 86400          # the coverage line names a loss for a day
 _P_BULK = re.compile(r'^(.*/wp-content/(?:plugins|themes|upgrade[^/]*|languages)/[^/]+)/')
+# SERV-50: a core update writes wp-includes/ and wp-admin/ (about 3,000
+# files), which were never "bulk" and so filled the fast lane ahead of a
+# dropper: AC3 measured 34 s against 10 s.
+_P_BULK_CORE = re.compile(r'^(.*/wp-(?:includes|admin))/')
 
 
 class EventQueue(object):
@@ -7915,24 +7972,43 @@ class EventQueue(object):
         self.high = collections.OrderedDict()
         self.low = collections.OrderedDict()
         self.bulk = {}
+        self.early = {}         # key -> paths queued high before the folder turned bulk
+        self.newest_next = False
         self.dropped = 0
         self.first_drop = 0.0
 
     def __len__(self):
         return len(self.high) + len(self.low)
 
+    def _key(self, path):
+        p = path.replace('\\', '/')
+        m = _P_BULK.match(p) or _P_BULK_CORE.match(p)
+        return m.group(1) if m else None
+
     def _is_bulk(self, path, now):
-        m = _P_BULK.match(path.replace('\\', '/'))
-        if not m:
+        k = self._key(path)
+        if k is None:
             return False
-        k = m.group(1)
         w = self.bulk.get(k)
         if w is None or now - w[0] > BULK_WINDOW:
             if len(self.bulk) > 5000:
                 self.bulk = dict((a, b) for a, b in self.bulk.items() if now - b[0] <= BULK_WINDOW)
+                self.early = dict((a, b) for a, b in self.early.items() if a in self.bulk)
             w = self.bulk[k] = [now, 0]
+            self.early.pop(k, None)
         w[1] += 1
-        return w[1] > BULK_EVENTS
+        if w[1] <= BULK_EVENTS:
+            self.early.setdefault(k, []).append(path)
+            return False
+        # SERV-50: the moment a folder turns out to be updating, the files it
+        # put in the fast lane before that go behind everything else too.
+        # They were queued first, so they go to the front of the slow lane.
+        for p in reversed(self.early.pop(k, ())):
+            t = self.high.pop(p, None)
+            if t is not None:
+                self.low[p] = t
+                self.low.move_to_end(p, last=False)
+        return True
 
     def add(self, path, now=None):
         """False when the queue is full and the path was dropped."""
@@ -7944,15 +8020,29 @@ class EventQueue(object):
                 self.first_drop = now
             self.dropped += 1
             return False
-        (self.low if self._is_bulk(path, now) else self.high)[path] = now
+        try:
+            bulk = self._is_bulk(path, now)
+        except Exception:
+            bulk = False    # classification failed: read it early, not late
+        (self.low if bulk else self.high)[path] = now
         return True
 
     def pop(self):
         if self.high:
             return self.high.popitem(last=False)[0]
         if self.low:
-            return self.low.popitem(last=False)[0]
+            # SERV-50: newest and oldest in turn. A dropper written into an
+            # updating folder after the update's own files is among the
+            # newest; the oldest keep the backlog moving, so every file is
+            # still read once.
+            self.newest_next = not self.newest_next
+            return self.low.popitem(last=self.newest_next)[0]
         return None
+
+    def oldest(self):
+        """When the longest-waiting path was queued, or 0 when empty. Counters only."""
+        t = [next(iter(l.values())) for l in (self.high, self.low) if l]
+        return min(t) if t else 0.0
 
 
 class Rescan(object):
@@ -8248,11 +8338,14 @@ def run_inotify(conn, paths, limits):
             tick += 1
             if tick >= 50: flush(conn); tick = 0
 
-        if time.time() - last_pub >= 10:
+        if time.time() - last_pub >= 5:
             if watches_changed:
                 publish_watch_count(conn, wds, capped, cap_reason)
                 watches_changed = False
+            # SERV-50: depth and the oldest wait, for "behind by N s".
             db_set(conn, 'rt_queue_depth', str(len(queue)))
+            db_set(conn, 'rt_queue_oldest_at', str(int(queue.oldest())))
+            db_set(conn, 'rt_queue_published_at', str(int(time.time())))
             last_pub = time.time()
         prevent_flush(conn, force=False)
         packages_due(conn, limits)

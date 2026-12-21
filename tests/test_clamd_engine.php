@@ -180,6 +180,51 @@ if (DIRECTORY_SEPARATOR === '/' && is_executable('/bin/sh') && trim((string) she
        . " it runs in docker/compose.yml\n";
 }
 
+// ══ 4b. A whole path on clamd never touches clamscan (SERV-78) ═════════════
+//
+// Shakaal on 42c85ef (SERV-62): section 6 guarded the dispatcher by looking for
+// `$this->scanBatch($bin` in runClamScan. scanBatch() no longer exists and
+// batches leave through flushBatch(), so a batch sent straight to clamscan from
+// there -- or from any helper -- passed every check here. This runs the real
+// path, runClamScan() over a folder, with clamd chosen and healthy, and asks the
+// stand-in clamscan whether it was ever started.
+if (DIRECTORY_SEPARATOR === '/' && is_executable('/bin/sh')
+    && trim((string) shell_exec('command -v timeout ionice')) !== '' && Scanner::clamSignaturesPresent()) {
+    require_once __DIR__ . '/fake_clamd.php';
+    $dir = $sandbox . '/nobypass';
+    @mkdir($dir . '/site', 0700, true);
+    foreach (['a', 'b', 'c'] as $n) { file_put_contents("{$dir}/site/{$n}.php", "<?php // daemon-sees {$n}"); }
+
+    // A clamd that answers for every file and stays up.
+    $sock  = fake_clamd_start($dir, ['found' => ['daemon-sees' => 'Test.Daemon-1'], 'log' => "{$dir}/daemon-log"]);
+    // A clamscan that leaves a mark if it is ever run, for any file.
+    $fakeC = fake_clamscan($dir . '/clamscan', 'readlink "$t" >> ' . $dir . '/clamscan-ran; echo "$t: Test.Clamscan-1 FOUND"; v=1');
+    Database::setSetting('clamscan_path', $fakeC);
+
+    $jobId = Database::insert('scan_jobs', ['scan_type' => 'custom', 'status' => 'running',
+                                            'started_at' => time(), 'scan_path' => $dir . '/site']);
+    $s  = new Scanner();
+    $rp = new ReflectionProperty(Scanner::class, 'engine');
+    $rp->setAccessible(true);
+    $rp->setValue($s, ['job' => (int) $jobId, 'engine' => 'clamd', 'bin' => '/usr/bin/clamdscan',
+                       'conf' => '/dev/null', 'socket' => $sock, 'multiscan' => false, 'reason' => '']);
+    $got = $s->runClamScan($dir . '/site', (int) $jobId);
+
+    $names = [];
+    foreach ($got as $t) { $names[basename($t['file'])] = $t['name']; }
+    ksort($names);
+    t_eq(['a.php' => 'Test.Daemon-1', 'b.php' => 'Test.Daemon-1', 'c.php' => 'Test.Daemon-1'], $names,
+         'A JOB ON CLAMD IS ANSWERED BY CLAMD: every file\'s result came from the daemon');
+    t_ok(!file_exists($dir . '/clamscan-ran'),
+         'and clamscan was never started -- a batch routed round the dispatcher would run it, '
+       . 'at full CPU, beside a daemon already holding 1 GB of signatures');
+    t_eq('clamd', $rp->getValue($s)['engine'], 'and the job is still on clamd afterwards');
+    Database::setSetting('clamscan_path', '');
+} else {
+    echo "  NOTE  section 4b (no dispatcher bypass, end to end) needs Linux, timeout, ionice and a"
+       . " ClamAV signature database; it runs in docker/compose.yml\n";
+}
+
 // ══ 5. The reapers see clamdscan, and never clamd ═══════════════════════════
 t_ok(Scanner::isClamClient("clamdscan\n"), 'a clamdscan child is one of ours to reap -- the old substring test missed it');
 t_ok(Scanner::isClamClient("clamscan\n"), 'clamscan still is');
@@ -233,5 +278,14 @@ t_ok(strpos($run, '$this->scanEngine($jobId, true)') !== false
      'the engine is chosen before the first batch is handed over');
 t_ok(strpos($run, '$this->scanBatch($bin') === false,
      'every batch goes through the engine dispatcher, so a job on clamd never quietly runs clamscan for half its batches');
+// SERV-78: the line above looks for a method that no longer exists, so on its
+// own it cannot fail. Batches leave through flushBatch(); both bodies are held
+// to the one dispatcher, and to nothing that starts a scanner itself.
+$flush = t_fn_body($src, 'flushBatch', 'php');
+t_contains($flush, '$this->scanBatchOnEngine($bin', 'flushBatch() hands its batch to the engine dispatcher');
+foreach (['runClamScan' => $run, 'flushBatch' => $flush] as $fn => $body) {
+    t_eq(0, preg_match('/->(?:ask|answerAll|runClamScanLegacy)\(|\b(?:shell_exec|exec|proc_open|popen|passthru|system)\(/', $body),
+         "{$fn}() starts no scanner itself: anything that does is a way round the dispatcher (section 4b runs it)");
+}
 $sel = t_fn_body($src, 'scanEngine', 'php');
 t_contains($sel, "\$this->engine['job'] === \$jobId", 'the choice is cached per job, so 120 account paths cost one probe');

@@ -55,7 +55,7 @@ foreach (['a domain move with no WordPress exemptions' => $move, 'the usual http
 }
 
 // The monitor agrees: its .htaccess path (scan() -> site_redirect_away()).
-$py = is_file($ctx['repo'] . '/python/python.exe') ? $ctx['repo'] . '/python/python.exe' : 'python3';
+$py = (t_python() ?? 'python3');
 $cases = [[$H, $away('nagawin-play.test')], [$H, $cond], ['/home/nobody/public_html/.htaccess', $away('nagawin-play.test')],
           [$H, $away('owner-shop.test')], [$H, $https], [$H, $move], [$H, $commented]];
 $jf = $ctx['sandbox'] . '/redir-cases.json'; $mf = $ctx['sandbox'] . '/redir-ask.py';

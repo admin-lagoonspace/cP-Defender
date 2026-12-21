@@ -217,7 +217,9 @@ async function req(method, path, data = null, opts2 = {}) {
       if (r.status >= 400 && r.status !== 401 && r.status !== 402) {
         const why = (json && (json.detail || json.error)) || ('HTTP ' + r.status);
         console.error('API', path, r.status, why);
-        if (typeof toast === 'function') { toast(path + ': ' + why, 'error', 6000); }
+        // quiet404: a caller that shows its own "Not checked yet" state for an
+        // endpoint an older backend does not have (protection/summary).
+        if (typeof toast === 'function' && !(opts2.quiet404 && r.status === 404)) { toast(path + ': ' + why, 'error', 6000); }
       }
 
       // 402 = the license gate rejected this call. Surface it once, centrally,
@@ -329,7 +331,9 @@ async function req(method, path, data = null, opts2 = {}) {
     wafCats:      ()           => req('GET',  'waf/categories'),
     wafSetMode:   (mode)       => req('POST', 'waf/set-mode', { mode }),
     overview:     (days)       => req('GET',  `overview/stats?days=${days || 30}`),
+    protectionSummary: ()      => req('GET',  'protection/summary', null, { quiet404: true }),
     bfStats:      ()           => req('GET',  'bruteforce/stats'),
+    bfWpLogin:    ()           => req('GET',  'bruteforce/wplogin'),
     bfTimeline:   (days)       => req('GET',  `bruteforce/timeline?days=${days || 14}`),
     bfOffenders:  ()           => req('GET',  'bruteforce/offenders'),
     bfTargets:    ()           => req('GET',  'bruteforce/targets'),
@@ -437,6 +441,12 @@ async function req(method, path, data = null, opts2 = {}) {
     // HTTP flood / scanner detection. analyse() is read-only; run() blocks.
     preventStatus: (page) => req('GET',  'prevent/status' + (page ? '?page=' + (+page) : '')),
     preventUndo:   (id)   => req('POST', 'prevent/undo', { id }),
+    htClean:        ()     => req('GET',  'prevent/htclean'),
+    htCleanHistory: (path) => req('GET',  'prevent/htclean-history?path=' + encodeURIComponent(path)),
+    htCleanNow:     (path) => req('POST', 'prevent/htclean-now', { path }),
+    htCleanStart:   (path) => req('POST', 'prevent/htclean-start', { path }),
+    twinTaken:      ()     => req('GET',  'prevent/twin-taken'),
+    appleDoubleTaken: ()   => req('GET',  'prevent/appledouble-taken'),
     hfStatus:  ()      => req('GET',  'httpflood/status'),
     hfAnalyse: ()      => req('GET',  'httpflood/analyse'),
     hfOffenders: ()    => req('GET',  'httpflood/offenders'),

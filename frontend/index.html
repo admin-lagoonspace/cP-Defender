@@ -4,17 +4,18 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ServerScrub — Security Dashboard</title>
-<link rel="icon" type="image/png" sizes="32x32" href="images/icon-32.png?v=4.42.0">
-<link rel="icon" type="image/png" sizes="64x64" href="images/icon-64.png?v=4.42.0">
-<link rel="apple-touch-icon" sizes="180x180" href="images/icon-180.png?v=4.42.0">
-<link rel="stylesheet" href="css/app.css?v=4.42.0">
+<link rel="icon" type="image/png" sizes="32x32" href="images/icon-32.png?v=4.42.1">
+<link rel="icon" type="image/png" sizes="64x64" href="images/icon-64.png?v=4.42.1">
+<link rel="apple-touch-icon" sizes="180x180" href="images/icon-180.png?v=4.42.1">
+<link rel="stylesheet" href="css/app.css?v=4.42.1">
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <!-- First-load splash. The full lockup, because this is the one moment the
      product introduces itself; everywhere else uses the icon alone. -->
 <div id="ss-splash">
-  <img class="on-light" src="images/logo.png?v=4.42.0" alt="ServerScrub">
-  <img class="on-dark" src="images/logo-dark.png?v=4.42.0" alt="ServerScrub">
+  <img class="on-light" src="images/logo.png?v=4.42.1" alt="ServerScrub">
+  <img class="on-dark" src="images/logo-dark.png?v=4.42.1" alt="ServerScrub">
   <div class="ss-cap">Loading…</div>
 </div>
 
@@ -41,8 +42,8 @@
       '<div style="min-height:100vh;display:flex;align-items:center;'
     + 'justify-content:center;background:var(--alu);color:var(--ink);text-align:center">'
     + '<div style="max-width:420px;padding:32px">'
-    + '<img class="on-light" src="images/icon-64.png?v=4.42.0" alt="" width="48" height="48" style="margin:0 auto 14px">'
-    + '<img class="on-dark" src="images/icon-64-dark.png?v=4.42.0" alt="" width="48" height="48" style="margin:0 auto 14px">'
+    + '<img class="on-light" src="images/icon-64.png?v=4.42.1" alt="" width="48" height="48" style="margin:0 auto 14px">'
+    + '<img class="on-dark" src="images/icon-64-dark.png?v=4.42.1" alt="" width="48" height="48" style="margin:0 auto 14px">'
     + '<h2 style="margin:0 0 10px;font-size:1.5rem">ServerScrub</h2>'
     + '<p style="color:var(--ink-2);font-size:.9rem;margin:0 0 22px">'
     + (opened ? 'Opened in a new tab.' : 'Opens in its own tab for the full dashboard.')
@@ -61,8 +62,8 @@
 
     <!-- Logo -->
     <div class="login-logo" style="margin-bottom:20px">
-      <img class="on-light" src="images/logo.png?v=4.42.0" alt="ServerScrub">
-      <img class="on-dark" src="images/logo-dark.png?v=4.42.0" alt="ServerScrub">
+      <img class="on-light" src="images/logo.png?v=4.42.1" alt="ServerScrub">
+      <img class="on-dark" src="images/logo-dark.png?v=4.42.1" alt="ServerScrub">
       <div id="login-mode-sub" style="font-size:.75rem;color:var(--signal);margin-top:5px;font-weight:600;letter-spacing:.03em">cPanel Security Suite</div>
     </div>
 
@@ -123,8 +124,8 @@
 <div id="activate-screen" class="hidden">
   <div class="activate-card">
     <div class="activate-mark">
-      <img class="on-light" src="images/icon.png?v=4.42.0" alt="ServerScrub">
-      <img class="on-dark" src="images/icon-dark.png?v=4.42.0" alt="ServerScrub">
+      <img class="on-light" src="images/icon.png?v=4.42.1" alt="ServerScrub">
+      <img class="on-dark" src="images/icon-dark.png?v=4.42.1" alt="ServerScrub">
     </div>
 
     <div class="activate-title">Activate ServerScrub</div>
@@ -167,11 +168,16 @@
 
 <!-- ══ TOP BAR ═══════════════════════════════════════════════════════════════ -->
 <header class="topbar">
+  <!-- Phone and narrow windows: the sidebar is a drawer behind this button. -->
+  <button type="button" class="nav-toggle" id="nav-toggle" aria-label="Open menu"
+          aria-controls="sidebar" aria-expanded="false" onclick="toggleNav()">
+    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+  </button>
   <div class="topbar-brand">
     <!-- The "Switch S" mark, light or dark by the OS scheme. -->
     <div class="brand-icon">
-      <img class="on-light" src="images/icon-64.png?v=4.42.0" alt="" aria-hidden="true" style="width:34px;height:34px;object-fit:contain;display:block">
-      <img class="on-dark" src="images/icon-64-dark.png?v=4.42.0" alt="" aria-hidden="true" style="width:34px;height:34px;object-fit:contain">
+      <img class="on-light" src="images/icon-64.png?v=4.42.1" alt="" aria-hidden="true" style="width:34px;height:34px;object-fit:contain;display:block">
+      <img class="on-dark" src="images/icon-64-dark.png?v=4.42.1" alt="" aria-hidden="true" style="width:34px;height:34px;object-fit:contain">
     </div>
     <div>
       <div class="brand-name">ServerScrub</div>
@@ -179,7 +185,7 @@
     </div>
   </div>
 
-  <nav class="topbar-nav">
+  <nav class="topbar-nav" aria-label="Main">
     <button class="nav-item active" data-page="dashboard">Dashboard</button>
     <button class="nav-item" data-page="scanner">Scanner</button>
     <button class="nav-item" data-page="firewall">Firewall</button>
@@ -202,7 +208,7 @@
       <div class="status-dot"></div>
       <span id="top-status-text">Checking…</span>
     </div>
-    <div class="avatar" id="user-avatar" title="Logout" onclick="Auth.logout()">RB</div>
+    <button type="button" class="avatar" id="user-avatar" title="Sign out" aria-label="Sign out" onclick="Auth.logout()">RB</button>
   </div>
 </header>
 
@@ -225,99 +231,100 @@
 
 <!-- ══ LAYOUT ════════════════════════════════════════════════════════════════ -->
 <div class="layout">
+  <div class="nav-scrim" onclick="toggleNav(false)"></div>
 
   <!-- ── Sidebar ─────────────────────────────────────────────────────────── -->
-  <aside class="sidebar">
+  <nav class="sidebar" id="sidebar" aria-label="Modules">
 
     <div class="sidebar-section-label">Modules</div>
 
-    <div class="sidebar-item active" data-page="dashboard">
+    <button type="button" class="sidebar-item active" data-page="dashboard">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
       Dashboard
-    </div>
-    <div class="sidebar-item" data-page="scanner">
+    </button>
+    <button type="button" class="sidebar-item" data-page="scanner">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/><path d="M8 11h6M11 8v6"/></svg>
       Malware Scanner
       <span class="sidebar-badge" id="sb-threats" style="display:none">0</span>
-    </div>
-    <div class="sidebar-item" data-page="firewall">
+    </button>
+    <button type="button" class="sidebar-item" data-page="firewall">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
       Firewall
-    </div>
-    <div class="sidebar-item" data-page="waf">
+    </button>
+    <button type="button" class="sidebar-item" data-page="waf">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
       WAF
-    </div>
-    <div class="sidebar-item" data-page="iprep">
+    </button>
+    <button type="button" class="sidebar-item" data-page="iprep">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
       IP Reputation
-    </div>
+    </button>
 
     <div class="sidebar-section-label">Protection</div>
-    <div class="sidebar-item" data-page="botshield">
+    <button type="button" class="sidebar-item" data-page="botshield">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"/></svg>
       Bot Shield
-    </div>
-    <div class="sidebar-item" data-page="cms">
+    </button>
+    <button type="button" class="sidebar-item" data-page="cms">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
       CMS Guard
-    </div>
-    <div class="sidebar-item" data-page="mailguard">
+    </button>
+    <button type="button" class="sidebar-item" data-page="mailguard">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4z"/><polyline points="4 7 12 13 20 7"/></svg>
       Spam Monitor
-    </div>
-    <div class="sidebar-item" data-page="mailqueue">
+    </button>
+    <button type="button" class="sidebar-item" data-page="mailqueue">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.8 4H7.2a2 2 0 0 0-1.7 1.1z"/></svg>
       Mail Queue
-    </div>
-    <div class="sidebar-item" data-page="mailshield">
+    </button>
+    <button type="button" class="sidebar-item" data-page="mailshield">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="7 9 12 12.5 17 9"/></svg>
       Mail Shield
       <span class="sidebar-badge" id="sb-ms-holds" style="display:none">!</span>
-    </div>
-    <div class="sidebar-item" data-page="wpscan">
+    </button>
+    <button type="button" class="sidebar-item" data-page="wpscan">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/></svg>
       WP Database
-    </div>
-    <div class="sidebar-item" data-page="bruteforce">
+    </button>
+    <button type="button" class="sidebar-item" data-page="bruteforce">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/><line x1="12" y1="15" x2="12" y2="18"/></svg>
       Brute Force
-    </div>
-    <div class="sidebar-item" data-page="rootkit">
+    </button>
+    <button type="button" class="sidebar-item" data-page="rootkit">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
       Rootkit Scan
-    </div>
-    <div class="sidebar-item" data-page="integrity">
+    </button>
+    <button type="button" class="sidebar-item" data-page="integrity">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><polyline points="9 15 11 17 15 13"/></svg>
       File Integrity
-    </div>
-    <div class="sidebar-item" data-page="php">
+    </button>
+    <button type="button" class="sidebar-item" data-page="php">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
       PHP Hardening
-    </div>
+    </button>
 
     <div class="sidebar-section-label">Monitoring</div>
-    <div class="sidebar-item" data-page="monitor">
+    <button type="button" class="sidebar-item" data-page="monitor">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
       Real-Time Monitor
       <span class="sidebar-badge" id="sb-rt-threats" style="display:none">!</span>
-    </div>
-    <div class="sidebar-item" data-page="logs">
+    </button>
+    <button type="button" class="sidebar-item" data-page="logs">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
       Log Analyzer
-    </div>
-    <div class="sidebar-item" data-page="events">
+    </button>
+    <button type="button" class="sidebar-item" data-page="events">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
       Security Events
       <span class="sidebar-badge" id="sb-events">0</span>
-    </div>
-    <div class="sidebar-item" data-page="settings">
+    </button>
+    <button type="button" class="sidebar-item" data-page="settings">
       <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
       Settings
-    </div>
+    </button>
 
     <div class="sidebar-footer">
-      <div id="sidebar-mode-label" style="font-size:.72rem;color:var(--txt3);letter-spacing:.03em">v4.42.0 · cPanel Plugin</div>
+      <div id="sidebar-mode-label" style="font-size:.72rem;color:var(--txt3);letter-spacing:.03em">v4.42.1 · cPanel Plugin</div>
       <div id="sidebar-update-dot" style="display:none;margin-top:6px">
         <button onclick="openPage('dashboard')" style="background:none;border:none;cursor:pointer;padding:0;display:flex;align-items:center;gap:6px;font-size:.7rem;color:var(--warn);font-weight:600">
           <span style="width:7px;height:7px;border-radius:50%;background:var(--warn);display:inline-block;animation:pulse 1.8s infinite"></span>
@@ -325,10 +332,10 @@
         </button>
       </div>
     </div>
-  </aside>
+  </nav>
 
   <!-- ── Main Content ─────────────────────────────────────────────────────── -->
-  <main class="main">
+  <main class="main" id="main" tabindex="-1">
 
     <!-- Mail Shield hold banner (SERV-115 18a). On every page while any
          mailbox is held, so a false hold on a shop's mailbox is seen fast. -->
@@ -337,6 +344,15 @@
 
     <!-- ════ PAGE: DASHBOARD ════════════════════════════════════════════════ -->
     <div id="page-dashboard" class="page">
+
+      <!-- CSF TESTING notice. The installer leaves a cpanel-csf it added in
+           TESTING mode on purpose; until that is switched off, CSF flushes
+           every rule and no block on this server holds. Filled by
+           renderCsfTestingBanner() from the dashboard's firewall stats. -->
+      <div id="csf-testing-banner" class="hidden" role="alert"
+           style="margin-bottom:18px;padding:13px 18px;border-radius:12px;
+                  background:var(--bad-bg);border:1px solid var(--bad);
+                  line-height:1.5"></div>
 
       <!-- Trial banner — shown while running on the initial grace period -->
       <div id="trial-banner" class="hidden"
@@ -350,7 +366,7 @@
             Trial — <span id="trial-days">14 days</span> remaining
           </div>
           <div style="font-size:.75rem;color:var(--txt2);margin-top:2px">
-            Full protection is active. Activate a licence before the trial ends to keep it running.
+            Every feature is unlocked during the trial. The Protection card shows what is running. Activate a licence before the trial ends to keep them.
           </div>
         </div>
         <button class="btn btn-primary btn-sm" onclick="openPage('settings')">Activate licence</button>
@@ -387,7 +403,7 @@
 
       <div class="page-header">
         <div>
-          <div class="page-title">Security Dashboard</div>
+          <h1 class="page-title">Security Dashboard</h1>
           <div class="page-sub" id="dash-server-info">Loading server info…</div>
         </div>
         <div style="display:flex;gap:8px">
@@ -401,31 +417,45 @@
         </div>
       </div>
 
+      <!-- ── Protection, one row per layer ─────────────────────────────────
+           Panel review H1. Rendered from protection/summary, the server's
+           one verdict. Grey "Not checked yet" until it answers; it never
+           starts green, and an old backend without the endpoint stays grey. -->
+      <section class="card prot-card mb-5" id="prot-card" aria-labelledby="prot-title">
+        <div class="card-header">
+          <div class="prot-head" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+            <h2 class="card-title" id="prot-title" style="margin:0">Protection</h2>
+            <span class="badge badge-gray" id="prot-badge">Not checked yet</span>
+          </div>
+          <span class="dim" id="prot-checked" style="font-size:.72rem;margin-left:auto"></span>
+        </div>
+        <div class="card-body">
+          <div class="prot-verdict" id="prot-verdict" style="margin-bottom:12px;font-size:1.15rem;font-weight:700;color:var(--txt2)">Checking each protection layer…</div>
+          <ul class="prot-list" id="prot-list"></ul>
+        </div>
+      </section>
+
       <!-- Stats Row -->
       <div class="stats-row mb-5">
         <div class="stat-card blue">
           <div class="stat-label">Files Scanned</div>
           <div class="stat-value" id="stat-files">—</div>
           <div class="stat-sub" style="color:var(--blue2)" id="stat-files-sub">Last scan</div>
-          <div class="stat-spark"><svg class="spark-svg" id="spark-files"></svg></div>
         </div>
         <div class="stat-card red">
-          <div class="stat-label">Threats Detected</div>
+          <div class="stat-label">Open Threats</div>
           <div class="stat-value" id="stat-threats">—</div>
-          <div class="stat-sub" style="color:var(--red)" id="stat-threats-sub">Active</div>
-          <div class="stat-spark"><svg class="spark-svg" id="spark-threats"></svg></div>
+          <div class="stat-sub" style="color:var(--txt2)" id="stat-threats-sub">—</div>
         </div>
         <div class="stat-card amber">
-          <div class="stat-label">Firewall Blocks</div>
+          <div class="stat-label">Firewall Blocks Today</div>
           <div class="stat-value" id="stat-fw">—</div>
           <div class="stat-sub" style="color:var(--amber)" id="stat-fw-sub">Blocked IPs</div>
-          <div class="stat-spark"><svg class="spark-svg" id="spark-fw"></svg></div>
         </div>
         <div class="stat-card green">
           <div class="stat-label">WAF Events</div>
           <div class="stat-value" id="stat-waf">—</div>
           <div class="stat-sub" style="color:var(--green)" id="stat-waf-sub">Today</div>
-          <div class="stat-spark"><svg class="spark-svg" id="spark-waf"></svg></div>
         </div>
       </div>
 
@@ -436,7 +466,7 @@
       <div style="display:flex;align-items:center;justify-content:space-between;
                   gap:12px;flex-wrap:wrap;margin-bottom:14px">
         <div style="font-size:.78rem;color:var(--txt3)">
-          Period <select id="ov-days" class="form-input btn-sm" style="width:120px;display:inline-block"
+          Period <select id="ov-days" aria-label="Period" class="form-input btn-sm" style="width:120px;display:inline-block"
                          onchange="loadOverview()">
             <option value="7">7 days</option>
             <option value="30" selected>30 days</option>
@@ -453,7 +483,7 @@
       <div style="display:grid;grid-template-columns:1.9fr 1fr;gap:16px;margin-bottom:20px"
            id="ov-row">
         <div class="card">
-          <div class="card-header"><div class="card-title">Attacks overview</div></div>
+          <div class="card-header"><div class="card-title" role="heading" aria-level="2">Attacks overview</div></div>
           <div class="card-body"
                style="display:flex;gap:26px;align-items:center;flex-wrap:wrap">
             <div style="flex:0 0 220px;display:flex;flex-direction:column;align-items:center;gap:10px">
@@ -465,7 +495,7 @@
         </div>
 
         <div class="card">
-          <div class="card-header"><div class="card-title">Alerts</div></div>
+          <div class="card-header"><div class="card-title" role="heading" aria-level="2">Alerts</div></div>
           <div class="card-body" id="ov-alerts" style="display:grid;gap:10px"></div>
         </div>
       </div>
@@ -474,12 +504,12 @@
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px"
            id="ov-charts">
         <div class="card">
-          <div class="card-header"><div class="card-title" id="ov-waf-title">Web attacks blocked</div></div>
+          <div class="card-header"><div class="card-title" role="heading" aria-level="2" id="ov-waf-title">Web attacks blocked</div></div>
           <div class="card-body"><svg id="ov-waf-chart"></svg></div>
         </div>
         <div class="card">
           <div class="card-header">
-            <div class="card-title">Threats found</div>
+            <div class="card-title" role="heading" aria-level="2">Threats found</div>
             <div class="chart-legend">
               <div class="legend-item"><div class="legend-dot" style="background:var(--c-malware)"></div>Malware</div>
               <div class="legend-item"><div class="legend-dot" style="background:var(--c-brute)"></div>Failed logins</div>
@@ -494,7 +524,7 @@
            collect is left out rather than shown as zero: a zero that was never
            looked for reads as a clean bill of health. -->
       <div class="card mb-5">
-        <div class="card-header"><div class="card-title">Summary</div></div>
+        <div class="card-header"><div class="card-title" role="heading" aria-level="2">Summary</div></div>
         <div id="ov-summary"></div>
       </div>
 
@@ -502,24 +532,27 @@
       <div class="grid-62 mb-5">
         <div class="card card-accent face">
           <div class="card-header">
-            <div class="card-title">Scanner Status</div>
-            <div id="dash-scan-badge" class="badge badge-green">Protected</div>
+            <div class="card-title" role="heading" aria-level="2">Scanner Status</div>
+            <!-- Neutral until loadDashboard() has an answer: this is what shows
+                 before data arrives, signed out, or if the script never runs.
+                 It shipped as a green "Protected" with a tick. -->
+            <div id="dash-scan-badge" class="badge badge-gray">Checking…</div>
           </div>
           <div class="card-body">
             <div style="display:flex;align-items:center;gap:14px;margin-bottom:16px">
-              <div style="font-size:2.8rem" id="dash-scan-icon">✅</div>
+              <div style="font-size:2.8rem" id="dash-scan-icon">…</div>
               <div>
-                <div style="font-size:1.5rem;font-weight:800;letter-spacing:-.02em" id="dash-scan-status">Protected</div>
+                <div style="font-size:1.5rem;font-weight:800;letter-spacing:-.02em;color:var(--txt2)" id="dash-scan-status">Checking…</div>
                 <div style="color:var(--txt2);font-size:.82rem;margin-top:3px" id="dash-scan-meta">Last scan: —</div>
               </div>
             </div>
             <div class="label" style="margin-bottom:6px">Scan Coverage</div>
             <div class="progress-bar" style="height:10px">
-              <div class="progress-fill" id="dash-coverage-bar" style="background:var(--green);width:0%"></div>
+              <div class="progress-fill" id="dash-coverage-bar" style="background:var(--txt3);width:0%"></div>
             </div>
             <div style="display:flex;justify-content:space-between;margin-top:4px">
               <span style="font-size:.72rem;color:var(--txt3)">Coverage</span>
-              <span style="font-size:.72rem;color:var(--green);font-family:var(--font-mono)" id="dash-coverage-pct">0%</span>
+              <span style="font-size:.72rem;color:var(--txt3);font-family:var(--font-mono)" id="dash-coverage-pct" title="Not loaded yet">—</span>
             </div>
             <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:16px;padding-top:16px;border-top:1px solid var(--border)">
               <div><div style="font-weight:700" id="fs-scanned">—</div><div class="dim" style="font-size:.68rem;margin-top:2px">Scanned</div></div>
@@ -532,7 +565,7 @@
 
         <div class="card card-accent-red">
           <div class="card-header">
-            <div class="card-title">Threat Breakdown</div>
+            <div class="card-title" role="heading" aria-level="2">Threat Breakdown</div>
           </div>
           <div class="card-body" id="dash-threat-breakdown">
             <div class="dim" style="font-size:.8rem">Loading…</div>
@@ -541,7 +574,7 @@
       </div>
 
       <!-- Real-Time Monitor Status Banner -->
-      <div class="card mb-5" id="rt-monitor-card" style="border-left:4px solid var(--green)">
+      <div class="card mb-5" id="rt-monitor-card" style="border-left:4px solid var(--rule-strong)">
         <div class="card-body" style="padding:14px 20px">
           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
             <div style="display:flex;align-items:center;gap:14px">
@@ -590,7 +623,7 @@
       <!-- Attack Timeline Chart -->
       <div class="card mb-5">
         <div class="card-header">
-          <div class="card-title">Attack Timeline — Last 30 Days</div>
+          <div class="card-title" role="heading" aria-level="2">Attack Timeline — Last 30 Days</div>
           <!-- Numbers beside the chart. The brute-force line had no data at
                all until there was a detector to produce it. -->
           <div style="display:flex;gap:18px;align-items:center;margin-left:auto;margin-right:16px;font-size:.74rem">
@@ -618,7 +651,7 @@
       <!-- Recent Events -->
       <div class="card">
         <div class="card-header">
-          <div class="card-title">Recent Security Events</div>
+          <div class="card-title" role="heading" aria-level="2">Recent Security Events</div>
           <span class="badge badge-red" id="dash-events-badge">0 unresolved</span>
         </div>
         <div class="card-body" style="padding:0">
@@ -643,12 +676,12 @@
     <div id="page-scanner" class="page hidden">
       <div class="page-header">
         <div>
-          <div class="page-title">Malware Scanner</div>
+          <h1 class="page-title">Malware Scanner</h1>
           <div class="page-sub">ClamAV + pattern-based detection · <span id="scanner-quar-state">auto-quarantine off</span></div>
           <div class="page-sub" id="scan-type-hint" style="font-size:.72rem">Every file in every account home (not only public_html). Mail: only attachments that can run code. Limits: 1,000,000 files / 60 min per account. Logs, stats and trash: report only.</div>
         </div>
         <div style="display:flex;gap:8px">
-          <select class="form-input btn-sm" id="scan-type-sel" style="width:180px" onchange="onScanTypeChange()">
+          <select class="form-input btn-sm" id="scan-type-sel" aria-label="Scan type" style="width:180px" onchange="onScanTypeChange()">
             <option value="quick">Quick Scan</option>
             <option value="full">Full Scan</option>
             <option value="custom">Custom (choose accounts)</option>
@@ -687,9 +720,9 @@
       <!-- Threats Table -->
       <div class="card">
         <div class="card-header">
-          <div class="card-title">Detected Threats</div>
+          <div class="card-title" role="heading" aria-level="2">Detected Threats</div>
           <div style="display:flex;gap:8px;align-items:center">
-            <select class="form-input" id="threat-filter" style="width:130px" onchange="threatsFilterChanged()">
+            <select class="form-input" id="threat-filter" aria-label="Show threats" style="width:130px" onchange="threatsFilterChanged()">
               <option value="">All</option>
               <option value="active">Active</option>
               <option value="quarantined">Quarantined</option>
@@ -721,7 +754,7 @@
             <span id="threat-bulk-count" style="font-size:.8rem;font-weight:600;color:var(--txt2)">0 selected</span>
             <button class="btn btn-ghost btn-sm threat-bulk-btn" id="threat-bulk-quarantine"
                     onclick="bulkThreatAction('quarantine')" disabled>🔒 Quarantine selected</button>
-            <button class="btn btn-danger btn-sm threat-bulk-btn" id="threat-bulk-delete"
+            <button class="btn btn-danger-outline btn-sm threat-bulk-btn" id="threat-bulk-delete"
                     onclick="bulkThreatAction('delete')" disabled>🗑 Delete selected</button>
             <!-- Five findings from one vendor tree is the normal case, so
                  excluding them one prompt at a time is the wrong shape of
@@ -784,7 +817,7 @@
            stops the scanner looking at a path at all, forever. -->
       <div class="card mt-5">
         <div class="card-header">
-          <div class="card-title">Marked not malware</div>
+          <div class="card-title" role="heading" aria-level="2">Marked not malware</div>
           <span id="verdict-summary" class="dim" style="font-size:.76rem;margin-left:10px"></span>
           <button class="btn btn-ghost btn-sm" style="margin-left:auto"
                   onclick="revokeSelectedVerdicts()"
@@ -835,7 +868,7 @@
            many files it has hidden since, who added it, and why. -->
       <div class="card mt-5">
         <div class="card-header">
-          <div class="card-title">Suppressed signatures</div>
+          <div class="card-title" role="heading" aria-level="2">Suppressed signatures</div>
           <span id="sigsup-summary" class="dim" style="font-size:.76rem;margin-left:10px"></span>
           <button class="btn btn-ghost btn-sm" style="margin-left:auto"
                   onclick="doRefresh(this, loadSuppressions)">&#8634; Reload</button>
@@ -878,7 +911,7 @@
            above unless you really do want a path never looked at again. -->
       <div class="card mt-5">
         <div class="card-header">
-          <div class="card-title">Scan exclusions</div>
+          <div class="card-title" role="heading" aria-level="2">Scan exclusions</div>
           <button class="btn btn-ghost btn-sm" onclick="doRefresh(this, loadExclusions)">&#8634; Reload</button>
         </div>
         <div class="card-body">
@@ -925,7 +958,7 @@
            safely be shown. -->
       <div class="card">
         <div class="card-header">
-          <div class="card-title">Scanner logs</div>
+          <div class="card-title" role="heading" aria-level="2">Scanner logs</div>
           <div style="display:flex;gap:8px;align-items:center">
             <span id="scanlog-note" style="font-size:.76rem;color:var(--txt3)"></span>
             <button class="btn btn-ghost btn-sm" onclick="doRefresh(this, loadScanJobs)">Refresh</button>
@@ -970,7 +1003,7 @@
     <div id="page-firewall" class="page hidden">
       <div class="page-header">
         <div>
-          <div class="page-title">Firewall</div>
+          <h1 class="page-title">Firewall</h1>
           <div class="page-sub" id="fw-status-line">Loading firewall status…</div>
         </div>
         <div style="display:flex;gap:8px">
@@ -979,18 +1012,22 @@
         </div>
       </div>
 
+      <!-- Panel review H4: rules and blocks that nothing enforces are saved,
+           not active. Filled from firewall/stats.enforced; hidden otherwise. -->
+      <div id="fw-enforce-notice" class="notice-amber hidden" role="alert"></div>
+
       <!-- FW Stats -->
-      <div class="stats-row mb-5" style="grid-template-columns:repeat(3,1fr)">
-        <div class="stat-card blue"><div class="stat-label">Active Rules</div><div class="stat-value" id="fw-stat-rules">—</div></div>
-        <div class="stat-card red"><div class="stat-label">Blocked IPs</div><div class="stat-value" id="fw-stat-blocked">—</div></div>
-        <div class="stat-card amber"><div class="stat-label">Blocked Today</div><div class="stat-value" id="fw-stat-today">—</div></div>
+      <div class="stats-row mb-5" id="fw-stats-row" style="grid-template-columns:repeat(3,1fr)">
+        <div class="stat-card blue"><div class="stat-label" id="fw-lbl-rules">Active Rules</div><div class="stat-value" id="fw-stat-rules">—</div></div>
+        <div class="stat-card red"><div class="stat-label" id="fw-lbl-blocked">Blocked IPs</div><div class="stat-value" id="fw-stat-blocked">—</div></div>
+        <div class="stat-card amber"><div class="stat-label" id="fw-lbl-today">Blocked Today</div><div class="stat-value" id="fw-stat-today">—</div></div>
       </div>
 
       <div class="grid-62 mb-5">
         <!-- Rules Table -->
         <div class="card">
           <div class="card-header">
-            <div class="card-title">Firewall Rules</div>
+            <div class="card-title" role="heading" aria-level="2">Firewall Rules</div>
             <span id="fw-rules-count" class="dim" style="font-size:.76rem;margin-left:10px"></span>
           </div>
           <div class="card-body" style="padding:0">
@@ -1036,7 +1073,7 @@
 
         <!-- Block IP Panel -->
         <div class="card card-accent-red">
-          <div class="card-header"><div class="card-title">Block / Allow IP</div></div>
+          <div class="card-header"><div class="card-title" role="heading" aria-level="2">Block / Allow IP</div></div>
           <div class="card-body">
             <div class="form-group">
               <label class="form-label">IP Address</label>
@@ -1059,7 +1096,7 @@
       <!-- Geo Blocking -->
       <div class="card">
         <div class="card-header">
-          <div class="card-title">Geographic Blocking</div>
+          <div class="card-title" role="heading" aria-level="2">Geographic Blocking</div>
           <span class="badge badge-amber">CSF Integration</span>
         </div>
         <div class="card-body">
@@ -1067,7 +1104,8 @@
           <div id="geo-block-grid" style="display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-bottom:16px">
             <!-- Populated by JS -->
           </div>
-          <button class="btn btn-primary btn-sm" onclick="saveGeoBlock()">Save Geo Rules</button>
+          <div id="geo-csf-note" class="notice-amber hidden" style="margin:0 0 10px"></div>
+          <button class="btn btn-primary btn-sm" id="geo-save-btn" onclick="saveGeoBlock()">Save countries</button>
         </div>
       </div>
     </div>
@@ -1076,16 +1114,16 @@
     <div id="page-waf" class="page hidden">
       <div class="page-header">
         <div>
-          <div class="page-title">Web Application Firewall</div>
+          <h1 class="page-title">Web Application Firewall</h1>
           <div class="page-sub">ModSecurity + OWASP Core Rule Set</div>
         </div>
-        <div style="display:flex;gap:8px;align-items:center">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end;max-width:420px">
           <!-- Worded exactly as the WAF Engine card's selector, because they
                are now the same control over the same setting. "Enforcement
                Mode" read as a heading rather than as one of three choices,
                which is part of how a mode change could be made without
                noticing it had not taken. -->
-          <select class="form-input btn-sm" id="waf-mode-sel" style="width:200px">
+          <select class="form-input btn-sm" id="waf-mode-sel" style="width:200px" aria-label="WAF mode">
             <option value="DetectionOnly">Watching only (rule set logs; our critical rules still block)</option>
             <option value="On">Blocking (enforce rules)</option>
             <option value="Off">Off</option>
@@ -1111,7 +1149,7 @@
 
       <div class="card mb-5" id="waf-engine-card">
         <div class="card-header">
-          <div class="card-title">WAF Engine</div>
+          <div class="card-title" role="heading" aria-level="2">WAF Engine</div>
           <span id="waf-engine-badge" class="badge badge-gray">Checking…</span>
         </div>
         <div class="card-body">
@@ -1129,7 +1167,7 @@
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button class="btn btn-primary btn-sm hidden" id="waf-install-btn"
                     onclick="installWafEngine()">Install ModSecurity + OWASP CRS</button>
-            <select class="form-input hidden" id="waf-mode-select" style="width:auto"
+            <select class="form-input hidden" id="waf-mode-select" aria-label="WAF mode" style="width:auto"
                     onchange="setWafEngineMode(this.value)">
               <option value="detectiononly">Watching only (rule set logs; our critical rules still block)</option>
               <option value="on">Blocking (enforce rules)</option>
@@ -1155,7 +1193,7 @@
 
       <div class="card mb-5" id="waf-scanblock-card">
         <div class="card-header">
-          <div class="card-title">Scanner blocking</div>
+          <div class="card-title" role="heading" aria-level="2">Scanner blocking</div>
           <span id="waf-sb-badge" class="badge badge-gray">—</span>
         </div>
         <div class="card-body">
@@ -1200,9 +1238,9 @@
         <!-- Events Table -->
         <div class="card">
           <div class="card-header">
-            <div class="card-title">WAF Events</div>
+            <div class="card-title" role="heading" aria-level="2">WAF Events</div>
             <div style="display:flex;gap:8px">
-              <select class="form-input" id="waf-sev-filter" style="width:120px" onchange="wafFilterChanged()">
+              <select class="form-input" id="waf-sev-filter" aria-label="Severity" style="width:120px" onchange="wafFilterChanged()">
                 <option value="">All Severity</option>
                 <option value="critical">Critical</option>
                 <option value="error">Error</option>
@@ -1245,7 +1283,7 @@
 
         <!-- OWASP CRS Categories -->
         <div class="card">
-          <div class="card-header"><div class="card-title">OWASP CRS Categories</div></div>
+          <div class="card-header"><div class="card-title" role="heading" aria-level="2">OWASP CRS Categories</div></div>
           <div class="card-body" id="waf-categories">Loading…</div>
         </div>
       </div>
@@ -1255,7 +1293,7 @@
     <div id="page-iprep" class="page hidden">
       <div class="page-header">
         <div>
-          <div class="page-title">IP Reputation</div>
+          <h1 class="page-title">IP Reputation</h1>
           <div class="page-sub">RBL/DNSBL checks · AbuseIPDB · GeoIP</div>
         </div>
       </div>
@@ -1263,7 +1301,7 @@
       <!-- ── Blocklist matrix ─────────────────────────────────────────────── -->
       <div class="card mb-5">
         <div class="card-header">
-          <div class="card-title">Blocklist Status — This Server</div>
+          <div class="card-title" role="heading" aria-level="2">Blocklist Status — This Server</div>
           <span id="bl-summary" class="badge badge-gray">Not checked</span>
         </div>
         <div class="card-body">
@@ -1332,7 +1370,7 @@
 
       <!-- IP Lookup -->
       <div class="card mb-5">
-        <div class="card-header"><div class="card-title">IP Lookup</div></div>
+        <div class="card-header"><div class="card-title" role="heading" aria-level="2">IP Lookup</div></div>
         <div class="card-body">
           <div style="display:flex;gap:10px">
             <input class="form-input" id="iprep-ip-input" placeholder="Enter IP address to check…" style="flex:1">
@@ -1345,7 +1383,7 @@
       <!-- Top Attackers -->
       <div class="card">
         <div class="card-header">
-          <div class="card-title">Top Attacking IPs (24h)</div>
+          <div class="card-title" role="heading" aria-level="2">Top Attacking IPs (24h)</div>
           <button class="btn btn-ghost btn-sm" onclick="doRefresh(this, loadTopAttackers)">↺ Refresh</button>
         </div>
         <div class="card-body" style="padding:0">
@@ -1400,7 +1438,7 @@
 
       <div class="card">
         <div class="card-header">
-          <div class="card-title">Log Entries</div>
+          <div class="card-title" role="heading" aria-level="2">Log Entries</div>
           <span class="badge badge-gray" id="log-showing-badge">0 shown</span>
         </div>
 
@@ -1453,11 +1491,11 @@
     <div id="page-events" class="page hidden">
       <div class="page-header">
         <div>
-          <div class="page-title">Security Events</div>
+          <h1 class="page-title">Security Events</h1>
           <div class="page-sub">All security events from all modules</div>
         </div>
         <div style="display:flex;gap:8px">
-          <select class="form-input btn-sm" id="events-sev-filter" style="width:140px" onchange="loadEvents()">
+          <select class="form-input btn-sm" id="events-sev-filter" aria-label="Severity" style="width:140px" onchange="loadEvents()">
             <option value="">All Severity</option>
             <option value="critical">Critical</option>
             <option value="high">High</option>
@@ -1469,7 +1507,7 @@
 
       <div class="card">
         <div class="card-header">
-          <div class="card-title">Event Log</div>
+          <div class="card-title" role="heading" aria-level="2">Event Log</div>
           <span class="badge badge-red" id="events-unresolved-badge">0 unresolved</span>
         </div>
         <div class="card-body" style="padding:0">
@@ -1511,7 +1549,7 @@
     <!-- ════ PAGE: SETTINGS ═════════════════════════════════════════════════ -->
     <div id="page-settings" class="page hidden">
       <div class="page-header">
-        <div><div class="page-title">Settings</div><div class="page-sub">Configure ServerScrub modules</div></div>
+        <div><h1 class="page-title">Settings</h1><div class="page-sub">Configure ServerScrub modules</div></div>
 
         <button class="btn btn-primary btn-sm" onclick="saveSettings()">Save Changes</button>
       </div>
@@ -1527,7 +1565,7 @@
            can never quietly mean "blocked". -->
       <div class="card mb-5">
         <div class="card-header">
-          <div class="card-title">Updates</div>
+          <div class="card-title" role="heading" aria-level="2">Updates</div>
           <button class="btn btn-ghost btn-sm" onclick="doRefresh(this, loadUpdateSettings)">&#8634; Refresh</button>
         </div>
         <div class="card-body">
@@ -1580,7 +1618,7 @@
 
       <!-- ── License ─────────────────────────────────────────────────────── -->
       <div class="card mb-5" id="license-card">
-        <div class="card-header"><div class="card-title">License</div>
+        <div class="card-header"><div class="card-title" role="heading" aria-level="2">License</div>
           <span id="license-badge" class="badge badge-gray">Checking…</span>
         </div>
         <div class="card-body">
@@ -1632,7 +1670,7 @@
       <div class="grid-2">
         <!-- Standalone only: Change Password -->
         <div class="card mb-4 hidden" id="card-change-password">
-          <div class="card-header"><div class="card-title">Admin Account</div><span class="badge sev-info" style="font-size:.65rem">Standalone</span></div>
+          <div class="card-header"><div class="card-title" role="heading" aria-level="2">Admin Account</div><span class="badge sev-info" style="font-size:.65rem">Standalone</span></div>
           <div class="card-body">
             <div class="form-group">
               <label class="form-label">Username</label>
@@ -1652,7 +1690,7 @@
 
         <!-- Scanner Settings -->
         <div class="card mb-4">
-          <div class="card-header"><div class="card-title">Scanner</div></div>
+          <div class="card-header"><div class="card-title" role="heading" aria-level="2">Scanner</div></div>
           <div class="card-body">
             <div class="form-group">
               <label class="form-label">Scan Schedule</label>
@@ -1698,7 +1736,7 @@
 
             <!-- Virus definitions -->
             <div style="border-top:1px solid var(--border);margin:18px 0 14px;padding-top:14px">
-              <div class="card-title" style="margin-bottom:12px">Virus Definitions</div>
+              <div class="card-title" role="heading" aria-level="2" style="margin-bottom:12px">Virus Definitions</div>
               <div class="grid-2" style="gap:12px">
                 <div class="form-group">
                   <label class="form-label">Update definitions</label>
@@ -1726,7 +1764,7 @@
 
             <!-- IP reputation -->
             <div style="border-top:1px solid var(--border);margin:18px 0 14px;padding-top:14px">
-              <div class="card-title" style="margin-bottom:12px">IP Reputation</div>
+              <div class="card-title" role="heading" aria-level="2" style="margin-bottom:12px">IP Reputation</div>
               <div class="form-group">
                 <label class="form-label">Refresh reputation data</label>
                 <select class="form-input" id="set-iprep-schedule">
@@ -1781,6 +1819,8 @@
             <div class="form-group">
               <div id="prevent-coverage" style="font-size:.78rem;color:var(--txt3)">Coverage: loading</div>
               <div id="prevent-actions" style="margin-top:8px"></div>
+              <div id="prevent-twin-taken" style="margin-top:8px"></div>
+              <div id="prevent-htclean" style="margin-top:8px"></div>
             </div>
 
             <!-- The quarantine location, shown and editable.
@@ -1812,7 +1852,7 @@
                  "daily rootkit scan" was not reachable from the product. -->
             <div class="card" style="margin-top:16px;background:var(--alu)">
               <div class="card-body">
-                <div class="card-title" style="margin-bottom:12px">Rootkit Scanner</div>
+                <div class="card-title" role="heading" aria-level="2" style="margin-bottom:12px">Rootkit Scanner</div>
                 <div class="form-row" style="display:flex;gap:12px;flex-wrap:wrap">
                   <div class="form-group" style="flex:1;min-width:140px">
                     <label class="form-label">Run rootkit scan</label>
@@ -1864,7 +1904,7 @@
 
         <!-- Performance & CPU -->
         <div class="card mb-4">
-          <div class="card-header"><div class="card-title">Performance &amp; CPU Usage</div></div>
+          <div class="card-header"><div class="card-title" role="heading" aria-level="2">Performance &amp; CPU Usage</div></div>
           <div class="card-body">
             <!-- Real-time monitor resource profile.
                  The CPU slider below only ever affected process priority and the
@@ -1937,7 +1977,7 @@
                 <div class="card-body">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
                     <div>
-                      <div class="card-title" style="margin:0">Pause during backups</div>
+                      <div class="card-title" role="heading" aria-level="2" style="margin:0">Pause during backups</div>
                       <div style="font-size:.72rem;color:var(--txt3);margin-top:4px;line-height:1.6;max-width:62ch">
                         JetBackup walks every account on the server and rsync streams the
                         result off-box. Scanning every file they touch means competing with
@@ -2060,7 +2100,7 @@
 
         <!-- Alerts -->
         <div class="card mb-4">
-          <div class="card-header"><div class="card-title">Email Alerts</div></div>
+          <div class="card-header"><div class="card-title" role="heading" aria-level="2">Email Alerts</div></div>
           <div class="card-body">
             <div class="form-group">
               <label class="form-label">Enable Email Alerts</label>
@@ -2079,7 +2119,7 @@
 
         <!-- PHP Hardening -->
         <div class="card mb-4">
-          <div class="card-header"><div class="card-title">PHP Hardening</div></div>
+          <div class="card-header"><div class="card-title" role="heading" aria-level="2">PHP Hardening</div></div>
           <div class="card-body">
             <div class="form-group">
               <label class="form-label">Disabled Functions</label>
@@ -2098,7 +2138,7 @@
 
         <!-- Module Toggles -->
         <div class="card mb-4">
-          <div class="card-header"><div class="card-title">Module Status</div></div>
+          <div class="card-header"><div class="card-title" role="heading" aria-level="2">Module Status</div></div>
           <div class="card-body">
             <div style="display:grid;gap:14px">
               <div style="display:flex;justify-content:space-between;align-items:center">
@@ -2138,7 +2178,7 @@
         <!-- Quarantine card -->
         <div class="card card-accent-amber">
           <div class="card-header" style="padding-bottom:8px">
-            <div class="card-title" style="font-size:.82rem">&#x1F4E6; Quarantine</div>
+            <div class="card-title" role="heading" aria-level="2" style="font-size:.82rem">&#x1F4E6; Quarantine</div>
             <span class="badge sev-medium" id="stor-quar-size">--</span>
           </div>
           <div class="card-body" style="padding-top:8px">
@@ -2172,7 +2212,7 @@
         <!-- Logs card -->
         <div class="card card-accent">
           <div class="card-header" style="padding-bottom:8px">
-            <div class="card-title" style="font-size:.82rem">&#x1F4C4; Log Files</div>
+            <div class="card-title" role="heading" aria-level="2" style="font-size:.82rem">&#x1F4C4; Log Files</div>
             <span class="badge sev-info" id="stor-log-size">--</span>
           </div>
           <div class="card-body" style="padding-top:8px">
@@ -2206,7 +2246,7 @@
         <!-- Database card -->
         <div class="card card-accent-green">
           <div class="card-header" style="padding-bottom:8px">
-            <div class="card-title" style="font-size:.82rem">&#x1F5C4; Database</div>
+            <div class="card-title" role="heading" aria-level="2" style="font-size:.82rem">&#x1F5C4; Database</div>
             <span class="badge sev-low" id="stor-db-size">--</span>
           </div>
           <div class="card-body" style="padding-top:8px">
@@ -2235,7 +2275,7 @@
     <div id="page-monitor" class="page hidden">
       <div class="page-header">
         <div>
-          <div class="page-title">Real-Time File Monitor</div>
+          <h1 class="page-title">Real-Time File Monitor</h1>
           <div class="page-sub">inotify-based continuous scanning &middot; zero-latency threat detection</div>
         </div>
         <div style="display:flex;gap:8px">
@@ -2246,7 +2286,7 @@
 
       <div class="card mb-5" style="border-left:3px solid var(--blue)">
         <div class="card-header">
-          <div class="card-title">Monitor Status</div>
+          <div class="card-title" role="heading" aria-level="2">Monitor Status</div>
           <span class="badge" id="monitor-status-badge">Loading&hellip;</span>
         </div>
         <div class="card-body">
@@ -2275,7 +2315,7 @@
       -->
       <div class="card mb-5" id="mon-res-card" style="border-left:3px solid var(--amber)">
         <div class="card-header">
-          <div class="card-title">Resource Usage</div>
+          <div class="card-title" role="heading" aria-level="2">Resource Usage</div>
           <span class="badge" id="mon-res-badge">Loading&hellip;</span>
         </div>
         <div class="card-body">
@@ -2414,7 +2454,7 @@
       <div class="grid-2">
         <div class="card mb-4">
           <div class="card-header">
-            <div class="card-title">Watch Paths</div>
+            <div class="card-title" role="heading" aria-level="2">Watch Paths</div>
             <button class="btn btn-primary btn-sm" onclick="addWatchPath()">+ Add Path</button>
           </div>
           <div class="card-body">
@@ -2425,7 +2465,7 @@
 
         <div class="card mb-4" id="svc-card">
           <div class="card-header">
-            <div class="card-title">System Service (systemd)</div>
+            <div class="card-title" role="heading" aria-level="2">System Service (systemd)</div>
             <span class="badge" id="svc-state-badge" style="background:var(--alu-2);color:var(--txt2)">Checking&hellip;</span>
           </div>
           <div class="card-body">
@@ -2500,7 +2540,7 @@
       </div>
 
       <div class="card mb-4">
-        <div class="card-header"><div class="card-title">Recent Detections</div></div>
+        <div class="card-header"><div class="card-title" role="heading" aria-level="2">Recent Detections</div></div>
         <div class="card-body" style="padding:0">
           <table class="sg-table">
             <thead><tr><th>Severity</th><th>File Path</th><th>Threat</th><th>Status</th><th>Detected</th></tr></thead>
@@ -2512,7 +2552,7 @@
       <div class="grid-2 mb-4">
         <div class="card">
           <div class="card-header">
-            <div class="card-title">Daemon Log</div>
+            <div class="card-title" role="heading" aria-level="2">Daemon Log</div>
             <button class="btn btn-ghost btn-sm" onclick="loadMonitorLog()">&#x21BA;</button>
           </div>
           <div class="card-body" style="padding:0">
@@ -2522,9 +2562,9 @@
 
         <div class="card">
           <div class="card-header">
-            <div class="card-title">journalctl Output</div>
+            <div class="card-title" role="heading" aria-level="2">journalctl Output</div>
             <div style="display:flex;gap:6px;align-items:center">
-              <select class="form-input" id="svc-log-lines" style="font-size:.75rem;padding:3px 6px;width:auto">
+              <select class="form-input" id="svc-log-lines" aria-label="Lines to show" style="font-size:.75rem;padding:3px 6px;width:auto">
                 <option value="30">30 lines</option>
                 <option value="50" selected>50 lines</option>
                 <option value="100">100 lines</option>
@@ -2543,7 +2583,7 @@
     <div id="page-botshield" class="page hidden">
       <div class="page-header">
         <div>
-          <div class="page-title">Bot Shield</div>
+          <h1 class="page-title">Bot Shield</h1>
           <div class="page-sub">Detect and block malicious bots, scrapers, and exploit scanners</div>
         </div>
         <div style="display:flex;gap:8px">
@@ -2563,7 +2603,7 @@
       -->
       <div class="card mb-5">
         <div class="card-header">
-          <div class="card-title">Flood &amp; scanner detection</div>
+          <div class="card-title" role="heading" aria-level="2">Flood &amp; scanner detection</div>
           <span id="hf-state" class="dim" style="font-size:.76rem;margin-left:10px"></span>
           <button class="btn btn-ghost btn-sm" style="margin-left:auto"
                   onclick="doRefresh(this, loadHttpFlood)">&#8634; Refresh</button>
@@ -2659,7 +2699,7 @@
       <div class="grid-62 mb-5">
         <div class="card card-accent">
           <div class="card-header">
-            <div class="card-title">Blocked Bots</div>
+            <div class="card-title" role="heading" aria-level="2">Blocked Bots</div>
             <button class="btn btn-ghost btn-xs" onclick="doRefresh(this, loadBotBlocked)">↺</button>
           </div>
           <div class="card-body" style="padding:0">
@@ -2693,7 +2733,7 @@
 
         <div class="card">
           <div class="card-header">
-            <div class="card-title">Good Bot Whitelist</div>
+            <div class="card-title" role="heading" aria-level="2">Good Bot Whitelist</div>
           </div>
           <div class="card-body">
             <div style="display:flex;gap:8px;margin-bottom:12px">
@@ -2707,7 +2747,7 @@
 
       <div class="card">
         <div class="card-header">
-          <div class="card-title">Recent Bot Events</div>
+          <div class="card-title" role="heading" aria-level="2">Recent Bot Events</div>
         </div>
         <div class="card-body" style="padding:0">
           <table class="table">
@@ -2743,7 +2783,7 @@
     <div id="page-cms" class="page hidden">
       <div class="page-header">
         <div>
-          <div class="page-title">CMS Guard</div>
+          <h1 class="page-title">CMS Guard</h1>
           <div class="page-sub">Discover and audit WordPress, Joomla, and Drupal installations</div>
         </div>
         <div style="display:flex;gap:8px">
@@ -2777,7 +2817,7 @@
 
       <div class="card">
         <div class="card-header">
-          <div class="card-title">CMS Installations</div>
+          <div class="card-title" role="heading" aria-level="2">CMS Installations</div>
           <div class="badge badge-blue" id="cms-count-badge">0 found</div>
         </div>
         <div class="card-body" style="padding:0">
@@ -2806,7 +2846,7 @@
     <div id="page-mailguard" class="page hidden">
       <div class="page-header">
         <div>
-          <div class="page-title">Spam Monitor</div>
+          <h1 class="page-title">Spam Monitor</h1>
           <div class="page-sub"><strong>Outgoing mail.</strong> Who is sending, from which script, and how fast &mdash; the half of a mail compromise that leaves no trace in any file. Incoming mail is handled separately.</div>
         </div>
         <div style="display:flex;gap:8px">
@@ -2829,7 +2869,7 @@
         <div class="stat-card red">
           <div class="stat-label">Findings</div>
           <div class="stat-value" id="mg-stat-findings">&mdash;</div>
-          <div class="stat-sub" style="color:var(--red)">needing a look</div>
+          <div class="stat-sub" style="color:var(--txt2)">needing a look</div>
         </div>
         <div class="stat-card green">
           <div class="stat-label">Rate limit</div>
@@ -2858,7 +2898,7 @@
       </div>
 
       <div class="card mb-5" id="mg-findings-card" data-mgtab="findings" data-mg-hidden="1" style="display:none">
-        <div class="card-header"><div class="card-title">Findings</div></div>
+        <div class="card-header"><div class="card-title" role="heading" aria-level="2">Findings</div></div>
         <div class="card-body" style="padding:0">
           <table class="table">
             <thead><tr><th>Severity</th><th>What was found</th><th>What to do</th></tr></thead>
@@ -2871,7 +2911,7 @@
            list of them: the Mail Shield page links here. -->
       <div class="card mb-5" id="mg-shield-card" data-mgtab="findings" data-mg-hidden="1" style="display:none">
         <div class="card-header">
-          <div class="card-title">Mail Shield: outbound detections and holds, last 7 days</div>
+          <div class="card-title" role="heading" aria-level="2">Mail Shield: outbound detections and holds, last 7 days</div>
           <div class="badge badge-red" id="mg-shield-badge">0</div>
         </div>
         <div class="card-body" style="padding:0">
@@ -2884,7 +2924,7 @@
 
       <div class="card mb-5" data-mgtab="settings">
         <div class="card-header">
-          <div class="card-title">Settings</div>
+          <div class="card-title" role="heading" aria-level="2">Settings</div>
           <button class="btn btn-ghost btn-sm" onclick="doRefresh(this, loadMailSettings)">&#8634; Reload</button>
         </div>
         <div class="card-body">
@@ -2933,7 +2973,7 @@
           <label style="display:block;margin-bottom:18px">
             <span style="display:block;font-size:.82rem;margin-bottom:4px">Accounts that are allowed to send in bulk</span>
             <input type="text" id="mg-set-exempt" placeholder="e.g. newsletter, bulkmailer" style="width:100%">
-            <span style="display:block;color:var(--txt3);font-size:.76rem;margin-top:3px">cPanel account names, comma separated. Exempt accounts are never reported for their send rate, so keep this list short &mdash; an exemption that covers too much silently stops the alerts this page exists for.</span>
+            <span style="display:block;color:var(--txt3);font-size:.76rem;margin-top:3px"><span data-word-linux="Account names">cPanel account names</span>, comma separated. Exempt accounts are never reported for their send rate, so keep this list short &mdash; an exemption that covers too much silently stops the alerts this page exists for.</span>
           </label>
 
           <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -2950,7 +2990,7 @@
            three different problems with three different fixes. -->
       <div class="card mb-5" id="mg-delivery-card" data-mgtab="logs" data-mg-hidden="1" style="display:none">
         <div class="card-header">
-          <div class="card-title">Delivery problems, last 24 hours</div>
+          <div class="card-title" role="heading" aria-level="2">Delivery problems, last 24 hours</div>
           <div class="badge badge-amber" id="mg-delivery-badge">0</div>
         </div>
         <div class="card-body" style="padding:0">
@@ -2963,7 +3003,7 @@
 
       <div class="card mb-5" data-mgtab="logs">
         <div class="card-header">
-          <div class="card-title">Attachments flagged as malicious</div>
+          <div class="card-title" role="heading" aria-level="2">Attachments flagged as malicious</div>
           <button class="btn btn-ghost btn-sm" style="margin-left:auto"
                   onclick="doRefresh(this, loadFlaggedAttachments)">&#8634; Reload</button>
         </div>
@@ -2986,7 +3026,7 @@
 
       <div class="card" data-mgtab="logs">
         <div class="card-header">
-          <div class="card-title">Senders, last 24 hours</div>
+          <div class="card-title" role="heading" aria-level="2">Senders, last 24 hours</div>
           <div class="badge badge-blue" id="mg-count-badge">0</div>
         </div>
         <div class="card-body" style="padding:0">
@@ -3014,7 +3054,7 @@
     <div id="page-mailqueue" class="page hidden">
       <div class="page-header">
         <div>
-          <div class="page-title">Mail Queue</div>
+          <h1 class="page-title">Mail Queue</h1>
           <div class="page-sub">Find a message, read it, and decide whether it goes out. <span id="mq-snap-note" class="dim"></span></div>
         </div>
         <div style="display:flex;gap:8px">
@@ -3048,7 +3088,7 @@
       </div>
 
       <div class="card mb-5">
-        <div class="card-header"><div class="card-title">Find</div></div>
+        <div class="card-header"><div class="card-title" role="heading" aria-level="2">Find</div></div>
         <div class="card-body">
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
             <label style="flex:0 0 150px">
@@ -3122,7 +3162,7 @@
 
       <div class="card">
         <div class="card-header">
-          <div class="card-title">Messages</div>
+          <div class="card-title" role="heading" aria-level="2">Messages</div>
           <span id="mq-count" class="dim" style="font-size:.78rem;margin-left:10px"></span>
         </div>
         <div class="card-body" style="padding:0">
@@ -3167,7 +3207,7 @@
     <div id="page-mailshield" class="page hidden">
       <div class="page-header">
         <div>
-          <div class="page-title">Mail Shield</div>
+          <h1 class="page-title">Mail Shield</h1>
           <div class="page-sub">Blocks dangerous attachments, runs ClamAV on incoming and authenticated outgoing mail, and keeps what it stops in a quarantine you can release from. <span id="ms-script-note" class="dim"></span></div>
         </div>
         <div style="display:flex;gap:8px">
@@ -3178,7 +3218,7 @@
       </div>
 
       <div class="card mb-5" id="ms-status-card">
-        <div class="card-header"><div class="card-title">Status</div><div class="badge" id="ms-state-badge">&hellip;</div></div>
+        <div class="card-header"><div class="card-title" role="heading" aria-level="2">Status</div><div class="badge" id="ms-state-badge">&hellip;</div></div>
         <div class="card-body" id="ms-status-body" style="font-size:.85rem">Loading&hellip;</div>
       </div>
 
@@ -3199,14 +3239,14 @@
 
       <div class="card mb-5" data-mstab="quarantine">
         <div class="card-header">
-          <div class="card-title">Quarantined and held mail</div>
+          <div class="card-title" role="heading" aria-level="2">Quarantined and held mail</div>
           <div class="badge badge-amber" id="ms-q-total">0</div>
         </div>
         <div class="card-body" style="padding:10px 14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          <select id="ms-f-direction" onchange="msQPage(0, true)">
+          <select id="ms-f-direction" aria-label="Direction" onchange="msQPage(0, true)">
             <option value="">In and out</option><option value="in">Incoming</option><option value="out">Outgoing</option>
           </select>
-          <select id="ms-f-reason" onchange="msQPage(0, true)"><option value="">Any reason</option></select>
+          <select id="ms-f-reason" aria-label="Reason" onchange="msQPage(0, true)"><option value="">Any reason</option></select>
           <input type="text" id="ms-f-mailbox" placeholder="mailbox or address" style="width:220px"
                  onkeydown="msFilterKey(event)">
           <button class="btn btn-ghost btn-sm" onclick="msQPage(0, true)">Filter</button>
@@ -3217,7 +3257,7 @@
         </div>
         <div class="card-body" style="padding:0">
           <table class="table">
-            <thead><tr><th><input type="checkbox" id="ms-q-all" onclick="msSelectAll(this.checked)"></th>
+            <thead><tr><th><input type="checkbox" id="ms-q-all" aria-label="Select all messages" onclick="msSelectAll(this.checked)"></th>
               <th>Date</th><th>Direction</th><th>Sender</th><th>Recipients</th><th>Subject</th><th>Reason</th><th>Rule</th><th>Size</th><th></th></tr></thead>
             <tbody id="ms-q-body"><tr><td colspan="10" style="text-align:center;color:var(--txt3);padding:20px">Loading&hellip;</td></tr></tbody>
           </table>
@@ -3230,7 +3270,7 @@
       </div>
 
       <div class="card mb-5" data-mstab="rules" style="display:none">
-        <div class="card-header"><div class="card-title">Rules</div>
+        <div class="card-header"><div class="card-title" role="heading" aria-level="2">Rules</div>
           <button class="btn btn-ghost btn-sm" onclick="doRefresh(this, loadMailShieldSettings)">&#8634; Reload</button></div>
         <div class="card-body">
           <div style="font-size:.8rem;color:var(--txt3);margin-bottom:10px">
@@ -3281,7 +3321,7 @@
     <div id="page-wpscan" class="page hidden">
       <div class="page-header">
         <div>
-          <div class="page-title">WordPress Database</div>
+          <h1 class="page-title">WordPress Database</h1>
           <div class="page-sub">Rogue administrators, fabricated roles, login tokens, payload storage and mail relays &mdash; the half of a compromise that is not a file</div>
         </div>
         <div style="display:flex;gap:8px">
@@ -3315,7 +3355,7 @@
 
       <div class="card">
         <div class="card-header">
-          <div class="card-title">Open Findings</div>
+          <div class="card-title" role="heading" aria-level="2">Open Findings</div>
           <div class="badge badge-blue" id="wpscan-count-badge">0 open</div>
         </div>
         <div class="card-body" style="padding:0">
@@ -3356,13 +3396,13 @@
   </div>
 
   <div class="card mb-5">
-    <div class="card-header"><div class="card-title">Failed logins &mdash; last 14 days</div></div>
+    <div class="card-header"><div class="card-title" role="heading" aria-level="2">Failed logins &mdash; last 14 days</div></div>
     <div class="card-body"><svg id="bf-chart" width="100%" height="180" style="overflow:visible"></svg></div>
   </div>
 
   <div style="display:grid;grid-template-columns:1.6fr 1fr;gap:16px;align-items:start" id="bf-cols">
     <div class="card">
-      <div class="card-header"><div class="card-title">Offending addresses</div>
+      <div class="card-header"><div class="card-title" role="heading" aria-level="2">Offending addresses</div>
         <!-- What ELSE is defending this box. Without it the page implies
              ServerScrub is the only thing between the server and the
              internet, which on a cPanel box running lfd and cPHulk is
@@ -3388,7 +3428,7 @@
     </div>
 
     <div class="card">
-      <div class="card-header"><div class="card-title">Usernames being tried</div></div>
+      <div class="card-header"><div class="card-title" role="heading" aria-level="2">Usernames being tried</div></div>
       <div class="card-body">
         <div style="font-size:.74rem;color:var(--txt3);margin-bottom:10px;line-height:1.6">
           A spray across many usernames looks different from a sustained attempt
@@ -3402,12 +3442,12 @@
   <!-- Where the log sources actually are. An empty table means "nothing is
        attacking you" or "we are reading nothing", and those look identical. -->
   <div class="card mb-5" style="margin-top:16px">
-    <div class="card-header"><div class="card-title">Log sources</div></div>
+    <div class="card-header"><div class="card-title" role="heading" aria-level="2">Log sources</div></div>
     <div class="card-body"><div id="bf-sources" style="display:grid;gap:8px"></div></div>
   </div>
 
   <div class="card">
-    <div class="card-header"><div class="card-title">Settings</div></div>
+    <div class="card-header"><div class="card-title" role="heading" aria-level="2">Settings</div></div>
     <div class="card-body">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
         <div>
@@ -3486,7 +3526,7 @@
 <div id="page-rootkit" class="page hidden">
       <div class="page-header">
         <div>
-          <div class="page-title">Rootkit Scanner</div>
+          <h1 class="page-title">Rootkit Scanner</h1>
           <div class="page-sub">Scan for rootkits, backdoors, and compromised system binaries</div>
         </div>
         <div style="display:flex;gap:8px">
@@ -3500,7 +3540,7 @@
       <!-- ── Built-in engine results ──────────────────────────────────────── -->
       <div class="card mb-5 hidden" id="rk-builtin-card">
         <div class="card-header">
-          <div class="card-title">Built-in Engine Results</div>
+          <div class="card-title" role="heading" aria-level="2">Built-in Engine Results</div>
           <span id="rk-builtin-badge" class="badge badge-gray">—</span>
         </div>
         <div class="card-body">
@@ -3549,7 +3589,7 @@
       <div class="grid-62 mb-5">
         <div class="card card-accent">
           <div class="card-header">
-            <div class="card-title">Last Scan Result</div>
+            <div class="card-title" role="heading" aria-level="2">Last Scan Result</div>
             <div class="badge" id="rk-last-badge" style="background:var(--alu-2);color:var(--txt2)">No scans yet</div>
           </div>
           <div class="card-body">
@@ -3558,7 +3598,7 @@
           </div>
         </div>
         <div class="card">
-          <div class="card-header"><div class="card-title">Scan History</div></div>
+          <div class="card-header"><div class="card-title" role="heading" aria-level="2">Scan History</div></div>
           <div class="card-body" style="padding:0">
             <table class="table">
               <thead><tr><th>Tool</th><th>Date</th><th>Warnings</th><th>Infected</th><th>Actions</th></tr></thead>
@@ -3573,7 +3613,7 @@
     <div id="page-integrity" class="page hidden">
       <div class="page-header">
         <div>
-          <div class="page-title">File Integrity Monitor</div>
+          <h1 class="page-title">File Integrity Monitor</h1>
           <div class="page-sub">Detect unauthorized changes to critical files</div>
         </div>
         <div style="display:flex;gap:8px">
@@ -3607,7 +3647,7 @@
 
       <div class="grid-62 mb-5">
         <div class="card card-accent">
-          <div class="card-header"><div class="card-title">Create Baseline</div></div>
+          <div class="card-header"><div class="card-title" role="heading" aria-level="2">Create Baseline</div></div>
           <div class="card-body">
             <div class="form-group" style="margin-bottom:12px">
               <label class="form-label" style="font-size:.72rem">Path to Baseline</label>
@@ -3622,7 +3662,7 @@
         </div>
         <div class="card">
           <div class="card-header">
-            <div class="card-title">Filter Changes</div>
+            <div class="card-title" role="heading" aria-level="2">Filter Changes</div>
           </div>
           <div class="card-body">
             <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -3637,7 +3677,7 @@
 
       <div class="card">
         <div class="card-header">
-          <div class="card-title">File Changes</div>
+          <div class="card-title" role="heading" aria-level="2">File Changes</div>
           <div class="badge badge-amber" id="int-changes-badge">0 changes</div>
         </div>
         <div class="card-body" style="padding:0">
@@ -3655,7 +3695,7 @@
     <div id="page-php" class="page hidden">
       <div class="page-header">
         <div>
-          <div class="page-title">PHP Hardening</div>
+          <h1 class="page-title">PHP Hardening</h1>
           <div class="page-sub">Audit and harden PHP configuration across the server</div>
         </div>
         <div style="display:flex;gap:8px">
@@ -3691,7 +3731,7 @@
       <!-- SERV-90: links between accounts, wp-config.php readable by other accounts -->
       <div class="card mb-5">
         <div class="card-header">
-          <div class="card-title">Other accounts' database passwords</div>
+          <div class="card-title" role="heading" aria-level="2">Other accounts' database passwords</div>
           <div style="display:flex;gap:8px;align-items:center">
             <span id="php-xacct-when" style="font-size:.72rem;color:var(--txt3)"></span>
             <button class="btn btn-ghost btn-sm" onclick="checkCrossAccount(this)">Check again</button>
@@ -3706,7 +3746,7 @@
         <!-- Recommendations -->
         <div class="card card-accent">
           <div class="card-header">
-            <div class="card-title">Security Recommendations</div>
+            <div class="card-title" role="heading" aria-level="2">Security Recommendations</div>
           </div>
           <div class="card-body" style="padding:0">
             <div id="php-recs-list">
@@ -3717,7 +3757,7 @@
 
         <!-- Current php.ini settings -->
         <div class="card">
-          <div class="card-header"><div class="card-title">Current php.ini Settings</div></div>
+          <div class="card-header"><div class="card-title" role="heading" aria-level="2">Current php.ini Settings</div></div>
           <div class="card-body" style="padding:0">
             <table class="table">
               <thead><tr><th>Setting</th><th>Value</th></tr></thead>
@@ -3732,7 +3772,7 @@
       <!-- Per-account hardening (cPanel mode only) -->
       <div class="card" id="php-accounts-card">
         <div class="card-header">
-          <div class="card-title">Per-Account PHP Hardening</div>
+          <div class="card-title" role="heading" aria-level="2">Per-Account PHP Hardening</div>
           <div class="dim" style="font-size:.75rem">Apply hardening to individual cPanel accounts via .htaccess</div>
         </div>
         <div class="card-body" style="padding:0">
@@ -3750,7 +3790,7 @@
 </div><!-- /.layout -->
 
 <!-- ══ TOAST CONTAINER ═══════════════════════════════════════════════════════ -->
-<div id="toast-container" style="position:fixed;bottom:24px;right:24px;z-index:9999;display:flex;flex-direction:column;gap:8px"></div>
+<div id="toast-container" role="status" aria-live="polite" style="position:fixed;bottom:24px;right:24px;z-index:9999;display:flex;flex-direction:column;gap:8px"></div>
 
 <!-- Written by the installer with the API endpoint for THIS server. Absent on
      installs that do not pin one; api.js then discovers the base itself. -->
@@ -3760,11 +3800,11 @@
      as hard as one whose name never changes. icon-64.png held the
      old crop in 4.0.0 and the new mark in 4.1.0, so an updated
      server kept showing the old logo. -->
-<script>window.SG_ASSET_V = "4.42.0";</script>
+<script>window.SG_ASSET_V = "4.42.1";</script>
 <script src="config.js"></script>
-<script src="js/api.js?v=4.42.0"></script>
-<script src="js/charts.js?v=4.42.0"></script>
-<script src="js/app.js?v=4.42.0"></script>
+<script src="js/api.js?v=4.42.1"></script>
+<script src="js/charts.js?v=4.42.1"></script>
+<script src="js/app.js?v=4.42.1"></script>
 <script>
 // ── Bootstrap ─────────────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', async () => {
@@ -3919,8 +3959,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 <div id="sg-busy" role="status" aria-live="polite" aria-hidden="true">
   <div class="sg-busy-box">
     <div class="ss-load sm">
-      <img class="on-light" src="images/icon.png?v=4.42.0" alt="">
-      <img class="on-dark" src="images/icon-dark.png?v=4.42.0" alt="">
+      <img class="on-light" src="images/icon.png?v=4.42.1" alt="">
+      <img class="on-dark" src="images/icon-dark.png?v=4.42.1" alt="">
       <span class="ss-cap" id="sg-busy-text">Working…</span>
     </div>
   </div>

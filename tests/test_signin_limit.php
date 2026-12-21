@@ -146,6 +146,11 @@ if (!is_file($repo . '/backend/lib/SignInLimit.php')) {
     t_ok($r[0] > 0 && $r[1], 'FAIL CLOSED: from an address outside, a try that cannot be counted is refused, not let through: ' . json_encode($r));
     t_ok(SignInLimit::claim('203.0.113.9', 'boss') > 0, 'and so is the next one: no free guesses while the lock lasts');
     t_eq(0, SignInLimit::claim('uid:0', 'boss'), 'the owner through the SSH tunnel still gets his try (slowed, not shut)');
+    // Finding 50: a web shell as a site account connects to 127.0.0.1 and
+    // the kernel names it uid:1002. It was treated as the tunnel and got
+    // uncounted tries (1 s each, in parallel) for the whole lock.
+    $r = [SignInLimit::claim('uid:1002', 'boss'), SignInLimit::uncounted() !== ''];
+    t_ok($r[0] > 0 && $r[1], 'a site account on this machine is not the owner\'s tunnel: its uncountable try is refused: ' . json_encode($r));
     $holder->exec('COMMIT');
     $holder = null;
     Database::get()->exec('PRAGMA busy_timeout=10000');
