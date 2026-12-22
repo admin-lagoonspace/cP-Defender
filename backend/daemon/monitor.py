@@ -5543,8 +5543,11 @@ def foreign_owner(path):
 # request. A new PHP file is tied to such a request in the account's Apache
 # domain logs: config-create and this file's path, not refused (403), logged
 # 0-5 s before the file's mtime. Bounded: files written in the last minute,
-# at most 20 domains x 4 logs, the last 256 KB of each. Python 3.6.
-DOMLOG_DIRS = [d for d in os.environ.get('SG_DOMLOG_DIRS', '/usr/local/apache/domlogs:/etc/apache2/logs/domlogs').split(':') if d]
+# at most 20 domains x 4 logs per folder, the last 256 KB of each. Python 3.6.
+# SERV-185: and ea-nginx's /var/log/nginx/domains. Since 18 Dec 279 of the
+# 386 production sites log only there, and this check was blind on them.
+# Same line format (nginx's cp_combined starts like Apache's combined).
+DOMLOG_DIRS = [d for d in os.environ.get('SG_DOMLOG_DIRS', '/usr/local/apache/domlogs:/etc/apache2/logs/domlogs:/var/log/nginx/domains').split(':') if d]
 _PEAR_RECENT = 60
 _PEAR_WINDOW = (-1, 5)
 _PEAR_TAIL = 262144
@@ -5569,8 +5572,14 @@ def pear_written(path, mtime=None):
     if time.time() - mtime > _PEAR_RECENT:
         return None
     logs = []
+    seen_real = set()
     for d in (account_domains(p) or [])[:20]:
         for base in DOMLOG_DIRS:
+            # One domlogs path links to the other on cPanel Ubuntu: read each real folder once.
+            rb = os.path.realpath(base)
+            if (rb, d) in seen_real:
+                continue
+            seen_real.add((rb, d))
             for f in (base + '/' + d, base + '/' + d + '-ssl_log', base + '/' + user + '/' + d, base + '/' + user + '/' + d + '-ssl_log'):
                 if f not in logs and os.path.isfile(f) and not os.path.islink(f):
                     logs.append(f)

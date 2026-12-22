@@ -12,7 +12,7 @@
 # (VERSION, latest.json, dist/ as whole files; CHANGELOG.md only in its
 # "## [...]" headings; backend/config/config.php and frontend/index.html
 # only in lines where the old version became the new one) and the private
-# paths a release leaves out (docs/findings/). The tree, not the history:
+# paths a release leaves out (docs/findings/, docs/specs/, docs/design/, .gitignore). The tree, not the history:
 # a release is a squashed commit on main, never a descendant of the GO
 # commit, so an ancestry test refused every release (Gabbar, 17 Dec 2026).
 # A stamp for a commit with other code still never covers REV: the trees
@@ -32,7 +32,11 @@ REV=${1:-HEAD}
 cd "$(dirname "$0")/.."
 TARGET=$(git rev-parse --verify -q "${REV}^{commit}") || { echo "check-gate: no such commit: $REV" >&2; exit 2; }
 GD="$(cd "$(git rev-parse --git-common-dir)" && pwd)/serverscrub-gate"
-ALLOWED='^(VERSION|latest\.json|dist/.*|docs/findings/.*)$'
+# docs/specs/, docs/design/ and .gitignore (4.42.2): written for people, never
+# run or shipped as product; 4.42.1 needed a full gate rerun only because 8
+# internal specs left the tree. A product file moved there is still a
+# deletion at its old path (--no-renames), so it is still refused.
+ALLOWED='^(VERSION|latest\.json|dist/.*|docs/findings/.*|docs/specs/.*|docs/design/.*|\.gitignore)$'
 # A stamp is signed by run.sh with a key kept outside the repository and its
 # git directory (4.41.2; Shakaal: a stamp listing every row as PASS could be
 # written by hand). HMAC-SHA256 over every line but the signature. Whoever can

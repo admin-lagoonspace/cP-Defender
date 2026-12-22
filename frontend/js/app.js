@@ -3275,6 +3275,67 @@ function renderWafHealth(h) {
 
 /* Scanner blocking (rules 30120-30131). The server validates and clamps every
  * value; what it refused is listed back, never silently dropped. */
+/* SERV-185: per-site log coverage. 279 of 386 production sites log only to
+ * /var/log/nginx/domains since 18 Dec; readers that looked at Apache's
+ * domlogs alone were blind there and the panel did not say so. Each row
+ * says, per feature, "watched" or "not watched: <reason>", and whether
+ * ModSecurity in Apache sees the site's requests at all. */
+async function loadSiteCoverage() {
+  const page = g('page-waf');
+  if (!page || Demo.active) { return; }
+  let card = g('waf-sitecov-card');
+  if (!card) {
+    card = document.createElement('div');
+    card.id = 'waf-sitecov-card';
+    card.className = 'card mb-5';
+    card.innerHTML = '<div class="card-header"><div class="card-title">Per-site log coverage</div>'
+      + '<label style="font-size:.75rem"><input type="checkbox" id="waf-sitecov-gaps" checked> only gaps</label></div>'
+      + '<div id="waf-sitecov-sum" style="font-size:.78rem;margin:6px 0 10px;line-height:1.6"></div>'
+      + '<div id="waf-sitecov-body" style="max-height:420px;overflow:auto"></div>';
+    const after = g('waf-engine-card');
+    if (after && after.parentNode) { after.parentNode.insertBefore(card, after.nextSibling); } else { page.appendChild(card); }
+    g('waf-sitecov-gaps').addEventListener('change', () => renderSiteCoverage(card._data));
+    g('waf-sitecov-body').addEventListener('click', async ev => {
+      const b = ev.target.closest('button[data-site]');
+      if (!b) { return; }
+      b.disabled = true;
+      const r = await API.wafSiteMeasure(b.dataset.site);
+      const d = r?.data;
+      b.parentElement.textContent = r?.success
+        ? 'last hour: nginx ' + fmtNum(d.nginx_requests) + ', Apache ' + fmtNum(d.apache_requests)
+          + (d.unseen_by_apache !== null ? '; ' + fmtNum(d.unseen_by_apache) + ' not seen by ModSecurity in Apache' : '') + '. ' + d.note
+        : 'could not measure: ' + (r?.error || 'error');
+    });
+  }
+  const res = await API.wafSiteCoverage();
+  if (!res?.success) { setText('waf-sitecov-sum', 'Could not read site coverage.'); return; }
+  card._data = res.data;
+  renderSiteCoverage(res.data);
+}
+
+function renderSiteCoverage(d) {
+  if (!d) { return; }
+  const sum = g('waf-sitecov-sum');
+  sum.innerHTML = fmtNum(d.sites) + ' sites; ' + fmtNum(d.nginx_only) + ' log only to nginx. '
+    + (d.nginx_modsec === true ? 'ModSecurity runs in nginx, so it sees requests nginx answers.'
+      : '<strong>' + fmtNum(d.waf_blind) + ' site(s): ModSecurity in Apache sees none of their requests</strong> (nginx answers them itself); '
+        + fmtNum(d.waf_partly) + ' partly (whatever nginx answers itself is not seen).')
+    + '<br><span class="dim">Read from: ' + esc((d.dirs || []).join(', ') || 'no per-site log folder found') + '</span>';
+  const gaps = g('waf-sitecov-gaps').checked;
+  const F = [['pear', 'PEAR write check'], ['bot', 'Bot Shield'], ['wplogin', 'WP login guard'], ['flood', 'HTTP flood']];
+  const rows = (d.rows || []).filter(r => !gaps || r.waf.sees !== 'yes' || F.some(f => r.features[f[0]] !== 'watched')).slice(0, 500);
+  const cell = v => '<td style="color:' + (v === 'watched' ? 'var(--green)' : 'var(--amber)') + '">' + esc(v) + '</td>';
+  g('waf-sitecov-body').innerHTML = rows.length
+    ? '<table class="table"><thead><tr><th>Site</th><th>Logs</th>' + F.map(f => '<th>' + f[1] + '</th>').join('')
+      + '<th>ModSecurity (Apache) sees</th></tr></thead><tbody>'
+      + rows.map(r => '<tr><td>' + esc(r.site) + '</td><td>Apache ' + fmtNum(r.apache_logs) + ', nginx ' + fmtNum(r.nginx_logs) + '</td>'
+        + F.map(f => cell(r.features[f[0]])).join('')
+        + '<td><strong>' + esc(r.waf.sees) + '</strong>: ' + esc(r.waf.why)
+        + (r.nginx_logs ? ' <span><button class="btn btn-sm" data-site="' + esc(r.site) + '">Measure</button></span>' : '') + '</td></tr>').join('')
+      + '</tbody></table>' + ((d.rows || []).length > 500 ? '<div class="dim">First 500 shown.</div>' : '')
+    : '<div class="dim">No gaps: every site is watched by every feature and seen by ModSecurity.</div>';
+}
+
 async function loadScanBlock() {
   if (!document.getElementById('waf-sb-limit')) { return; }
   const res = Demo.active ? { success: true, data: { enabled: true, limit: 60, window: 60, block: 600, net_limit: 300, allow: [] } }
@@ -3355,9 +3416,85 @@ async function saveScanBlock() {
           + (ap.applied === false ? (ap.message || 'The WAF config was not rewritten.') : ''));
 }
 
+/* Large form posts (rule 30155, 4.42.2). A form body over 2 MB is refused
+ * outside the WordPress editors; a site with a genuine one (an ACF options
+ * page, options.php custom CSS, a page builder) is excused here. Built here,
+ * after the scanner-blocking card, so the page markup is unchanged. Every
+ * value from the server is escaped; only the numeric id goes into onclick. */
+function ensureLargeFormCard() {
+  let card = g('waf-lf-card');
+  if (card) { return card; }
+  const after = g('waf-scanblock-card');
+  if (!after) { return null; }
+  card = document.createElement('div');
+  card.className = 'card mb-5';
+  card.id = 'waf-lf-card';
+  card.innerHTML = '<div class="card-header"><div class="card-title" role="heading" aria-level="2">Large form posts</div>'
+    + '<span id="waf-lf-badge" class="badge badge-gray">—</span></div>'
+    + '<div class="card-body"><div style="font-size:.78rem;color:var(--txt2);line-height:1.6;margin-bottom:12px">'
+    + 'A form post over 2 MB is refused (413) before the WAF reads it, except the WordPress editor screens '
+    + '(<code>post.php</code>, <code>admin-ajax.php</code>, <code>nav-menus.php</code>): reading 10 MB of empty fields cost '
+    + 'seconds of CPU per request. A site that genuinely posts more -- an ACF options page, custom CSS in '
+    + '<code>options.php</code>, a billing admin template, a page builder such as Beaver Builder (<code>/?fl_builder</code>) -- '
+    + 'is excused here, for that site and, if given, only paths starting with the one named. In Watching nothing is refused; '
+    + 'such a body is not read.</div>'
+    + '<div id="waf-lf-list" style="font-size:.8rem;margin-bottom:10px"></div>'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:.8rem">'
+    + '<input class="form-input" id="waf-lf-domain" placeholder="site, e.g. shop.example.com" style="width:220px" aria-label="Site">'
+    + '<input class="form-input" id="waf-lf-path" placeholder="path (optional), e.g. /wp-admin/options.php" style="width:280px" aria-label="Path">'
+    + '<input class="form-input" id="waf-lf-reason" placeholder="why (optional)" style="width:180px" aria-label="Reason">'
+    + '<button class="btn btn-primary btn-sm" onclick="addLargeFormSite()">Excuse this site</button>'
+    + '<span id="waf-lf-msg" style="font-size:.75rem;color:var(--txt3)"></span></div></div>';
+  after.parentNode.insertBefore(card, after.nextSibling);
+  return card;
+}
+
+function fillLargeForms(sites) {
+  const list = g('waf-lf-list');
+  const b = g('waf-lf-badge');
+  if (!list || !b) { return; }
+  b.textContent = sites.length ? sites.length + ' site' + (sites.length === 1 ? '' : 's') + ' excused' : 'Limit on for every site';
+  b.className = 'badge ' + (sites.length ? 'badge-amber' : 'badge-green');
+  list.innerHTML = sites.length ? sites.map(x => '<div style="display:flex;gap:8px;align-items:center;margin:3px 0">'
+      + '<code>' + esc(x.domain) + esc(x.path || '') + '</code>'
+      + (x.reason ? '<span style="color:var(--txt3)">' + esc(x.reason) + '</span>' : '')
+      + '<button class="btn btn-sm" onclick="removeLargeFormSite(' + Number(x.id) + ')">Remove</button></div>').join('')
+    : '<span style="color:var(--txt3)">No site is excused.</span>';
+}
+
+async function loadLargeForms() {
+  if (!ensureLargeFormCard()) { return; }
+  const res = Demo.active ? { success: true, data: { sites: [] } } : await API.get('waf/large-forms');
+  if (!res || !res.success || !res.data) { setText('waf-lf-badge', 'Unknown'); return; }
+  fillLargeForms(res.data.sites || []);
+}
+
+async function largeFormChange(body) {
+  setText('waf-lf-msg', 'Saving…');
+  const res = Demo.active ? { success: true, data: { sites: [], apply: {} } } : await API.post('waf/large-forms', body);
+  if (!res || !res.success || !res.data) { setText('waf-lf-msg', 'Not saved: ' + ((res && res.error) || 'no answer')); return false; }
+  fillLargeForms(res.data.sites || []);
+  const ap = res.data.apply || {};
+  setText('waf-lf-msg', ap.applied === false ? 'Saved, but the WAF config was not rewritten: ' + (ap.message || 'unknown reason') : 'Saved and applied.');
+  return true;
+}
+
+async function addLargeFormSite() {
+  const v = id => (g(id)?.value || '').trim();
+  if (await largeFormChange({ op: 'add', domain: v('waf-lf-domain'), path: v('waf-lf-path'), reason: v('waf-lf-reason') })) {
+    ['waf-lf-domain', 'waf-lf-path', 'waf-lf-reason'].forEach(id => { const e = g(id); if (e) { e.value = ''; } });
+  }
+}
+
+async function removeLargeFormSite(id) {
+  await largeFormChange({ op: 'remove', id: Number(id) });
+}
+
 async function loadWAF() {
   loadWafIngestState();
   loadScanBlock();
+  loadLargeForms();
+  loadSiteCoverage();
   const [stats, cats] = await Promise.all([
     Demo.active ? Demo.mockWAFStats() : API.wafStats(),
     API.wafCats(),
@@ -4586,7 +4723,7 @@ async function loadHttpFlood() {
   chk('hf-monitor', d.monitor_only);
   set('hf-window',    d.window || 300);
   set('hf-miss',      d.miss_threshold || 100);
-  set('hf-rate',      d.rate_threshold || 600);
+  set('hf-rate',      d.rate_threshold || 3000);
   set('hf-endpoint',  d.endpoint_threshold || 200);
   set('hf-blocksecs', d.block_secs || 3600);
 
@@ -4728,7 +4865,7 @@ async function hfSave() {
     hf_monitor_only:       g('hf-monitor')?.checked ? '1' : '0',
     hf_window:             String(num('hf-window', 300)),
     hf_miss_threshold:     String(num('hf-miss', 100)),
-    hf_rate_threshold:     String(num('hf-rate', 600)),
+    hf_rate_threshold:     String(num('hf-rate', 3000)),
     hf_endpoint_threshold: String(num('hf-endpoint', 200)),
     hf_block_secs:         String(num('hf-blocksecs', 3600)),
   });
@@ -5960,7 +6097,8 @@ async function saveSettings() {
     rate_limit_http:    g('set-rate-http')?.value,
     firewall_enabled:   g('set-fw-enabled')?.checked ? '1' : '0',
     waf_enabled:        g('set-waf-enabled')?.checked ? '1' : '0',
-    bot_shield_enabled: g('set-bot-enabled')?.checked ? '1' : '0',
+    // Obeyed since 4.42.2: with no switch on the page, send nothing, not "off".
+    bot_shield_enabled: g('set-bot-enabled') ? (g('set-bot-enabled').checked ? '1' : '0') : undefined,
     ip_rep_enabled:     g('set-iprep-enabled')?.checked ? '1' : '0',
     cpu_limit_percent:  g('set-cpu-limit')?.value || '50',
     rt_poll_interval:   document.querySelector('input[name="rt_poll_interval"]:checked')?.value || '300',
@@ -7355,6 +7493,12 @@ async function loadBotShield() {
                       : 'Log entries scanned';
       sub.style.color = d?.log_missing ? 'var(--red)' : d?.log_empty ? 'var(--amber)' : 'var(--green)';
     }
+  }
+  if (statsRes?.success && statsRes.data?.enabled === false) {
+    const tile = document.getElementById('bot-stat-analyzed');
+    const why  = tile.parentElement?.querySelector('.stat-sub');
+    tile.textContent = 'Off';
+    if (why) { why.textContent = 'Switched off in Settings: bots are not watched'; why.style.color = 'var(--amber)'; }
   }
   renderBotWhitelist(whiteRes?.data || []);
   await Promise.all([loadBotBlocked(), loadBotEvents()]);

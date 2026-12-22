@@ -9,6 +9,9 @@ require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/LogTrust.php';
 require_once __DIR__ . '/ExternalDefence.php';
+require_once __DIR__ . '/SiteLogs.php';
+require_once __DIR__ . '/HttpFlood.php';
+require_once __DIR__ . '/Firewall.php';
 
 /**
  * ServerScrub — Bot Shield Module
@@ -20,8 +23,10 @@ class BotShield {
     /** UA pattern groups that indicate bad bots */
     private array $badBotPatterns = [
         'scanner' => '/masscan|zgrab|nuclei|nmap|nikto|sqlmap|dirbuster|gobuster|wfuzz|hydra|acunetix|nessus|qualys/i',
-        'scraper' => '/AhrefsBot|SemrushBot|DotBot|MJ12bot|BLEXBot|DataForSeoBot|PetalBot/i',
         'exploit' => '/(?:python-requests|curl\/)[^\s]+ .+(?:wp-login|xmlrpc)|Go-http-client.+(?:wp-admin|wp-login|xmlrpc)/i',
+        // Declared SEO and search crawlers. Counted, never blocked for the name
+        // (4.42.2): customers use these tools. Last, so it hides no attack.
+        'scraper' => '/AhrefsBot|SemrushBot|DotBot|MJ12bot|BLEXBot|DataForSeoBot|PetalBot/i',
     ];
 
     /** UA patterns for legitimate crawlers — never block these */
@@ -40,6 +45,39 @@ class BotShield {
         '/var/log/apache2/access.log',
         '/var/log/nginx/access.log',
     ];
+
+    /**
+     * Per-site logs read on top of the server-wide one (SERV-185). On cPanel
+     * the server-wide log carries almost nothing, and since 18 Dec 279 of 386
+     * production sites log only to /var/log/nginx/domains. The most recently
+     * written logs, across Apache and nginx, a fixed number of lines each.
+     */
+    public const SITE_LOGS = 25;
+    public const SITE_LINES = 2000;
+
+    /**
+     * Matching requests from one address, inside WINDOW, before it is blocked.
+     * Until 4.42.2 ONE log line firewalled an address off every site and port
+     * for 24 hours. Five, because one `curl -L` can log three (http, https,
+     * www). Ten for a plain script on the login page, which people also run
+     * by hand. A kind that is not listed is never blocked.
+     */
+    public const MIN_HITS = ['scanner' => 5, 'exploit' => 10];
+    public const WINDOW = 86400;
+
+    /** On a site where the address is signed in to wp-admin, only this many count. */
+    public const SIGNED_IN_CEILING = 200;
+
+    /** An hour first; a day when it comes back within REPEAT_DAYS. */
+    public const FIRST_BLOCK = 3600;
+    public const REPEAT_BLOCK = 86400;
+    public const REPEAT_DAYS = 30;
+
+    /** The Bot Shield switch in Settings. Nothing read it before 4.42.2. */
+    public static function enabled(): bool
+    {
+        return (string) (Database::setting('bot_shield_enabled', '1') ?? '1') !== '0';
+    }
 
     public static function logPaths(): array
     {
@@ -103,6 +141,7 @@ class BotShield {
             // Read nothing is not "no bots".
             'log_empty'           => $log !== '' && $log !== 'none' && (int) $lastParse === 0,
             'log_tried'           => self::logPaths(),
+            'enabled'             => self::enabled(),
             // Qualifies both blocked counts: in CSF TESTING mode they are
             // addresses CSF accepted and then flushed.
             'enforcement'         => ExternalDefence::enforcement(),
@@ -208,11 +247,13 @@ class BotShield {
             }
         }
 
-        if ($logFile === null) {
+        $siteLogs = SiteLogs::recent(self::SITE_LOGS);
+
+        if ($logFile === null && $siteLogs === []) {
             Logger::error('BotShield: no accessible access log found');
             Database::setSetting('bot_log_file', 'none');
             Database::setSetting('bot_last_requests_analyzed', '0');
-            return ['error' => 'No access log could be read (looked in ' . implode(', ', self::logPaths()) . '): bots are not being watched',
+            return ['error' => 'No access log could be read (looked in ' . implode(', ', array_merge(self::logPaths(), SiteLogs::dirs() ?: SiteLogs::DIRS)) . '): bots are not being watched',
                     'findings' => []];
         }
 
@@ -220,11 +261,27 @@ class BotShield {
         $requestsRead    = 0;
         $whitelistPats   = $this->getWhitelistedBots();
 
-        // Read last 50 000 lines to avoid memory exhaustion on large logs
-        $lines = $this->tailFile($logFile, 50000);
+        // Read last 50 000 lines to avoid memory exhaustion on large logs,
+        // then the per-site logs (25 x 2,000 lines at most).
+        // Each line keeps its site and layout: one request through nginx to
+        // Apache is a line in both logs, and must count once.
+        $signed  = HttpFlood::signedIn();   // "ip|site" => last proof
+        $since   = time() - HttpFlood::SESSION_TTL;
+        $sources = $logFile !== null ? [[$logFile, 50000, '', 'server']] : [];
+        foreach ($siteLogs as $sl) {
+            $sources[] = [$sl, self::SITE_LINES, SiteLogs::siteOf($sl)[0], SiteLogs::layout($sl)];
+        }
 
-        foreach ($lines as $line) {
+        foreach ($sources as [$file, $max, $site, $layout]) {
+        foreach ($this->tailFile($file, $max) as $line) {
             $requestsRead++;
+
+            // The same proof of a signed-in editor that HTTP flood uses.
+            if (strpos($line, '/wp-admin/') !== false && ($r = HttpFlood::parseLine($line)) !== null
+                && $r['ts'] >= $since && HttpFlood::provesSignIn($r)) {
+                $k = $r['ip'] . '|' . $site;
+                $signed[$k] = max($signed[$k] ?? 0, min($r['ts'], time()));
+            }
 
             // Combined Log Format:
             // 1.2.3.4 - - [date] "METHOD /uri HTTP/1.1" status size "ref" "ua"
@@ -246,29 +303,43 @@ class BotShield {
             $threat = $this->detectThreatType($ua, $uri);
             if ($threat === null) continue;
 
+            // The visitor, not the proxy in front of the site.
+            $r = HttpFlood::parseLine($line);
+
             $findings[] = [
-                'ip'         => $ip,
+                'ip'         => $r['ip'] ?? $ip,
+                'ts'         => $r['ts'] ?? 0,
+                'site'       => $site,
+                'layout'     => $layout,
                 'user_agent' => $ua,
                 'uri'        => $uri,
                 'method'     => $method,
                 'threat_type'=> $threat,
             ];
         }
+        }
 
+        $summary = $logFile !== null ? $logFile : '';
+        if ($siteLogs) {
+            $nNginx = count(array_filter($siteLogs, function ($p) { return SiteLogs::layout($p) === 'nginx'; }));
+            $summary .= ($summary !== '' ? ' + ' : '') . count($siteLogs) . ' site logs (' . $nNginx . ' nginx, ' . (count($siteLogs) - $nNginx) . ' Apache)';
+        }
         Database::setSetting('bot_last_requests_analyzed', (string) $requestsRead);
-        Database::setSetting('bot_log_file', $logFile);
+        Database::setSetting('bot_log_file', $summary);
         Logger::info("BotShield: analyzed $requestsRead log lines, found " . count($findings) . " bot hits");
 
         return [
-            'log_file'          => $logFile,
+            'log_file'          => $summary,
+            'site_logs'         => $siteLogs,
             'requests_analyzed' => $requestsRead,
             'findings'          => $findings,
+            'signed_in'         => $signed,
         ];
     }
 
     // ── Block / Unblock ───────────────────────────────────────────────────────
 
-    public function blockBot(string $ip, string $ua, string $reason): bool {
+    public function blockBot(string $ip, string $ua, string $reason, int $ttl = self::REPEAT_BLOCK, array $proof = []): bool {
         try {
             // Through the firewall gate, not around it.
             //
@@ -284,12 +355,13 @@ class BotShield {
             // blocked_ips: a panel listing an address as blocked while packets
             // from it keep arriving is the most expensive kind of wrong a
             // security tool can be.
-            require_once __DIR__ . '/Firewall.php';
-            $fw  = new Firewall();
-            $res = $fw->blockIP($ip, 'Bot Shield: ' . $reason, false, 86400, false, 'bot_shield');
+            $fw  = $this->firewall();
+            // What it did, so the block can be judged later. Old rows have none.
+            $why = $reason . (isset($proof['text']) ? ': ' . $proof['text'] : '');
+            $res = $fw->blockIP($ip, 'Bot Shield: ' . $why, false, $ttl, false, 'bot_shield');
             if (empty($res['success'])) {
-                $why = trim((string) ($res['error'] ?? '')) ?: 'the firewall refused the block';
-                Logger::warn("BotShield: could NOT block {$ip} — {$why}");
+                $no = trim((string) ($res['error'] ?? '')) ?: 'the firewall refused the block';
+                Logger::warn("BotShield: could NOT block {$ip} — {$no} ({$why})");
                 return false;
             }
 
@@ -300,21 +372,23 @@ class BotShield {
             if ($existing) {
                 Database::query(
                     "UPDATE bot_events SET hits = hits + 1, timestamp = strftime('%s','now'),
-                     user_agent = ?, threat_type = ? WHERE id = ?",
-                    [$ua, $reason, $existing['id']]
+                     user_agent = ?, threat_type = ?, uri = ?, method = ? WHERE id = ?",
+                    [$ua, $reason, $proof['uri'] ?? null, $proof['method'] ?? null, $existing['id']]
                 );
             } else {
                 Database::insert('bot_events', [
                     'ip_address'  => $ip,
                     'user_agent'  => $ua,
+                    'uri'         => $proof['uri'] ?? null,
+                    'method'      => $proof['method'] ?? null,
                     'threat_type' => $reason,
                     'action'      => 'block',
                 ]);
             }
 
-            Logger::info(ExternalDefence::qualify("BotShield: blocked bot IP $ip — $reason"));
+            Logger::info(ExternalDefence::qualify("BotShield: blocked bot IP $ip — $why"));
             Logger::event('bot_blocked', 'medium', $ip, 'web',
-                          ExternalDefence::qualify("Bot blocked: {$reason}"));
+                          ExternalDefence::qualify("Bot blocked: {$why}"));
             return true;
         } catch (Exception $e) {
             Logger::error('BotShield::blockBot — ' . $e->getMessage());
@@ -322,10 +396,17 @@ class BotShield {
         }
     }
 
+    /** Test seam. */
+    protected function firewall(): Firewall {
+        return new Firewall();
+    }
+
     public function unblockBot(string $ip): bool {
         try {
             Database::query(
-                "UPDATE bot_events SET action = 'unblocked' WHERE ip_address = ?", [$ip]
+                // Dated, so requests from before the unblock cannot block it again.
+                "UPDATE bot_events SET action = 'unblocked', timestamp = strftime('%s','now')
+                  WHERE ip_address = ? AND action = 'block'", [$ip]
             );
 
             if (file_exists(CSF_BIN)) {
@@ -367,39 +448,158 @@ class BotShield {
 
     // ── Run Analysis ──────────────────────────────────────────────────────────
 
+    /**
+     * Read the logs and block the bots in them.
+     *
+     * The automatic path, so it has HTTP flood's rails (allow list, recent
+     * panel addresses, this server, signed-in editors) and needs repeated
+     * evidence. A block an operator asks for goes straight to blockBot().
+     */
     public function runAnalysis(): array {
-        $result      = $this->analyzeLogs();
-        $blocked     = 0;
-        $skipped     = 0;
-        $alreadyBlocked = [];
-
-        // Pre-load already-blocked IPs for fast lookup
-        $rows = Database::fetchAll("SELECT ip_address FROM bot_events WHERE action = 'block'");
-        foreach ($rows as $r) {
-            $alreadyBlocked[$r['ip_address']] = true;
+        if (!self::enabled()) {
+            $why = 'Bot Shield is switched off in Settings: bots are not being watched';
+            return ['requests_analyzed' => 0, 'findings' => 0, 'newly_blocked' => 0, 'already_blocked' => 0,
+                    'log_file' => null, 'skipped' => $why, 'error' => $why];
         }
 
-        foreach ($result['findings'] ?? [] as $finding) {
-            $ip = $finding['ip'];
+        $result = $this->analyzeLogs();
+        $signed = $result['signed_in'] ?? [];
+        $byIp   = [];
+        foreach ($result['findings'] ?? [] as $f) { $byIp[(string) $f['ip']][] = $f; }
 
-            if (isset($alreadyBlocked[$ip])) {
-                $skipped++;
+        $never   = $byIp ? HttpFlood::neverBlock() : [];
+        // Fail safe, as HTTP flood does: with this server's own addresses
+        // unknown, any of these may be the server itself.
+        $selfUnknown = $byIp && !HttpFlood::knowsOwnAddresses();
+        if ($selfUnknown) {
+            Logger::error('BotShield: this server\'s own addresses could not be read, so nothing was blocked');
+        }
+
+        $blocked = $already = $below = $failed = $crawlers = 0;
+        $spared  = [];
+        foreach ($byIp as $ip => $hits) {
+            $ip   = (string) $ip;
+            $acts = array_filter($hits, function ($f) { return isset(self::MIN_HITS[$f['threat_type']]); });
+            if (!$acts) { $crawlers++; continue; }
+            $hits = $acts;
+            if (HttpFlood::isLocal($ip)) { $spared[$ip] = 'local address'; continue; }
+            if (isset($never[$ip])) { $spared[$ip] = $never[$ip]; continue; }
+            if ($this->isBlockedNow($ip)) { $already++; continue; }
+
+            // Only requests since the last block or unblock: the same old
+            // lines are read again every hour and must not count twice.
+            $last = Database::fetchOne(
+                'SELECT action, timestamp, uri FROM bot_events WHERE ip_address = ? ORDER BY timestamp DESC, id DESC LIMIT 1', [$ip]);
+            $from = max(time() - self::WINDOW, $last ? (int) $last['timestamp'] + 1 : 0);
+            $hits = array_filter($hits, function ($f) use ($from, $last) {
+                return $f['ts'] > 0 ? $f['ts'] >= $from : !$last;
+            });
+            if (!$hits) { continue; }
+
+            [$type, $n, $excused] = self::evidence($ip, $hits, $signed);
+            if ($type === null) {
+                if ($excused > 0) { $spared[$ip] = 'signed in to wp-admin on that site'; } else { $below++; }
                 continue;
             }
+            if ($selfUnknown) { $spared[$ip] = 'this server\'s own addresses could not be read, so it might be one of them'; continue; }
 
-            if ($this->blockBot($ip, $finding['user_agent'], $finding['threat_type'])) {
-                $alreadyBlocked[$ip] = true;
+            // A row with no request on it is a one-line block from before
+            // 4.42.2, or one made by hand: not a first offence.
+            $repeat = $last && $last['action'] === 'block' && (string) $last['uri'] !== ''
+                   && (int) $last['timestamp'] > time() - self::REPEAT_DAYS * 86400;
+            $ttl   = $repeat ? self::REPEAT_BLOCK : self::FIRST_BLOCK;
+            $proof = self::proof($hits, $type, $n, $ttl);
+            if ($this->blockBot($ip, $proof['ua'], $type, $ttl, $proof)) {
                 $blocked++;
+            } else {
+                $failed++;
             }
+        }
+        foreach (array_slice($spared, 0, 20, true) as $ip => $why) {
+            Logger::info("BotShield: $ip not blocked: $why");
         }
 
         return [
             'requests_analyzed' => $result['requests_analyzed'] ?? 0,
             'findings'          => count($result['findings'] ?? []),
             'newly_blocked'     => $blocked,
-            'already_blocked'   => $skipped,
+            // Addresses, not log lines.
+            'already_blocked'   => $already,
+            'too_few'           => $below,
+            'refused'           => $failed,
+            'spared'            => $spared,
+            'crawlers'          => $crawlers,
             'log_file'          => $result['log_file'] ?? null,
         ] + (isset($result['error']) ? ['error' => $result['error']] : []);
+    }
+
+    /**
+     * Is there enough against this address? Per site the fuller of nginx's
+     * and Apache's log, never the sum; the server-wide log may repeat the
+     * site logs, so the larger of the two, not both.
+     *
+     * @return array{0:?string,1:int,2:int} type to block for, its requests, requests excused
+     */
+    private static function evidence(string $ip, array $hits, array $signed): array {
+        $n = [];
+        foreach ($hits as $f) {
+            $n[$f['threat_type']][$f['site']][$f['layout']] = ($n[$f['threat_type']][$f['site']][$f['layout']] ?? 0) + 1;
+        }
+        $excused = 0;
+        foreach ($n as $type => $sites) {
+            $server = 0;
+            $sum    = 0;
+            if (!isset(self::MIN_HITS[$type])) { continue; }
+            foreach ($sites as $site => $layouts) {
+                $c = max($layouts);
+                if ($c < self::SIGNED_IN_CEILING && self::isSignedIn($ip, (string) $site, $signed)) { $excused += $c; continue; }
+                if ((string) $site === '') { $server = $c; } else { $sum += $c; }
+            }
+            $c = max($server, $sum);
+            if ($c >= self::MIN_HITS[$type]) { return [$type, $c, $excused]; }
+        }
+        return [null, 0, $excused];
+    }
+
+    /**
+     * The requests behind a block, for the log, the panel and the firewall
+     * list. Up to three different ones, newest first. No query string: it can
+     * carry a customer's password reset key.
+     */
+    private static function proof(array $hits, string $type, int $n, int $ttl): array {
+        $clean = function (string $s, int $max): string {
+            return substr((string) preg_replace('/[^\x21-\x7e ]/', '?', $s), 0, $max);
+        };
+        $of = array_values(array_filter($hits, function ($f) use ($type) { return $f['threat_type'] === $type; }));
+        usort($of, function ($a, $b) { return $b['ts'] <=> $a['ts']; });
+        $eg = [];
+        foreach ($of as $f) {
+            $path = $clean((string) (strtok($f['uri'], '?') ?: '/'), 80) . (strpos($f['uri'], '?') !== false ? '?...' : '');
+            $k = $f['method'] . ' ' . $path;
+            if (isset($eg[$k])) { continue; }
+            $eg[$k] = $k . ($f['site'] !== '' ? ' on ' . $clean($f['site'], 60) : '') . ($f['ts'] ? ' at ' . date('j M H:i:s', $f['ts']) : '');
+            if (count($eg) >= 3) { break; }
+        }
+        $ua = $of[0]['user_agent'];
+        return [
+            'text'   => $n . ' requests in 24 h, blocked for ' . (int) ($ttl / 3600) . ' h, agent "' . $clean($ua, 60) . '": ' . implode('; ', $eg),
+            'uri'    => $clean((string) (strtok($of[0]['uri'], '?') ?: '/'), 200),
+            'method' => $of[0]['method'],
+            'ua'     => $ua,
+        ];
+    }
+
+    /** On that site; the server-wide log does not name one, so there on any. */
+    private static function isSignedIn(string $ip, string $site, array $signed): bool {
+        if ($site !== '') { return isset($signed["$ip|$site"]); }
+        foreach ($signed as $k => $_) { if (strpos((string) $k, "$ip|") === 0) { return true; } }
+        return false;
+    }
+
+    /** A block that ended is not a block: an address let out can be blocked again. */
+    private function isBlockedNow(string $ip): bool {
+        $r = Database::fetchOne('SELECT permanent, expires_at FROM blocked_ips WHERE ip_address = ?', [$ip]);
+        return $r && ((int) $r['permanent'] === 1 || $r['expires_at'] === null || (int) $r['expires_at'] > time());
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -522,7 +722,7 @@ class BotShield {
     /**
      * Return the last $n lines of a file without loading the whole file into memory.
      */
-    private function tailFile(string $path, int $lines): array {
+    protected function tailFile(string $path, int $lines): array {
         $out = [];
         exec("tail -n $lines " . escapeshellarg($path) . " 2>/dev/null", $out);
         return $out;

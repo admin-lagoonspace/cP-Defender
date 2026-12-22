@@ -321,8 +321,13 @@ _sg_ours() {   # 0 when PID $1 runs a program from ${INSTALL_DIR}
             php:-r*|php:-B*|php:-R*|php:-F*|php:-E*|php:-a)
                                             return 1 ;;          # code, not a script file
             php:-c|php:-d|php:-z|php:-t|php:-S)  want=value ;;   # -S host:port, then the router script
-            python:-[A-Za-z]*[cm]*|python:-)  return 1 ;;          # a command or a module, not a file
+            php:--php-ini|php:--define|php:--zend-extension|php:--docroot)
+                                            want=value ;;        # long options with a separate value (Shakaal 4.41.3 #57)
             python:-W|python:-X|python:-Q)  want=value ;;
+            python:-[WXQ]?*)                ;;                   # value attached: -Wignore::..., -Xfrozen_modules=off
+            python:-[bBdEhiIOPqRsSuvVx]*[cm]*|python:-)
+                                            return 1 ;;          # -c / -m (alone or ending a flag cluster): not a file
+            sh:--rcfile|sh:--init-file)     want=value ;;
             sh:-[A-Za-z]*c*)                return 1 ;;          # a command string
             sh:-o|sh:+o|sh:-O|sh:+O)        want=value ;;
             *:-*|*:+*)                      ;;                   # a flag without a value

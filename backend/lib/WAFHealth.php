@@ -14,6 +14,7 @@
 
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/WAFInstaller.php';
+require_once __DIR__ . '/WAF.php';
 
 class WAFHealth
 {
@@ -21,6 +22,8 @@ class WAFHealth
     public const OWN_RULES = [30110, 30111, 30112, 30113];
     /** Attack-shaped requests in 24 h with none refused before it is a problem. */
     public const SILENCE_MIN = 20;
+    /** Warn when the audit log's filesystem is fuller than this (SERV-178). */
+    public const DISK_WARN_PCT = 90;
     public const SILENCE_WINDOW = 86400;
     /** The self-test: PEAR's installer as a query string. Rule 30111 refuses it in On and DetectionOnly. */
     public const SELF_TEST_PATH = '/?+config-create+/serverscrub-waf-self-test+/dev/null';
@@ -73,6 +76,21 @@ class WAFHealth
             }
         } catch (Throwable $e) {
             $add('events_unreadable', 'warning', 'The WAF events could not be read, so whether anything was refused is not known: ' . $e->getMessage());
+        }
+
+        // SERV-178: the audit log's filesystem nearly full (prod / is 70 GB and
+        // has filled before). Said, not fixed: the log is capped by the scheduler.
+        $log = WAF::ourAuditLog() ?? WAFInstaller::auditLogTarget();
+        $dir = is_dir(dirname($log)) ? dirname($log) : '/';
+        $free = @disk_free_space($dir); $total = @disk_total_space($dir);
+        if ($free !== false && $total) {
+            $used = (int) round(100 - $free / $total * 100);
+            if ($used > self::DISK_WARN_PCT) {
+                $add('audit_disk_full', 'warning', 'The filesystem holding the WAF audit log (' . $dir . ') is ' . $used
+                    . '% full. The audit log itself is capped at 400 MB; something else is filling it.');
+            }
+        } else {
+            $add('audit_disk_unknown', 'warning', 'How full the filesystem holding the WAF audit log (' . $dir . ') is could not be read.');
         }
 
         $self = 'not_run';

@@ -101,6 +101,12 @@ class WAFInstaller
     public static function setCrsPath(?string $dir): void { self::$crsPathOverride = $dir; }
 
     public static function setConfDir(?string $dir): void { self::$confDir = $dir; }
+
+    /** Where our config tells ModSecurity to write its audit log: MODSEC_AUDIT, unchanged by SERV-178. */
+    public static function auditLogTarget(): string
+    {
+        return defined('MODSEC_AUDIT') ? MODSEC_AUDIT : '/var/log/modsec_audit.log';
+    }
     public static function setIncludeDir(?string $dir): void { self::$includeDir = $dir; }
     public static function confDir(): string { return self::$confDir ?? self::SG_CONF_DIR; }
 
@@ -1021,6 +1027,14 @@ class WAFInstaller
      * the page field of an exact editor save (30145/30148/30149, #81).
      */
     const EDITOR_FP_RULES = ['932370', '934100'];
+    // SERV-184: two more that refuse ordinary Elementor saves, on Elementor's
+    // page field only (its JSON, not Gutenberg's HTML). 942190 reads the JSON
+    // "field_type":"select" of any form widget as SQL ("select"), 932130 reads
+    // text such as <p>(416) 555-0101</p> as a shell expression (">(...)"). A
+    // Pro popup with a form and a page with a phone number were refused in
+    // Blocking mode. SQL injection in that field is still read by
+    // libinjection (30150), shell commands by 30108, PHP code by 30114.
+    const ELEMENTOR_FP_RULES = ['932130', '942190'];
     // #82: OWASP libinjection SQLi read a quoted link in block HTML
     // (<a href="/x/">) as SQL. Gutenberg's page field only; our 30151 reads it instead.
     const GUTENBERG_FP_RULES = ['942100'];
@@ -1076,6 +1090,7 @@ class WAFInstaller
          * mode change is the safe failure. */
         try {
             $excl = WAFExclusions::render();
+            $exclEarly = WAFExclusions::renderEarly();
         } catch (Throwable $e) {
             return ['success' => false,
                     'error'   => 'Could not render the WAF rule exclusions, so the '
@@ -1101,6 +1116,7 @@ class WAFInstaller
             return $o;
         };
         $fpActions = $fpCtl('actions');
+        foreach (self::ELEMENTOR_FP_RULES as $id) { $fpActions .= ',ctl:ruleRemoveTargetById=' . $id . ';ARGS:actions'; }
         $fpContent = $fpCtl('content');
         foreach (self::GUTENBERG_FP_RULES as $id) { $fpContent .= ',ctl:ruleRemoveTargetById=' . $id . ';ARGS:content'; }
         $capMp   = $lim['multipart_text'];
@@ -1119,6 +1135,14 @@ class WAFInstaller
         // form post to a pretty URL. And only in Blocking: in Watching nothing
         // is refused, so nothing may mark the request as refused.
         $den = $mode === 'On' ? ',setenv:SG_WAF_DENIED=1' : '';
+        // SERV-178: no request or response body in the audit log (parts I, J,
+        // E and C are gone): a numeric Host header tripped an OWASP rule and
+        // every refused request wrote its whole body, about 1 GB per 100 test
+        // requests. Headers, rule matches and the verdict stay (A B F H Z),
+        // which is all the events page reads. Size capped by WAF::rotateAuditLog().
+        $auditLog = self::auditLogTarget();
+        // The WordPress editor screens whose saves may exceed 2 MB (#85).
+        $edRx = '^/(?:[A-Za-z0-9_-]+/)*wp-admin/(?:admin-ajax|post|nav-menus)\.php(?:\?[^#]*)?$';
         $denBare = $mode === 'On' ? ' "setenv:SG_WAF_DENIED=1"' : '';
         // 30155 in Watching only: the oversized form body is not read, so not
         // split (#85). Never in Blocking, where 30155 refuses it, and where no
@@ -1167,10 +1191,22 @@ class WAFInstaller
     # large (Elementor's admin-ajax.php, the classic editor's post.php, the
     # menu editor); there the split stays, and with it that cost. In
     # Watching nothing is refused: the body is not read, and the log says so.
-    SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^\s*application/x-www-form-urlencoded" \
+    # A site excused from it (WAF > Exclusions, rule 30155 with a site or
+    # path: an ACF options page, a page builder that is not one of these
+    # three) is excused here, before it (4.42.2).
+{$exclEarly}    SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^\s*application/x-www-form-urlencoded" \
         "id:30155,phase:1,deny,status:413,log,auditlog,t:none,chain,msg:'ServerScrub: a form body over 2 MB outside the WordPress editors; refused before it is split (in Watching: passed, not inspected)'"
         SecRule REQUEST_HEADERS:Content-Length "@gt 2097152" "chain"
-        SecRule REQUEST_URI_RAW "!@rx ^/(?:[A-Za-z0-9_-]+/)*wp-admin/(?:admin-ajax|post|nav-menus)\.php(?:\?[^#]*)?$" "t:none{$offW}{$den}"
+        SecRule REQUEST_URI_RAW "!@rx {$edRx}" "t:none{$offW}{$den}"
+    # The same body sent chunked has no Content-Length for 30155 to read
+    # (Shakaal 4.42.1, minor b): 10 MB of "a=&" cost 2.2 s in Watching. Such a
+    # body is read only to 2 MB (30157), and one that reached that is refused
+    # (30156, the first phase-2 rule) or, in Watching, logged as read in part.
+    SecRule REQUEST_HEADERS:Transfer-Encoding "@contains chunked" \
+        "id:30157,phase:1,pass,nolog,t:none,t:lowercase,chain"
+        SecRule &REQUEST_HEADERS:Content-Length "@eq 0" "chain"
+        SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^\s*application/x-www-form-urlencoded" "chain"
+        SecRule REQUEST_URI_RAW "!@rx {$edRx}" "t:none,setvar:tx.sg_chunk_cap=1,ctl:requestBodyLimit=2097152"
     # A JSON body up to 2 MB is parsed into fields (#74, #77), so every rule
     # that reads fields reads it -- before, nothing set the JSON processor
     # and a 62-byte JSON SQL injection passed. Needs ModSecurity built with
@@ -1197,6 +1233,9 @@ class WAFInstaller
     # 2 s. No form sends 64 fields in a row of two characters or less (a
     # value's own "&" is %26), so that is refused first, from the raw body.
     # Possessive and 64 long, so a match stays far inside the 1500 PCRE limit.
+    SecRule TX:SG_CHUNK_CAP "@eq 1" \
+        "id:30156,phase:2,deny,status:413,log,auditlog,t:none,ctl:auditLogParts=-I,chain,msg:'ServerScrub: a chunked form body over 2 MB outside the WordPress editors (in Watching: read only to 2 MB)'"
+        SecRule REQUEST_BODY_LENGTH "@ge 2097152" "t:none{$den}"
     SecRule REQBODY_PROCESSOR "@streq URLENCODED" \
         "id:30140,phase:2,deny,status:413,log,auditlog,t:none,ctl:auditLogParts=-I,skipAfter:SERVERSCRUB_PHASE2_END,chain,msg:'ServerScrub: a form body of empty or one-letter fields'"
         SecRule REQUEST_BODY "@rx (?:[^&]{0,2}+&){64}" "t:none{$den}"
@@ -1225,9 +1264,9 @@ class WAFInstaller
 
     SecAuditEngine RelevantOnly
     SecAuditLogRelevantStatus "^(?:5|4(?!04))"
-    SecAuditLogParts ABIJDEFHZ
+    SecAuditLogParts ABFHZ
     SecAuditLogType Serial
-    SecAuditLog /var/log/modsec_audit.log
+    SecAuditLog {$auditLog}
 
     SecTmpDir /tmp
     SecDataDir /tmp
@@ -1304,9 +1343,17 @@ class WAFInstaller
     # runs any-script.php -- does not qualify (#81). This is NOT a login
     # check; ModSecurity cannot see one and a cookie proves nothing (#75).
     # WordPress refuses these requests without a logged-in editor and nonce.
+    # A query string is allowed (SERV-184): translation plugins (WPML,
+    # Polylang) give admin-ajax.php a "?lang=xx", and without the exemption
+    # a large Elementor save was refused by 30105 -- on prod a genuine save
+    # fired it, and in Docker every Pro page with "?lang=en" was refused. A
+    # query string cannot change the script that runs; its fields are still
+    # read by every rule, and "actions" in it voids the exemption, so only
+    # the page sent in the form body is excused.
     SecRule REQUEST_METHOD "@streq POST" \
         "id:30145,phase:2,pass,nolog,t:none,chain"
-        SecRule REQUEST_URI_RAW "@rx ^/(?:[A-Za-z0-9_-]+/)*wp-admin/admin-ajax\.php$" "chain"
+        SecRule REQUEST_URI_RAW "@rx ^/(?:[A-Za-z0-9_-]+/)*wp-admin/admin-ajax\.php(?:\?[^#]*)?$" "chain"
+        SecRule &ARGS_GET:actions "@eq 0" "chain"
         SecRule &ARGS:action "@eq 1" "chain"
         SecRule ARGS_POST:action "@streq elementor_ajax" "chain"
         SecRule &ARGS "@lt 50" "setvar:tx.sg_own=1,setvar:tx.sg_editor=1,ctl:ruleRemoveTargetByTag=attack-xss;ARGS:actions{$fpActions}"

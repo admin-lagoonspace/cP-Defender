@@ -186,8 +186,11 @@ foreach (['30118', '30119'] as $id) {
 // PHP-tag check: /save.php/wp-admin/admin-ajax.php (PATH_INFO runs save.php)
 // let "<?php system(...)" in "actions" through, unauthenticated. The #79
 // assertions that pinned that form were reversed with #81.
-t_ok((bool) preg_match('/SecRule REQUEST_METHOD "@streq POST" \\\\\n\s+"id:30145,phase:2,pass,nolog,t:none,chain"\n\s+SecRule REQUEST_URI_RAW "@rx \^\/\(\?:\[A-Za-z0-9_-\]\+\/\)\*wp-admin\/admin-ajax\\\\\.php\$" "chain"\n\s+SecRule &ARGS:action "@eq 1" "chain"\n\s+SecRule ARGS_POST:action "@streq elementor_ajax" "chain"\n\s+SecRule &ARGS "@lt 50" "setvar:tx\.sg_own=1,setvar:tx\.sg_editor=1,ctl:ruleRemoveTargetByTag=attack-xss;ARGS:actions,ctl:ruleRemoveTargetById=932370;ARGS:actions,ctl:ruleRemoveTargetById=934100;ARGS:actions"/', $conf),
-     'an Elementor save qualifies only as POST to the raw path itself (no PATH_INFO, "//", %-codes or dots in folders), one form action elementor_ajax, few fields');
+// SERV-184: the assertion that pinned 30145's text (bare path, no query
+// string) was replaced by the behavioural checks below, after $asked: a
+// genuine Elementor save to admin-ajax.php?lang=en (WPML, Polylang) did not
+// qualify, and 30105 refused it. What #81 fixed -- PATH_INFO, "//", %-codes,
+// dots -- is asked of the generated regex there, path by path.
 // #82 (Shakaal ed46881): those two rules matched /wp-json/wp/v2/posts|pages/N
 // with nothing after it, and real Gutenberg (@wordpress/api-fetch) adds
 // ?_locale=user to every call, so no real save ever qualified; reusable
@@ -198,6 +201,24 @@ $rxOf = function (string $id, string $var) use ($conf): string {
     return preg_match('/SecRule ' . preg_quote($var, '/') . ' "@rx ([^"]+)"/', $blk, $m) ? $m[1] : '';
 };
 $asked = function (string $rx, string $s): bool { return $rx !== '' && (bool) preg_match('#' . str_replace('#', '\#', $rx) . '#', $s); };
+$rx45 = $rxOf('30145', 'REQUEST_URI_RAW');
+foreach (['/wp-admin/admin-ajax.php', '/blog/wp-admin/admin-ajax.php', '/wp-admin/admin-ajax.php?lang=en', '/wp-admin/admin-ajax.php?wpml_lang=fr&lang=fr'] as $u) {
+    t_ok($asked($rx45, $u), "an Elementor save to $u qualifies (SERV-184: a translation plugin's ?lang= cost a refused save)");
+}
+foreach (['/save.php/wp-admin/admin-ajax.php', '//wp-admin/admin-ajax.php', '/wp-admin/./admin-ajax.php', '/wp-admin/admin-ajax.php/x',
+          '/wp-admin/admin%2Dajax.php', '/blog.v2/wp-admin/admin-ajax.php', '/wp-admin/admin-ajax.php/x?lang=en', '/x.php?/wp-admin/admin-ajax.php'] as $u) {
+    t_ok(!$asked($rx45, $u), "but $u does not: no PATH_INFO, \"//\", %-codes or dots in folders, with or without a query (#81)");
+}
+$b45 = substr($conf, (int) strpos($conf, 'id:30145,')); $b45 = substr($b45, 0, (int) strpos($b45, "\n    SecRule"));
+t_ok(strpos($b45, 'SecRule &ARGS_GET:actions "@eq 0" "chain"') !== false,
+     'a page field in the query string voids the exemption: only the form body\'s page is excused');
+t_ok(strpos($b45, 'SecRule &ARGS:action "@eq 1" "chain"') !== false && strpos($b45, 'SecRule ARGS_POST:action "@streq elementor_ajax" "chain"') !== false
+     && strpos($b45, 'SecRule &ARGS "@lt 50"') !== false,
+     'and still one form action, elementor_ajax, few fields (#81)');
+t_ok(strpos($b45, 'ctl:ruleRemoveTargetByTag=attack-xss;ARGS:actions,ctl:ruleRemoveTargetById=932370;ARGS:actions,ctl:ruleRemoveTargetById=934100;ARGS:actions,ctl:ruleRemoveTargetById=932130;ARGS:actions,ctl:ruleRemoveTargetById=942190;ARGS:actions') !== false,
+     'and excuses, on the page field only, the OWASP XSS set, the two editor rules and the two that refused Elementor forms and phone numbers (SERV-184)');
+t_ok(strpos($conf, 'ruleRemoveTargetById=932130;ARGS:content') === false && strpos($conf, 'ruleRemoveTargetById=942190;ARGS:content') === false,
+     'those two stay on for Gutenberg\'s page field, where they were never measured refusing a save');
 $pretty = $rxOf('30148', 'REQUEST_URI_RAW');
 $plain  = $rxOf('30149', 'REQUEST_URI_RAW');
 $route  = $rxOf('30149', 'ARGS_GET:rest_route');

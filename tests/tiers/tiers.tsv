@@ -271,6 +271,8 @@ critical	docker	errordoc-matrix	4.40.5/4.40.6: PHP ran after a WAF deny; Element
 critical	docker	upgrade-keeps	4.40.4: WAF mode reset on install; settings, update honesty
 critical	docker	uninstall-network	4.40.3: uninstall killed the server's network
 critical	docker	waf-plain-httpd	4.41.0 cand.: WAF include written where plain Apache never reads it
+critical	docker	waf-elementor-saves	21 Dec 2026 prod: 30105 fired on a genuine Elementor save; Blocking would refuse it
+critical	docker	http-flood-editor	21 Dec 2026 prod: a customer editing their site was firewalled, and the server blocked its own address under cron
 critical	docker	compose-suite	the whole unit suite on Linux, PHP 7.4, sqlite 3.26
 major	docker	selfcheck-truthful	16 Dec 2026 prod: post-update self-check FAIL 8 "Table missing" (php-cgi)
 major	docker	no-apache-waf	4.41.0 cand.: WAF offered without Apache; Debian distro rule set
@@ -380,3 +382,12 @@ major	unit	htaccess_clean_rows_customer	SERV-81 R33/R37: one threat row per .hta
 major	unit	dashboard_threat_counts	SERV-81 R33: dashboard and sidebar counted every lock row the list merged
 critical	unit	remote_loader_local_view	SERV-179 + 4.42.1 #83: CodeIgniter view loader flagged as remote loader; array/sprintf loaders lost
 critical	unit	waf_deny_marker_last_link	4.42.1 #84: first-link deny mark refused every form post to a WordPress pretty URL, both modes
+critical	unit	waf_audit_log_cap	SERV-178: audit log stored whole request bodies, ~1 GB per 100 refused requests, no cap
+major	unit	waf_large_form_override	4.42.1 minors: >2 MB form posts outside the editors could not be excused per site; chunked bodies skipped the cap
+major	unit	gitignore_public	SERV-181: public .gitignore named 8 internal docs and a local folder
+major	unit	site_logs	SERV-185: 279 of 386 sites log only to nginx; PEAR, Bot Shield and HTTP flood were blind there
+major	unit	site_logs_pear	SERV-185: the PEAR write check read Apache domlogs only
+major	unit	log_trust_local_users	4.42.2: MagicSpam daemon (uid 1001) must stay a trusted log writer; accounts and web users never
+critical	unit	http_flood_editor	21 Dec: flood guard firewalled a customer editing their own site; server blocked its own address
+critical	unit	botshield_evidence	21 Dec: Bot Shield firewalled any address for 24 h on one log line, editors and allow list included; dry run named 208, 138 of them SEO crawlers
+critical	unit	waf_audit_small_disk	Shakaal 4.42.2: rotation copied the whole audit log, filled a small disk and lost the entries

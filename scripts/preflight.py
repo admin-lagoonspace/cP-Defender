@@ -221,11 +221,12 @@ def docker_gate():
     return r.returncode, (r.stdout or b"").decode("utf-8", "replace")
 
 
-def waf_plain_probe():
+def waf_plain_probe(script="waf-plain-httpd.sh"):
     """docker/waf-plain-httpd.sh in the systemd test image: on plain Apache
     with no cPanel, the WAF the installer reports is the WAF Apache loads.
-    (rc, output). testlinux, 16 Dec: "WAF active", and a PEAR request got 200."""
-    name = "sg-preflight-wafplain-%d" % os.getpid()
+    (rc, output). testlinux, 16 Dec: "WAF active", and a PEAR request got 200.
+    Also runs docker/waf-elementor-saves.sh (SERV-184) the same way."""
+    name = "sg-preflight-%s-%d" % (script.split(".")[0], os.getpid())
     b = subprocess.run(["docker", "build", "-q", "-f", os.path.join(REPO, "docker", "Dockerfile.systemd"),
                         "-t", "serverscrub-test:systemd", os.path.join(REPO, "docker")],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -243,7 +244,7 @@ def waf_plain_probe():
                         "for i in $(seq 1 60); do systemctl is-system-running >/dev/null 2>&1 "
                         "|| [ \"$(systemctl is-system-running 2>/dev/null)\" = degraded ] && break; sleep 1; done"],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        r = subprocess.run(["docker", "exec", name, "bash", "/opt/serverscrub-src/docker/waf-plain-httpd.sh"],
+        r = subprocess.run(["docker", "exec", name, "bash", "/opt/serverscrub-src/docker/" + script],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1800)
         return r.returncode, (r.stdout or b"").decode("utf-8", "replace")
     finally:
@@ -848,6 +849,20 @@ def main():
             fail("WAF on plain Apache FAILED (exit %d)" % w_rc)
             for line in w_out.strip().splitlines()[-15:]:
                 print("      " + line)
+            problems += 1
+
+        # SERV-184: genuine Elementor and Elementor Pro saves pass in
+        # Blocking mode and log nothing in Watching; 30105 fired on one on
+        # prod. Blocking mode does not ship while a recorded save is refused.
+        step("Elementor saves through the WAF (Docker)")
+        e_rc, e_out = waf_plain_probe("waf-elementor-saves.sh")
+        e_sum = [l for l in e_out.splitlines() if l.startswith("WAFELEMENTOR")]
+        if e_rc == 0 and e_sum and " fail 0" in e_sum[-1]:
+            ok("Elementor saves through the WAF: " + e_sum[-1])
+        else:
+            fail("Elementor saves through the WAF FAILED (exit %d)" % e_rc)
+            for line in ([l for l in e_out.splitlines() if l.startswith("FAIL")][:15] or e_out.strip().splitlines()[-15:]):
+                print("      " + line[:220])
             problems += 1
 
         # Mail Shield on a real Exim with a real clamd (SERV-115).

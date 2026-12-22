@@ -161,7 +161,12 @@ $squash(function () use ($d) { file_put_contents("$d/CHANGELOG.md", "# Changelog
 t_eq(1, $check()[0], 'CHANGELOG may change only in its headings');
 $squash(function () use ($d) { @mkdir("$d/docs/findings", 0755, true); file_put_contents("$d/docs/findings/x.md", "different\n"); });
 t_eq(0, $check()[0], 'the private docs/findings may differ or be left out');
-foreach (['docs/findings', 'dist'] as $to) {
+// 4.42.2: 4.42.1's publish needed a full gate rerun after only 8 internal specs
+// left docs/specs and docs/design and .gitignore gained 8 lines.
+$squash(function () use ($d) { @mkdir("$d/docs/specs", 0755, true); @mkdir("$d/docs/design", 0755, true);
+    file_put_contents("$d/docs/specs/s.md", "spec\n"); file_put_contents("$d/docs/design/r.md", "review\n"); file_put_contents("$d/.gitignore", "/x\n"); });
+t_eq(0, $check()[0], 'specs, design reviews and .gitignore may differ: no code is in them, so no rerun');
+foreach (['docs/findings', 'dist', 'docs/specs', 'docs/design'] as $to) {
     $squash(function () use ($d, $to) { @mkdir("$d/$to", 0755, true); rename("$d/backend/lib/X.php", "$d/$to/X.php"); });
     [$rc, $out] = $check();
     t_eq(1, $rc, "a product file MOVED into $to/ is a deletion: refused (it passed GREEN, named only by its new path)");

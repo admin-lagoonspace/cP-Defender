@@ -156,12 +156,17 @@ backend/lib/Scanner.php	startScan	2
 backend/lib/Scanner.php	toolkitCheck	2
 backend/lib/SignatureFeeds.php	fetchOne	7
 backend/lib/Signatures.php	export	5
+backend/lib/SiteLogs.php	domains	1
+backend/lib/SiteLogs.php	measure	1
 backend/lib/Updater.php	launch	2
 backend/lib/UserScanRequest.php	lock	3
 backend/lib/WAF.php	addCustomRule	3
+backend/lib/WAF.php	capAuditCopies	1
+backend/lib/WAF.php	copyAuditTail	3
 backend/lib/WAF.php	ingestModSecLog	1
 backend/lib/WAF.php	parseTest	1
 backend/lib/WAF.php	restoreFailed	2
+backend/lib/WAF.php	rotateAuditLog	12
 backend/lib/WAFInstaller.php	installCrs	10
 backend/lib/WAFInstaller.php	neutraliseConfig	3
 backend/lib/WAFInstaller.php	remove	1

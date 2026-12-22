@@ -325,6 +325,8 @@ async function req(method, path, data = null, opts2 = {}) {
     // WAF
     wafStatus:    ()           => req('GET',  'waf/status'),
     wafStats:     ()           => req('GET',  'waf/stats'),
+    wafSiteCoverage: ()        => req('GET',  'waf/site-coverage'),
+    wafSiteMeasure:  (site)    => req('GET',  'waf/site-measure?site=' + encodeURIComponent(site)),
     wafEvents:    (sev, limit, offset) => req('GET',
       'waf/events?limit=' + (limit || 100) + '&offset=' + (offset || 0)
       + (sev ? '&severity=' + encodeURIComponent(sev) : '')),

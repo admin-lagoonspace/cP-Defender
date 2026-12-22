@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/FirewallEngine.php';
+require_once __DIR__ . '/WAFScanBlock.php';
 
 /* Pulls in what it calls, rather than trusting the caller to have done it.
  * UserReport did not, and `serverscrub user-reports` died with
@@ -83,6 +84,16 @@ class Firewall {
         // guard that the next caller will not have.
         require_once __DIR__ . '/ProxyRanges.php';
         require_once __DIR__ . '/GoodBots.php';
+
+        // This server itself, whichever detector asks (4.42.2). HTTP flood
+        // blocked the server's own address twice because its list of own
+        // addresses came back empty under cron.
+        $same = strtolower((string) @inet_ntop((string) @inet_pton($ip)));
+        if (!$force && in_array($same, WAFScanBlock::serverAddresses(), true)) {
+            Logger::warn('Firewall: declined to block ' . $ip . ' — this server\'s own address');
+            return ['success' => false, 'error' => $ip . ' is this server\'s own address', 'own' => true,
+                    'backend' => FirewallEngine::detect()];
+        }
 
         // Search engine crawlers, verified by address.
         //

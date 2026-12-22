@@ -233,11 +233,68 @@ class WAFExclusions
      * rule excludes its stand-in too, or the operator's exclusion would stop
      * at 16 KB of form text. 30146 is 30105's form for editor saves (#79).
      */
-    public const TWINS = ['941100' => ['30105', '30146'], '941101' => ['30105', '30146'], '942100' => ['30106', '30150', '30151']];
+    public const TWINS = ['941100' => ['30105', '30146'], '941101' => ['30105', '30146'], '942100' => ['30106', '30150', '30151'], '30155' => ['30156', '30157']];
 
-    public static function render(): string
+    /**
+     * ServerScrub's own phase-1 rules that a site may be excused from
+     * (4.42.2): 30155 refuses a form body over 2 MB outside the WordPress
+     * editors, before ModSecurity reads it. A narrowed exclusion is a phase-1
+     * ctl rule, and the exclusions are written after every rule, so for a
+     * rule that runs earlier in phase 1 it came too late. For these ids the
+     * narrowed exclusion is written by renderEarly(), before the rule.
+     */
+    public const EARLY = ['30155'];
+
+    /**
+     * The panel's per-site override of 30155 (WAF > Large form posts): the
+     * exclusions of 30155 that name a site. A site is required, so the
+     * panel cannot switch the limit off for every site at once; the CLI can.
+     *
+     * @return array<int,array{id:int,domain:string,path:string,reason:string}>
+     */
+    public static function largeFormSites(): array
     {
-        $rows = self::all();
+        $o = [];
+        foreach (self::all() as $r) {
+            if ((string) $r['rule_id'] !== '30155' || (string) $r['domain'] === '') { continue; }
+            $o[] = ['id' => (int) $r['id'], 'domain' => (string) $r['domain'],
+                    'path' => (string) $r['uri_prefix'], 'reason' => (string) ($r['reason'] ?? '')];
+        }
+        return $o;
+    }
+
+    public static function addLargeFormSite(string $domain, string $path = '', string $reason = ''): array
+    {
+        $domain = strtolower(trim($domain));
+        if ($domain === '') {
+            return ['success' => false, 'error' => 'Name the site: the limit stays on for every other site.'];
+        }
+        return self::add('30155', $domain, trim($path), $reason !== '' ? $reason : 'large form posts (panel)');
+    }
+
+    /** Removes only a 30155 site override, never another exclusion by a guessed id. */
+    public static function removeLargeFormSite(int $id): array
+    {
+        $row = self::get($id);
+        if (!$row || (string) $row['rule_id'] !== '30155' || (string) $row['domain'] === '') {
+            return ['success' => false, 'error' => 'No large-form override with id ' . $id];
+        }
+        return self::remove($id);
+    }
+
+    /** Narrowed (site or path) exclusions of the EARLY rules, for writeConfig() to place before them. */
+    public static function renderEarly(): string
+    {
+        return self::render(true);
+    }
+
+    public static function render(bool $early = false): string
+    {
+        $rows = array_values(array_filter(self::all(), function ($r) use ($early) {
+            $narrow = (string) $r['domain'] !== '' || (string) $r['uri_prefix'] !== '';
+            $isEarly = $narrow && in_array((string) $r['rule_id'], self::EARLY, true);
+            return $early ? $isEarly : !$isEarly;
+        }));
         if (!$rows) { return ''; }
 
         $out = [

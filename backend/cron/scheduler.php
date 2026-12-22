@@ -575,8 +575,13 @@ $tasks = [
         'day'      => (int)setting('botshield_day', '0'),
         'run'      => function () {
             $r = (new BotShield())->runAnalysis();
-            slog('  bot analysis: ' . (int)($r['blocked'] ?? 0) . ' blocked, '
-                 . (int)($r['skipped'] ?? 0) . ' already known');
+            if (isset($r['error'])) { slog('  bot analysis: nothing checked. ' . $r['error']); return; }
+            slog('  bot analysis: ' . (int)$r['newly_blocked'] . ' blocked, '
+                 . (int)$r['already_blocked'] . ' already blocked, '
+                 . (int)$r['too_few'] . ' with too few requests to block, '
+                 . count($r['spared']) . ' left alone (allow list, admin, editor or this server), '
+                 . (int)$r['crawlers'] . ' declared crawlers not blocked, '
+                 . (int)$r['refused'] . ' refused by the firewall');
         },
     ],
 
@@ -695,6 +700,17 @@ $tasks = [
             $h = WAFHealth::check();
             Database::setSetting('waf_health', (string) json_encode($h));
             slog('  ' . WAFHealth::summary($h));
+        },
+    ],
+
+    // SERV-178: the ModSecurity audit log kept under 4 x 100 MB. A stat per
+    // file each tick; a copy and an emptying only past 100 MB.
+    'wafauditlog' => [
+        'schedule' => setting('waf_audit_rotate_schedule', 'every'),
+        'time'     => '00:00',
+        'day'      => 0,
+        'run'      => function () {
+            foreach (WAF::rotateAuditLog() as $line) { slog('  WAF audit log: ' . $line); }
         },
     ],
 

@@ -105,6 +105,8 @@ decoys = {
     'an rsync-like copy of it': ['setsid', 'bash', '-c', 'sleep 30; :', 'rsync', '-a', inst + '/', '/backup/'],
     "another user's script in it": ['setsid', 'runuser', '-u', 'nobody', '--', 'bash', cust],
     'a program in a folder with the same prefix': ['setsid', 'bash', os.path.join(older, 'agent')],
+    # #57 the other way: a command, not a file, even with flags clustered before -c.
+    'python3 -Bc <code> naming it': ['setsid', sys.executable, '-Bc', 'import time; time.sleep(30)', inst + '/backend/y'],
 }
 procs = {k: subprocess.Popen(v, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
          for k, v in decoys.items()}
@@ -126,6 +128,12 @@ ours = {
 }
 if php:
     ours['php -c <ini> <script>'] = [php, '-c', '/dev/null', '-d', 'x=1', os.path.join(inst, 'backend', 'cron', 'w.php')]
+    # Shakaal 4.41.3 #57: long options taking a value hid the script (the value was read as it).
+    ours['php --php-ini <ini> --define k=v <script>'] = [php, '--php-ini', '/dev/null', '--define', 'x=1', os.path.join(inst, 'backend', 'cron', 'w.php')]
+# #57: an attached option containing a c or an m read as "-c" / "-m".
+ours['python3 -Wignore::DeprecationWarning <daemon>'] = [python, '-Wignore::DeprecationWarning', os.path.join(d_mon, 'mon.py')]
+ours['python3 -Xfaulthandler -Xdev <daemon>'] = [python, '-Xfaulthandler', '-Xdev', os.path.join(d_mon, 'mon.py')]
+ours['bash --rcfile <file> <script>'] = ['bash', '--rcfile', '/dev/null', os.path.join(inst, 'backend', 'cron', 'bg.sh')]
 mine = {k: subprocess.Popen(['setsid'] + v, cwd=d_rel if 'relative' in k else None, stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for k, v in ours.items()}
 time.sleep(0.5)

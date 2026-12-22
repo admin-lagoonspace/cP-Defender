@@ -5,6 +5,7 @@ require_once __DIR__ . '/BruteForce.php';
 require_once __DIR__ . '/HttpFlood.php';
 require_once __DIR__ . '/Firewall.php';
 require_once __DIR__ . '/FirewallEngine.php';
+require_once __DIR__ . '/SiteLogs.php';
 
 /**
  * WordPress sign-in brute force, per address, across every site (SERV-135).
@@ -94,7 +95,8 @@ class WPLoginGuard
     public static function logFiles(): array
     {
         $logs = []; $bad = [];
-        foreach (self::$dirs ?? self::LOG_DIRS as $dir) {
+        // SERV-185: the shared list, each real folder once (cPanel Ubuntu links one domlogs path to the other).
+        foreach (self::$dirs ?? SiteLogs::dirs() as $dir) {
             if (!@is_dir($dir)) continue;
             $top = @scandir($dir);
             if ($top === false) { $bad[] = $dir; continue; }
@@ -119,6 +121,7 @@ class WPLoginGuard
 
     public static function isAccessLog(string $f): bool
     {
+        if (!SiteLogs::isAccessLog($f)) return false;
         if ($f[0] === '.' || preg_match('/(?:bytes_log|\.gz|\.bz2|\.zip|\.bkup|\.offset|ftp_log|ftpxferlog)$/i', $f)) return false;
         if (strpos($f, '127.0.0.1') === 0 || strpos($f, 'cpanel') === 0 || strpos($f, 'proxy-subdomains') === 0) return false;
         return true;

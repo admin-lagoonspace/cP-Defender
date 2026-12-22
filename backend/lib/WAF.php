@@ -406,8 +406,181 @@ class WAF {
         return $first !== null ? $pin($first) : null;
     }
 
+    /**
+     * SERV-178: an audit log over this is emptied, its newest entries kept in
+     * a copy no bigger than this. The copies together never pass AUDIT_KEEP
+     * times it, so log and copies stay near 4 x 100 MB.
+     */
+    public const AUDIT_ROTATE_BYTES = 104857600;
+    public const AUDIT_KEEP = 3;
+    private const AUDIT_BLOCK = 262144;
+
+    /** Tests only: callable(string $dir): array{0:int|false,1:int|false}, bytes free and in all. */
+    public static $auditDisk = null;
+
+    /** @return array{0:int|null,1:int|null} */
+    private static function auditDisk(string $dir): array
+    {
+        [$f, $t] = self::$auditDisk !== null ? (self::$auditDisk)($dir) : [@disk_free_space($dir), @disk_total_space($dir)];
+        return [$f === false ? null : (int) $f, $t === false ? null : (int) $t];
+    }
+
+    /**
+     * Keep the audit log ModSecurity writes for our config under a hard cap
+     * (SERV-178). Emptied in place: Apache keeps the file open in append
+     * mode, so a rename would leave it writing to the copy. Our own file and
+     * the pre-4.42.2 /var/log/modsec_audit.log only, never a log another
+     * config writes. Every scheduler tick: a few stats per file.
+     *
+     * The disk comes first. The newest AUDIT_ROTATE_BYTES of whole entries
+     * are kept, and only when that leaves a margin free (as much again, or 5%
+     * of the disk if that is more); otherwise no copy is made and the log is
+     * still emptied. It used to be copied whole: a 1.3 GB log filled a disk
+     * that had 700 MB free, and its entries were lost. When a copy fails for
+     * any reason but a full disk, the log is left as it is.
+     *
+     * @return array<int,string> what was done, one line per file
+     */
+    public static function rotateAuditLog(?int $max = null, ?array $files = null): array
+    {
+        $max = $max ?? self::AUDIT_ROTATE_BYTES;
+        $done = [];
+        $files = $files ?? array_unique(array_filter([self::ourAuditLog(), defined('MODSEC_AUDIT') ? MODSEC_AUDIT : null],
+                                           function ($p) { return is_string($p) && $p !== ''; }));
+        foreach ($files as $f) {
+            clearstatcache();
+            @unlink($f . '.1.tmp');                       // a run that was killed
+            $gone = self::capAuditCopies($f, self::AUDIT_KEEP * $max);
+            $size = @filesize($f);
+            if ($size === false || $size <= $max) {
+                if ($gone) { $done[] = "$f: old copies over the cap removed (" . self::auditMb($gone) . ')'; }
+                continue;
+            }
+            $what = "$f: " . self::auditMb($size) . ($gone ? ', old copies over the cap removed (' . self::auditMb($gone) . ')' : '');
+            $in = @fopen($f, 'r+b');
+            if ($in === false) { $done[] = "$what, could not be opened to rotate"; continue; }
+
+            [$free, $total] = self::auditDisk(dirname($f));
+            $margin = max($max, (int) (($total ?? 0) * 0.05));
+            if ($free !== null && $free < $max + $margin) {
+                @ftruncate($in, 0);
+                @fclose($in);
+                $done[] = "$what, emptied with no copy kept: only " . self::auditMb($free) . ' free on its disk';
+                continue;
+            }
+            [$kept, $why, $full] = self::copyAuditTail($in, $f . '.1.tmp', $size, $max);
+            if ($why !== '') {
+                @unlink($f . '.1.tmp');
+                if ($full) { @ftruncate($in, 0); }
+                @fclose($in);
+                $done[] = $full ? "$what, emptied with no copy kept: its disk is full" : "$what, NOT emptied: $why";
+                continue;
+            }
+            if ($kept === 0) {
+                @unlink($f . '.1.tmp');
+                @ftruncate($in, 0);
+                @fclose($in);
+                $done[] = "$what, emptied with no copy kept: no whole entry in its last " . self::auditMb($max);
+                continue;
+            }
+            // Only now, with the new copy complete, do the old ones move.
+            for ($i = self::AUDIT_KEEP; $i > 1; $i--) {
+                if (is_file($f . '.' . ($i - 1))) {
+                    @unlink($f . '.' . $i);
+                    @rename($f . '.' . ($i - 1), $f . '.' . $i);
+                }
+            }
+            if (!@rename($f . '.1.tmp', $f . '.1')) {
+                @unlink($f . '.1.tmp');
+                @fclose($in);
+                $done[] = "$what, NOT emptied: the copy could not be put in place";
+                continue;
+            }
+            @ftruncate($in, 0);
+            @fclose($in);
+            self::capAuditCopies($f, self::AUDIT_KEEP * $max);
+            $done[] = "$what, emptied, newest " . self::auditMb($kept) . " kept in $f.1";
+        }
+        return $done;
+    }
+
+    private static function auditMb(int $b): string { return round($b / 1048576, 1) . ' MB'; }
+
+    /** Oldest copies go until the rest fit in $cap. Returns the bytes removed. */
+    private static function capAuditCopies(string $f, int $cap): int
+    {
+        $sum = 0; $gone = 0;
+        clearstatcache();
+        for ($i = 1; $i <= self::AUDIT_KEEP; $i++) {
+            $n = @filesize("$f.$i");
+            if ($n === false) { continue; }
+            if ($sum + $n > $cap) { if (@unlink("$f.$i")) { $gone += $n; } else { $sum += $n; } continue; }
+            $sum += $n;
+        }
+        return $gone;
+    }
+
+    /**
+     * Stream the newest whole entries of an open audit log, $max bytes at
+     * most, into $to. An entry runs from its "-A--" line to its "-Z--" line.
+     * What Apache adds meanwhile is taken too, as far as $max allows.
+     * @param resource $in
+     * @return array{0:int,1:string,2:bool} bytes kept (0: no whole entry there), why it failed or '', whether a full disk is why
+     */
+    private static function copyAuditTail($in, string $to, int $size, int $max): array
+    {
+        $first = '/^-{2,3}[A-Za-z0-9]{8}-{1,3}A--\r?$/m';
+        $last  = '/^-{2,3}[A-Za-z0-9]{8}-{1,3}Z--\r?\n/m';
+        $pos   = max(0, $size - $max + min(1048576, intdiv($max, 10)));
+        // Find the first entry that starts at or after $pos.
+        $start = null; $carry = '';
+        fseek($in, $pos);
+        for ($at = $pos; $at < $size && ($b = @fread($in, self::AUDIT_BLOCK)) !== false && $b !== ''; $at += strlen($b)) {
+            $buf = $carry . $b;
+            if (preg_match($first, $buf, $m, PREG_OFFSET_CAPTURE)) { $start = $at - strlen($carry) + $m[0][1]; break; }
+            $nl = strrpos($buf, "\n");                    // carry the last, unfinished line
+            $carry = substr($nl === false ? $buf : substr($buf, $nl + 1), -64);
+        }
+        if ($start === null) { return [0, '', false]; }   // not one entry worth keeping
+
+        $out = @fopen($to, 'wb');
+        if ($out === false) {
+            [$free] = self::auditDisk(dirname($to));
+            return [0, 'the copy could not be created', $free !== null && $free < self::AUDIT_BLOCK];
+        }
+        @chmod($to, 0600);
+        fseek($in, $start);
+        $n = 0; $end = 0; $carry = ''; $full = false; $why = '';
+        while ($n < $max) {
+            $b = @fread($in, min(self::AUDIT_BLOCK, $max - $n));
+            if ($b === false || $b === '') { break; }
+            error_clear_last();
+            $w = @fwrite($out, $b);
+            if ($w !== strlen($b)) {
+                $e = (string) (error_get_last()['message'] ?? '');
+                [$free] = self::auditDisk(dirname($to));
+                $full = strpos($e, 'errno=28') !== false || ($free !== null && $free < self::AUDIT_BLOCK);
+                $why  = 'the copy could not be written in full';
+                break;
+            }
+            $buf = $carry . $b;
+            if (preg_match_all($last, $buf, $m, PREG_OFFSET_CAPTURE)) {
+                $l = end($m[0]);
+                $end = $n - strlen($carry) + $l[1] + strlen($l[0]);
+            }
+            $n += $w;
+            $carry = substr($buf, -64);
+        }
+        if ($why === '' && $start + $n < $size) { $why = 'only part of it could be read'; }
+        if ($why === '' && !@ftruncate($out, $end)) { $why = 'the copy could not be finished'; }
+        if (!@fclose($out) && $why === '') { $why = 'the copy could not be finished'; }
+        clearstatcache();
+        if ($why === '' && @filesize($to) !== $end) { $why = 'the copy came out short'; }
+        return [$end, $why, $full];
+    }
+
     /** SecAuditLog in our own serverscrub-waf.conf, or null. */
-    private static function ourAuditLog(): ?string
+    public static function ourAuditLog(): ?string
     {
         $f = WAFInstaller::confDir() . '/serverscrub-waf.conf';
         if (!is_readable($f)) { return null; }

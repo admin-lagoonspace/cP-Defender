@@ -70,6 +70,7 @@ require_once __DIR__ . '/../lib/MailQueue.php';
 require_once __DIR__ . '/../lib/MailShield.php';
 require_once __DIR__ . '/../lib/MailShieldStore.php';
 require_once __DIR__ . '/../lib/HttpFlood.php';
+require_once __DIR__ . '/../lib/SiteLogs.php';
 require_once __DIR__ . '/../lib/WPLoginGuard.php';
 require_once __DIR__ . '/../lib/RootkitScanner.php';
 require_once __DIR__ . '/../lib/FileIntegrity.php';
@@ -1193,6 +1194,42 @@ function routeWAF(string $action, string $method, array $body, array $q, ?array 
         $r = WAFInstaller::install();
         Logger::info('WAF install: ' . ($r['success'] ? 'ok' : ($r['error'] ?? 'failed')));
         return ['success' => (bool)$r['success'], 'data' => $r, 'error' => $r['error'] ?? null];
+    }
+    // Large form posts (rule 30155, 4.42.2): a form body over 2 MB is refused
+    // outside the WordPress editors. Sites with a genuine one (an ACF options
+    // page, a page builder) are excused here, per site and optionally path.
+    // GET lists; POST {op:add,domain,path,reason} or {op:remove,id}; each
+    // change rewrites the WAF config in the mode it is in.
+    if ($action === 'large-forms') {
+        if ($method === 'POST') {
+            Auth::requireRole('admin', $user);
+            $op = (string) ($body['op'] ?? '');
+            if ($op === 'add') {
+                $r = WAFExclusions::addLargeFormSite((string) ($body['domain'] ?? ''), (string) ($body['path'] ?? ''),
+                                                     (string) ($body['reason'] ?? ''));
+            } elseif ($op === 'remove') {
+                $r = WAFExclusions::removeLargeFormSite((int) ($body['id'] ?? 0));
+            } else {
+                return ['success' => false, 'error' => 'op must be add or remove', 'code' => 400];
+            }
+            if (empty($r['success'])) { return ['success' => false, 'error' => $r['error'] ?? 'not saved']; }
+            return ['success' => true, 'data' => ['sites' => WAFExclusions::largeFormSites(), 'apply' => WAFInstaller::reapplyConfig()]];
+        }
+        return ['success' => true, 'data' => ['sites' => WAFExclusions::largeFormSites()]];
+    }
+    // SERV-185: per site, which logs carry it, which feature reads them, and
+    // whether ModSecurity in Apache sees its requests. Metadata only.
+    if ($action === 'site-coverage') {
+        return ['success' => true, 'data' => SiteLogs::coverage()];
+    }
+    // Measured for one site: last hour in nginx's log against Apache's.
+    if ($action === 'site-measure') {
+        Auth::requireRole('admin', $user);
+        $site = strtolower(trim((string) ($q['site'] ?? '')));
+        if (!preg_match('/^[a-z0-9][a-z0-9.-]{0,252}$/', $site)) {
+            return ['success' => false, 'error' => 'not a site name'];
+        }
+        return ['success' => true, 'data' => SiteLogs::measure($site)];
     }
     // Scanner blocking (rules 39000-39011): limits and allow-list. Saving
     // rewrites the WAF config in the mode it is in.

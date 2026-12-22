@@ -1094,6 +1094,13 @@ class Database {
                           . 'nothing was restored automatically', implode("\n", $list)]);
         });
 
+        // The panel's Save stores every HTTP flood field, so the old default
+        // of 600 is on disk wherever anybody pressed it. 600 blocked a
+        // customer editing their own site; any other number was chosen and stays.
+        self::once($db, 'hf_rate_default_4422', function (PDO $db) {
+            $db->exec("UPDATE settings SET value = '3000' WHERE key = 'hf_rate_threshold' AND value = '600'");
+        });
+
         self::once($db, 'quarantine_records_v1', function (PDO $db) {
             $db->exec("INSERT OR IGNORE INTO settings (key,value)
                        VALUES ('quarantine_upgrade_at', CAST(strftime('%s','now') AS TEXT))");

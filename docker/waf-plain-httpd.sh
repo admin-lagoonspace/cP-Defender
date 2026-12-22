@@ -284,6 +284,34 @@ for mode in on detectiononly; do
   head -c 10485000 /dev/zero | tr '\0' '&' > /tmp/amp10.txt
   c0=$(httpd_ticks); rc=$(curl -s -m 60 -H 'Host: example.test' -H 'Expect:' -o /dev/null -w '%{http_code}' --data-binary @/tmp/amp10.txt -H "Content-Type: $UE" "http://127.0.0.1$AJ" || echo TIMEOUT)
   echo "info [$mode] 10 MB of '&' to admin-ajax.php (editor screen, still split): $rc in $(( ($(httpd_ticks) - c0) * 1000 / $(getconf CLK_TCK) )) ms httpd CPU"
+  # 4.42.2 (Shakaal 4.42.1 minor b): the same oversized body sent chunked has
+  # no Content-Length for 30155; it is read only to 2 MB and refused (30156).
+  php -r 'echo str_repeat("a=&", 3495000);' > /tmp/aeq10.txt
+  : > /var/log/httpd/error_log
+  c0=$(httpd_ticks); rc=$(curl -s -m 60 -H 'Host: example.test' -H 'Expect:' -H 'Transfer-Encoding: chunked' -o /dev/null -w '%{http_code}' --data-binary @/tmp/aeq10.txt -H "Content-Type: $UE" http://127.0.0.1/contact/ || echo TIMEOUT)
+  ms=$(( ($(httpd_ticks) - c0) * 1000 / $(getconf CLK_TCK) ))
+  check "[$mode] 10 MB of 'a=&' sent chunked to /contact/ is refused/logged by 30156 ($rc) within 2 s of httpd CPU (took ${ms} ms)" "$refused && grep -aq 'id \"30156\"' /var/log/httpd/error_log && [[ $ms -lt 2000 ]]"
+  rc=$(curl -s -m 60 -H 'Host: example.test' -H 'Expect:' -H 'Transfer-Encoding: chunked' -o /dev/null -w '%{http_code}' --data-binary @/tmp/el3m.txt -H "Content-Type: $UE" "http://127.0.0.1$AJ" || echo TIMEOUT)
+  check "[$mode] the Elementor save sent chunked to admin-ajax.php is not refused: $rc" "[[ $rc != 403 && $rc != 413 && $rc != TIMEOUT ]]"
+  rc=$(curl -s -m 60 -H 'Host: example.test' -H 'Transfer-Encoding: chunked' -o /dev/null -w '%{http_code}' --data 'a=1&b=2' -H "Content-Type: $UE" http://127.0.0.1/contact/ || echo TIMEOUT)
+  check "[$mode] a small chunked form post passes: $rc" "[[ $rc != 403 && $rc != 413 && $rc != TIMEOUT ]]"
+  # Per-site override: an exclusion of 30155 for one site and path (an ACF
+  # options page) lets that site's large post through, nobody else's.
+  (cd /usr/local/serverscrub && php -r 'define("SG_API", 1); require "backend/config/mode.php";
+      foreach (glob("backend/lib/*.php") as $f) { require_once $f; } WAFExclusions::add("30155", "big.test", "/wp-admin/options.php", "ACF options page");
+      WAFInstaller::setMode($argv[1]);' "$mode") >/dev/null 2>&1 || true
+  systemctl restart httpd; sleep 2
+  rc=$(curl -s -m 60 -H 'Host: big.test' -o /dev/null -w '%{http_code}' --data-binary @/tmp/el3m.txt -H "Content-Type: $UE" http://127.0.0.1/wp-admin/options.php || echo TIMEOUT)
+  check "[$mode] with 30155 excused for big.test /wp-admin/options.php, its large post passes: $rc" "[[ $rc != 403 && $rc != 413 && $rc != TIMEOUT ]]"
+  : > /var/log/httpd/error_log
+  rc=$(curl -s -m 60 -H 'Host: other.test' -o /dev/null -w '%{http_code}' --data-binary @/tmp/el3m.txt -H "Content-Type: $UE" http://127.0.0.1/wp-admin/options.php || echo TIMEOUT)
+  check "[$mode] and another site's same post is still refused/logged by 30155: $rc" "$refused && grep -aq 'id \"30155\"' /var/log/httpd/error_log"
+  rc=$(curl -s -m 60 -H 'Host: big.test' -H 'Transfer-Encoding: chunked' -o /dev/null -w '%{http_code}' --data-binary @/tmp/el3m.txt -H "Content-Type: $UE" http://127.0.0.1/wp-admin/options.php || echo TIMEOUT)
+  check "[$mode] the exclusion covers the chunked form too (30156, 30157): $rc" "[[ $rc != 403 && $rc != 413 && $rc != TIMEOUT ]]"
+  (cd /usr/local/serverscrub && php -r 'define("SG_API", 1); require "backend/config/mode.php";
+      foreach (glob("backend/lib/*.php") as $f) { require_once $f; } foreach (WAFExclusions::all() as $r) { WAFExclusions::remove((int) $r["id"]); }
+      WAFInstaller::setMode($argv[1]);' "$mode") >/dev/null 2>&1 || true
+  systemctl restart httpd; sleep 2
   if [[ $mode == on ]]; then
     check "[on] XSS in a small field beside a 2 MB one is still refused: 403 (${m} ms)" "[[ $c == 403 && $m -lt 2000 ]]"
     check "[on] XSS at the start of a 2 MB field is refused: 403 (${m2} ms)" "[[ $c2 == 403 && $m2 -lt 2000 ]]"
@@ -299,6 +327,46 @@ done
 gen 40960
 check "the whole 40 KB reaches PHP, not a truncated copy" \
   "[[ \$(curl -s -F 'content=</tmp/mp.txt' -F action=editpost http://127.0.0.1/save.php) == 'saved 40960' ]]"
+
+# SERV-178: a refused request with a numeric Host header (OWASP 920350) and a
+# 1 MB body wrote the whole body to the audit log: ~1 GB per 100 requests.
+# Now headers and verdict only. 200 such requests, each refused (an XSS in
+# a field), must add entries but no body bytes.
+(cd /usr/local/serverscrub && php -r 'define("SG_API", 1); require "backend/config/mode.php";
+    foreach (glob("backend/lib/*.php") as $f) { require_once $f; } WAFInstaller::setMode("on");') >/dev/null 2>&1 || true
+systemctl restart httpd; sleep 2
+AL=$(sed -n 's/^ *SecAuditLog \([^ ]*\)$/\1/p' /etc/serverscrub/waf/serverscrub-waf.conf | head -1)
+check "SERV-178: the audit log stays where it was ($AL)" "[[ $AL == /var/log/modsec_audit.log ]]"
+check "SERV-178: and holds no request or response body (parts ABFHZ)" "grep -q '^ *SecAuditLogParts ABFHZ$' /etc/serverscrub/waf/serverscrub-waf.conf"
+php -r 'echo "q=%3Cscript%3Ealert(1)%3C%2Fscript%3E&pad=", str_repeat("SG178BODYMARK", 80000);' > /tmp/b178.txt
+a0=$(stat -c %s "$AL" 2>/dev/null || echo 0); e0=$(grep -c -- '-A--$' "$AL" 2>/dev/null || true); r403=0
+for i in $(seq 1 200); do
+  [[ $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: 127.0.0.1' -H "Content-Type: $UE" --data-binary @/tmp/b178.txt http://127.0.0.1/contact.php) == 403 ]] && r403=$((r403 + 1))
+done
+a1=$(stat -c %s "$AL" 2>/dev/null || echo 0); e1=$(grep -c -- '-A--$' "$AL" 2>/dev/null || true)
+check "SERV-178: 200 numeric-Host requests with 1 MB bodies were refused ($r403) and logged ($((e1 - e0)) entries)" "[[ $r403 == 200 && $((e1 - e0)) -ge 200 ]]"
+check "SERV-178: the audit log grew by headers only: $(( (a1 - a0) / 1024 )) KB for 200 MB of bodies (< 2 MB)" "[[ $((a1 - a0)) -lt 2097152 ]]"
+check "SERV-178: no body byte in it (body marker found $(grep -c SG178BODYMARK "$AL" || true) times)" "! grep -q SG178BODYMARK '$AL'"
+
+# The cap, on the live file Apache holds open: 5 x 150 MB of real-shaped
+# entries leave at most 3 copies of 100 MB (an empty live log), each ending
+# with a whole entry, and Apache goes on logging into it.
+for i in 1 2 3 4 5; do
+  php -r '$h = fopen($argv[1], "ab"); $n = 0; $k = (int) $argv[2] * 1000000;
+      while ($n < 157286400) { $b = ""; for ($j = 0; $j < 200; $j++) { $id = sprintf("%08x", ++$k);
+          $b .= "--$id-A--\n[21/Dec/2026:10:00:00 +0000] r$k 203.0.113.9 1 198.51.100.1 80\n--$id-H--\n" . str_repeat("m", 900) . "\n--$id-Z--\n\n"; }
+        $n += fwrite($h, $b); } fclose($h);' "$AL" "$i"
+  (cd /usr/local/serverscrub && php -r 'define("SG_API", 1); require "backend/config/mode.php";
+      foreach (glob("backend/lib/*.php") as $f) { require_once $f; } foreach (WAF::rotateAuditLog() as $l) { echo $l, "\n"; }') >/dev/null 2>&1 || true
+done
+tot=0; ncp=0
+for c in "$AL" "$AL".[0-9]; do [[ -f $c ]] || continue; tot=$((tot + $(stat -c %s "$c"))); [[ $c == "$AL" ]] || ncp=$((ncp + 1)); done
+check "SERV-178: after 750 MB of entries the audit log and $ncp copies take $((tot / 1048576)) MB (3 copies, <= 3 x 100 MB plus the live log)" \
+  "[[ $ncp -eq 3 && $tot -le 315621376 && ! -e $AL.4 ]]"
+check "SERV-178: the newest copy ends with a whole entry of the last round" "tail -c 2200 '$AL.1' | grep -q ' r5[0-9]* ' && [[ \$(tail -c 16 '$AL.1' | tr -d '\\n') == *-Z-- ]]"
+curl -s -o /dev/null -H 'Host: 127.0.0.1' 'http://127.0.0.1/?q=%3Cscript%3Ealert(1)%3C/script%3E'; sleep 1
+check "SERV-178: and Apache still writes to the emptied log" "grep -q -- '-A--$' '$AL'"
+rm -f "$AL".[0-9]
 
 # Shakaal's own repro for #82, run as written (Blocking): its 15 Gutenberg
 # saves, as api-fetch sends them, must all pass.

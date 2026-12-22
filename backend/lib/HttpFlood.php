@@ -56,7 +56,9 @@ require_once __DIR__ . '/ProxyRanges.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/LogTrust.php';
+require_once __DIR__ . '/SiteLogs.php';
 require_once __DIR__ . '/ExternalDefence.php';
+require_once __DIR__ . '/WAFScanBlock.php';
 
 class HttpFlood
 {
@@ -66,8 +68,36 @@ class HttpFlood
     /** Most recently written logs to look at. */
     private const MAX_LOGS = 25;
 
-    /** Lines tailed from each. */
-    private const MAX_LINES = 4000;
+    /** Lines tailed from each. More than the ceiling below, or a busy site's log could never show it. */
+    private const MAX_LINES = 12000;
+
+    /** After this many lines in a row older than the window, the rest of a log is history. */
+    private const OLD_RUN = 50;
+
+    /** Volume alone, per window. 600 firewalled a customer editing their own site (21 Dec 2026). */
+    public const RATE_DEFAULT = 3000;
+
+    /** Volume that is blocked even from a signed-in session: 30 requests a second for five minutes. */
+    private const RATE_CEILING = 9000;
+
+    /** How long a proven wp-admin session is remembered, and how many are. */
+    public const SESSION_TTL = 28800;
+    private const SESSION_MAX = 500;
+
+    /**
+     * wp-admin screens that call auth_redirect(): WordPress answers 200 only
+     * to somebody signed in and 302 to wp-login.php to everybody else. Left
+     * out on purpose, because anyone gets 200 from them: admin-ajax.php,
+     * admin-post.php, async-upload.php, load-scripts.php, load-styles.php,
+     * install.php, upgrade.php, setup-config.php, maint/repair.php.
+     */
+    private const SIGNED_IN_SCREENS = '#^/(?:[A-Za-z0-9._~-]+/)*wp-admin/(?:network/|user/)?'
+        . '(?:(?:index|post|post-new|edit|upload|media-new|edit-tags|term|edit-comments|comment|admin|plugins|themes|'
+        . 'customize|site-editor|nav-menus|widgets|users|user-edit|user-new|profile|tools|update-core|'
+        . 'options-[a-z]+)\.php)?$#';
+
+    /** Files the web server sends itself. */
+    private const STATIC_EXT = '/\.(?:css|js|mjs|map|png|jpe?g|gif|webp|avif|svg|ico|bmp|woff2?|ttf|otf|eot|mp4|webm|mp3|ogg|pdf)$/i';
 
     /** Bytes read per log, so a single enormous line cannot blow memory. */
     private const MAX_BYTES = 4194304;   // 4 MB
@@ -112,7 +142,54 @@ class HttpFlood
     /** Requests from one address, within the window, before it is a hammer. */
     public static function rateThreshold(): int
     {
-        return max(20, min(100000, (int) (Database::setting('hf_rate_threshold', '600') ?? 600)));
+        return max(20, min(100000, (int) (Database::setting('hf_rate_threshold', (string) self::RATE_DEFAULT) ?? self::RATE_DEFAULT)));
+    }
+
+    /** Requests from one address that nothing excuses, a signed-in session included. */
+    public static function rateCeiling(): int
+    {
+        return max(self::RATE_CEILING, 3 * self::rateThreshold());
+    }
+
+    /**
+     * Does this log line prove a signed-in WordPress session? Judged by the
+     * server's answer, never by what was asked for: an attacker can request
+     * /wp-admin/ all day and gets a 302. A site that answers 200 to every
+     * address would fool this, and so would anyone with a real account on the
+     * site, which is why rateCeiling() still applies.
+     */
+    public static function provesSignIn(array $r): bool
+    {
+        if ($r['method'] !== 'GET' || $r['status'] !== 200) { return false; }
+        $bare = strtok($r['path'], '?');
+        return $bare !== false && preg_match(self::SIGNED_IN_SCREENS, $bare) === 1;
+    }
+
+    /**
+     * A file served without PHP. By status as well as name: WordPress answers
+     * a made-up /x.css itself (404 or 301), and /index.php/x.css is PHP.
+     */
+    public static function isStaticHit(array $r): bool
+    {
+        if (!in_array($r['method'], ['GET', 'HEAD'], true) || !in_array($r['status'], [200, 206, 304], true)) { return false; }
+        $bare = strtok($r['path'], '?');
+        return $bare !== false && stripos($bare, '.php/') === false && preg_match(self::STATIC_EXT, $bare) === 1;
+    }
+
+    /**
+     * Sessions proven on earlier runs: "ip|site" => when. An editor open for
+     * an hour sends only admin-ajax.php, and the page load that proves the
+     * session is by then outside the lines read.
+     * @return array<string,int>
+     */
+    public static function signedIn(): array
+    {
+        $out = [];
+        $j = json_decode((string) (Database::setting('hf_signed_in', '') ?? ''), true);
+        foreach (is_array($j) ? $j : [] as $k => $t) {
+            if (is_int($t) && $t > time() - self::SESSION_TTL && $t <= time()) { $out[(string) $k] = $t; }
+        }
+        return $out;
     }
 
     /** Hits on one costly endpoint, within the window, before it is a flood. */
@@ -214,19 +291,23 @@ class HttpFlood
         Database::setSetting('hf_admin_ips', implode(',', $parts));
     }
 
-    /** This machine's own addresses. */
+    /**
+     * This machine's own addresses, loopback included.
+     *
+     * Read from /proc and cPanel's files, no command run. This used to run
+     * `ip`, which is in /usr/sbin; cron gives a job PATH=/usr/bin:/bin, so
+     * from the scheduler it found nothing, said nothing, and the server
+     * blocked its own address on 20 and 21 Dec 2026.
+     */
     public static function serverIPs(): array
     {
-        static $ips = null;
-        if ($ips !== null) { return $ips; }
-        $ips = ['127.0.0.1' => true, '::1' => true];
-        $out = (string) @shell_exec("ip -o addr show 2>/dev/null | awk '{print \$4}'");
-        foreach (explode("\n", $out) as $line) {
-            $ip = trim(explode('/', trim($line))[0] ?? '');
-            if ($ip !== '' && filter_var($ip, FILTER_VALIDATE_IP)) { $ips[$ip] = true; }
-        }
-        $ips = array_keys($ips);
-        return $ips;
+        return array_merge(['127.0.0.1', '::1'], WAFScanBlock::serverAddresses());
+    }
+
+    /** False when not one address of this server could be read: then nothing may be blocked. */
+    public static function knowsOwnAddresses(): bool
+    {
+        return WAFScanBlock::serverAddresses() !== [];
     }
 
     /** Loopback and private ranges are never an external attacker. */
@@ -252,27 +333,20 @@ class HttpFlood
      */
     public static function logFiles(int $max = self::MAX_LOGS): array
     {
-        foreach (self::LOG_DIRS as $dir) {
-            if (!@is_dir($dir)) { continue; }
-            $files = @glob($dir . '/*');
-            if (!$files) { continue; }
-
-            $keep = [];
-            foreach ($files as $f) {
-                $base = basename($f);
-                if (!@is_file($f) || !@is_readable($f)) { continue; }
-                // Only a log Apache/nginx writes itself, never one an account can (Shakaal 64).
-                if (LogTrust::file($f) !== null) { continue; }
-                if (strpos($base, 'bytes_log') !== false)   { continue; }
-                if (strpos($base, '127.0.0.1') === 0)        { continue; }
-                if (strpos($base, 'cpanel') === 0)           { continue; }
-                $keep[$f] = (int) (@filemtime($f) ?: 0);
-            }
-            if (!$keep) { continue; }
-            arsort($keep);
-            return array_slice(array_keys($keep), 0, max(1, $max));
+        // SERV-185: one list across BOTH folders and cPanel's per-account
+        // folders. This returned the first folder that had files, so with
+        // /var/log/nginx/domains present Apache's domlogs were never read.
+        $keep = [];
+        foreach (SiteLogs::all() as $f => $_m) {
+            $base = basename($f);
+            if (strpos($base, 'bytes_log') !== false) { continue; }
+            if (!@is_readable($f)) { continue; }
+            // Only a log Apache/nginx writes itself, never one an account can (Shakaal 64).
+            if (LogTrust::file($f) !== null) { continue; }
+            $keep[$f] = (int) (@filemtime($f) ?: 0);
         }
-        return [];
+        arsort($keep);
+        return array_slice(array_keys($keep), 0, max(1, $max));
     }
 
     /** Last N lines of a file, capped in bytes. Never reads a log whole. */
@@ -352,33 +426,49 @@ class HttpFlood
         $logs    = static::logFiles();
         $never   = static::neverBlock();
 
-        $byIp    = [];   // ip => counters
-        $byPath  = [];   // costly path => [ip => n]
+        $seen    = [];   // ip => site => layout => counters
+        $hits    = [];   // costly path => ip => site => layout => n
+        $names   = [];   // ip => secret paths asked for
+        $signed  = self::signedIn();   // "ip|site" => last proof
+        $since   = time() - self::SESSION_TTL;
         $scanned = 0;
 
         foreach ($logs as $file) {
-            $vhost = basename($file);
-            foreach (static::tail($file, self::MAX_LINES, self::MAX_BYTES) as $line) {
+            [$site] = SiteLogs::siteOf($file);
+            $layout = SiteLogs::layout($file);
+            $old    = 0;
+            // Newest first. A log is in time order, so once a run of lines is
+            // older than the window the rest are only looked at for proof of a
+            // signed-in session, and only when they can hold one.
+            foreach (array_reverse(static::tail($file, self::MAX_LINES, self::MAX_BYTES)) as $line) {
                 if ($line === '') { continue; }
+                if ($old >= self::OLD_RUN && strpos($line, '/wp-admin/') === false) { continue; }
                 $r = static::parseLine($line);
                 if ($r === null) { continue; }
+                $ip = $r['ip'];
+
+                if ($r['ts'] >= $since && self::provesSignIn($r)) {
+                    $k = $ip . '|' . $site;
+                    $signed[$k] = max($signed[$k] ?? 0, min($r['ts'], time()));
+                }
+
                 // A line with no usable timestamp is counted: refusing it
                 // would silently drop whole logs whose format differs
                 // slightly, and under-counting an attack is the failure that
                 // matters here.
-                if ($r['ts'] > 0 && $r['ts'] < $cutoff) { continue; }
+                if ($r['ts'] > 0 && $r['ts'] < $cutoff) { $old++; continue; }
+                $old = 0;
                 $scanned++;
 
-                $ip = $r['ip'];
-                if (!isset($byIp[$ip])) {
-                    $byIp[$ip] = ['total' => 0, 'misses' => 0, 'secrets' => 0,
-                                  'vhosts' => [], 'paths' => []];
+                if (!isset($seen[$ip][$site][$layout])) {
+                    $seen[$ip][$site][$layout] = ['total' => 0, 'misses' => 0, 'secrets' => 0, 'volume' => 0, 'dynamic' => 0];
                 }
-                $byIp[$ip]['total']++;
-                $byIp[$ip]['vhosts'][$vhost] = true;
-
-                if ($r['status'] === 404 || $r['status'] === 403) {
-                    $byIp[$ip]['misses']++;
+                $c = &$seen[$ip][$site][$layout];
+                $c['total']++;
+                if ($r['status'] === 404 || $r['status'] === 403) { $c['misses']++; }
+                if (!self::isStaticHit($r)) {
+                    $c['dynamic']++;
+                    if ($r['status'] !== 304) { $c['volume']++; }
                 }
 
                 $bare = strtok($r['path'], '?');
@@ -386,18 +476,43 @@ class HttpFlood
 
                 foreach (self::SECRET_PATHS as $s) {
                     if (stripos($bare, $s) !== false) {
-                        $byIp[$ip]['secrets']++;
-                        $byIp[$ip]['paths'][$bare] = true;
+                        $c['secrets']++;
+                        $names[$ip][$bare] = true;
                         break;
                     }
                 }
-                foreach (self::COSTLY_PATHS as $c) {
-                    if (strcasecmp($bare, strtok($c, '?') ?: $c) === 0) {
-                        if (!isset($byPath[$c])) { $byPath[$c] = []; }
-                        $byPath[$c][$ip] = ($byPath[$c][$ip] ?? 0) + 1;
+                unset($c);
+                foreach (self::COSTLY_PATHS as $p) {
+                    if (strcasecmp($bare, strtok($p, '?') ?: $p) === 0) {
+                        $hits[$p][$ip][$site][$layout] = ($hits[$p][$ip][$site][$layout] ?? 0) + 1;
                         break;
                     }
                 }
+            }
+        }
+
+        // One request through nginx to Apache is a line in BOTH logs of the
+        // site: take the fuller log, never the sum, or every threshold is
+        // halved for the sites that log twice.
+        $byIp = [];
+        foreach ($seen as $ip => $sites) {
+            $ip = (string) $ip;
+            $t = ['total' => 0, 'misses' => 0, 'secrets' => 0, 'volume' => 0, 'dynamic' => 0, 'signed' => 0,
+                  'vhosts' => $sites, 'paths' => $names[$ip] ?? []];
+            foreach ($sites as $site => $layouts) {
+                foreach (['total', 'misses', 'secrets', 'volume', 'dynamic'] as $f) {
+                    $n = max(array_column($layouts, $f));
+                    // Work in a proven wp-admin session is not volume, on that site only.
+                    if ($f === 'volume' && isset($signed[$ip . '|' . $site])) { $t['signed'] += $n; continue; }
+                    $t[$f] += $n;
+                }
+            }
+            $byIp[$ip] = $t;
+        }
+        $byPath = [];
+        foreach ($hits as $path => $ips) {
+            foreach ($ips as $ip => $sites) {
+                $byPath[$path][$ip] = array_sum(array_map('max', $sites));
             }
         }
 
@@ -405,6 +520,7 @@ class HttpFlood
 
         // A + C: per-address shapes.
         foreach ($byIp as $ip => $c) {
+            $ip = (string) $ip;
             if (self::isLocal($ip) || isset($never[$ip])) { continue; }
 
             $vhosts = count($c['vhosts']);
@@ -424,11 +540,14 @@ class HttpFlood
                 continue;
             }
 
-            // C. Sheer rate.
-            if ($c['total'] >= self::rateThreshold()) {
+            // C. Sheer rate. Static files, 304s and signed-in wp-admin work
+            // are left out, up to a ceiling no person reaches.
+            $over = $c['volume'] >= self::rateThreshold();
+            if ($over || $c['dynamic'] >= self::rateCeiling()) {
                 $findings[] = self::finding($ip, 'rate',
-                    $c['total'] . ' requests across ' . $vhosts . ' site(s) in '
-                  . round($window / 60) . ' minute(s)', $c, $vhosts);
+                    ($over ? $c['volume'] : $c['dynamic']) . ' requests across ' . $vhosts . ' site(s) in '
+                  . round($window / 60) . ' minute(s), static files not counted'
+                  . (!$over && $c['signed'] > 0 ? ' (over the ceiling for a signed-in session)' : ''), $c, $vhosts);
             }
         }
 
@@ -453,6 +572,7 @@ class HttpFlood
             'logs'      => count($logs),
             'window'    => $window,
             'findings'  => $findings,
+            'signed_in' => $signed,
             'endpoints' => $endpoints,
             'monitor_only' => self::monitorOnly(),
             'protected' => count($never),
@@ -495,6 +615,14 @@ class HttpFlood
         $blocked  = 0;
         $failed   = [];
         $monitor  = self::monitorOnly();
+        self::saveSignedIn($res['signed_in']);
+
+        // Fail safe: with this server's own addresses unknown, a finding may
+        // be the server itself. Recorded and said, not blocked.
+        $selfUnknown = !self::knowsOwnAddresses();
+        if ($selfUnknown && $res['findings'] && !$monitor) {
+            Logger::error('HttpFlood: this server\'s own addresses could not be read, so nothing was blocked');
+        }
 
         foreach ($res['findings'] as $f) {
             $ip = (string) $f['ip'];
@@ -505,6 +633,12 @@ class HttpFlood
             self::record($ip, $f, $monitor);
 
             if ($monitor) { continue; }
+            if ($selfUnknown) {
+                $why = 'this server\'s own addresses could not be read, so it might be one of them';
+                $failed[] = ['ip' => $ip, 'error' => $why];
+                Database::query('UPDATE http_flood_offenders SET block_error = ? WHERE ip_address = ?', [$why, $ip]);
+                continue;
+            }
 
             $fw  = new Firewall();
             $out = $fw->blockIP($ip, 'HTTP ' . $f['kind'] . ': ' . $f['reason'],
@@ -536,6 +670,14 @@ class HttpFlood
                 'monitor_only' => $monitor, 'failed' => $failed,
                 // So "N blocked" is never reported bare in CSF TESTING mode.
                 'enforcement' => $blocked > 0 ? ExternalDefence::enforcement() : null];
+    }
+
+    /** Newest SESSION_MAX proven sessions, written only when they changed. */
+    private static function saveSignedIn(array $signed): void
+    {
+        arsort($signed);
+        $new = (string) json_encode(array_slice($signed, 0, self::SESSION_MAX, true));
+        if ($new !== (string) (Database::setting('hf_signed_in', '') ?? '')) { Database::setSetting('hf_signed_in', $new); }
     }
 
     /** Acted on in the last window already. */
