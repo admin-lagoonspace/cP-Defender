@@ -30,6 +30,7 @@ require_once __DIR__ . '/Logger.php';
  */
 
 require_once __DIR__ . '/ExternalDefence.php';
+require_once __DIR__ . '/Firewall.php';
 require_once __DIR__ . '/LogTrust.php';
 
 class BruteForce
@@ -899,6 +900,9 @@ class BruteForce
             // Qualifies 'blocked' below: in CSF TESTING mode that count is
             // addresses we asked CSF to block, not addresses being blocked.
             'enforcement'    => ExternalDefence::enforcement(),
+            // CSF's TESTING switch is one way a block does nothing; no firewall
+            // at all is the other (SERV-169).
+            'enforced'       => Firewall::enforcing(),
             'whitelist'      => (string) (Database::setting('bf_whitelist', '') ?? ''),
             'retention_days' => max(1, min(90,
                                    (int) (Database::setting('bf_retention_days', '7') ?? 7))),

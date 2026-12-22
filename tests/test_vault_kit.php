@@ -64,6 +64,8 @@ t_ok(!isset($found['/etc/passwd']) && count(array_filter(array_keys($found), fun
      'a target outside the site (../) is never looked at');
 
 // End to end: the scan of the site quarantines the kit (copy kept) and leaves the site's own files.
+// Its snapshot zips are archives: reported, never moved (the user, 18 Dec 2026, SERV-56).
+$isZip = function (string $f): bool { return substr($f, -4) === '.zip'; };
 Database::setSetting('auto_quarantine', '0');
 Database::setSetting('auto_prevent', '1');
 putenv('SG_WPORG_DL=file:///nonexistent-sg'); putenv('SG_WPORG_API=file:///nonexistent-sg');
@@ -74,12 +76,16 @@ $rows = [];
 foreach (Database::fetchAll('SELECT file_path, threat_name, status, action_taken FROM threats WHERE scan_job_id=?', [$j]) as $r) { $rows[$r['file_path']] = $r; }
 foreach ($kit as $f => $c) {
     t_eq('SG.WP.' . ($want[$f] ?? (strpos($f, 'snapshot') !== false ? 'vault_kit_snapshot' : 'vault_kit_file')), $rows[$f]['threat_name'] ?? null, basename($f) . ': recorded by the scan');
+    if ($isZip($f)) {
+        t_ok(is_file($f) && $rows[$f]['status'] === 'active' && $rows[$f]['action_taken'] === Scanner::FLAGGED_ONLY, basename($f) . ': an archive, reported and not moved');
+        continue;
+    }
     t_ok(!file_exists($f), basename($f) . ': taken out of the site (auto-quarantine is off; the kit is a reinfection indicator)');
 }
 $n = (int) Database::fetchOne('SELECT COUNT(*) n FROM threats WHERE scan_job_id=? AND file_path LIKE ?', [$j, "$up/%"])['n'];
 t_eq(count($kit), $n, 'one finding per kit file: the walk does not report them a second time under another rule');
 $q = Database::fetchAll("SELECT quarantine_path FROM threats WHERE scan_job_id=? AND status='quarantined' AND file_path LIKE ?", [$j, "$up/%"]);
-t_eq(count($kit), count(array_filter($q, function ($r) { return is_file((string) $r['quarantine_path']); })), 'each one quarantined with a copy kept, never deleted');
+t_eq(count($kit) - count(array_filter(array_keys($kit), $isZip)), count(array_filter($q, function ($r) { return is_file((string) $r['quarantine_path']); })), 'each one that is not an archive quarantined with a copy kept, never deleted');
 t_eq($index, (string) @file_get_contents("$site/index.php"), 'the changed index.php is left in place for a person');
 t_eq('SG.WP.vault_kit_target', $rows["$site/index.php"]['threat_name'] ?? null, 'and reported, with the kit named');
 foreach ($keep as $f => $c) { t_eq($c, (string) @file_get_contents($f), basename($f) . ': the look-alike is untouched'); }

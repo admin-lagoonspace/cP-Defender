@@ -58,7 +58,9 @@ require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/LogTrust.php';
 require_once __DIR__ . '/SiteLogs.php';
 require_once __DIR__ . '/ExternalDefence.php';
+require_once __DIR__ . '/Firewall.php';
 require_once __DIR__ . '/WAFScanBlock.php';
+require_once __DIR__ . '/SiteFront.php';
 
 class HttpFlood
 {
@@ -498,13 +500,14 @@ class HttpFlood
         foreach ($seen as $ip => $sites) {
             $ip = (string) $ip;
             $t = ['total' => 0, 'misses' => 0, 'secrets' => 0, 'volume' => 0, 'dynamic' => 0, 'signed' => 0,
-                  'vhosts' => $sites, 'paths' => $names[$ip] ?? []];
+                  'by_site' => [], 'vhosts' => $sites, 'paths' => $names[$ip] ?? []];
             foreach ($sites as $site => $layouts) {
                 foreach (['total', 'misses', 'secrets', 'volume', 'dynamic'] as $f) {
                     $n = max(array_column($layouts, $f));
                     // Work in a proven wp-admin session is not volume, on that site only.
                     if ($f === 'volume' && isset($signed[$ip . '|' . $site])) { $t['signed'] += $n; continue; }
                     $t[$f] += $n;
+                    $t['by_site'][$site][$f] = $n;
                 }
             }
             $byIp[$ip] = $t;
@@ -590,7 +593,26 @@ class HttpFlood
             'misses'  => $c['misses'],
             'secrets' => $c['secrets'],
             'vhosts'  => $vhosts,
+            'by_site' => $c['by_site'] ?? [],
         ];
+    }
+
+    /**
+     * SERV-192: leave out what came through a site's own proxy. Returns why
+     * the address must not be blocked, or '' when the rest is over a limit on
+     * its own (the finding then says so).
+     */
+    private static function siteProxyWhy(array &$f): string
+    {
+        $by = $f['by_site'] ?? [];
+        uasort($by, function ($a, $b) { return ($b['total'] ?? 0) <=> ($a['total'] ?? 0); });
+        $s = SiteFront::split((string) $f['ip'], array_keys($by));
+        if (!$s['own'] && !$s['unknown']) { return ''; }
+        $sum = ['misses' => 0, 'volume' => 0, 'dynamic' => 0];
+        foreach ($s['other'] as $site) { foreach ($sum as $k => $_n) { $sum[$k] += $by[$site][$k] ?? 0; } }
+        if ($sum['misses'] < self::missThreshold() && $sum['volume'] < self::rateThreshold() && $sum['dynamic'] < self::rateCeiling()) { return $s['why']; }
+        $f['reason'] .= '; ' . $sum['dynamic'] . ' of them, ' . $sum['misses'] . ' not found, on site(s) it is not the proxy of';
+        return '';
     }
 
     // ── Acting on it ────────────────────────────────────────────────────────
@@ -624,6 +646,7 @@ class HttpFlood
             Logger::error('HttpFlood: this server\'s own addresses could not be read, so nothing was blocked');
         }
 
+        SiteFront::newRun();
         foreach ($res['findings'] as $f) {
             $ip = (string) $f['ip'];
 
@@ -637,6 +660,14 @@ class HttpFlood
                 $why = 'this server\'s own addresses could not be read, so it might be one of them';
                 $failed[] = ['ip' => $ip, 'error' => $why];
                 Database::query('UPDATE http_flood_offenders SET block_error = ? WHERE ip_address = ?', [$why, $ip]);
+                continue;
+            }
+
+            $why = self::siteProxyWhy($f);
+            if ($why !== '') {
+                $failed[] = ['ip' => $ip, 'error' => $why];
+                SiteFront::report($ip, (string) (array_keys($f['by_site'])[0] ?? ''), 'HTTP flood', $why);
+                Database::query('UPDATE http_flood_offenders SET block_error = ? WHERE ip_address = ?', [mb_substr($why, 0, 200), $ip]);
                 continue;
             }
 
@@ -776,6 +807,9 @@ class HttpFlood
             'protected'          => self::neverBlock(),
             // Qualifies "blocking enabled" and the findings' "will block".
             'enforcement'        => ExternalDefence::enforcement(),
+            // CSF's TESTING switch is one way a block does nothing; no firewall
+            // at all is the other (SERV-169).
+            'enforced'           => Firewall::enforcing(),
         ];
     }
 }

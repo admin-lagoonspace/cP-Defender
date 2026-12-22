@@ -112,54 +112,61 @@ class ProxyRanges
     }
 
     /**
-     * Pull the originating client out of a log line that came through a proxy.
+     * The visitor a proxy recorded on a log line, or null.
      *
-     * Looks for a quoted field that is ENTIRELY a comma-separated list of IP
-     * addresses — the shape an X-Forwarded-For log field has and that no user
-     * agent, referrer or request line ever has. Matching on shape rather than
-     * on field position is what makes this safe to run against whatever log
-     * format a given vhost happens to use: a format without the header simply
-     * yields nothing, rather than yielding the user agent.
+     * Call it only for a line whose connecting address (its first field) is a
+     * proxy you trust. X-Forwarded-For grows at the end: each proxy adds the
+     * address it saw, and everything before that came from the client. So the
+     * last entry is the visitor, or the one before it when our own web server
+     * added the connecting proxy last. This used to be the FIRST entry, which
+     * let anyone behind Cloudflare choose the address we blocked.
      *
-     * The FIRST entry is the original client; everything after it is the chain
-     * of proxies. That entry is attacker-controlled — anyone can send an
-     * X-Forwarded-For header — so it is only ever read from a line whose
-     * connecting address was a proxy we recognise, which is the one case where
-     * the header was rewritten by that proxy and can be trusted.
+     * The request line, referrer and user agent are quoted fields too, and the
+     * client writes all of them: only fields after those are read. Fields are
+     * told by content, because log formats differ; one without the header
+     * yields nothing. Two fields that disagree yield nothing either.
      *
-     * @return string|null a valid, non-proxy IP, or null if none is recoverable
+     * A hop that is not an address is passed over, never believed. Only the
+     * hops the proxy added are needed, and those must be addresses.
      */
+    /**
+     * X-Forwarded-For split into hops, furthest first. Each is an address,
+     * without a port, or null where the text is not one: kept in place, so a
+     * reader can tell a hop the proxy added from what the client wrote first.
+     * Bounded: at most the last 64 hops of the first 8 KB.
+     *
+     * @return array<int,string|null>
+     */
+    public static function hops(string $header): array
+    {
+        $out = [];
+        foreach (array_slice(explode(',', substr($header, -8192)), -64) as $t) {
+            $t = trim($t);
+            if (preg_match('/^\[([0-9A-Fa-f:.]+)\](?::\d+)?$/D', $t, $m)) { $t = $m[1]; }
+            elseif (preg_match('/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/D', $t, $m)) { $t = $m[1]; }
+            $out[] = filter_var($t, FILTER_VALIDATE_IP) !== false ? $t : null;
+        }
+        return $out;
+    }
+
     public static function clientFromLine(string $line): ?string
     {
-        // Quoted fields in order. Matching the CONTENT shape instead -- a class
-        // of digits, dots, colons and commas -- paired the quotes wrongly: in
-        //
-        //     ... HTTP/1.1" 200 1234 "-" ... "203.0.113.9"
-        //
-        // the run between the request line and the next field is ` 200 1234 `,
-        // which is entirely digits and spaces, so it matched as a "field" and
-        // every quote after it paired up one position out. Taking whole fields
-        // first and judging their content second keeps the pairing right.
-        if (!preg_match_all('/"([^"]*)"/', $line, $m)) { return null; }
-
-        foreach ($m[1] as $field) {
-            $parts = array_filter(array_map('trim', explode(',', $field)), 'strlen');
-            if ($parts === []) { continue; }
-
-            $ips = [];
-            foreach ($parts as $p) {
-                if (filter_var($p, FILTER_VALIDATE_IP) === false) { $ips = []; break; }
-                $ips[] = $p;
-            }
-            if ($ips === []) { continue; }
-
-            // The first entry the proxy recorded. If that is itself a proxy
-            // the chain tells us nothing useful, so decline rather than block
-            // another intermediary.
-            $first = $ips[0];
-            if (self::isProxy($first)) { continue; }
-            return $first;
+        // Apache writes a quote inside a field as \", so it does not end one.
+        if (!preg_match_all('/"((?:[^"\\\\]|\\\\.)*)"/', $line, $m)) { return null; }
+        $from = @inet_pton((string) strtok($line, ' '));
+        $found = null;
+        foreach (array_slice($m[1], 3) as $field) {
+            $hops = self::hops($field);
+            // One without any address is some other quoted field.
+            if (!array_filter($hops)) { continue; }
+            $ip = array_pop($hops);
+            if ($ip !== null && $hops && $from !== false && inet_pton($ip) === $from) { $ip = array_pop($hops); }
+            if ($ip === null) { continue; }
+            // Another proxy, or this network: who is behind it is not known.
+            if (self::isProxy($ip) || filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) { continue; }
+            if ($found !== null && $found !== $ip) { return null; }
+            $found = $ip;
         }
-        return null;
+        return $found;
     }
 }

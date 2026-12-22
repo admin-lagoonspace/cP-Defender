@@ -157,6 +157,7 @@ backend/lib/Scanner.php	toolkitCheck	2
 backend/lib/SignatureFeeds.php	fetchOne	7
 backend/lib/Signatures.php	export	5
 backend/lib/SiteLogs.php	domains	1
+backend/lib/SiteFront.php	sitesSeen	1
 backend/lib/SiteLogs.php	measure	1
 backend/lib/Updater.php	launch	2
 backend/lib/UserScanRequest.php	lock	3
@@ -167,12 +168,13 @@ backend/lib/WAF.php	ingestModSecLog	1
 backend/lib/WAF.php	parseTest	1
 backend/lib/WAF.php	restoreFailed	2
 backend/lib/WAF.php	rotateAuditLog	12
+backend/lib/WAFInstaller.php	disableConfig	1
 backend/lib/WAFInstaller.php	installCrs	10
 backend/lib/WAFInstaller.php	neutraliseConfig	3
 backend/lib/WAFInstaller.php	remove	1
 backend/lib/WAFInstaller.php	restoreConfig	2
 backend/lib/WAFInstaller.php	writeAll	1
-backend/lib/WAFInstaller.php	writeConfig	1
+backend/lib/WAFInstaller.php	writeConfig	5
 backend/lib/WpConfigRepair.php	lints	3
 cpanel/serverscrub/index.live.php	sg_leave	6
 backend/lib/PanelAccess.php	move	3
@@ -206,4 +208,6 @@ backend/lib/MailShieldStore.php	moveFrozen	7
 backend/lib/MailShieldStore.php	release	6
 backend/lib/MailShieldStore.php	rmStore	2
 backend/lib/MailShield.php	putNotSmtp	5
+backend/lib/NginxCache.php	clear	1
+backend/lib/NginxCache.php	note	1
 backend/daemon/mailshield_inspect.py	clamd_allmatch	4

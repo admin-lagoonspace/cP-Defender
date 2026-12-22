@@ -6,6 +6,8 @@ require_once __DIR__ . '/HttpFlood.php';
 require_once __DIR__ . '/Firewall.php';
 require_once __DIR__ . '/FirewallEngine.php';
 require_once __DIR__ . '/SiteLogs.php';
+require_once __DIR__ . '/SiteFront.php';
+require_once __DIR__ . '/ProxyRanges.php';
 
 /**
  * WordPress sign-in brute force, per address, across every site (SERV-135).
@@ -34,6 +36,11 @@ require_once __DIR__ . '/SiteLogs.php';
  * A block is called "blocked" only when the address is read back from the
  * firewall's deny list; otherwise it is "NOT blocked: <reason>" or "not
  * confirmed".
+ *
+ * A SITE'S OWN PROXY (SERV-192) is left alone: the tries it passed to its own
+ * site are not counted against it; tries on any other site are. They are not
+ * limited in another way: no per-site sign-in limit works on cPanel Apache,
+ * ea-nginx and plain Linux alike, and the report says so.
  *
  * BOUNDS. Only bytes added since the last run (offset per log, reset on
  * rotation; a log seen for the first time from its last 1 MB). At most 50 MB
@@ -64,6 +71,9 @@ class WPLoginGuard
     public static $denyList = null;
     /** @var string[]|null */
     public static $dirs = null;
+
+    /** ip => site => pages missing or refused, in the last collect(). */
+    private static $misses = [];
 
     private static function now(): int { return self::$clock ? (int) (self::$clock)() : time(); }
 
@@ -164,6 +174,8 @@ class WPLoginGuard
         $budget = self::MAX_BYTES;
         $lines = 0; $hits = 0; $behind = 0;
         $agg = [];
+        self::$misses = [];
+        $fronts = SiteFront::known();
         $off = [];
         foreach (Database::fetchAll('SELECT path, inode, offset FROM wpl_offsets') as $o) $off[$o['path']] = $o;
         $db = Database::get();
@@ -195,8 +207,15 @@ class WPLoginGuard
             while (ftell($fh) < $end && ($line = fgets($fh, 8192)) !== false) {
                 if (substr($line, -1) !== "\n") { fseek($fh, -strlen($line), SEEK_CUR); break; }   // still being written
                 $lines++;
+                if (strpos($line, '" 404 ') !== false || strpos($line, '" 403 ') !== false) {
+                    $mip = substr($line, 0, (int) strpos($line, ' '));
+                    self::$misses[$mip][$site] = (self::$misses[$mip][$site] ?? 0) + 1;
+                }
                 $r = self::parse($line);
                 if ($r === null) continue;
+                // Which visitor the site's own proxy names, when its log line has that. For the
+                // report only: the customer controls that proxy, and must not choose whom we firewall.
+                if ($r['kind'] === 'login' && isset($fronts[$r['ip']][strtolower($site)])) $r['value'] = (string) ProxyRanges::clientFromLine($line);
                 $k = $r['ip'] . "\0" . $site . "\0" . $scheme . "\0" . $r['kind'] . "\0" . $r['value'] . "\0" . intdiv($r['at'], 60) * 60;
                 $agg[$k] = ($agg[$k] ?? 0) + 1;
                 $hits++;
@@ -248,7 +267,7 @@ class WPLoginGuard
         $extra = [];
         foreach ($enum as $e) {
             if ((int) $e['vals'] < self::AUTHOR_MIN) continue;
-            $extra[$e['ip']] = ($extra[$e['ip']] ?? 0) + intdiv((int) $e['reqs'], 5);
+            $extra[$e['ip']][$e['site']] = intdiv((int) $e['reqs'], 5);
             $seen = Database::fetchOne("SELECT id FROM security_events WHERE type = 'wp_author_enum' AND source_ip = ? AND target = ?
                                           AND timestamp >= CAST(? AS INTEGER)", [$e['ip'], $e['site'], $now - self::AUTHOR_WIN]);
             if ($seen) continue;
@@ -267,8 +286,9 @@ class WPLoginGuard
         foreach ($rows as $r) $by[$r['ip']] = $r;
         foreach ($extra as $ip => $x) {
             $by[$ip] = $by[$ip] ?? ['ip' => $ip, 'tries' => 0, 'http' => 0, 'https' => 0, 'sites' => ''];
-            $by[$ip]['tries'] = (int) $by[$ip]['tries'] + $x;
+            $by[$ip]['tries'] = (int) $by[$ip]['tries'] + array_sum($x);
         }
+        SiteFront::newRun();
 
         foreach ($by as $ip => $r) {
             $tries = (int) $r['tries'];
@@ -287,10 +307,21 @@ class WPLoginGuard
             $row = ['ip' => $ip, 'tries' => $tries, 'http' => (int) $r['http'], 'https' => (int) $r['https'],
                     'sites' => mb_substr((string) $r['sites'], 0, 1000), 'at' => $now, 'until' => null];
             $why = self::protectedWhy($ip);
+            $held = false;
+            if ($why === '') {
+                $s = self::withoutOwnProxy($ip, $since, $extra[$ip] ?? []);
+                if ($s['tries'] <= $n) { $why = $s['why']; $held = !$s['own']; }
+                elseif ($s['why'] !== '') {
+                    // Over the limit on sites it is not the proxy of: those tries decide.
+                    $tries = $row['tries'] = $s['tries']; $row['http'] = $s['http']; $row['https'] = $s['https'];
+                    $row['sites'] = mb_substr(implode(',', $s['sites']), 0, 1000);
+                    $r['http'] = $s['http']; $r['https'] = $s['https'];
+                }
+            }
             $hour = (int) (Database::fetchOne("SELECT COUNT(*) AS c FROM wpl_blocks WHERE status IN ('blocked', 'unconfirmed')
                                                  AND at >= CAST(? AS INTEGER)", [$now - 3600])['c'] ?? 0);
             if ($why !== '') {
-                $row['status'] = 'skipped'; $row['reason'] = $why; $out['skipped']++;
+                $row['status'] = $held ? 'not_blocked' : 'skipped'; $row['reason'] = $why; $out[$held ? 'failed' : 'skipped']++;
                 Logger::warn("WordPress sign-in: $ip made $tries tries; not blocked: $why");
             } elseif (!self::autoBlock()) {
                 $row['status'] = 'not_blocked'; $row['reason'] = 'automatic blocking is switched off'; $out['failed']++;
@@ -302,7 +333,7 @@ class WPLoginGuard
                 $reason = 'WordPress sign-in brute force: ' . $tries . ' tries in ' . self::minutes() . ' min ('
                         . (int) $r['http'] . ' HTTP, ' . (int) $r['https'] . ' HTTPS)';
                 try {
-                    $res = self::$blocker ? (self::$blocker)($ip, $reason, $secs) : (new Firewall())->blockIP($ip, $reason, false, $secs);
+                    $res = self::$blocker ? (self::$blocker)($ip, $reason, $secs) : (new Firewall())->blockIP($ip, $reason, false, $secs, false, 'wp_login');
                 } catch (Throwable $e) {
                     $res = ['success' => false, 'error' => $e->getMessage()];
                 }
@@ -334,6 +365,41 @@ class WPLoginGuard
         return $out;
     }
 
+    /**
+     * The address's tries on sites it is not the proxy of, and why the others
+     * are left out ('' when none is).
+     */
+    private static function withoutOwnProxy(string $ip, int $since, array $extra): array
+    {
+        $by = [];
+        foreach (Database::fetchAll("SELECT site, scheme, value, SUM(n) AS n FROM wpl_hits WHERE kind = 'login' AND ip = ?
+                                       AND minute >= CAST(? AS INTEGER) GROUP BY site, scheme, value", [$ip, $since]) as $h) {
+            $by[$h['site']][$h['scheme']] = ($by[$h['site']][$h['scheme']] ?? 0) + (int) $h['n'];
+            $by[$h['site']]['n'] = ($by[$h['site']]['n'] ?? 0) + (int) $h['n'];
+            if ($h['value'] !== '') $by[$h['site']]['from'][$h['value']] = ($by[$h['site']]['from'][$h['value']] ?? 0) + (int) $h['n'];
+        }
+        foreach ($extra as $site => $x) $by[$site]['n'] = ($by[$site]['n'] ?? 0) + $x;
+        uasort($by, function ($a, $b) { return $b['n'] <=> $a['n']; });
+        $s = SiteFront::split($ip, array_keys($by));
+        $o = ['tries' => 0, 'http' => 0, 'https' => 0, 'sites' => $s['other'], 'own' => (bool) $s['own'], 'why' => ''];
+        foreach ($s['other'] as $site) {
+            $o['tries'] += $by[$site]['n']; $o['http'] += $by[$site]['http'] ?? 0; $o['https'] += $by[$site]['https'] ?? 0;
+        }
+        if (!$s['own'] && !$s['unknown']) return $o;
+        $o['why'] = $s['why'];
+        if (!$s['own']) return $o;
+        $o['why'] .= '. Its sign-in tries on that site are not limited';
+        $from = [];
+        foreach ($s['own'] as $site) foreach ($by[$site]['from'] ?? [] as $v => $c) $from[$v] = ($from[$v] ?? 0) + $c;
+        if ($from) {
+            arsort($from);
+            $t = [];
+            foreach (array_slice($from, 0, 5, true) as $v => $c) $t[] = "$v ($c)";
+            $o['why'] .= '; the proxy names these visitors: ' . implode(', ', $t);
+        }
+        return $o;
+    }
+
     public static function prune(): void
     {
         $cut = self::now() - self::KEEP;
@@ -347,6 +413,7 @@ class WPLoginGuard
         if (!self::enabled()) return ['enabled' => false];
         $c = self::collect();
         $e = self::evaluate();
+        SiteFront::watchMisses(self::$misses);
         self::prune();
         Database::setSetting('wpl_last_run', (string) self::now());
         Database::setSetting('wpl_last_result', (string) json_encode($c + $e));

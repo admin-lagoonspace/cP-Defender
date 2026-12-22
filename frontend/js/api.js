@@ -289,8 +289,9 @@ async function req(method, path, data = null, opts2 = {}) {
                         // test is against undefined, never falsiness.
                         if (limit  !== undefined) p.set('limit',  String(limit));
                         if (offset !== undefined) p.set('offset', String(offset));
-                        const qs = p.toString();
-                        return req('GET', `scanner/threats${qs ? '?' + qs : ''}`);
+                        // Open first, worst first, across every page (SERV-173).
+                        p.set('order', 'severity');
+                        return req('GET', 'scanner/threats?' + p.toString());
                       },
     // confirmed: findings on files a site needs, which the operator was shown.
     quarantineThreat: (id, confirmed = []) => req('POST', `scanner/quarantine/${id}`, { confirm_core: confirmed }),

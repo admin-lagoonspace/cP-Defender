@@ -45,6 +45,11 @@ A release is published only with a GREEN `gate` result for the code being releas
    `frontend/index.html`. Any other file changed since the GO commit means the result no longer
    covers the release. There is no override.
 3. `bash scripts/check-gate.sh [REV]` answers the same question by hand.
+4. **Release notes only.** A change to `CHANGELOG.md` alone, in any line, does not need a new
+   gate run (user, 21 Dec 2026). The stamp carries over and `check-gate.sh` prints
+   `result carried over from stamped commit <sha>`. It must be a plain-text edit of the same
+   file: a rename, deletion, mode change, symlink or binary content is refused. Any other file
+   changed beside it, code or docs (one byte is enough), still needs a full run.
 
 Cosmetic results are reported in the table and never block.
 

@@ -18,6 +18,7 @@ require_once SG_ROOT . '/backend/lib/HttpFlood.php';
 require_once SG_ROOT . '/backend/lib/Firewall.php';
 require_once SG_ROOT . '/backend/lib/FirewallEngine.php';
 require_once SG_ROOT . '/backend/lib/WPLoginGuard.php';
+require_once SG_ROOT . '/backend/lib/SiteFront.php';
 
 if (function_exists('proc_nice')) { @proc_nice(10); }
 @mkdir(SG_TMP, 0700, true);
@@ -30,6 +31,13 @@ try {
     if (!empty($r['enabled']) && ($r['over'] || $r['enumerations'] || $r['unreadable'])) {
         echo date('c') . sprintf(' wp-login-guard: %d log(s), %d not readable, %d over the limit, %d blocked, %d not confirmed, %d NOT blocked, %d skipped (protected), %d author enumeration(s)',
                                  $r['logs'], $r['unreadable'], $r['over'], $r['blocked'], $r['unconfirmed'], $r['failed'], $r['skipped'], $r['enumerations']) . "\n";
+    }
+    // SERV-192: old blocks of a site's own proxy, and the scanner rule's list of them.
+    WPLoginGuard::ensureSchema();
+    $n = SiteFront::liftOld();
+    $s = SiteFront::sync();
+    if ($n || !in_array($s, ['unchanged', 'waiting', 'no WAF'], true)) {
+        echo date('c') . " wp-login-guard: site proxies: $n old block(s) lifted, scanner rule $s\n";
     }
 } catch (Throwable $e) {
     echo date('c') . ' wp-login-guard: FAILED: ' . $e->getMessage() . "\n";

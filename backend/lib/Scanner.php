@@ -55,6 +55,7 @@ require_once __DIR__ . '/GuardedDirIterator.php';
 require_once __DIR__ . '/TwoSigns.php';
 require_once __DIR__ . '/HtaccessClean.php';
 require_once __DIR__ . '/TrustedSoftware.php';
+require_once __DIR__ . '/NginxCache.php';
 
 class Scanner {
 
@@ -1812,6 +1813,98 @@ class Scanner {
      * above all. Without it the job stayed "running" until the watchdog found
      * it, and nobody was told which file did it or that the rest was not read.
      */
+    /**
+     * The end of a scan job, for scan.php: status, count, reason, the
+     * customer's page, the cron log.
+     *
+     * Each write is retried while the database is locked (Database::busyRetry).
+     * Job 12706 read all of /home in 12 hours and then lost all of this to
+     * "database is locked" at the 16:00 cron tick: its findings were saved, one
+     * by one, while it read, but it ended as 'error', with no reason, no count
+     * and no 'incomplete' list. A failure names the step that failed.
+     *
+     * @param string[] $incomplete accounts not fully scanned
+     */
+    public static function finishJob(int $jobId, array $threats, array $incomplete, int $pathCount, int $ms): void
+    {
+        $step = ''; $saved = false;
+        $try = function (string $what, callable $fn) use (&$step) {
+            $step = $what;
+            return Database::busyRetry($fn);
+        };
+        try {
+            // files_scanned is written incrementally by the scan itself. It used to be
+            // overwritten here with countFiles($scanPath) -- a fresh directory walk
+            // performed AFTER the scan, which counted what was present rather than what
+            // was examined, and only ever appeared once the job had already finished.
+            $files = (int) ($try('file count', function () use ($jobId) {
+                return Database::fetchOne('SELECT files_scanned FROM scan_jobs WHERE id=?', [$jobId]); })['files_scanned'] ?? 0);
+
+            // A cancelled scan stops mid-way and returns what it found so far. Writing
+            // 'done' over that would report a partial scan as a complete one.
+            // 'halted' is still read for the rows an earlier build wrote. A quick scan
+            // that hit a bound, or could not open an account, has not looked at
+            // everything: finalStatus() writes 'incomplete' with the reason.
+            $row = $try('status', function () use ($jobId) { return Database::fetchOne('SELECT status FROM scan_jobs WHERE id=?', [$jobId]); });
+            [$endStatus, $why] = self::finalStatus((string) ($row['status'] ?? ''), $incomplete, $pathCount);
+            if ($why !== '') {
+                $try('reason', function () use ($why, $jobId) {
+                    Database::query('UPDATE scan_jobs SET stop_reason=? WHERE id=?', [$why, $jobId]); });
+                Logger::warn("scan.php: job $jobId $why");
+            }
+
+            // threats_found comes from the TABLE, not from this process's count:
+            // job 12457 recorded 32,003 of 154,323. The rows are the fact.
+            $try('final status', function () use ($jobId, $endStatus, $threats) {
+                $found = (int) (Database::fetchOne(
+                    'SELECT COUNT(*) AS c FROM threats WHERE scan_job_id=?', [$jobId])['c'] ?? count($threats));
+                Database::query('UPDATE scan_jobs SET status=?,finished_at=?,threats_found=? WHERE id=?',
+                                [$endStatus, time(), $found, $jobId]);
+            });
+            $saved = true;
+            $try('last scan time', function () { Database::setSetting('last_scan', (string) time()); });
+
+            // Tell the customer's page it has finished, rather than leave it on
+            // "running" until the next report a quarter of an hour later.
+            $try('customer page', function () use ($jobId) { self::publishUserStatus($jobId); });
+
+            $msg = count($threats) . " threat(s) found in $files files";
+            Logger::info("scan.php: Job $jobId done -- $msg ({$ms}ms)");
+            $try('cron log', function () use ($jobId, $msg, $ms) {
+                Database::insert('cron_log', ['job_name' => "scan_$jobId", 'status' => 'ok',
+                                              'message' => $msg, 'duration_ms' => $ms, 'ran_at' => time()]); });
+        } catch (Throwable $e) {
+            // Once the status is saved the scan has ended as it should: a lost
+            // log line must not turn it into 'error'.
+            if ($saved) { Logger::error("scan.php: Job $jobId: could not save the $step -- " . $e->getMessage()); return; }
+            throw new RuntimeException("while saving the $step: " . $e->getMessage(), 0, $e);
+        }
+    }
+
+    /**
+     * A scan job that ended on an exception: 'error', and why, in the row.
+     * The reason is added to one already there (an 'incomplete' list).
+     */
+    public static function failJob(int $jobId, Throwable $e, int $ms): void
+    {
+        $why = 'the scan ended on an error: ' . substr($e->getMessage(), 0, 300);
+        Logger::error("scan.php: Job $jobId failed -- " . $e->getMessage());
+        try {
+            Database::busyRetry(function () use ($jobId, $why) {
+                Database::query("UPDATE scan_jobs SET status='error', finished_at=?,
+                                 stop_reason = CASE WHEN COALESCE(stop_reason,'') = '' THEN ? ELSE stop_reason || '; ' || ? END WHERE id=?",
+                                [time(), $why, $why, $jobId]);
+            });
+            // A failure is still an answer. Leaving the page on "running" is not.
+            Database::busyRetry(function () use ($jobId) { self::publishUserStatus($jobId); });
+            Database::busyRetry(function () use ($jobId, $e, $ms) {
+                Database::insert('cron_log', ['job_name' => "scan_$jobId", 'status' => 'error',
+                                              'message' => $e->getMessage(), 'duration_ms' => $ms, 'ran_at' => time()]); });
+        } catch (Throwable $x) {
+            Logger::error("scan.php: Job $jobId: could not record the failure either -- " . $x->getMessage());
+        }
+    }
+
     public static function closeAfterFatal(int $jobId, ?array $err): bool
     {
         if (!$err || !in_array((int) ($err['type'] ?? 0), [E_ERROR, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR], true)) {
@@ -4892,7 +4985,7 @@ class Scanner {
         if ($out && strpos((string) $found[0]['name'], 'vault_kit') === 0) {
             $where = dirname((string) $found[0]['file']);
             Logger::event('vault_kit', 'critical', '', $where, 'The "vault" attack kit found near ' . $where
-                          . ': ' . count($out) . ' file(s). Its own files are quarantined with a copy kept; files it changed are listed for review.');
+                          . ': ' . count($out) . ' file(s). Its own files are quarantined with a copy kept; its archives and the files it changed are reported, not moved.');
         }
         return $out;
     }
@@ -5368,21 +5461,35 @@ class Scanner {
     /** The action_taken prefix of a finding that was only reported. The monitor writes it too. */
     public const FLAGGED_ONLY = 'flagged: report only';
 
-    /** Archive names an engine may report as a whole. */
-    private const ARCHIVE_RX = '/\.(?:tar|tgz|tbz2?|txz|gz|bz2|xz|zst|zip|7z|rar|jpa|wpress|daf)$/i';
+    /** Archive names, also set aside or rotated (.zip.bak, .tar.gz.1). monitor.py's _ARCHIVE is the same. */
+    private const ARCHIVE_RX = '/\.(?:tar|tgz|tbz2?|txz|gz|bz2|xz|zst|lz4|lzma|zip|7z|rar|jpa|wpress|daf)(?:\.(?:bak|old|orig|copy|save|part|\d{1,3}))?$/iD';
 
     /**
      * Why a finding on this archive is reported and not acted on, or null.
-     * An engine's hit (any name not ours) on an archive: the archive is data,
-     * often a customer's whole account, and nothing in it runs from there.
-     * Our own rules that judge an archive by what it IS (SG.WP.vault_kit_*)
-     * still act.
+     * Whichever rule it is (the user's decision, 18 Dec 2026, SERV-56): the
+     * archive is data, often a customer's whole account, and nothing in it
+     * runs from there. Until 4.42.3 our own rules (SG.*) still acted. A PHP
+     * script that only has an archive's name is not an archive: our rules act.
      */
     public static function archiveLeftInPlace(string $path, string $name): ?string
     {
-        if (strpos($name, 'SG.') === 0 || !preg_match(self::ARCHIVE_RX, $path)) { return null; }
+        if (!preg_match(self::ARCHIVE_RX, $path)) { return null; }
+        if (strpos($name, 'SG.') === 0 && is_file($path)
+            && strncmp(ltrim((string) AccountRead::contents($path, 64), "\xEF\xBB\xBF \t\r\n"), '<?', 2) === 0) { return null; }
         return 'an archive (' . basename($path) . ') with a match inside it. Nothing in an archive runs from where it is, '
              . 'and it may be a customer\'s whole backup, so it was not moved: look inside it and decide';
+    }
+
+    /** archiveLeftInPlace(), written on the finding: reported, not moved, and what the rule saw. */
+    private static function archiveStop(string $path, int $threatId, string $name): ?string
+    {
+        if (($why = self::archiveLeftInPlace($path, $name)) === null) { return null; }
+        $was = trim((string) (Database::fetchOne('SELECT detail FROM threats WHERE id=?', [$threatId])['detail'] ?? ''));
+        if (strpos($was, 'Reported, not moved') !== 0) {
+            Database::query('UPDATE threats SET action_taken=?, detail=? WHERE id=?',
+                [self::FLAGGED_ONLY, 'Reported, not moved: ' . $why . ($was !== '' ? '. Found: ' . $was : ''), $threatId]);
+        }
+        return $why;
     }
 
     /** Why a pattern of Signatures::REPORT_ONLY does not act (SERV-83). */
@@ -5796,6 +5903,12 @@ class Scanner {
                 return ['action' => 'none', 'report_only' => true, 'reason' => 'marked not malware by an operator'];
             }
         }
+        // A whole archive is never moved for something inside it: cPanel's
+        // backup-*.tar.gz holds a customer's entire account, and the daily
+        // scan quarantined them for one hit within (prod, 16 Dec 2026).
+        if (($ro = self::archiveStop($filePath, $threatId, $name)) !== null) {
+            return ['action' => 'flagged', 'report_only' => true, 'reason' => 'report only: ' . $ro];
+        }
         // SERV-86: one sign reports, two act -- judged here on the file as it
         // is now, so the scans and the monitor (apply-policy) agree.
         if (TwoSigns::applies($name)) {
@@ -5835,13 +5948,6 @@ class Scanner {
                 return ['action' => 'flagged', 'report_only' => true, 'reason' => 'report only: files that restore each other, alert sent'];
             }
             $two = $d;
-        }
-        // A whole archive is never moved for something inside it: cPanel's
-        // backup-*.tar.gz holds a customer's entire account, and the daily
-        // scan quarantined them for one hit within (prod, 16 Dec 2026).
-        if (($ro = self::archiveLeftInPlace($filePath, $name)) !== null) {
-            Database::query('UPDATE threats SET action_taken=?, detail=? WHERE id=?', [self::FLAGGED_ONLY, 'Left in place: ' . $ro, $threatId]);
-            return ['action' => 'flagged', 'report_only' => true, 'reason' => 'report only: ' . $ro];
         }
         // Recorded as report only where it was found, by a rule that acts
         // elsewhere (SERV-73). contain-active must not act on it afterwards.
@@ -6335,6 +6441,9 @@ class Scanner {
         if ($autoSeverity !== null && $threatId > 0) {
             $row = Database::fetchOne('SELECT threat_name FROM threats WHERE id=?', [$threatId]);
             $rn = (string) ($row['threat_name'] ?? '');
+            if (($ro = self::archiveStop($filePath, $threatId, $rn)) !== null) {
+                return ['success' => false, 'report_only' => true, 'error' => 'Reported, not moved: ' . $ro];
+            }
             // SERV-86: these rules are judged by their signs, not by name.
             $ro = TwoSigns::applies($rn)
                 ? (TwoSigns::decide($filePath)['act'] ? null : 'report only: one sign is not enough to act on')
@@ -6485,6 +6594,8 @@ class Scanner {
                        . 'support permissions). It is contained by the 0700 '
                        . 'quarantine directory, not by its own bits.');
         }
+
+        NginxCache::note($filePath);      // or visitors get the page it made from the cache
 
         // Status, path, time and deadline in one statement. They were written
         // apart, or not at all, and every early deletion came from that.
@@ -7335,6 +7446,7 @@ class Scanner {
             [time(), $threatId]
         );
         Logger::info("Deleted threat {$threatId}: {$path}");
+        NginxCache::note($path);
         return ['success' => true];
     }
 
@@ -7458,6 +7570,7 @@ class Scanner {
         $results = [];
         $ok      = 0;
         $failed  = 0;
+        $archives = 0;
 
         foreach (array_unique(array_map('intval', $ids)) as $id) {
             if ($id <= 0) { continue; }
@@ -7467,6 +7580,13 @@ class Scanner {
                       : null;
             if ($ro !== null) {
                 $r = ['success' => false, 'report_only' => true, 'error' => 'Skipped: ' . $ro];
+            } elseif ($at && self::archiveLeftInPlace((string) $at['file_path'], (string) $at['threat_name']) !== null) {
+                // Not one of many (SERV-173): counted apart, neither done nor
+                // failed. Its own row's buttons still act on it.
+                $archives++;
+                $results[] = ['id' => $id, 'success' => false, 'report_only' => true, 'archive' => true,
+                              'error' => 'Skipped: an archive (' . basename((string) $at['file_path']) . ') may be a customer\'s whole backup. Act on it from its own row'];
+                continue;
             } elseif ($at && HtaccessGuard::covers((string) $at['file_path'])) {
                 $r = ['success' => false,
                       'error' => 'Skipped: .htaccess controls the whole site. Act on it '
@@ -7488,8 +7608,11 @@ class Scanner {
             'success' => $failed === 0 && $ok > 0,
             'ok'      => $ok,
             'failed'  => $failed,
+            'skipped_archives' => $archives,
             'results' => $results,
-        ] + ($ok + $failed === 0 ? ['error' => 'Nothing was done: none of these findings exists.'] : []);
+        ] + ($ok + $failed > 0 ? [] : ['error' => $archives > 0
+            ? 'Nothing was done: skipped ' . $archives . ' archive(s). An archive may be a whole backup; act on it from its own row.'
+            : 'Nothing was done: none of these findings exists.']);
     }
 
     /**

@@ -17,6 +17,19 @@ const chartPaint = c => {
   return m ? 'var(' + esc(m[1]) + ', currentColor)' : 'currentColor';
 };
 
+/* The top of a value axis: four whole, round steps, so every printed grid
+ * label is the value drawn at that line. Without it a max of 1 labelled the
+ * grid 1, 1, 1, 0, 0 (SERV-167). */
+const chartTop = raw => {
+  const step0 = Math.max(Number(raw) || 0, 1) / 4;
+  const mag   = Math.pow(10, Math.floor(Math.log10(Math.max(step0, 1))));
+  const step  = Math.max(1, [1, 2, 2.5, 5, 10].map(m => m * mag).find(c => c >= step0) || 10 * mag);
+  return Math.ceil(step) * 4;
+};
+
+// A day that could not be counted is null: a gap, never a zero (SERV-168).
+const chartKnown = v => v !== null && v !== undefined && Number.isFinite(Number(v));
+
 const Charts = {
 
   /**
@@ -81,15 +94,11 @@ const Charts = {
     const cW  = W - PAD.left - PAD.right;
     const cH  = H - PAD.top  - PAD.bottom;
 
-    const allVals = datasets.flatMap(d => d.values);
-    const raw = Math.max(...allVals, 1);
+    const allVals = datasets.flatMap(d => d.values).filter(chartKnown).map(Number);
     // The axis top is four whole, round steps, and points and labels use the
     // same scale. They did not: points were drawn at 90% of the max while the
     // labels claimed other values, and a max of 2 labelled itself 1,1,1,0,0.
-    const step0 = raw / 4;
-    const mag   = Math.pow(10, Math.floor(Math.log10(Math.max(step0, 1))));
-    const step  = Math.max(1, [1, 2, 2.5, 5, 10].map(m => m * mag).find(c => c >= step0) || 10 * mag);
-    const mx    = step * 4;
+    const mx    = chartTop(Math.max(...allVals, 1));
 
     const ptX = i => PAD.left + (i / (data.length - 1)) * cW;
     const ptY = v  => PAD.top  + cH - (v / mx) * cH;
@@ -143,14 +152,20 @@ const Charts = {
 
     // Dataset lines
     datasets.forEach(({ values, color }, di) => {
-      const points = values.map((v, i) => `${ptX(i)},${ptY(v)}`).join(' ');
-      svg += `<polyline points="${points}" fill="none" style="stroke:${chartPaint(color)}"
+      // A path, not one polyline: it lifts the pen over a day with no count.
+      let d = '', pen = 'M';
+      values.forEach((v, i) => {
+        if (!chartKnown(v)) { pen = 'M'; return; }
+        d += `${pen === 'M' ? 'M' : 'L'}${ptX(i)},${ptY(v)} `;
+        pen = 'L';
+      });
+      svg += `<path d="${d}" fill="none" style="stroke:${chartPaint(color)}"
                 stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"
                 vector-effect="non-scaling-stroke"/>`;
 
       values.forEach((v, i) => {
         const isDot = i % 5 === 0 || i === values.length - 1 || labelled[di].has(i);
-        if (!isDot) return;
+        if (!isDot || !chartKnown(v)) return;
         svg += `<circle cx="${ptX(i)}" cy="${ptY(v)}" r="3.5"
                   class="ch-halo" style="fill:${chartPaint(color)}" stroke-width="1.5"/>`;
       });
@@ -209,7 +224,7 @@ const Charts = {
     const band = cW / Math.max(1, data.length - 1);
     data.forEach((d, i) => {
       const lines = datasets
-        .map(ds => `${ds.label || 'series'}: ${fmt(ds.values[i] ?? 0)}`)
+        .map(ds => `${ds.label || 'series'}: ${chartKnown(ds.values[i]) ? fmt(ds.values[i]) : 'could not be counted'}`)
         .join('\n');
       svg += `<rect x="${ptX(i) - band / 2}" y="${PAD.top}" width="${band}" height="${cH}"
                 fill="transparent"><title>${esc(d)}\n${esc(lines)}</title></rect>`;
@@ -299,8 +314,8 @@ const Charts = {
     const cW = W - PAD.left - PAD.right;
     const cH = H - PAD.top - PAD.bottom;
 
-    const all = series.flatMap(s => s.values);
-    const mx = Math.max(...all, 1);
+    const all = series.flatMap(s => s.values).filter(chartKnown).map(Number);
+    const mx = chartTop(Math.max(...all, 1));
     const fmt = v => Number(v) >= 1000
       ? (Number(v) / 1000).toFixed(Number(v) >= 10000 ? 0 : 1) + 'K'
       : String(Math.round(Number(v)));
@@ -319,7 +334,8 @@ const Charts = {
 
     labels.forEach((lb, i) => {
       series.forEach((sr, si) => {
-        const v = Number(sr.values[i]) || 0;
+        if (!chartKnown(sr.values[i])) return;
+        const v = Number(sr.values[i]);
         const h = v <= 0 ? 0 : Math.max(1, (v / mx) * cH);
         const x = PAD.left + i * slot + (slot - bw * series.length) / 2 + si * bw;
         const y = PAD.top + cH - h;

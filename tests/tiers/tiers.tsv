@@ -1,4 +1,5 @@
 tier	kind	item	incident
+major	unit	panel_scanner_list	SERV-173/172: a critical finding could sit on page 2; panel cut off at 375 px
 major	unit	account_files	
 major	unit	account_reads_guarded	
 major	unit	account_writes_declared	
@@ -294,7 +295,8 @@ critical	unit	twin_dir_backdoors	16 Dec 2026 prod: 3 missed index.php back doors
 critical	docker	waf-scanblock-real	4.41.1 cand.: shipped limits refused shoppers, Googlebot, CDN /24, the server itself
 critical	unit	verdict_holds_every_engine	16 Dec 2026 prod: restored file taken again by the ClamAV scan an hour later
 critical	unit	logs_never_quarantined	16 Dec 2026 prod: modsec2 logs, awstats, analog cache quarantined
-critical	unit	archive_report_only	16 Dec 2026 prod: whole cPanel backup-*.tar.gz quarantined for a hit inside
+critical	unit	archive_report_only	SERV-56: no automatic path moves an archive, whichever rule hit (prod, 16 Dec 2026: cPanel backups quarantined)
+critical	unit	archive_report_only_monitor	SERV-56: the live monitor's own fallback moves no archive
 critical	unit	vault_kit_anywhere	17 Dec 2026 prod: vault kit on a second site in var/cache, runtime/cache, cache/.sys.ttc
 critical	unit	evidence_never_scanned	17 Dec 2026 prod: 21,621 files of an operator IR folder quarantined
 critical	unit	entry_registry_and_stash	17 Dec 2026 prod: entry-registry shells and a hex-named shell stash only reported for 3 days
@@ -313,6 +315,8 @@ major	unit	walk_swap_race	18 Dec 2026 finding 22/23: folder/link swap hid a fold
 critical	unit	two_signs	SERV-86: confirmed malware reported but left; genuine plugins reported by the same rules
 critical	unit	remote_eval_loader	9-10 Dec 2026 prod: 1.6 KB pages eval a downloaded variable, missed by scan and monitor
 critical	unit	core_rewrite_loop	12 Dec 2026 prod: core index.php repaired 94 and 62 times, reinfected within 24 s each time
+critical	unit	timed_core_rewriter	SERV-63: scan missed 3 of 4 must-use plugins that rewrite index.php every 30 s
+critical	unit	timed_core_rewriter_monitor	SERV-63: monitor missed the same 3 of 4
 critical	unit	lock_htaccess_owner_rules	4.40.1: owner .htaccess with lock + rewrites/410/IP limit quarantined whole
 major	unit	uninstall_reads_db_without_sqlite3	4.41.2: no sqlite3 CLI, uninstall skipped quarantine origin list and said DB lists none
 major	unit	botshield_log_paths	18 Dec 2026: bot shield read no log on AlmaLinux/Rocky (/var/log/httpd), showed 0
@@ -364,6 +368,7 @@ critical	unit	js_syntax_gate	4.42.1: ';' inside an array literal in loadBruteFor
 major	unit	admin_watch_clones	SERV-177: cloned sites raised critical shared-hash alerts with lock advice; attack pattern must stay critical
 major	unit	plain_linux_accounts	SERV-175: plain Linux site owners outside /home were trusted log writers (parity)
 major	unit	dovecot_rip_position	SERV-174: Dovecot rip= could be spoofed through user=<...>; an innocent address blocked
+critical	unit	panel_truth	SERV-167-170: "Web attacks blocked" always 0, inert module switches shown as on, unread shown as none
 critical	unit	protection_summary	panel review H1/H3: "Protected" with monitor stopped, no WAF, no firewall; counters counted non-outcomes
 major	unit	link_protection_plain	SERV-163: link protection always 'off' on plain Apache, 'does not apply' on nginx
 major	unit	cron_debian_layout	SERV-162: Debian/Ubuntu crontabs/<user> never read, cron check still shown as checked
@@ -390,4 +395,8 @@ major	unit	site_logs_pear	SERV-185: the PEAR write check read Apache domlogs onl
 major	unit	log_trust_local_users	4.42.2: MagicSpam daemon (uid 1001) must stay a trusted log writer; accounts and web users never
 critical	unit	http_flood_editor	21 Dec: flood guard firewalled a customer editing their own site; server blocked its own address
 critical	unit	botshield_evidence	21 Dec: Bot Shield firewalled any address for 24 h on one log line, editors and allow list included; dry run named 208, 138 of them SEO crawlers
+critical	unit	site_front	SERV-192: a site's own front proxy firewalled for its visitors' sign-in tries; visitors got 502
+critical	unit	nginx_cache_clear	4.42.2: a removed spam page went on being served from the web cache
+critical	unit	packed_loader_plain_names	4.42.2: a packed spam page before the genuine index.php went unnoticed
 critical	unit	waf_audit_small_disk	Shakaal 4.42.2: rotation copied the whole audit log, filled a small disk and lost the entries
+critical	unit	scan_end_locked	4.42.1 job 12706: 12 h of scanning ended as error on "database is locked", no reason saved

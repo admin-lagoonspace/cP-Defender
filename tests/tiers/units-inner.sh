@@ -6,7 +6,7 @@
 # judges it); NEEDS-LINUX here (we ARE on Linux) is a SKIP, which blocks.
 while read -r item; do
   [[ -z "$item" ]] && continue
-  files=$(ls tests/test_${item}.php tests/test_${item}.py 2>/dev/null)
+  files=$(ls tests/test_${item}.php tests/test_${item}.py tests/private/test_${item}.php tests/private/test_${item}.py 2>/dev/null)
   if [[ -z "$files" ]]; then echo "U $item FAIL 0 0 no file tests/test_${item}.php|.py"; continue; fi
   t0=$(date +%s); res=PASS; note=""; passed=0
   for f in $files; do

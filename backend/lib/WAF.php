@@ -10,6 +10,7 @@ require_once __DIR__ . '/Logger.php';
 // setMode() delegates to it and getMode() reads the mode it records. No
 // cycle: WAFInstaller requires only Database and Logger.
 require_once __DIR__ . '/WAFInstaller.php';
+require_once __DIR__ . '/ProxyRanges.php';
 
 /**
  * ServerScrub — WAF Module
@@ -1043,9 +1044,14 @@ class WAF {
             return ['ip' => $a, 'source' => 'direct', 'chain' => $joined];
         }
 
+        // From the nearest hop outwards, past this network's own proxies. A
+        // hop that is not an address ends the walk: what lies before it was
+        // never vouched for (ProxyRanges::hops()).
         $hop = '';
-        for ($i = count($chain) - 1; $i >= 0; $i--) {
-            if (self::isPublicIp($chain[$i])) { $hop = $chain[$i]; break; }
+        $hops = ProxyRanges::hops((string) ($e['xff'] ?? ''));
+        for ($i = count($hops) - 1; $i >= 0; $i--) {
+            if ($hops[$i] === null) { break; }
+            if (self::isPublicIp($hops[$i])) { $hop = $hops[$i]; break; }
         }
 
         // Cloudflare overwrites CF-Connecting-IP with the visitor address, so

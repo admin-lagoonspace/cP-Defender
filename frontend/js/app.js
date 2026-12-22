@@ -416,6 +416,17 @@ function enfLabel(enf) {
   return (enf && typeof enf.label === 'string') ? enf.label : '';
 }
 
+// The qualifier for a page's own block counts (SERV-169): CSF's TESTING state,
+// or, where no firewall enforces anything, that. A count of blocks on a server
+// with no firewall used to carry no note at all.
+function enfOf(d) {
+  if (enfLabel(d && d.enforcement)) { return d.enforcement; }
+  const e = d && d.enforced;
+  return (e && e.enforced === false)
+    ? { state: 'none', qualified: true, label: String(e.reason || 'not enforced: no firewall found') }
+    : ((d && d.enforcement) || null);
+}
+
 // A small amber line directly under a count of blocks. Removed again when the
 // qualifier no longer applies, so switching TESTING off clears it on reload.
 function enfMark(el, enf) {
@@ -1044,7 +1055,7 @@ function applyTopStatus(sc) {
       return;
     }
     if (pr.protected !== true) {
-      const bad = pr.layers.filter(l => l.state !== 'ok');
+      const bad = protCounted(pr.layers).filter(l => l.state !== 'ok');
       setTopStatus('partial', 'No open threats · ' + bad.length + ' layer' + (bad.length === 1 ? '' : 's') + ' need attention',
                    bad.map(l => l.label + ': ' + l.reason).join('\n'));
       return;
@@ -1199,6 +1210,13 @@ async function refreshDashboard() {
       const el = document.getElementById(id);
       if (el) el.textContent = '—';
     });
+    // The rest of the page kept its last figures, or the markup's zeros.
+    ['dash-bf-24h', 'dash-bf-blocked', 'sb-events'].forEach(id => setText(id, '—'));
+    setText('dash-events-badge', 'not known');
+    const evb = g('dash-events-body');
+    if (evb) { evb.innerHTML = tableNote(6, 'Could not read the events.'); }
+    const brk = g('dash-threat-breakdown');
+    if (brk) { brk.innerHTML = '<div class="dim" style="font-size:.8rem;text-align:center;padding:18px 0">Could not read the findings.</div>'; }
     return;
   }
 
@@ -1217,13 +1235,17 @@ async function refreshDashboard() {
   document.getElementById('stat-files').textContent    = num(sc?.files_scanned);
   // The headline is what is OPEN now; the all-time count is the sub-line
   // (panel review D3). Open is what needs the operator.
+  // No finished scan and nothing on record: nobody looked, so no 0 (SERV-170).
+  const neverScanned = !sc?.last_finished_scan?.finished_at && !Number(sc?.active) && !Number(sc?.total_threats);
   document.getElementById('stat-threats').textContent  = num(sc?.active);
+  if (neverScanned) { setText('stat-threats', '—'); }
   const fwSaved = !!fw?.saved_only;
   document.getElementById('stat-fw').textContent       = num(fw?.blocked_today);
   document.getElementById('stat-waf').textContent      = num(waf?.events_today);
 
   document.getElementById('stat-files-sub').textContent   = 'Total scanned';
-  document.getElementById('stat-threats-sub').textContent = `${num(sc?.total_threats)} found in all`;
+  document.getElementById('stat-threats-sub').textContent = neverScanned
+    ? 'Not checked yet: no scan has finished' : `${num(sc?.total_threats)} found in all`;
   // Saved is not enforced (panel review H4): say so on the card itself.
   document.getElementById('stat-fw-sub').textContent      = fwSaved
     ? `${num(fw?.blocked_ips)} saved, not enforced`
@@ -1233,7 +1255,10 @@ async function refreshDashboard() {
     document.getElementById('stat-fw-sub').title = (fw?.enforced && fw.enforced.reason) || 'No firewall is enforcing these blocks.';
   }
   enfMark(document.getElementById('stat-fw-sub'), fw?.enforcement);
-  document.getElementById('stat-waf-sub').textContent     = 'Today, logged and blocked';
+  // With no engine running, few or no events is not "few attacks".
+  const wafLayer = (State.protection?.layers || []).find(l => l.key === 'waf');
+  document.getElementById('stat-waf-sub').textContent     = wafLayer?.state === 'off'
+    ? 'WAF not running' : 'Today, logged and blocked';
   // On the landing page, because the installer's warning scrolls away and
   // the Brute Force banner only appeared when a block was REFUSED -- and in
   // TESTING mode CSF refuses nothing.
@@ -1243,7 +1268,9 @@ async function refreshDashboard() {
   const sbT = document.getElementById('sb-threats');
   if (sbT) { sbT.textContent = sc?.active || 0; sbT.style.display = sc?.active ? '' : 'none'; }
   const sbE = document.getElementById('sb-events');
-  if (sbE) sbE.textContent = data.events?.filter(e => !eventResolved(e)).length || 0;
+  // The server's count of every open event. The ten rows sent are counted
+  // only where it sends none: the demo, or a backend older than this file.
+  if (sbE) sbE.textContent = num(data.events_unresolved ?? data.events?.filter(e => !eventResolved(e)).length);
 
   /* ── SCANNER STATUS CARD ────────────────────────────────────────────────
    *
@@ -1430,9 +1457,9 @@ async function refreshDashboard() {
   // Brute force counts beside the chart that has always drawn the series.
   const bf = data.bruteforce;
   if (bf) {
-    setText('dash-bf-24h',     fmtNum(bf.attempts_24h || 0));
-    setText('dash-bf-blocked', fmtNum(bf.blocked      || 0));
-    enfMark(g('dash-bf-blocked'), bf.enforcement);
+    setText('dash-bf-24h',     fmtNum(bf.attempts_24h));
+    setText('dash-bf-blocked', fmtNum(bf.blocked));
+    enfMark(g('dash-bf-blocked'), enfOf(bf));
   }
 
   // Timeline chart
@@ -1450,8 +1477,7 @@ async function refreshDashboard() {
 
   // Events table
   renderEventsTable(data.events || [], 'dash-events-body', data.firewall?.enforcement);
-  const unresolved = (data.events || []).filter(e => !eventResolved(e)).length;
-  document.getElementById('dash-events-badge').textContent = `${unresolved} unresolved`;
+  document.getElementById('dash-events-badge').textContent = `${num(data.events_unresolved ?? (data.events || []).filter(e => !eventResolved(e)).length)} unresolved`;
 
   // No sparklines. The four that sat here were hard-coded arrays drawing a
   // rising trend over real values of zero (panel review H2). A trend comes
@@ -1501,6 +1527,16 @@ function evEnfNote(desc, enf, type) {
     ? 'made while CSF’s TESTING state could not be read'
     : 'made while CSF was in TESTING mode';
   return `<div class="dim" style="font-size:.66rem;font-weight:400">${esc(then)}</div>`;
+}
+
+// One full-width line in a table: why it has no rows.
+function tableNote(cols, text) {
+  return `<tr><td colspan="${Number(cols)}" style="text-align:center;color:var(--txt3);padding:24px">${esc(text)}</td></tr>`;
+}
+
+// Why a list is empty because it could not be read, or '' when it was read.
+function readFailure(res) {
+  return (res && res.success) ? '' : 'Could not be read: ' + String((res && (res.detail || res.error)) || 'no answer from the server');
 }
 
 function renderEventsTable(events, tbodyId, enf) {
@@ -2250,10 +2286,11 @@ async function showScanThreats(jobId, ev) {
     ignored:     ['Marked not malware', 'var(--txt2)'],
     restored:    ['Restored',    'var(--txt2)'],
     active:      ['Still on disk — no action taken', 'var(--red)'],
+    reported:    ['Reported, not moved', 'var(--amber)'],
   };
 
   list.innerHTML = rows.map(t => {
-    const st = String(t.status || 'active').toLowerCase();
+    const st = reportedOnly(t) ? 'reported' : String(t.status || 'active').toLowerCase();
     const [what, colour] = WHAT[st] || [st || 'unknown', 'var(--txt2)'];
     const sev = String(t.severity || '').toLowerCase();
     const sevCol = (sev === 'critical' || sev === 'high') ? 'var(--red)'
@@ -2275,7 +2312,7 @@ async function showScanThreats(jobId, ev) {
       // claim the operator cannot check.
       + (t.action_taken
           ? '<div class="dim" style="font-size:.74rem;margin-top:8px">Action: '
-            + esc(t.action_taken) + '</div>'
+            + esc(t.action_taken) + (reportedOnly(t) && t.detail ? '<br>' + esc(t.detail) : '') + '</div>'
           : '')
       + coreNote(t, false)
       + (t.hash
@@ -2493,6 +2530,15 @@ async function loadThreats() {
   const tbody = document.getElementById('threats-body');
   if (!tbody) return;
 
+  // A list that could not be read is not an empty one: this went on to say
+  // "No threats found" and "0 open", and cleared the sidebar's count.
+  if (!res?.success) {
+    tbody.innerHTML = tableNote(10, readFailure(res));
+    const cbBad = g('threat-count-badge');
+    if (cbBad) { cbBad.textContent = 'not known'; cbBad.className = 'badge badge-gray'; cbBad.title = ''; }
+    return;
+  }
+
   const threats = res?.data || [];
 
   // OUTSTANDING findings, not rows on screen.
@@ -2529,7 +2575,7 @@ async function loadThreats() {
         note.textContent = res?.meta?.capped
           // Showing a prefix and calling it everything is the one thing "All"
           // must never do.
-          ? `Showing the newest ${threats.length} of ${total} — too many to show at once`
+          ? `Showing the first ${threats.length} of ${total}, worst first — too many to show at once`
           : `Showing all ${total}`;
       } else {
         const from = total ? ThreatsPage.offset + 1 : 0;
@@ -2574,14 +2620,27 @@ async function loadThreats() {
   // and the attempt is what broke the exclude button.
   State.threatPaths = {};
   State.threatCore  = {};
+  State.threatOpen  = {};
+  State.threatArchive = {};
   threats.forEach(t => {
     const tid = Number(t.id);
     if (tid) State.threatPaths[tid] = t.file_path || '';
+    if (tid) State.threatOpen[tid] = t.status === 'active';
+    if (tid) State.threatArchive[tid] = t.archive === true;
     if (tid && t.core) State.threatCore[tid] = t.core;
   });
 
   if (!threats.length) {
-    tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--txt3);padding:28px">No threats found. Run a scan to check your server.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--txt3);padding:28px">Nothing to show here. <span id="threats-never"></span></td></tr>';
+    // Whether that is a result depends on whether anything was ever scanned.
+    if (!filter && !ThreatsPage.offset && !Demo.active) {
+      const st = await API.scanStats().catch(() => null);
+      const ls = st?.success ? st.data?.last_finished_scan : null;
+      setText('threats-never', !st?.success ? ''
+        : (ls?.finished_at ? 'No findings on record; the last scan finished ' + reltime(ls.finished_at) + '.'
+                           : 'Not checked yet: no scan has finished on this server.'));
+      if (st?.success && !ls?.finished_at && !outstanding) { setText('threat-count-badge', 'not checked'); }
+    }
     const masterEmpty = document.getElementById('threat-check-all');
     if (masterEmpty) { masterEmpty.checked = false; masterEmpty.indeterminate = false; }
     updateBulkBar();
@@ -2593,10 +2652,10 @@ async function loadThreats() {
   // raw into innerHTML made the threats table an XSS sink in the dashboard of
   // a security product. The View button reads such a file deliberately, which
   // makes getting this right more important, not less.
-  // Worst first, then newest (panel review S2). Within this page only: a
-  // server-side order=severity would sort across pages (asked of Wasooli).
+  // Open first, worst first, then newest, as the server orders every page
+  // (order=severity). Sorting here alone left a critical on page 2 (SERV-173).
   const SEV_RANK = { critical: 0, high: 1, medium: 2, low: 3 };
-  threats.sort((a, b) => ((SEV_RANK[a.severity] ?? 4) - (SEV_RANK[b.severity] ?? 4))
+  threats.sort((a, b) => ((b.status === 'active') - (a.status === 'active')) || ((SEV_RANK[a.severity] ?? 4) - (SEV_RANK[b.severity] ?? 4))
                       || (Number(b.detected_at) || 0) - (Number(a.detected_at) || 0));
   tbody.innerHTML = threats.map(t => {
     const path  = String(t.file_path || '');
@@ -2642,9 +2701,10 @@ async function loadThreats() {
       <td class="dim">${fmtBytes(t.size || 0)}</td>
       <td class="dim">${reltime(t.detected_at)}${t.seen && Number(t.seen.times) > 1
         ? `<div class="dim" style="font-size:.7rem" title="first seen ${esc(reltime(t.seen.first))}">seen ${Number(t.seen.times)} times</div>` : ''}</td>
-      <td>${threatStatusBadge(t.status)}${t.status === 'quarantined' && t.restore_refused
+      <td>${threatStatusBadge(t.status)}${reportedOnly(t)
+        ? `<div class="dim" style="font-size:.7rem" title="${esc(t.detail || '')}">Reported, not moved</div>` : ''}${t.status === 'quarantined' && t.restore_refused
         ? `<div class="dim" style="max-width:220px;white-space:normal;font-size:.7rem">Kept, not restored: ${esc(t.restore_refused)}</div>` : ''}${t.status === 'quarantined'
-        ? `<div class="dim" style="font-size:.7rem">${quarDeadlineText(t)}</div>` : ''}</td>
+        ? `<div class="dim" style="font-size:.7rem">${Number(t.quarantined_at) > 0 ? 'Quarantined ' + esc(new Date(Number(t.quarantined_at) * 1000).toLocaleDateString()) + '<br>' : ''}${quarDeadlineText(t)}</div>` : ''}</td>
       <td style="white-space:nowrap">
         <button class="btn btn-ghost btn-xs" onclick="viewThreatFile(${id})"
                 title="View contents (does not run the file)" aria-label="View contents of ${esc(short)}">👁</button>
@@ -2674,15 +2734,20 @@ async function loadThreats() {
   updateBulkBar();
 }
 
-/* A path from the account's home down, so the part that tells two findings
- * apart is not cut off; the home prefix is shown dimmed. Wraps, never clips
- * (panel review S3). Escaped: a file name is attacker-controlled. */
+/* The full path, the home prefix dimmed. Wraps, never clips. It showed "~/"
+ * for the home, and the real one only on hover, which a phone does not have;
+ * for a quarantined file this is where Restore puts it (SERV-173). Escaped: a file name is attacker-controlled. */
 function threatPathHtml(path, user) {
   const m = /^(\/home\d*\/[^/]+\/)(.*)$/.exec(path);
   if (m && (!user || m[1].endsWith('/' + user + '/'))) {
-    return '<span class="path-home">~/</span>' + esc(m[2]);
+    return '<span class="path-home">' + esc(m[1]) + '</span>' + esc(m[2]);
   }
   return esc(path);
+}
+
+/* Found, and left where it is on purpose: Scanner::FLAGGED_ONLY. */
+function reportedOnly(t) {
+  return t.status === 'active' && String(t.action_taken || '').startsWith('flagged: report only');
 }
 
 function threatStatusBadge(status) {
@@ -2808,6 +2873,10 @@ async function actOnThreat(id, action) {
 }
 
 async function quarantineThreat(id) {
+  // Nothing moves an archive by itself (SERV-56), so say what moving it does.
+  if ((State.threatArchive || {})[id] && !await uiConfirm({ title: 'Quarantine this archive?',
+      body: esc(State.threatPaths?.[id] || '') + '<br><br>It may be a customer\'s whole backup. The whole archive is moved into quarantine, not only what was found in it. It can be restored.',
+      ok: 'Quarantine' })) return;
   const res = await actOnThreat(id, 'quarantine');
   if (!res) return;
   if (res.success) { toast('File quarantined', 'success'); loadThreats(); return; }
@@ -2880,10 +2949,12 @@ function renderFwEnforcement(d) {
   const box = g('fw-enforce-notice');
   if (box) {
     if (savedOnly) {
-      box.innerHTML = '<strong>Firewall rules are not enforced.</strong> '
-        + esc(String((enf && enf.reason) || 'No firewall is applying them.').replace(/^not enforced:\s*/i, '').replace(/^./, c => c.toUpperCase())) + '.'
+      // "not verified" is not "not enforced": say which it is.
+      const unsure = /^not verified/i.test(String((enf && enf.reason) || ''));
+      box.innerHTML = '<strong>' + (unsure ? 'Whether these firewall rules are enforced is not known.' : 'Firewall rules are not enforced.') + '</strong> '
+        + esc(String((enf && enf.reason) || 'No firewall is applying them.').replace(/^not (enforced|verified):\s*/i, '').replace(/^./, c => c.toUpperCase())) + '.'
         + ' The ' + fmtNum(d.active_rules) + ' rule(s) and ' + fmtNum(d.blocked_ips)
-        + ' blocked address(es) below are saved, not active.';
+        + ' blocked address(es) below are saved' + (unsure ? '.' : ', not active.');
       box.classList.remove('hidden');
     } else {
       box.classList.add('hidden');
@@ -2916,9 +2987,9 @@ async function loadFirewallStages() {
     : await API.fwStats().catch(() => null);
 
   if (stats?.success) {
-    document.getElementById('fw-stat-rules').textContent   = fmtNum(stats.data?.active_rules || 0);
-    document.getElementById('fw-stat-blocked').textContent = fmtNum(stats.data?.blocked_ips  || 0);
-    document.getElementById('fw-stat-today').textContent   = fmtNum(stats.data?.blocked_today || 0);
+    document.getElementById('fw-stat-rules').textContent   = fmtNum(stats.data?.active_rules);
+    document.getElementById('fw-stat-blocked').textContent = fmtNum(stats.data?.blocked_ips);
+    document.getElementById('fw-stat-today').textContent   = fmtNum(stats.data?.blocked_today);
     enfMark(g('fw-stat-blocked'), stats.data?.enforcement);
     enfMark(g('fw-stat-today'),   stats.data?.enforcement);
     // "iptables active" was printed unconditionally -- including when the
@@ -2956,7 +3027,9 @@ async function loadFirewallStages() {
     : await API.fwBlocked().catch(() => null);
 
   const recentEl = document.getElementById('fw-recent-blocked');
-  if (recentEl && blocked?.data?.length) {
+  if (recentEl && !blocked?.success) {
+    recentEl.innerHTML = '<div class="dim" style="font-size:.78rem">' + esc(readFailure(blocked)) + '</div>';
+  } else if (recentEl && blocked?.data?.length) {
     recentEl.innerHTML = blocked.data.slice(0, 8).map(b => `
       <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border)">
         <span style="min-width:0">
@@ -3500,10 +3573,13 @@ async function loadWAF() {
     API.wafCats(),
   ]);
 
-  if (stats?.success) {
+  if (!stats?.success) {
+    ['waf-stat-total', 'waf-stat-today', 'waf-stat-top-rule'].forEach(id => setText(id, '—'));
+    setText('waf-stat-mode', 'Unknown');
+  } else {
     const d = stats.data;
-    document.getElementById('waf-stat-total').textContent    = fmtNum(d.total_events || 0);
-    document.getElementById('waf-stat-today').textContent    = fmtNum(d.events_today || 0);
+    document.getElementById('waf-stat-total').textContent    = fmtNum(d.total_events);
+    document.getElementById('waf-stat-today').textContent    = fmtNum(d.events_today);
     document.getElementById('waf-stat-top-rule').textContent = d.top_rules?.[0]?.rule_id || '—';
     /* THE TILE WAS THE WORD "On", HARD-CODED. It read nothing, so it said
      * "On" while the engine below it said "detectiononly" -- and it would
@@ -3632,6 +3708,13 @@ async function loadWAFEvents() {
 
   const tbody = document.getElementById('waf-events-body');
   if (!tbody) return;
+
+  if (!res?.success) {
+    tbody.innerHTML = tableNote(7, readFailure(res));
+    WafPage.total = 0;
+    botPagerNote('wafEvents', WafPage, 0);
+    return;
+  }
 
   // The response used to be a bare array and is now an items-plus-total
   // object. Both shapes are
@@ -3823,7 +3906,10 @@ async function setWAFMode() {
 // The line under a headline figure that says what it is made of.
 function ovCardNote(c) {
   if (c.key === 'waf' && Number.isFinite(Number(c.logged)) && c.logged !== null) {
-    return `<div class="dim" style="font-size:.68rem;margin-top:2px">${fmtNum(Number(c.logged))} more logged, not blocked</div>`;
+    // "Logged, not blocked" only where the log says so.
+    const unk = Number(c.unknown) || 0;
+    return `<div class="dim" style="font-size:.68rem;margin-top:2px">${fmtNum(Math.max(0, Number(c.logged) - unk))} more logged, not blocked${
+      unk ? ' · ' + fmtNum(unk) + ' with no outcome recorded' : ''}</div>`;
   }
   if (c.key === 'blocked' && c.enforced === false) {
     return `<div style="font-size:.68rem;color:var(--amber);margin-top:2px">${fmtNum(c.saved)} saved, none enforced</div>`;
@@ -3877,7 +3963,7 @@ async function loadOverview() {
           <div style="flex:1;min-width:0">
             <div style="display:flex;align-items:baseline;gap:9px;flex-wrap:wrap">
               <div style="font-size:1.9rem;font-weight:800;letter-spacing:-.02em">${fmtNum(c.value)}</div>
-              ${ovDelta(c.delta)}
+              ${c.value === null || c.value === undefined ? '' : ovDelta(c.delta)}
             </div>
             <div class="dim" style="font-size:.76rem;margin-top:2px">${esc(c.label)}</div>
             ${ovCardNote(c)}
@@ -3903,7 +3989,10 @@ async function loadOverview() {
   const total = slices.reduce((a, s) => a + (s.value ?? 0), 0);
   const donut = document.getElementById('ov-donut');
   if (donut && typeof Charts !== 'undefined' && Charts.donut) {
-    Charts.donut(donut, slices, { value: fmtNum(total), caption: `last ${d.days} days` });
+    // Nothing counted is not a total of nothing.
+    const known = slices.some(x => x.value !== null && x.value !== undefined);
+    Charts.donut(donut, slices, { value: known ? fmtNum(total) : '\u2014',
+                                  caption: known ? `last ${d.days} days` : 'could not be counted' });
   }
   const legend = document.getElementById('ov-donut-legend');
   if (legend) {
@@ -3957,6 +4046,9 @@ async function loadOverview() {
       [{ values: d.series.waf, color: 'var(--c-waf)', label: 'Web attacks' }]);
   }
   const thChart = document.getElementById('ov-threat-chart');
+  // The series is what was quarantined or deleted, as on the card above it.
+  const thTitle = thChart?.closest('.card')?.querySelector('.card-title');
+  if (thTitle) { thTitle.textContent = `Threats stopped and failed logins — ${d.days} days`; }
   if (thChart && typeof Charts !== 'undefined' && Charts.bars) {
     Charts.bars(thChart, d.series.labels, [
       { values: d.series.threats, color: 'var(--c-malware)', label: 'Malware' },
@@ -3981,7 +4073,7 @@ async function loadOverview() {
         <span>${esc(r.label)}${r.qualifier
           ? `<div style="font-size:.68rem;color:var(--amber);margin-top:2px">${esc(r.qualifier)}</div>` : ''}</span>
         ${unknown
-          ? `<span class="dim" style="font-size:.78rem">Not checked yet</span>`
+          ? `<span class="dim" style="font-size:.78rem">${r.checked === false ? 'Not checked yet' : 'Could not be counted'}</span>`
           : `<span style="font-weight:800;font-size:1.05rem;
                      color:${r.value > 0 ? 'var(--amber)' : 'var(--txt2)'}">${fmtNum(r.value)}</span>`}
       </button>`; }).join('');
@@ -4007,7 +4099,9 @@ function renderOverviewAlerts() {
       ? 'CSF is in TESTING mode, so no block is enforced. ' + (enf.fix || '')
       : enf.message || 'CSF’s TESTING state could not be read', 'firewall');
   }
-  if (State.lastDash?.firewall && State.lastDash.firewall.active_rules === 0) {
+  // Our own list being empty says nothing while CSF, say, enforces its rules.
+  if (State.lastDash?.firewall && State.lastDash.firewall.active_rules === 0
+      && State.lastDash.firewall.enforced?.enforced !== true) {
     push('red', 'No firewall rules are active', 'firewall');
   }
   if (State.lastMonitor && !State.lastMonitor.running) {
@@ -4030,7 +4124,7 @@ function renderOverviewAlerts() {
   // and the Protection card cannot disagree (panel review H8). The monitor is
   // already covered above with its own wording.
   const seen = new Set(items.map(i => i.page));
-  (State.protection?.layers || []).forEach(l => {
+  protCounted(State.protection?.layers).forEach(l => {
     if (l.state === 'ok') { return; }
     const page = PROT_PAGES[l.key] || 'dashboard';
     if (l.key === 'monitor' && seen.has('monitor')) { return; }
@@ -4073,17 +4167,17 @@ async function loadBruteForce() {
 
   const d = statsRes?.data;
   if (d) {
-    setText('bf-24h',       fmtNum(d.attempts_24h || 0));
-    setText('bf-7d',        fmtNum(d.attempts_7d  || 0));
-    setText('bf-offenders', fmtNum(d.offenders    || 0));
-    setText('bf-blocked',   fmtNum(d.blocked      || 0));
-    enfMark(g('bf-blocked'), d.enforcement);
+    setText('bf-24h',       fmtNum(d.attempts_24h));
+    setText('bf-7d',        fmtNum(d.attempts_7d));
+    setText('bf-offenders', fmtNum(d.offenders));
+    setText('bf-blocked',   fmtNum(d.blocked));
+    enfMark(g('bf-blocked'), enfOf(d));
 
     const state = document.getElementById('bf-state');
     if (state) {
       // "blocking automatically" is a claim about the firewall, so it carries
       // the same qualifier as the blocks themselves.
-      const q = enfLabel(d.enforcement);
+      const q = enfLabel(enfOf(d));
       state.textContent = d.enabled
         ? (d.auto_block
             ? 'detecting and blocking automatically' + (q ? ' (' + q + ')' : '')
@@ -4112,7 +4206,7 @@ async function loadBruteForce() {
     // Kept for the banner, which must be able to say "CSF is in TESTING mode"
     // without re-fetching.
     State.bfCsf = d.csf || {};
-    State.bfEnf = d.enforcement || null;
+    State.bfEnf = enfOf(d);
 
     // Say plainly what else is defending this box. The panel used to imply it
     // was the only thing between the server and the internet, which on a
@@ -4195,7 +4289,13 @@ async function loadBruteForce() {
   const tb = document.getElementById('bf-offenders-body');
   if (tb) {
     const rows = offRes?.data || [];
-    if (!rows.length) {
+    // No firewall at all: every "Blocked" below is a saved row, and says so.
+    if (enfLabel(State.bfEnf)) {
+      rows.forEach(r => { if (Number(r.blocked) && !r.enforcement) { r.enforcement = State.bfEnf; } });
+    }
+    if (!offRes?.success) {
+      tb.innerHTML = tableNote(7, readFailure(offRes));
+    } else if (!rows.length) {
       tb.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--txt3);padding:22px">'
         + 'No offending addresses. Either nothing has crossed the threshold, or no '
         + 'authentication log could be read — the Log sources panel below says which.</td></tr>';
@@ -4632,7 +4732,7 @@ async function loadBotBlocked() {
 
   if (!rows.length) {
     tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--txt3);'
-                    + 'padding:20px">No blocked bots. Click "Analyze Logs".</td></tr>';
+                    + 'padding:20px">' + esc(readFailure(res) || 'No blocked bots. Click "Analyze Logs".') + '</td></tr>';
     botPagerNote('botBlocked', BotPage.blocked, 0);
     return;
   }
@@ -4673,7 +4773,7 @@ async function loadBotEvents() {
 
   if (!rows.length) {
     tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--txt3);'
-                    + 'padding:20px">No events yet</td></tr>';
+                    + 'padding:20px">' + esc(readFailure(res) || 'No events yet') + '</td></tr>';
     botPagerNote('botEvents', BotPage.events, 0);
     return;
   }
@@ -4728,8 +4828,8 @@ async function loadHttpFlood() {
   set('hf-blocksecs', d.block_secs || 3600);
 
   // Kept for hfAnalyse(), whose "will block" column is the same claim.
-  State.hfEnf = d.enforcement || null;
-  const q = enfLabel(d.enforcement);
+  State.hfEnf = enfOf(d);
+  const q = enfLabel(State.hfEnf);
 
   const st = g('hf-state');
   if (st) {
@@ -4938,11 +5038,13 @@ function mqFilters(refresh) {
 async function loadMailQueue() {
   const r = await API.mqSummary();
   const d = (r && r.data) || {};
-  setText('mq-stat-total',  fmtNum(d.total || 0));
-  setText('mq-stat-in',     fmtNum(d.inbound || 0));
-  setText('mq-stat-out',    fmtNum(d.outbound || 0));
-  setText('mq-stat-frozen', fmtNum(d.frozen || 0));
-  setText('mq-stat-bounce', (d.bounce || 0) + ' bounce(s)');
+  // A queue that could not be read is not an empty queue.
+  const mqRead = !!(r && r.success) && !d.error;
+  setText('mq-stat-total',  mqRead ? fmtNum(d.total)    : 'unknown');
+  setText('mq-stat-in',     mqRead ? fmtNum(d.inbound)  : '—');
+  setText('mq-stat-out',    mqRead ? fmtNum(d.outbound) : '—');
+  setText('mq-stat-frozen', mqRead ? fmtNum(d.frozen)   : '—');
+  setText('mq-stat-bounce', mqRead ? fmtNum(d.bounce) + ' bounce(s)' : (d.error || 'could not be read'));
   setText('mq-stat-oldest', d.oldest_mins
     ? 'oldest ' + mqAge(d.oldest_mins) : ' ');
 
@@ -5355,6 +5457,7 @@ async function loadFlaggedAttachments() {
   const r = await API.mgFlagged();
   const rows = (r && r.data) || [];
   State.flaggedRows = rows;
+  if (!r || !r.success) { tb.innerHTML = tableNote(8, readFailure(r)); return; }
   if (!rows.length) {
     tb.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--txt3);'
                  + 'padding:20px">Nothing flagged.</td></tr>';
@@ -5575,8 +5678,9 @@ async function checkIP() {
 
 async function blockIPDirect(ip) {
   const res = Demo.active ? { success: true } : await API.fwBlockIP(ip, 'IP Reputation: High risk', false);
-  if (res?.success) toast(`${ip} blocked`, 'success');
-  else toast('Block failed', 'error');
+  const q = enfLabel(res?.enforcement);
+  if (res?.success) toast(q ? `${ip} added to the firewall, ${q}` : `${ip} blocked`, q ? 'warn' : 'success');
+  else toast('Block failed' + (res?.error ? ': ' + res.error : ''), 'error');
 }
 
 async function loadTopAttackers() {
@@ -5584,6 +5688,7 @@ async function loadTopAttackers() {
   const tbody = document.getElementById('iprep-table-body');
   if (!tbody) return;
 
+  if (!res?.success) { tbody.innerHTML = tableNote(7, readFailure(res)); return; }
   const data = res?.data || [];
   if (!data.length) {
     tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--txt3);padding:24px">No data yet — IP reputation requires incoming events.</td></tr>';
@@ -5623,10 +5728,11 @@ async function loadEvents() {
     : await API.events(sev);
 
   const tbody = document.getElementById('events-body');
-  if (tbody) renderEventsTable(res?.data || [], 'events-body');
+  if (tbody && !res?.success) { tbody.innerHTML = tableNote(8, readFailure(res)); updateEventBulkBar(); }
+  else if (tbody) renderEventsTable(res?.data || [], 'events-body');
 
   const badge = document.getElementById('events-unresolved-badge');
-  if (badge) badge.textContent = `${res?.unresolved || 0} unresolved`;
+  if (badge) badge.textContent = res?.success ? `${fmtNum(res.unresolved)} unresolved` : 'not known';
 }
 
 async function resolveEvent(id) {
@@ -5854,9 +5960,10 @@ async function loadSettings() {
   const txt = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
   txt('sig-last-update',  ts(d.sig_last_update));
   txt('iprep-last-run',   ts(d.iprep_last_run));
-  txt('iprep-last-count', d.iprep_last_count || '0');
+  // No count from a check that never ran.
+  txt('iprep-last-count', +d.iprep_last_run ? (d.iprep_last_count || '0') : '—');
   txt('rootkit-last-run',      ts(d.rootkit_last_run));
-  txt('rootkit-last-findings', d.rootkit_last_findings || '0');
+  txt('rootkit-last-findings', +d.rootkit_last_run ? (d.rootkit_last_findings || '0') : '—');
 
   syncScheduleFields();
   chk('set-auto-quar',     d.auto_quarantine);
@@ -5877,10 +5984,10 @@ async function loadSettings() {
   set('set-php-disable',   d.php_disable_funcs);
   set('set-rate-ssh',      d.rate_limit_ssh);
   set('set-rate-http',     d.rate_limit_http);
-  chk('set-fw-enabled',    d.firewall_enabled);
-  chk('set-waf-enabled',   d.waf_enabled);
-  chk('set-bot-enabled',   d.bot_shield_enabled);
-  chk('set-iprep-enabled', d.ip_rep_enabled);
+  // The one module switch that code obeys (BotShield::enabled(), since 4.42.2).
+  const botSwitch = g('set-bot-enabled');
+  if (botSwitch) { botSwitch.checked = String(d.bot_shield_enabled ?? '1') !== '0'; }
+  renderModuleStates(d);
 
   // CPU slider
   const cpuVal = parseInt(d.cpu_limit_percent || '50', 10);
@@ -5890,6 +5997,55 @@ async function loadSettings() {
   // Poll interval selector
   const pollVal = parseInt(d.rt_poll_interval || '300', 10);
   selectPollInterval([60, 300, 900].includes(pollVal) ? pollVal : 300);
+}
+
+/* Module Status (SERV-169). These were four switches, on by default, that no
+ * code obeyed: a server with no firewall and no WAF showed both "on", and
+ * switching one off stopped nothing. Each row now shows the module's measured
+ * state, and why; the page it opens is where it is really switched. Bot Shield
+ * obeys its switch since 4.42.2, so it keeps it, beside the state. */
+async function renderModuleStates(d) {
+  const [pr, bot] = Demo.active ? [null, null] : await Promise.all([
+    loadProtection(), API.botStats().catch(() => null)]);
+  const layer = k => {
+    const l = ((pr && pr.layers) || []).find(x => x.key === k);
+    return l ? [l.state === 'ok' ? 'badge-green' : (l.state === 'unknown' ? 'badge-gray' : 'badge-amber'),
+                PROT_WORDS[l.state] || PROT_WORDS.unknown, l.reason || '']
+             : ['badge-gray', 'Not confirmed', 'The server did not report on it.'];
+  };
+  const b = bot && bot.success ? bot.data : null;
+  const never = !Number(d.iprep_last_run);
+  const rows = {
+    'set-fw-enabled':  ['firewall', layer('firewall')],
+    'set-waf-enabled': ['waf', layer('waf')],
+    'set-bot-enabled': ['botshield', !b ? ['badge-gray', 'Not confirmed', 'Its state could not be read.']
+      : b.enabled === false ? ['badge-gray', 'Off', 'Switched off here: bots are not watched.']
+      : b.log_missing ? ['badge-amber', 'Not watching', 'No access log could be read.']
+      : !b.log_file ? ['badge-gray', 'Not checked yet', 'It has not read an access log yet.']
+      : b.log_empty ? ['badge-amber', 'Read nothing', 'The access log it read is empty.']
+      : ['badge-green', 'Watching', fmtNum(b.requests_analyzed) + ' log entries in the last pass.']],
+    'set-iprep-enabled': ['iprep', never ? ['badge-gray', 'Not run yet', 'No reputation check has run.']
+      : ['badge-gray', 'Ran', 'Last check ' + reltime(Number(d.iprep_last_run)) + '.']],
+  };
+  Object.keys(rows).forEach(id => {
+    const [page, [cls, word, why]] = rows[id];
+    let slot = g(id + '-state');
+    if (!slot) {
+      const sw = g(id)?.closest('label');
+      if (!sw) { return; }
+      slot = document.createElement('div');
+      slot.id = id + '-state';
+      slot.style.cssText = 'text-align:right;max-width:65%';
+      if (id === 'set-bot-enabled') {
+        slot.style.margin = '0 12px 0 auto';
+        sw.before(slot);
+      } else {
+        sw.replaceWith(slot);
+      }
+    }
+    slot.innerHTML = `<button type="button" class="badge ${cls}" style="border:0;cursor:pointer" onclick="openPage(${jsArg(page)})">${esc(word)}</button>`
+      + `<div class="dim" style="font-size:.7rem;margin-top:3px">${esc(why)}</div>`;
+  });
 }
 
 // ── Stop reinfection automatically (SERV-45) ────────────────────────────────
@@ -6095,11 +6251,8 @@ async function saveSettings() {
     php_disable_funcs:  g('set-php-disable')?.value,
     rate_limit_ssh:     g('set-rate-ssh')?.value,
     rate_limit_http:    g('set-rate-http')?.value,
-    firewall_enabled:   g('set-fw-enabled')?.checked ? '1' : '0',
-    waf_enabled:        g('set-waf-enabled')?.checked ? '1' : '0',
     // Obeyed since 4.42.2: with no switch on the page, send nothing, not "off".
     bot_shield_enabled: g('set-bot-enabled') ? (g('set-bot-enabled').checked ? '1' : '0') : undefined,
-    ip_rep_enabled:     g('set-iprep-enabled')?.checked ? '1' : '0',
     cpu_limit_percent:  g('set-cpu-limit')?.value || '50',
     rt_poll_interval:   document.querySelector('input[name="rt_poll_interval"]:checked')?.value || '300',
   };
@@ -6393,9 +6546,9 @@ async function loadMonitorStats() {
   const rtEngine = document.getElementById('rt-engine');
   if (rtEngine) rtEngine.textContent = d.engine || 'polling';
 
-  setText('rt-files-checked',  fmtNum(d.files_checked || 0));
-  setText('rt-detections-24h', d.detections_24h || 0);
-  setText('rt-detections-all', d.detections_all  || 0);
+  setText('rt-files-checked',  fmtNum(d.files_checked));
+  setText('rt-detections-24h', fmtNum(d.detections_24h));
+  setText('rt-detections-all', fmtNum(d.detections_all));
 
   const toggleBtn = document.getElementById('rt-toggle-btn');
   if (toggleBtn) {
@@ -6460,9 +6613,9 @@ async function loadMonitor() {
 
   setText('mon-engine',  d.engine || 'polling');
   setText('mon-pid',     d.pid    || '—');
-  setText('mon-files',   fmtNum(d.files_checked || 0));
-  setText('mon-det-24h', d.detections_24h || 0);
-  setText('mon-det-all', d.detections_all  || 0);
+  setText('mon-files',   fmtNum(d.files_checked));
+  setText('mon-det-24h', fmtNum(d.detections_24h));
+  setText('mon-det-all', fmtNum(d.detections_all));
 
   const pathsList = document.getElementById('mon-paths-list');
   if (pathsList) {
@@ -7083,7 +7236,8 @@ async function loadMonitorDetections() {
   if (!tbody || !res?.success) return;
   const rows = res.data || [];
   tbody.innerHTML = rows.length === 0
-    ? '<tr><td colspan="5" style="text-align:center;color:var(--txt3);padding:24px">No real-time detections</td></tr>'
+    ? '<tr><td colspan="5" style="text-align:center;color:var(--txt3);padding:24px">' + (State.lastMonitor && !State.lastMonitor.running
+        ? 'No detections on record. The monitor is stopped, so nothing is being checked now.' : 'No real-time detections') + '</td></tr>'
     : rows.map(r =>
         '<tr>' +
         '<td>' + sevBadge(r.severity) + '</td>' +
@@ -7477,21 +7631,24 @@ async function loadBotShield() {
   ]);
   if (statsRes?.success) {
     const d = statsRes.data;
-    document.getElementById('bot-stat-today').textContent    = fmtNum(d?.bots_blocked_today || 0);
-    document.getElementById('bot-stat-total').textContent    = fmtNum(d?.total_blocked || 0);
-    enfMark(g('bot-stat-today'), d?.enforcement);
-    enfMark(g('bot-stat-total'), d?.enforcement);
+    document.getElementById('bot-stat-today').textContent    = fmtNum(d?.bots_blocked_today);
+    document.getElementById('bot-stat-total').textContent    = fmtNum(d?.total_blocked);
+    enfMark(g('bot-stat-today'), enfOf(d));
+    enfMark(g('bot-stat-total'), enfOf(d));
     document.getElementById('bot-stat-white').textContent    = fmtNum(d?.whitelisted || 0);
     const an = document.getElementById('bot-stat-analyzed');
     // SERV-118: with no readable access log, 0 means "not watched", never "no bots".
     // Finding 36: a log that held nothing is amber, not a green zero.
-    an.textContent = d?.log_missing ? 'No log' : fmtNum(d?.requests_analyzed || 0);
+    // No log_file and not log_missing: never looked. Not a green zero.
+    const neverRead = !Demo.active && !d?.log_missing && !d?.log_file;
+    an.textContent = d?.log_missing ? 'No log' : neverRead ? '—' : fmtNum(d?.requests_analyzed);
     const sub = an.parentElement?.querySelector('.stat-sub');
     if (sub) {
       sub.textContent = d?.log_missing ? 'No access log readable: bots are not watched'
                       : d?.log_empty   ? 'No log entries read: ' + (d.log_file || 'the log') + ' is empty'
+                      : neverRead      ? 'Not checked yet: no access log has been read'
                       : 'Log entries scanned';
-      sub.style.color = d?.log_missing ? 'var(--red)' : d?.log_empty ? 'var(--amber)' : 'var(--green)';
+      sub.style.color = d?.log_missing ? 'var(--red)' : d?.log_empty ? 'var(--amber)' : neverRead ? 'var(--amber)' : 'var(--green)';
     }
   }
   if (statsRes?.success && statsRes.data?.enabled === false) {
@@ -7574,11 +7731,13 @@ async function loadCMSGuard() {
     // found. The demo shape and the real shape had drifted apart, and only the
     // demo was ever looked at. Both are accepted now; test_cmsguard.php asserts
     // the real one exists.
-    const total = d?.total_installs ?? d?.total ?? 0;
-    document.getElementById('cms-stat-total').textContent    = fmtNum(total);
-    document.getElementById('cms-stat-outdated').textContent = fmtNum(d?.outdated || 0);
-    document.getElementById('cms-stat-issues').textContent   = fmtNum(d?.installs_with_issues || 0);
-    document.getElementById('cms-stat-wp').textContent       = fmtNum(d?.wordpress || 0);
+    const total = d?.total_installs ?? d?.total;
+    // Before the first discovery there is nothing to count: a dash, not 0.
+    const cnt = v => (d?.ever_scanned === false && !Number(total) ? '—' : fmtNum(v));
+    document.getElementById('cms-stat-total').textContent    = cnt(total);
+    document.getElementById('cms-stat-outdated').textContent = cnt(d?.outdated);
+    document.getElementById('cms-stat-issues').textContent   = cnt(d?.installs_with_issues);
+    document.getElementById('cms-stat-wp').textContent       = cnt(d?.wordpress);
   }
 
   const installs = installsRes?.data || [];
@@ -7592,7 +7751,9 @@ async function loadCMSGuard() {
     // WordPress on it showing "0 websites" reads as a broken product; saying no
     // scan has run reads as a next step.
     const everScanned = statsRes?.data?.ever_scanned;
-    const msg = everScanned
+    const msg = (!installsRes?.success || !statsRes?.success)
+      ? readFailure(installsRes?.success ? statsRes : installsRes)
+      : everScanned
       ? 'No CMS installations found. Scan again if you have added sites since '
         + (statsRes.data.last_scan_at ? reltime(statsRes.data.last_scan_at) : 'the last scan') + '.'
       : 'No scan has run yet — click "Scan Server" to discover CMS installations.';
@@ -7780,11 +7941,16 @@ async function loadIntegrity() {
 
   if (statsRes?.success) {
     const d = statsRes.data;
-    document.getElementById('int-stat-total').textContent    = fmtNum(d?.total_monitored || 0);
-    document.getElementById('int-stat-clean').textContent    = fmtNum(d?.clean || 0);
-    document.getElementById('int-stat-modified').textContent = fmtNum(d?.modified || 0);
-    document.getElementById('int-stat-issues').textContent   =
-      fmtNum((d?.new_files ?? d?.new_count ?? 0) + (d?.missing ?? d?.missing_count ?? 0));
+    // No baseline: nothing is compared with anything, so nothing is counted.
+    const base = Number(d?.total_monitored) > 0;
+    State.intBaseline = base;
+    document.getElementById('int-stat-total').textContent    = fmtNum(d?.total_monitored);
+    document.getElementById('int-stat-clean').textContent    = base ? fmtNum(d?.clean) : '—';
+    document.getElementById('int-stat-modified').textContent = base ? fmtNum(d?.modified) : '—';
+    document.getElementById('int-stat-issues').textContent   = base
+      ? fmtNum((d?.new_files ?? d?.new_count ?? 0) + (d?.missing ?? d?.missing_count ?? 0)) : '—';
+  } else {
+    State.intBaseline = null;
   }
 
   const paths = pathsRes?.data || [];
@@ -7802,12 +7968,15 @@ async function loadIntegrityChanges(status) {
   const res = Demo.active ? { success: true, data: [] } : await API.integrityChanges(status);
   const changes = res?.data || [];
   const badge = document.getElementById('int-changes-badge');
-  if (badge) badge.textContent = changes.length + ' changes';
+  if (badge) badge.textContent = (res?.success && State.intBaseline) ? changes.length + ' changes' : 'not checked';
 
   const tbody = document.getElementById('integrity-changes-body');
   if (!tbody) return;
   if (!changes.length) {
-    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--txt3);padding:28px">No changes detected - system is clean</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--txt3);padding:28px">' + esc(readFailure(res)
+      || (State.intBaseline === true ? (status ? 'No files with this status.' : 'No changes from the baseline at the last check.')
+        : State.intBaseline === false ? 'Not checked yet: no baseline has been created.'
+        : 'Not known: the baseline could not be read.')) + '</td></tr>';
     return;
   }
   const stMap = { modified: 'badge-amber', new: 'badge-blue', missing: 'badge-red', acknowledged: 'badge-gray' };
@@ -7877,16 +8046,21 @@ async function loadPHPHardening() {
 
   if (statsRes?.success) {
     const d = statsRes.data;
-    document.getElementById('php-stat-critical').textContent = d?.critical || 0;
-    document.getElementById('php-stat-high').textContent     = d?.high || 0;
-    document.getElementById('php-stat-medium').textContent   = d?.medium || 0;
-    document.getElementById('php-stat-ok').textContent       = d?.already_hardened || 0;
+    // The API's names. These read critical / high / already_hardened, which only
+    // the demo data has, so all four said 0 beside a list of open settings.
+    const by = d?.recommendations_by_severity || d || {};
+    document.getElementById('php-stat-critical').textContent = fmtNum(by.critical);
+    document.getElementById('php-stat-high').textContent     = fmtNum(by.high);
+    document.getElementById('php-stat-medium').textContent   = fmtNum(by.medium);
+    document.getElementById('php-stat-ok').textContent       = fmtNum(d?.hardened_settings ?? d?.already_hardened);
   }
 
   const recs = recsRes?.data || [];
   const recsEl = document.getElementById('php-recs-list');
   if (recsEl) {
-    if (!recs.length) {
+    if (!recsRes?.success) {
+      recsEl.innerHTML = '<div style="padding:20px;text-align:center;color:var(--txt3)">' + esc(readFailure(recsRes)) + '</div>';
+    } else if (!recs.length) {
       recsEl.innerHTML = '<div style="padding:20px;text-align:center;color:var(--green)">PHP is well configured - no issues found!</div>';
     } else {
       const sevClass = { critical:'badge-red', high:'badge-amber', medium:'badge-blue', low:'badge-gray' };
@@ -9122,6 +9296,13 @@ function updateBulkBar() {
   document.querySelectorAll('.threat-bulk-btn').forEach(b => {
     b.disabled = ids.length === 0;
   });
+  // Only an open finding can be quarantined; over a selection of files already
+  // in quarantine the button looked live and could only fail (SERV-173).
+  const qb = document.getElementById('threat-bulk-quarantine');
+  if (qb && ids.length && !ids.some(i => (State.threatOpen || {})[i] !== false)) {
+    qb.disabled = true;
+    qb.title = 'None of the selected files is an open finding';
+  } else if (qb) { qb.title = ''; }
   if (bar) { bar.classList.remove('hidden'); }
   if (master) {
     master.checked = all.length > 0 && ids.length === all.length;
@@ -9192,16 +9373,18 @@ async function bulkThreatAction(action) {
     return;
   }
 
+  const arch = res.skipped_archives || 0;
+  const skip = arch ? '. Skipped ' + arch + ' archive(s): act on each from its own row' : '';
   if (failed === 0) {
-    toast(verb + 'd ' + ok + ' file(s)', 'success');
+    toast(verb + 'd ' + ok + ' file(s)' + skip, arch ? 'warn' : 'success', arch ? 12000 : undefined);
   } else {
     // Name the first few failures with their reasons. A count alone tells the
     // operator nothing about what to do next.
     const reasons = (res.results || [])
-      .filter(r => !r.success)
+      .filter(r => !r.success && !r.archive)
       .slice(0, 3)
       .map(r => '#' + r.id + ': ' + (r.error || 'unknown reason'));
-    toast(ok + ' succeeded, ' + failed + ' failed — ' + reasons.join(' | '),
+    toast(ok + ' succeeded, ' + failed + ' failed — ' + reasons.join(' | ') + skip,
           'error', 12000);
     console.error('bulk ' + action + ' failures:', res.results);
   }
@@ -9287,14 +9470,16 @@ async function loadWPScan() {
   const st = await API.wpdbStats();
   const d  = (st && st.data) || {};
 
-  setText('wpscan-stat-critical', d.critical ?? 0);
-  setText('wpscan-stat-high',     d.high     ?? 0);
-  setText('wpscan-stat-medium',   d.medium   ?? 0);
+  // Never swept: no figures, unless something is already on record.
+  const wpc = v => (d.last_run || Number(d.open) ? fmtNum(v) : '—');
+  setText('wpscan-stat-critical', wpc(d.critical));
+  setText('wpscan-stat-high',     wpc(d.high));
+  setText('wpscan-stat-medium',   wpc(d.medium));
   // "Never", not a dash. A sweep that has never run and a sweep that found
   // nothing look identical on this page otherwise, and the whole point of this
   // module is to stop reporting silence as health.
   setText('wpscan-stat-last',
-          d.last_run ? new Date(d.last_run * 1000).toLocaleString() : 'Never');
+          d.last_run ? new Date(d.last_run * 1000).toLocaleString() : (st && st.success ? 'Never' : 'Unknown'));
 
   // The administrator watch shares this page; its own failure must not
   // blank the findings below it.
@@ -9329,7 +9514,7 @@ async function loadWPScan() {
   if (!rows.length) {
     body.innerHTML = '<tr><td colspan="7" style="text-align:center;'
       + 'color:var(--txt3);padding:28px">'
-      + (d.last_run
+      + (!res || !res.success ? esc(readFailure(res)) : d.last_run
           ? 'No open findings. Last swept '
             + esc(new Date(d.last_run * 1000).toLocaleString()) + '.'
           : 'Not swept yet \u2014 click "Scan Databases".')
@@ -9692,6 +9877,9 @@ async function loadMailGuard() {
   } else if (!r || !r.success || !d.log) {
     setText('mg-stat-findings', 'Not checked');
     if (fSub) { fSub.textContent = 'no exim log could be read'; }
+  } else if ('last_read_at' in d && !d.last_read_at) {
+    setText('mg-stat-findings', '—');
+    if (fSub) { fSub.textContent = 'not checked yet: the mail log has not been read'; }
   } else {
     setText('mg-stat-findings', f.length);
     if (fSub) { fSub.textContent = f.length ? 'needing a look' : 'none in the mail log'; }
@@ -9735,9 +9923,12 @@ async function loadMailGuard() {
   const body = g('mg-senders-body');
   if (!body) return;
   if (!rows.length) {
-    body.innerHTML = '<tr><td colspan="7" style="text-align:center;'
-      + 'color:var(--txt3);padding:28px">Nothing recorded in the last 24 hours.'
-      + '</td></tr>';
+    // "Nothing recorded" is a reading only when a log was read.
+    body.innerHTML = tableNote(7, !r || !r.success ? readFailure(r)
+      : d.enabled === false ? 'Not watched: outgoing mail monitoring is off.'
+      : !d.log ? 'Not checked: no exim log could be read.'
+      : ('last_read_at' in d && !d.last_read_at) ? 'Not checked yet: the mail log has not been read.'
+      : 'Nothing recorded in the last 24 hours.');
     return;
   }
 

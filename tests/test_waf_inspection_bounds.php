@@ -285,7 +285,7 @@ foreach (['30145', '30148', '30149'] as $id) {
          "$id leaves our PHP-tag, traversal/shell and SQL-injection checks on the page field");
 }
 t_eq(['932370', '934100'], WAFInstaller::EDITOR_FP_RULES, 'the non-XSS OWASP rules excused on the page field are the two measured on genuine editor HTML, no more');
-t_eq(['942100'], WAFInstaller::GUTENBERG_FP_RULES, 'and on Gutenberg\'s page field alone, OWASP libinjection SQLi, which read a link as SQL (#82)');
+t_eq(['942100', '942240'], WAFInstaller::GUTENBERG_FP_RULES, 'and on Gutenberg\'s page field alone, OWASP libinjection SQLi, which read a link as SQL (#82), and 942240, which could not finish on a page of 60 paragraphs and logged an error on every save (Docker, 4.42.3)');
 t_ok(strpos($conf, 'ctl:ruleRemoveTargetById=942100;ARGS:actions') === false, 'Elementor\'s field keeps OWASP libinjection SQLi');
 t_ok(!preg_match('/ruleRemoveTargetBy(?:Tag|Id)=[^,"]*;ARGS(?:_NAMES)?[,"]/', $conf),
      'no exclusion removes a whole collection, only the one field');

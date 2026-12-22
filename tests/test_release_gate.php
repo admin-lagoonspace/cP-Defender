@@ -100,7 +100,12 @@ $stamp($A, 'GREEN', '0', 'false', null, "critical\tx\tPASS\t1\t\nmajor\ty\tFAIL\
 $f = "$gd/$A.txt"; file_put_contents($f, str_replace("major\ty\tFAIL", "major\ty\tPASS", (string) file_get_contents($f)));
 t_eq(1, $check()[0], 'a signed stamp edited afterwards (FAIL changed to PASS): refused');
 $stamp($A);
-t_eq(0, $check()[0], 'GREEN for the GO commit: released');
+[$rc, $out] = $check();
+t_eq(0, $rc, 'GREEN for the GO commit: released');
+// SERV-156: the signature line under the results was counted as a tier, and a
+// release that passed everything said "signature hmac-sha256 ... 0/1 passed".
+t_ok(strpos($out, 'signature') === false && strpos($out, '0/1') === false, 'and the summary counts tiers only, not the signature line: ' . $out);
+t_eq(2, preg_match_all('#^\s+(critical|major)\s+1/1 passed#m', $out), 'with one line per tier');
 
 file_put_contents("$d/backend/config/config.php", "<?php\ndefine('SG_VERSION', '4.41.2');\ndefine('SG_DEBUG', false);\n");
 file_put_contents("$d/frontend/index.html", "<html>\n<span>v4.41.2</span>\n<script src=\"app.js?v=4.41.2\"></script>\n</html>\n");
@@ -158,7 +163,32 @@ $squash(function () use ($d) { file_put_contents("$d/backend/lib/X.php", "<?php 
 t_eq(1, $rc, 'a squashed release with any other code change: refused');
 t_ok(strpos($out, 'backend/lib/X.php') !== false, 'and the refusal names the file');
 $squash(function () use ($d) { file_put_contents("$d/CHANGELOG.md", "# Changelog\n\n## [4.41.2] - 2026-12-18\n\n- a fix\n- a line nobody judged\n"); });
-t_eq(1, $check()[0], 'CHANGELOG may change only in its headings');
+// 4.42.3: CHANGED ON PURPOSE. This used to expect a refusal ("CHANGELOG may
+// change only in its headings"). The user's rule, 21 Dec 2026: "change in
+// release notes do not require a full test", while "a full test will always be
+// required if there is a code change". 4.42.2 was refused at a commit whose
+// only change since the GREEN stamp was two CHANGELOG rewordings.
+[$rc, $out] = $check();
+t_eq(0, $rc, 'release notes reworded after the GO, nothing else: the green result still covers the code');
+t_ok(strpos($out, 'carried over from stamped commit ' . trim($G)) !== false, 'and the output names the stamped commit it carried over from, in full (' . trim($out) . ')');
+$squash(function () use ($d) { file_put_contents("$d/CHANGELOG.md", "# Changelog\n\n## [4.41.2] - 2026-12-18\n\n- reworded\n");
+    file_put_contents("$d/backend/lib/X.php", "<?php // v1 \n"); });
+[$rc, $out] = $check();
+t_eq(1, $rc, 'release notes plus ONE byte of code: refused, code changes always need a full run');
+t_ok(strpos($out, 'backend/lib/X.php') !== false && strpos($out, 'carried over') === false, 'and the refusal names the code file, with no carry-over claimed');
+$squash(function () use ($d) { file_put_contents("$d/CHANGELOG.md", "# Changelog\n\n## [4.41.2] - 2026-12-18\n\n- reworded\n");
+    @mkdir("$d/docs/testing", 0755, true); file_put_contents("$d/docs/testing/README.md", "how to test\n"); });
+[$rc, $out] = $check();
+t_eq(1, $rc, 'release notes plus another docs file (docs/testing): refused, only CHANGELOG.md rides on the stamp');
+t_ok(strpos($out, 'docs/testing/README.md') !== false, 'and the refusal names that file'); @unlink("$d/docs/testing/README.md"); @rmdir("$d/docs/testing");
+$squash(function () use ($d) { file_put_contents("$d/CHANGELOG.md", "# Changelog\n\n## [4.41.2] - 2026-12-18\n\n- reworded\n"); chmod("$d/CHANGELOG.md", 0755); });
+t_eq(1, $check()[0], 'CHANGELOG.md made executable: a mode change is not a release-notes edit, refused'); chmod("$d/CHANGELOG.md", 0644);
+$squash(function () use ($d) { file_put_contents("$d/CHANGELOG.md", "# Changelog\n\0\1\2 binary\n"); });
+t_eq(1, $check()[0], 'CHANGELOG.md turned binary: refused');
+$squash(function () use ($d) { rename("$d/CHANGELOG.md", "$d/CHANGES.md"); });
+t_eq(1, $check()[0], 'CHANGELOG.md renamed: a deletion plus a new file, refused'); @unlink("$d/CHANGES.md");
+$squash(function () use ($d) { unlink("$d/CHANGELOG.md"); symlink('VERSION', "$d/CHANGELOG.md"); });
+t_eq(1, $check()[0], 'CHANGELOG.md replaced by a symlink: refused'); unlink("$d/CHANGELOG.md");
 $squash(function () use ($d) { @mkdir("$d/docs/findings", 0755, true); file_put_contents("$d/docs/findings/x.md", "different\n"); });
 t_eq(0, $check()[0], 'the private docs/findings may differ or be left out');
 // 4.42.2: 4.42.1's publish needed a full gate rerun after only 8 internal specs

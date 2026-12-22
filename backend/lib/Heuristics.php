@@ -14,6 +14,7 @@ require_once __DIR__ . '/WeakPatterns.php';
 require_once __DIR__ . '/CoreReleaseData.php';
 require_once __DIR__ . '/GenuineFiles.php';
 require_once __DIR__ . '/CronDaemon.php';
+require_once __DIR__ . '/CoreRewriter.php';
 require_once __DIR__ . '/TwoSigns.php';
 // Only inside the product: it pulls in libraries that refuse to load without
 // SG_ROOT, and the monitor parity tests load Heuristics alone. Without it the
@@ -1331,6 +1332,16 @@ class Heuristics
                 $hits[] = ['name' => 'cron_php_daemon_review', 'severity' => 'high', 'report_only' => true,
                            'why'  => 'Suspected: a PHP daemon on one line that forks, detaches and runs commands. Left for review'];
             }
+            // SERV-63: what keeps rewriting index.php after every repair.
+            $cw = !self::isPhpName($path) ? null : $try('timed_core_rewriter', function () use ($path, $content, $lower) {
+                return CoreRewriter::find($path, $content, $lower);
+            });
+            if ($cw !== null) {
+                $hits[] = ['name' => 'timed_core_rewriter', 'severity' => 'critical', 'report_only' => true,
+                           'why'  => 'Suspected: this code writes the site\'s ' . $cw['target'] . ($cw['timed'] ? ' from a timed WordPress job' : ' every time the site loads')
+                                   . '. Malware does that so that an infection comes back after every repair. Left in place, because a tool the owner '
+                                   . 'installed could do it on purpose. If nobody knows this file, remove it before ' . $cw['target'] . ' is repaired'];
+            }
             // A shell stash in a random folder at the top of a site (17 Dec 2026):
             // reported for three days as eval_decoded_payload, never moved.
             if (self::isPhpName($path) && strpos($lower, '<?') !== false
@@ -1379,10 +1390,17 @@ class Heuristics
                                'why'  => 'A control panel of an attacker: it checks a password against a hash written in the file itself, '
                                        . 'and then runs code it is sent, downloads or decodes. The login is the attacker\'s own'];
                 }
-                if ($mk !== null && $try('packed_loader', function () use ($path, $mk, $content) { return self::packedLoader($path, $mk[0], $mk[1], $content); })) {
+                $pl = $mk === null ? null : $try('packed_loader', function () use ($path, $mk, $content) { return self::packedLoader($path, $mk[0], $mk[1], $content); });
+                if ($pl === 'act') {
                     $hits[] = ['name' => 'packed_loader', 'severity' => 'critical',
                                'why'  => 'Nothing but a block of encoded data and the code that runs it, with no sign of the software it '
-                                       . 'would belong to. Web shells are packed like this'];
+                                       . 'would belong to. Web shells are packed like this'
+                                       . (self::falseFront(str_replace('\\', '/', $path), $content) ? '. It names WordPress\'s front file, and there is no WordPress here' : '')];
+                } elseif ($pl !== null) {
+                    $hits[] = ['name' => 'packed_loader_review', 'severity' => $pl === 'marked' ? 'medium' : 'critical', 'report_only' => true,
+                               'why'  => 'Suspected: mostly a block of encoded data and the code that runs it. '
+                                       . ($pl === 'marked' ? 'It has the marks of software that is sold encoded' : 'Web shells and spam pages are packed like this, and so is some sold software')
+                                       . ', so it is left for review'];
                 }
             }
             if ($en !== null) {
@@ -1436,6 +1454,10 @@ class Heuristics
         // A rule that acts beats one that only reports, so a report-only match
         // never hides an actionable one; then the highest severity.
         // The broadest rule there is: it speaks only for a file no other rule names.
+        // packed_loader_review says less than any other finding, that one included.
+        if (count($hits) > 1) {
+            $hits = array_values(array_filter($hits, fn($h) => $h['name'] !== 'packed_loader_review'));
+        }
         if (count($hits) > 1) {
             $hits = array_values(array_filter($hits, fn($h) => $h['name'] !== 'eval_decoded_payload'));
             // Nor does this one when another rule that acts knows what the file is.
@@ -1932,12 +1954,13 @@ class Heuristics
 
     /** Rules that only report. Kept in step with monitor.py REPORT_ONLY. */
     public const PREVENT_REPORT = ['php_in_twin_dir_review', 'php_in_twin_dir_leftover', 'product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'softaculous_signon_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'site_redirect_away', 'seo_gambling_hidden_links',
-                                   'sql_admin_creator_review', 'one_time_admin_creator_review', 'packed_code_review', 'foreign_owner_php',
+                                   'sql_admin_creator_review', 'one_time_admin_creator_review', 'packed_code_review', 'packed_loader_review', 'foreign_owner_php',
                                    'open_upload_page_review', 'php_disguised_review', 'attack_toolkit_dir', 'login_password_stealer_review',
                                    'standalone_file_manager_review', 'hidden_code_in_data',
                                    'eval_by_variable_name_review', 'php_in_core_assets_review',
                                    'entry_registry_target', 'entry_registry_log',
-                                   'cron_php_daemon_review', 'cron_php_daemon_cron', 'cron_php_daemon_process'];
+                                   'cron_php_daemon_review', 'cron_php_daemon_cron', 'cron_php_daemon_process',
+                                   'timed_core_rewriter'];
 
     /** @return string[] every rule whose findings a person must judge, whichever table it is in */
     public static function reportOnlyRules(): array
@@ -3043,6 +3066,7 @@ class Heuristics
     private const PACK_OWN   = '#/(?:plugins|themes|mu-plugins|modules|vendor|node_modules|includes|lib|libraries|addons|extensions|components|templates)/#i';
     private const PACK_PLACE = '#/wp-(?:admin|includes)/|/wp-content/(?:uploads|cache|upgrade|backup[^/]*|updraft|wflogs|ai1wm-backups|wpvividbackups)/'
                              . '|/(?:images?|img|uploads|fonts)/[^/]*$|/\.[^/]+/[^/]*$#iD';
+    private const PACK_NAME  = '/[\'"]\w{1,12}[\'"]\s*\.\s*[\'"]\w{1,12}[\'"]/';
     private const PACK_MARK  = '/plugin name:|theme name:|@package|@license|copyright|licen[cs]ed? /i';
 
     /** Does it run what a visitor, a session, a download or decoded data gives it? runs_supplied() in monitor.py. */
@@ -3310,17 +3334,55 @@ class Heuristics
      * name, or a place no software puts its PHP. "In no folder we know" was
      * such a sign once and took OpenCart and Laravel extensions away. Without
      * one, or with an encoder's, framework's or author's mark, it is a report
-     * (eval_decoded_payload). packed_loader() in monitor.py.
+     * (packed_loader_review, or eval_decoded_payload where a decoder is named).
+     *
+     * An include, a require or a function of its own does not excuse the file
+     * (SERV-193: a site's index.php was replaced by one that served spam and no
+     * engine said a word). Such a file has more in it, so more is asked before
+     * it is moved: the hidden name must be in what is run, and WordPress's own
+     * index.php, still where WordPress is, is reported and repaired, not taken.
+     * packed_loader() in monitor.py.
+     *
+     * @return ?string 'act', 'review', or 'marked' for a review with the marks of sold software
      */
-    private static function packedLoader(string $path, string $txt, string $code, string $raw): bool
+    private static function packedLoader(string $path, string $txt, string $code, string $raw): ?string
     {
-        if (!self::rx(self::EVAL_RUN, $code) || PhpFlow::has(self::SIGN_MORE, $code) || !PhpFlow::has('/[^\s\'"]{60}/', $txt)) { return false; }
+        if (!self::rx(self::EVAL_RUN, $code) || self::billing($path)) { return null; }
         $own = strlen($code) - substr_count($code, ' ') - substr_count($code, "\n");
-        if (strlen($txt) - substr_count($txt, ' ') - substr_count($txt, "\n") < 2 * $own + 200
-            || self::billing($path) || self::rx(self::EVN_SOLD, $txt) || self::rx(self::PACK_MARK, $raw)
-            || !self::runsBlock($txt, $code)) { return false; }
-        return self::packPlace(str_replace('\\', '/', $path)) || PhpFlow::has('/\$\w+\s*\(|\$\{/', $code)
-            || PhpFlow::has('/[\'"]\w{1,12}[\'"]\s*\.\s*[\'"]\w{1,12}[\'"]/', $txt) || self::fakeCoreName($path);
+        if (strlen($txt) - substr_count($txt, ' ') - substr_count($txt, "\n") < 2 * $own + 200) { return null; }
+        $run = self::runsBlock($txt, $code);
+        if ($run === null) { return null; }
+        $p = str_replace('\\', '/', $path);
+        $front = self::falseFront($p, $raw);
+        // WordPress's own comment, on the genuine lines after the loader, is no author's mark: core is never packed.
+        if (self::rx(self::EVN_SOLD, $txt)
+            || self::rx(self::PACK_MARK, (string) preg_replace('/@package\s+WordPress\b/i', '', $raw))) { return 'marked'; }
+        if ($front || self::fakeCoreName($path)) { return 'act'; }
+        if (!PhpFlow::has(self::SIGN_MORE, $code)) {
+            return self::packPlace($p) || PhpFlow::has('/\$\w+\s*\(|\$\{/', $code) || PhpFlow::has(self::PACK_NAME, $txt) ? 'act' : 'review';
+        }
+        $d = dirname($p);
+        if (@is_file($d . '/wp-load.php') && in_array(strtolower(basename($p)), array_merge(self::WP_ROOT_CORE, ['index.php']), true)) { return 'review'; }
+        return self::packPlace($p) || preg_match('/\$\w+\s*\(/', $run[1]) || preg_match(self::PACK_NAME, $run[0]) ? 'act' : 'review';
+    }
+
+    /** An index.php that names WordPress's front file where there is no WordPress, nor in a folder in it. false_front(). */
+    private static function falseFront(string $p, string $raw): bool
+    {
+        if (strtolower(basename($p)) !== 'index.php' || stripos($raw, 'wp-blog-header') === false) { return false; }
+        $d = dirname($p);
+        if (!@is_dir($d)) { return false; }
+        foreach (['', '/..'] as $up) {
+            if (@is_file($d . $up . '/wp-blog-header.php') || @is_file($d . $up . '/wp-load.php')) { return false; }
+        }
+        $h = @opendir($d);
+        if ($h === false) { return false; }
+        for ($n = 0; ($e = readdir($h)) !== false; $n++) {
+            // Too many to look at: not known, so not a sign.
+            if ($n >= 2000 || ($e !== '.' && $e !== '..' && @is_file("$d/$e/wp-blog-header.php"))) { closedir($h); return false; }
+        }
+        closedir($h);
+        return true;
     }
 
     /** Uploads, pictures, hidden folders and WordPress's own: nobody's software keeps packed PHP there. pack_place(). */
@@ -3331,30 +3393,44 @@ class Heuristics
         return preg_match(self::PACK_PLACE, $p) === 1 || (@is_file($d . '/wp-load.php') && @is_dir($d . '/wp-includes'));
     }
 
-    /** Is the block what is run: in the call itself, or in a variable that gets there? */
-    private static function runsBlock(string $txt, string $code): bool
+    /**
+     * Is the block what is run: in the call itself, or in a variable that
+     * gets there? Then what the call is given, as
+     * text and as code. _runs_block() in monitor.py.
+     * @return ?array{0:string,1:string}
+     */
+    private static function runsBlock(string $txt, string $code): ?array
     {
         $set = [];
-        PhpFlow::all('/\$(\w+)\s*\.?=(?!=)([^;]*)/', $code, $m, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
+        PhpFlow::all('/\$(\w+)\s*(?:\[[^\];]{0,80}\]\s*)?\.?=(?![=>])([^;]*)/', $code, $m, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
+        $m = array_slice($m, 0, 200);
+        PhpFlow::all('/(?<![\w$])foreach\s*\(([^;{}]{1,200}?)\bas\b(?:\s*\$\w+\s*=>)?\s*&?\s*\$(\w+)/i', $code, $f, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
+        foreach (array_slice($f, 0, 32) as $a) { $m[] = [$a[0], $a[2], $a[1]]; }
         for ($n = 0; $n < 4; $n++) {
             $was = count($set);
-            foreach (array_slice($m, 0, 200) as $a) {
-                if (self::hasBlock((string) substr($txt, $a[2][1], strlen($a[2][0])), $set)) { $set[$a[1][0]] = true; }
+            foreach ($m as $a) {
+                if (!isset($set[$a[1][0]]) && self::hasBlock($txt, $code, $a[2][1], strlen($a[2][0]), $set)) { $set[$a[1][0]] = true; }
             }
             if (count($set) === $was) { break; }
         }
         PhpFlow::all(self::EVAL_RUN, $code, $e, PREG_OFFSET_CAPTURE);
         foreach (array_slice($e[0], 0, 32) as [$t, $o]) {
-            $o += strlen($t);
-            if (self::hasBlock((string) substr($txt, $o, strcspn($code, ';', $o)), $set)) { return true; }
+            $o += strlen($t); $l = strcspn($code, ';', $o);
+            if (self::hasBlock($txt, $code, $o, $l, $set)) { return [(string) substr($txt, $o, $l), (string) substr($code, $o, $l)]; }
         }
-        return false;
+        return null;
     }
 
-    private static function hasBlock(string $s, array $set): bool
+    /** Packed data in this part of the file, or something that holds it? */
+    private static function hasBlock(string $txt, string $code, int $at, int $len, array $set): bool
     {
+        $s = (string) substr($txt, $at, $len); $c = (string) substr($code, $at, $len);
         if (PhpFlow::has('/[^\s\'"]{60}/', $s)) { return true; }
-        preg_match_all('/\$(\w+)/', $s, $v);
+        // Broken into short lines, or with quotes in it: 300 characters of string, hardly a space.
+        $white = strlen($s) - strlen((string) preg_replace('/\s+/', '', $s));
+        if ($len >= 300 && 20 * $white < $len && $len - $white - strlen((string) preg_replace('/\s+/', '', $c)) >= 300) { return true; }
+        if (!$set) { return false; }
+        PhpFlow::all('/\$(\w+)/', $c, $v);
         foreach ($v[1] as $x) { if (isset($set[$x])) { return true; } }
         return false;
     }

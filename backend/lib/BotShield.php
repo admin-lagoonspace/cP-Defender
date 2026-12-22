@@ -9,9 +9,11 @@ require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/LogTrust.php';
 require_once __DIR__ . '/ExternalDefence.php';
+require_once __DIR__ . '/Firewall.php';
 require_once __DIR__ . '/SiteLogs.php';
 require_once __DIR__ . '/HttpFlood.php';
 require_once __DIR__ . '/Firewall.php';
+require_once __DIR__ . '/SiteFront.php';
 
 /**
  * ServerScrub — Bot Shield Module
@@ -145,6 +147,9 @@ class BotShield {
             // Qualifies both blocked counts: in CSF TESTING mode they are
             // addresses CSF accepted and then flushed.
             'enforcement'         => ExternalDefence::enforcement(),
+            // CSF's TESTING switch is one way a block does nothing; no firewall
+            // at all is the other (SERV-169).
+            'enforced'            => Firewall::enforcing(),
         ];
     }
 
@@ -477,6 +482,7 @@ class BotShield {
 
         $blocked = $already = $below = $failed = $crawlers = 0;
         $spared  = [];
+        SiteFront::newRun();
         foreach ($byIp as $ip => $hits) {
             $ip   = (string) $ip;
             $acts = array_filter($hits, function ($f) { return isset(self::MIN_HITS[$f['threat_type']]); });
@@ -502,6 +508,22 @@ class BotShield {
                 continue;
             }
             if ($selfUnknown) { $spared[$ip] = 'this server\'s own addresses could not be read, so it might be one of them'; continue; }
+
+            // SERV-192: what came through a site's own proxy is some visitor's
+            // doing. Only what it asked of other sites counts against it. The
+            // server-wide log ('') goes last: the site logs may name the proxy.
+            $sites = array_unique(array_column($hits, 'site'));
+            rsort($sites);
+            $s = SiteFront::split($ip, $sites);
+            if ($s['own'] || $s['unknown']) {
+                $hits = array_filter($hits, function ($f) use ($s) { return in_array($f['site'], $s['other'], true); });
+                [$type, $n] = self::evidence($ip, $hits, $signed);
+                if ($type === null) {
+                    $spared[$ip] = $s['why'];
+                    SiteFront::report($ip, (string) (array_merge($s['own'], $s['unknown'])[0]), 'Bot Shield', $s['why']);
+                    continue;
+                }
+            }
 
             // A row with no request on it is a one-line block from before
             // 4.42.2, or one made by hand: not a first offence.

@@ -84,6 +84,12 @@ $en = $mk('6.4.3', 'en_US');
 $root = $install('site-loop', $en);
 $ix = $root . '/index.php';
 $restores = 0;
+// The writer (SERV-63): a must-use plugin with a WordPress job, not a process.
+$shapes = json_decode((string) file_get_contents($repo . '/tests/fixtures/timed_core_rewriter.json'), true);
+$mu = $root . '/wp-content/mu-plugins';
+@mkdir($mu, 0777, true);
+file_put_contents($mu . '/cache-helper.php', str_replace('@@FPC@@', 'file_put' . '_contents', $shapes['hit'][0][2]));
+file_put_contents($mu . '/plain.php', "<?php\nadd_filter('the_title', 'trim');\n");
 for ($i = 1; $i <= 5; $i++) {
     file_put_contents($ix, "<?php /* INERT: rewritten, round $i */\n");
     touch($ix, time() - 7200);
@@ -102,6 +108,9 @@ t_eq(2, count($loop), 'each refused repair is on the record');
 t_contains((string) $loop[0]['detail'], 'rewritten again after 3 repairs', 'saying why');
 $ev = Database::fetchAll("SELECT * FROM security_events WHERE type='core_rewrite_loop'");
 t_eq(1, count($ev), 'one critical alert per file per day, not one a minute');
+$said = json_encode($ev[0]);
+t_ok(strpos($said, 'cache-helper.php (index.php)') !== false, 'and it names the must-use plugin that rewrites it: prod had 94 repairs and no name');
+t_ok(strpos($said, 'plain.php') === false, 'and not the other must-use plugin');
 
 // What may be writing it: a process working in the site.
 $proc = $S . '/proc';

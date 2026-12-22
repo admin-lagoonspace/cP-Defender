@@ -562,13 +562,15 @@ function routeDashboard(string $action, string $method, array $q, ?array $user):
                     "SELECT * FROM security_events ORDER BY timestamp DESC LIMIT 10"
                 );
 
-                // Timeline data (last 30 days)
+                // Timeline data (last 30 days). "WAF Blocks" counts requests the
+                // WAF stopped, by the words the log reader writes (SERV-168): it
+                // counted every event, logged-only ones included.
                 $timeline = [];
                 for ($i = 29; $i >= 0; $i--) {
                     $day   = mktime(0, 0, 0, date('n'), date('j') - $i);
                     $next  = $day + 86400;
                     $wafH  = Database::fetchOne(
-                        "SELECT COUNT(*) as c FROM waf_events WHERE timestamp >= ? AND timestamp < ?",
+                        "SELECT COUNT(*) as c FROM waf_events WHERE action IN ('blocked','dropped','redirected','block') AND timestamp >= ? AND timestamp < ?",
                         [$day, $next]
                     )['c'];
                     $bfH   = Database::fetchOne(
@@ -596,6 +598,9 @@ function routeDashboard(string $action, string $method, array $q, ?array $user):
                     // numbers to put beside it.
                     'bruteforce'=> BruteForce::stats(),
                     'events'    => $events,
+                    // All of them: the badges counted only the ten rows above.
+                    'events_unresolved' => (int) Database::fetchOne(
+                        "SELECT COUNT(*) as c FROM security_events WHERE resolved = 0")['c'],
                     'timeline'  => $timeline,
                     'server'    => [
                         'hostname'   => gethostname(),
@@ -864,11 +869,13 @@ function routeScanner(string $action, string $method, array $body, array $q, ?st
                 )['c'] ?? 0);
 
                 // order=severity (panel review): worst first across every page,
-                // not only within the page the panel happens to hold.
+                // not only within the page the panel happens to hold. Open
+                // findings before settled ones: a year of deleted criticals
+                // must not push today's open finding off page 1 (SERV-173).
                 // The default stays spelled out: newest first is pinned by
                 // test_quarantine_rescan.
                 $listSql = ($q['order'] ?? '') === 'severity'
-                    ? "SELECT * FROM threats $sqlWhere ORDER BY "
+                    ? "SELECT * FROM threats $sqlWhere ORDER BY (status = 'active') DESC, "
                     . "CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, detected_at DESC, id DESC "
                     : "SELECT * FROM threats $sqlWhere ORDER BY detected_at DESC ";
                 $threats  = Database::fetchAll(
@@ -892,7 +899,10 @@ function routeScanner(string $action, string $method, array $body, array $q, ?st
                 )['c'] ?? 0);
                 // A file WordPress cannot do without: what it is, whether it is
                 // there, and what does not work while it is not.
-                foreach ($threats as &$t) { $t['core'] = CoreFiles::note($t); }
+                foreach ($threats as &$t) {
+                    $t['core'] = CoreFiles::note($t);
+                    $t['archive'] = Scanner::archiveLeftInPlace((string) $t['file_path'], (string) $t['threat_name']) !== null;
+                }
                 unset($t);
                 $locks = array_column(array_filter($threats, function ($t) {
                     return strpos((string) ($t['threat_name'] ?? ''), 'lock_htaccess') !== false;
@@ -1086,10 +1096,17 @@ function routeOverview(string $action, string $method, array $q, ?array $user): 
     $threatsPrev = $count("SELECT COUNT(*) c FROM threats WHERE $stopped AND detected_at >= CAST(? AS INTEGER) AND detected_at < CAST(? AS INTEGER)", [$prevFrom, $curFrom]);
     $threatsAll  = $count("SELECT COUNT(*) c FROM threats WHERE $stopped", []);
 
-    $wafCur  = $count("SELECT COUNT(*) c FROM waf_events WHERE action = 'block' AND timestamp >= CAST(? AS INTEGER)", [$curFrom]);
-    $wafPrev = $count("SELECT COUNT(*) c FROM waf_events WHERE action = 'block' AND timestamp >= CAST(? AS INTEGER) AND timestamp < CAST(? AS INTEGER)", [$prevFrom, $curFrom]);
-    $wafAll  = $count("SELECT COUNT(*) c FROM waf_events WHERE action = 'block'", []);
-    $wafLogged = $count("SELECT COUNT(*) c FROM waf_events WHERE action != 'block' AND timestamp >= CAST(? AS INTEGER)", [$curFrom]);
+    // The log reader writes blocked / dropped / redirected / detected / unknown
+    // (WAF::actionFromMessage). This asked for 'block', which nothing has
+    // written since 4.33.0, so the card said 0 whatever the WAF refused and
+    // gave every refusal as "logged, not blocked" (SERV-168).
+    $wafStop = "action IN ('blocked','dropped','redirected','block')";
+    $wafCur  = $count("SELECT COUNT(*) c FROM waf_events WHERE $wafStop AND timestamp >= CAST(? AS INTEGER)", [$curFrom]);
+    $wafPrev = $count("SELECT COUNT(*) c FROM waf_events WHERE $wafStop AND timestamp >= CAST(? AS INTEGER) AND timestamp < CAST(? AS INTEGER)", [$prevFrom, $curFrom]);
+    $wafAll  = $count("SELECT COUNT(*) c FROM waf_events WHERE $wafStop", []);
+    $wafLogged = $count("SELECT COUNT(*) c FROM waf_events WHERE NOT ($wafStop) AND timestamp >= CAST(? AS INTEGER)", [$curFrom]);
+    // Of those, how many have no recorded outcome: not known to be served.
+    $wafUnknown = $count("SELECT COUNT(*) c FROM waf_events WHERE action = 'unknown' AND timestamp >= CAST(? AS INTEGER)", [$curFrom]);
 
     // A block is an outcome only where a firewall enforces it.
     $fwEnf = Firewall::enforcing();
@@ -1113,7 +1130,7 @@ function routeOverview(string $action, string $method, array $q, ?array $user): 
         $d0 = strtotime('today -' . $i . ' days');
         $d1 = $d0 + 86400;
         $labels[]    = date('Y-m-d', $d0);
-        $wafDay[]    = $count("SELECT COUNT(*) c FROM waf_events WHERE action = 'block' AND timestamp >= CAST(? AS INTEGER) AND timestamp < CAST(? AS INTEGER)", [$d0, $d1]);
+        $wafDay[]    = $count("SELECT COUNT(*) c FROM waf_events WHERE $wafStop AND timestamp >= CAST(? AS INTEGER) AND timestamp < CAST(? AS INTEGER)", [$d0, $d1]);
         $threatDay[] = $count("SELECT COUNT(*) c FROM threats WHERE $stopped AND detected_at >= CAST(? AS INTEGER) AND detected_at < CAST(? AS INTEGER)", [$d0, $d1]);
         $bfDay[]     = $count("SELECT COUNT(*) c FROM brute_force_attempts WHERE attempted_at >= CAST(? AS INTEGER) AND attempted_at < CAST(? AS INTEGER)", [$d0, $d1]);
     }
@@ -1143,7 +1160,7 @@ function routeOverview(string $action, string $method, array $q, ?array $user): 
         'days' => $days,
         'cards' => [
             ['key' => 'threats', 'label' => 'Threats stopped',    'value' => $threatsCur, 'overall' => $threatsAll, 'delta' => $delta($threatsCur, $threatsPrev), 'prev' => $threatsPrev],
-            ['key' => 'waf',     'label' => 'Web attacks blocked','value' => $wafCur,     'overall' => $wafAll,     'delta' => $delta($wafCur, $wafPrev),         'prev' => $wafPrev, 'logged' => $wafLogged],
+            ['key' => 'waf',     'label' => 'Web attacks blocked','value' => $wafCur,     'overall' => $wafAll,     'delta' => $delta($wafCur, $wafPrev),         'prev' => $wafPrev, 'logged' => $wafLogged, 'unknown' => $wafUnknown],
             ['key' => 'blocked', 'label' => 'Connections blocked','value' => $blkCur,     'overall' => $blkAll,     'delta' => $delta($blkCur, $blkPrev),         'prev' => $blkPrev,
              'qualifier' => $blkQual, 'enforced' => $fwEnf['enforced'], 'saved' => $blkSaved],
         ],

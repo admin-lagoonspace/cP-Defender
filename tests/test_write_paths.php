@@ -171,7 +171,8 @@ t_ok(is_file($confDir . '/serverscrub-waf.conf'), 'the WAF config file is writte
 
 $conf = (string) @file_get_contents($confDir . '/serverscrub-waf.conf');
 t_contains($conf, 'DetectionOnly', 'the config carries the requested engine mode');
-t_contains($conf, 'serverscrub', 'the dashboard is exempted from the rules');
+// SERV-187.
+t_contains($conf, '<Directory "' . str_replace('\\', '/', SG_ROOT) . '/backend/api">', 'the panel API is exempted from the rules');
 
 // Apache must be told to load it, or the config is inert.
 t_ok(is_file($incDir . '/zz-serverscrub-waf.conf'),

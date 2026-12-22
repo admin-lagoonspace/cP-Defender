@@ -22,6 +22,20 @@ $ctx = require __DIR__ . '/bootstrap.php';
 $repo = $ctx['repo'];
 require_once $repo . '/backend/lib/Prevent.php';
 
+// It took 3 minutes, and looked hung: its plugin fixtures are written a moment
+// before the scan, so the scan took them for plugins being unpacked and waited
+// the full 120 seconds for each to settle (SERV-77, 4.40.3). That wait has
+// its own test (test_serv77_unpacked_late); here a fixture is judged at once.
+OfficialChecksums::$wait = ['quiet' => 0, 'max' => 0, 'plugin' => 0];
+// A hang fails instead of stalling the gate. pcntl_alarm also counts sleep() on
+// Linux, where set_time_limit() does not.
+set_time_limit(120);
+if (function_exists('pcntl_alarm')) {
+    pcntl_async_signals(true);
+    pcntl_signal(SIGALRM, function () { fwrite(STDERR, "FAIL test_prevent_policy took over 120 s: something waits or hangs\n"); exit(1); });
+    pcntl_alarm(120);
+}
+
 $SHELL = t_inert_payload('a December 10 file, represented by its hash in a test seed') . str_repeat("// pad\n", 500);
 define('SG_LEARNED_FILE', $ctx['sandbox'] . '/learned/learned-signatures.json');
 define('SG_LEARNED_SEED', $ctx['sandbox'] . '/learned/seed.json');

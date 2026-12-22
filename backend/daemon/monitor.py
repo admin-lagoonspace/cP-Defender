@@ -9,7 +9,7 @@ Environment: SG_ROOT must be set (defaults to 2 dirs up from this script)
 """
 
 import os, re, sys, time, signal, logging, sqlite3, shutil, datetime, hashlib, errno
-import json, subprocess, stat, bisect, collections, binascii, struct
+import json, subprocess, stat, bisect, collections, binascii, struct, base64, codecs
 from itertools import islice
 from pathlib import Path
 from typing import Optional, List, Dict
@@ -2438,6 +2438,12 @@ def heuristic(path, data):
     if _PHP_NAME.search(low) and b'<?' in ldata and shell_stash(low, data):
         hits.append(('shell_stash_dir', 'critical'))
     try:
+        # SERV-63: what keeps rewriting index.php after every repair.
+        if _PHP_NAME.search(low) and CoreRewriter.find(low, data, ldata) is not None:
+            hits.append(('timed_core_rewriter', 'critical'))
+    except Exception as e:      # one rule that fails costs that rule
+        log.warning('NOT FULLY CHECKED %s: rule timed_core_rewriter: %s', path, e)
+    try:
         up = open_upload_page(path, data, ldata) if _PHP_NAME.search(low) else None
     except FlowOver as e:
         log.warning('NOT FULLY CHECKED %s: rule open_upload_page: %s', path, e)
@@ -2466,8 +2472,9 @@ def heuristic(path, data):
             if mk is not None:
                 if shell_behind_login(ldata, mk[0]):
                     hits.append(('shell_behind_login', 'critical'))
-                if packed_loader(path, mk[0], mk[1], data.decode('latin-1')):
-                    hits.append(('packed_loader', 'critical'))
+                pl = packed_loader(path, mk[0], mk[1], data.decode('latin-1'))
+                if pl is not None:
+                    hits.append(('packed_loader', 'critical') if pl == 'act' else ('packed_loader_review', 'medium' if pl == 'marked' else 'critical'))
         en = eval_by_name(data, ldata, path)
         if en is not None:
             hits.append(('eval_by_variable_name', 'critical') if en == 'act' else ('eval_by_variable_name_review', 'medium'))
@@ -2480,6 +2487,8 @@ def heuristic(path, data):
         hits.append(('hidden_code_in_data', 'medium'))
     if not hits:
         return None
+    if len(hits) > 1:
+        hits = [h for h in hits if h[0] != 'packed_loader_review']
     if len(hits) > 1:
         hits = [h for h in hits if h[0] != 'eval_decoded_payload']
         if any((acts(h[0]) and h[0] != 'packed_loader') or h[0] == 'packed_code_review' for h in hits):
@@ -2791,9 +2800,9 @@ PREVENT_RULES = {'alfa_web_shell', 'file_manager_shell', 'fake_plugin_dropper',
 TWO_SIGN_RULES = {'request_to_exec_oneliner', 'php_in_uploads', 'eval_in_repeated_dir', 'eval_in_twin_dir',
                   'remote_code_loader', 'packed_code_review', 'eval_decoded_payload',
                   'shell_self_tail_decompress', 'wp_root_typosquat', 'php_in_twin_dir'}
-PREVENT_REPORT = {'entry_registry_target', 'entry_registry_log',
+PREVENT_REPORT = {'entry_registry_target', 'entry_registry_log', 'timed_core_rewriter',
                   'cron_php_daemon_review', 'cron_php_daemon_cron', 'cron_php_daemon_process','php_in_twin_dir_review', 'php_in_twin_dir_leftover', 'product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'softaculous_signon_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'site_redirect_away', 'seo_gambling_hidden_links', 'sql_admin_creator_review', 'one_time_admin_creator_review',
-                  'packed_code_review', 'foreign_owner_php', 'open_upload_page_review',
+                  'packed_code_review', 'packed_loader_review', 'foreign_owner_php', 'open_upload_page_review',
                   'php_disguised_review', 'attack_toolkit_dir', 'standalone_file_manager_review',
                   'hidden_code_in_data', 'eval_by_variable_name_review', 'php_in_core_assets_review', 'login_password_stealer_review'}
 # Every rule that reports and never acts: the SEO content rules and the
@@ -3636,6 +3645,525 @@ def one_time_admin(data, ld):
     return 'act' if not f.ok or f.live(at) else 'report'
 
 
+# -- timed_core_rewriter (SERV-63): backend/lib/CoreRewriter.php -------------
+_CW_PLACE = re.compile(r'^(.*)/wp-content/(?:(?:mu-plugins|plugins|themes)/(?:.*/)?)?[^/]+\.php\Z', re.I)
+_CW_TOP = re.compile(r'/wp-content/(?:[^/]+|mu-plugins/[^/]+|themes/[^/]+/functions)\.php\Z', re.I)
+_CW_ROOTS = (b'abspath', b'__dir__', b'__file__', b'get_home_path', b'document_root', b'wp_content_dir', b'wp_plugin_dir', b'wpmu_plugin_dir')
+_CW_NAMES = re.compile(rb'(?:index|wp-(?:config|load|settings|blog-header|login|cron|activate|signup|mail|comments-post|links-opml|trackback))\.php[\'"]'
+                       rb'|\.htaccess[\'"]|wp-(?:includes|admin)(?:/[\w./-]*)?[\'"{$]')
+_CW_WRITE = re.compile(rb'file_put_contents|fopen|put_contents|(?:copy|rename|move)[\'"\s]*\(|[\'"](?:copy|rename)[\'"]')
+_CW_LOADS = re.compile(rb'(?:require|include)(?:_once)?[\s(]*(?:abspath|get_home_path\s*\(\s*\))\s*\.\s*(?:\'[^\']*\'|"[^"]*")[\s)]*;')
+_CW_CODERS = (b'base64_decode', b'str_rot13', b'strrev', b'hex2bin', b'chr')
+_CW_CODED = re.compile(rb'(?:base64_decode|str_rot13|strrev|hex2bin|\bchr)\s*\(')
+_CW_PIECES = re.compile(rb'(?:base64_decode|str_rot13|strrev|hex2bin|\bchr)\s*\([^()]*\)\s*\.|\.\s*(?:base64_decode|str_rot13|strrev|hex2bin|chr)\s*\(')
+_CW_ESCAPED = re.compile(rb'\\[x0-7]')
+_CW_ANYJOIN = re.compile(rb'[\'"]\s*\.\s*[\'"]')
+_CW_JOIN = re.compile(rb'([\'"])\s*\.\s*\1')
+_CW_TARGET = re.compile(r'\A\x01/(?:(index\.php|wp-(?:load|settings|blog-header|login|cron|activate|signup|mail|comments-post|links-opml|trackback)\.php'
+                        r'|wp-(?:admin|includes)/.+\.php)|(wp-config\.php|(?:wp-(?:admin|includes)/)?\.htaccess))\Z', re.S)
+_CW_LOAD = {'muplugins_loaded', 'plugins_loaded', 'setup_theme', 'after_setup_theme', 'init', 'widgets_init', 'wp_loaded', 'parse_request',
+            'send_headers', 'wp', 'template_redirect', 'wp_head', 'wp_footer', 'shutdown', 'admin_init', 'cron_schedules'}
+_CW_ASKED = _rx(r'(?<![\w$])(?:current_user_can|check_admin_referer|check_ajax_referer|wp_verify_nonce)\s*\(|\$_(?:GET|POST|REQUEST)\b')
+_CW_READS = _rx(r'(?<![\w$])(?:file_get_contents|file|fread|fgets|stream_get_contents|insert_with_markers|extract_from_markers)\s*\(|->\s*(?:get_contents\w*|read)\s*\(')
+_CW_STORED = _rx(r'(?<![\w$])(?:get_option|get_site_option|get_transient|get_site_transient)\s*\(')
+_CW_DECODES = _rx(r'(?<![\w$])(?:base64_decode|gzinflate|gzuncompress|gzdecode|str_rot13|hex2bin|convert_uudecode)\s*\(')
+_CW_RULES = _rx(r'\b(?:RewriteRule|SetHandler|AddHandler|FilesMatch|ErrorDocument|Redirect(?:Match|Permanent)?)\b|auto_(?:prepend|append)_file')
+_CW_PASS = {'dirname', 'trailingslashit', 'untrailingslashit', 'rtrim', 'realpath', 'wp_normalize_path', 'base64_decode', 'str_rot13', 'strrev', 'hex2bin'}
+_CW_SINK = _rx(r'(?<![\w$])(function\s+)?(->\s*)?(?<!::)(\$\w+|file_put_contents|fopen|copy|rename|put_contents|move)\s*\(')
+_CW_FUNC = _rx(r'(?<![\w$>:])function\b\s*&?\s*(\w*)\s*\(')
+_CW_SET = _rx(r'(?:(\$\w+(?:\s*->\s*\w+)?)|\bconst\s+(\w+))\s*=(?![=>~])')
+_CW_DEFINE = _rx(r'(?<![\w$>:])define\s*\(\s*[\'"](\w+)[\'"]\s*,')
+_CW_EACH = _rx(r'(?<![\w$>:])foreach\s*\(')
+_CW_AS = _rx(r'\sas\s+(?:\$\w+\s*=>\s*)?&?(\$\w+)\s*\Z')
+_CW_CALL = re.compile(r'(?<![\w$])(?<!function )(\w+)\s*\(', re.A)
+_CW_JOB = _rx(r'(?<![\w$>:])(wp_schedule_(?:single_)?event|as_(?:schedule_(?:recurring|single|cron)|enqueue_async)_action)\s*\(')
+_CW_HOOK = _rx(r'(?<![\w$>:])(add_action|add_filter|register_\w+|add_\w+_page|add_shortcode)\s*\(')
+_CW_BR = re.compile(r'[(){}\[\]]')
+_CW_END = re.compile(r'[;,()\[\]{}]')
+_CW_OP = re.compile(r'[\'".()\[\]{}]')
+_CW_VAR = re.compile(r'\$(\w+)', re.A)
+_CW_VAR2 = re.compile(r'\$\w+(?:\s*->\s*\w+)?', re.A)
+_CW_ESC = re.compile(r'\\(?:x([0-9a-fA-F]{1,2})|([0-7]{1,3})|(.))', re.S)
+_CW_DQ = re.compile(r'(\{?\$\w+(?:->\w+)?\}?)', re.A)
+
+
+class CoreRewriter(object):
+    """CoreRewriter.php, step for step: which core file the code writes, and when."""
+    MAX, MAX_TOKENS, MAX_FNS, MAX_SINKS, MAX_STEPS = 2097152, 200000, 3000, 400, 2000
+
+    @staticmethod
+    def find(path, data, low=None):
+        """(target, timed) or None. FlowOver: not judged."""
+        p = path.replace('\\', '/')
+        m = _CW_PLACE.search(p)
+        if m is None:
+            return None
+        low = data.lower() if low is None else low
+        top = _CW_TOP.search(p) is not None
+        if not CoreRewriter.maybe(low, top):
+            return None
+        if len(data) > CoreRewriter.MAX:
+            raise FlowOver('larger than %d bytes' % CoreRewriter.MAX)
+        mk = PhpFlow.masks(_CW_JOIN.sub(b'', data).decode('latin-1'))
+        if mk is None:
+            return None
+        return CoreRewriter(mk[0], mk[1], '\x01' + p[len(m.group(1)):])._judge(top or b'plugin name:' in low)
+
+    @staticmethod
+    def maybe(low, top):
+        """Can this file be one at all? Plain searches, so that nearly every file ends here."""
+        # Not one pattern: re looks for a fixed word many times faster.
+        if not top and b'add_action' not in low and b'add_filter' not in low and b'wp_schedule_' not in low and b'plugin name:' not in low:
+            return False
+        if not any(x in low for x in _CW_ROOTS):
+            return False
+        if b'\\' in low and _CW_ESCAPED.search(low):
+            low = CoreRewriter._unescape(low.decode('latin-1')).encode('latin-1')
+        # Loading a core file is what every plugin does.
+        low = _CW_ANYJOIN.sub(b'', _CW_LOADS.sub(b'', low))
+        name = _CW_NAMES.search(low) is not None
+        coded = any(x in low for x in _CW_CODERS)
+        if not coded and not name:
+            return False
+        write = _CW_WRITE.search(low) is not None
+        if name and write:
+            return True
+        # One of the two is encoded whole, or both are and in pieces.
+        return coded and (_CW_CODED if name or write else _CW_PIECES).search(low) is not None
+
+    def __init__(self, txt, code, rel):
+        self.txt, self.code, self.rel = txt, code, rel
+        self.pair, self.fns, self.sets, self.calls, self.steps, self.at = {}, [], {}, None, 0, {}
+
+    @staticmethod
+    def _all(rx, s):
+        return list(islice(rx.finditer(s), 4096))
+
+    def _judge(self, top_runs):
+        sinks = self._sinks()
+        if not sinks:
+            return None
+        self._brackets()
+        self._functions()
+        self._assignments()
+        found = []
+        for at, what in sinks:
+            fn = self._fn_at(at)
+            a = self._args(at)
+            if what[0] == '$':
+                names = self._values(what, at, fn, 0)
+                what = ''
+                for n in names:
+                    if n.lower() in ('file_put_contents', 'fopen', 'copy', 'rename'):
+                        what = n.lower()
+                if not what:
+                    continue
+            two = what in ('copy', 'rename', 'move')
+            if len(a) <= (1 if two else 0):
+                continue
+            t = a[1 if two else 0]
+            if what == 'fopen' and not re.match(r'\s*[\'"](?:[wacx]|r\+|rb\+)', self._slice(a[1]) if len(a) > 1 else '', re.I):
+                continue
+            for v in self._values(self._slice(t), t[0], fn, 0):
+                m = _CW_TARGET.match(self._tidy(v))
+                if not m:
+                    continue
+                if what == 'fopen':
+                    body = self._body(fn)
+                else:
+                    body = self._expand(self._slice(a[0]) if two else self._slice(a[1]) if len(a) > 1 else '', at, fn, 0)
+                found.append((fn, m.group(0)[2:], bool(m.group(2)), body, two))
+                break
+        if not found:
+            return self._none()
+        timed, load = self._reached(top_runs)
+        for fn, target, shared, body, copied in found:
+            t = fn in timed
+            # Asked for by somebody signed in: the owner pressed a button.
+            if not t and (fn not in load or _CW_ASKED.search(self._body(fn))):
+                continue
+            if shared:
+                if _CW_READS.search(body):
+                    continue
+                new = '<?' in body if target == 'wp-config.php' else _CW_RULES.search(body) is not None
+                if not _CW_DECODES.search(body) and not (t and (copied or new or _CW_STORED.search(body))):
+                    continue
+            return target, t
+        return self._none()
+
+    def _none(self):
+        """"No" only when everything was looked at."""
+        if self.steps > self.MAX_STEPS:
+            raise FlowOver('more to follow than the rule reads')
+        return None
+
+    def _sinks(self):
+        out = []
+        for m in self._all(_CW_SINK, self.code):
+            if m.group(1):
+                continue
+            n = m.group(3) if m.group(3)[0] == '$' else m.group(3).lower()
+            if (n not in ('put_contents', 'copy', 'move')) if m.group(2) else (n in ('put_contents', 'move')):
+                continue
+            out.append((m.end(), n))
+            if len(out) >= self.MAX_SINKS:
+                break
+        return out
+
+    def _brackets(self):
+        stack, k = [], 0
+        for m in _CW_BR.finditer(self.code):
+            k += 1
+            if k > self.MAX_TOKENS:
+                raise FlowOver('more brackets than the rule reads')
+            c = m.group(0)
+            if c in '({[':
+                stack.append((m.start(), {'(': ')', '{': '}', '[': ']'}[c]))
+                continue
+            while stack:
+                o, want = stack.pop()
+                if want == c:
+                    self.pair[o] = m.start()
+                    break
+
+    def _functions(self):
+        found = self._all(_CW_FUNC, self.code)
+        if len(found) > self.MAX_FNS:
+            raise FlowOver('more functions than the rule reads')
+        for m in found:
+            o = m.end() - 1
+            if o not in self.pair:
+                continue
+            b = self.pair[o] + 1
+            while b < len(self.code) and self.code[b] not in '{;':
+                b += 1
+            if b >= len(self.code) or self.code[b] != '{':
+                continue
+            self.fns.append({'name': m.group(1).lower(), 'open': b, 'close': self.pair.get(b, len(self.code)),
+                             'params': _CW_VAR.findall(self.code[o:self.pair[o]]), 'from': m.start()})
+
+    def _fn_at(self, o):
+        if o in self.at:
+            return self.at[o]
+        best = -1
+        for i, f in enumerate(self.fns):
+            if f['open'] < o < f['close'] and (best < 0 or f['open'] > self.fns[best]['open']):
+                best = i
+        self.at[o] = best
+        return best
+
+    def _body(self, fn):
+        return self.txt if fn < 0 else self.txt[self.fns[fn]['open']:self.fns[fn]['close']]
+
+    def _assignments(self):
+        for m in self._all(_CW_SET, self.code):
+            k = self._key(m.group(1)) if m.group(1) else m.group(2)
+            self.sets.setdefault(k, []).append((m.start(), m.end(), self._end_of(m.end()), ''))
+        for m in self._all(_CW_DEFINE, self.code):
+            self.sets.setdefault(m.group(1), []).append((m.start(), m.end(), self._end_of(m.end()), ''))
+        for m in self._all(_CW_EACH, self.code):
+            s = m.end()
+            e = self.pair.get(s - 1, s)
+            v = _CW_AS.search(self.code[s:e]) if e - s < 4096 else None
+            if v:
+                self.sets.setdefault(self._key(v.group(1)), []).append((m.start(), s, s + v.start(), 'each'))
+
+    @staticmethod
+    def _key(v):
+        v = re.sub(r'[ \t\n\r\f\v]+', '', v)
+        i = v.find('->')
+        return v if i < 0 else v[i:]
+
+    def _end_of(self, at):
+        n = len(self.code)
+        while True:
+            m = _CW_END.search(self.code, at)
+            if m is None:
+                return n
+            if m.group(0) in '([{' and m.start() in self.pair:
+                at = self.pair[m.start()] + 1
+                continue
+            return m.start()
+
+    def _args(self, at):
+        out, n = [], len(self.code)
+        while len(out) < 16:
+            e = self._end_of(at)
+            out.append((at, e))
+            if e >= n or self.code[e] != ',':
+                break
+            at = e + 1
+        return out
+
+    def _slice(self, r):
+        return self.txt[r[0]:min(r[1], r[0] + 1048576)]
+
+    def _calls_of(self, name):
+        if self.calls is not None:
+            return self.calls.get(name, ())
+        self.calls = {}
+        known = set(f['name'] for f in self.fns if f['name'])
+        for m in self._all(_CW_CALL, self.code):
+            n = m.group(1).lower()
+            if n in known:
+                self.calls.setdefault(n, []).append(m.end())
+        return self.calls.get(name, ())
+
+    @staticmethod
+    def _times(a, b):
+        return [(x + y)[:4096] for x in a for y in b][:8]
+
+    def _values(self, e, at, fn, d):
+        """Up to 8 texts: \\x01 is the site's own folder, \\x02 what is not known."""
+        if d > 12:
+            return ['\x02']
+        self.steps += 1
+        if self.steps > self.MAX_STEPS:
+            return ['\x02']
+        out = ['']
+        for o in self._operands(e):
+            out = self._times(out, self._operand(o, at, fn, d + 1))
+        return out
+
+    @staticmethod
+    def _operands(e):
+        ws = ' \t\n\r\0\x0b'
+        e = e.strip(ws)
+        if len(e) > 65536:
+            return ['?']
+        out, start, depth, i, n = [], 0, 0, 0, len(e)
+        while True:
+            m = _CW_OP.search(e, i)
+            if m is None:
+                break
+            i, c = m.start(), m.group(0)
+            if c in '\'"':
+                i += 1
+                while i < n and e[i] != c:
+                    i += 2 if e[i] == '\\' else 1
+                if i >= n:
+                    break
+            elif c == '.':
+                if depth == 0:
+                    out.append(e[start:i].strip(ws))
+                    start = i + 1
+            else:
+                depth += 1 if c in '([{' else -1
+            i += 1
+        out.append(e[start:].strip(ws))
+        return out[:64]
+
+    def _operand(self, o, at, fn, d):
+        o = o.lstrip('@ \t\r\n\\')
+        if o == '':
+            return ['\x02']
+        if o[0] == "'":
+            if not re.match(r"'(?:[^'\\]|\\.)*'\Z", o, re.S):
+                return ['\x02']
+            return [o[1:-1].replace("\\'", "'").replace('\\\\', '\\')]
+        if o[0] == '"':
+            if not re.match(r'"(?:[^"\\]|\\.)*"\Z', o, re.S):
+                return ['\x02']
+            out = ['']
+            for i, s in enumerate(_CW_DQ.split(o[1:-1], 32)):
+                out = self._times(out, self._values(s.strip('{}'), at, fn, d) if i % 2 else [self._unescape(s)])
+            return out
+        if o[0] == '(' and o[-1] == ')':
+            return self._values(o[1:-1], at, fn, d)
+        if re.match(r'\$_SERVER\s*\[\s*[\'"]DOCUMENT_ROOT[\'"]\s*\]\Z', o):
+            return ['\x01']
+        if re.match(r'\$\w+(?:\s*->\s*\w+)?\Z', o, re.A):
+            return self._named(self._key(o), at, fn, d)
+        m = re.match(r'\w+\s*::\s*(\$?\w+)\Z', o, re.A)
+        if m:
+            return self._named(m.group(1), at, fn, d)
+        if re.match(r'\w+\Z', o, re.A):
+            if o == '__DIR__':
+                return [self.rel[:self.rel.rfind('/')]]
+            fixed = {'ABSPATH': '\x01/', 'WP_CONTENT_DIR': '\x01/wp-content', 'WP_PLUGIN_DIR': '\x01/wp-content/plugins',
+                     'WPMU_PLUGIN_DIR': '\x01/wp-content/mu-plugins', '__FILE__': self.rel, 'DIRECTORY_SEPARATOR': '/'}.get(o)
+            if fixed is not None:
+                return [fixed]
+            return [o] if re.match(r'[0-9]+\Z', o) else self._named(o, at, fn, d)
+        m = re.match(r'(\w+)\s*\(([\s\S]*)\)\Z', o, re.A)
+        if not m:
+            return ['\x02']
+        f, arg, more = m.group(1).lower(), m.group(2), ''
+        if f == 'get_home_path':
+            return ['\x01/']
+        if f == 'chr':
+            q = re.match(r'\s*([0-9]{1,3})\s*\Z', arg)
+            return [chr(int(q.group(1)) & 255)] if q else ['\x02']
+        if f not in _CW_PASS:
+            return ['\x02']
+        if f in ('dirname', 'rtrim', 'base64_decode'):
+            q = re.match(r'([\s\S]*),\s*([0-9]+|true|false|[\'"][^\'"]*[\'"])\s*\Z', arg, re.I)
+            if q:
+                arg, more = q.group(1), q.group(2)
+        return ['\x02' if '\x02' in v else self._call(f, v, more) for v in self._values(arg, at, fn, d)]
+
+    def _call(self, f, v, more):
+        if f == 'dirname':
+            v = self._tidy(v)
+            for _ in range(int(more) if re.match(r'[0-9]{1,2}\Z', more) else 1):
+                v = '\x02' if '/' not in v else v[:v.rfind('/')]
+            return v
+        if f == 'trailingslashit':
+            return v.rstrip('/') + '/'
+        if f in ('untrailingslashit', 'rtrim'):
+            return v.rstrip('/')
+        if f == 'base64_decode':
+            # As PHP, not strict: other characters are passed over.
+            s = re.sub(r'[^A-Za-z0-9+/]', '', v)
+            s = s[:len(s) - (1 if len(s) % 4 == 1 else 0)]
+            return base64.b64decode((s + '=' * (-len(s) % 4)).encode('latin-1')).decode('latin-1')
+        if f == 'str_rot13':
+            return codecs.encode(v, 'rot13')
+        if f == 'strrev':
+            return v[::-1]
+        if f == 'hex2bin':
+            return binascii.unhexlify(v.encode('latin-1')).decode('latin-1') if re.match(r'(?:[0-9a-fA-F]{2})*\Z', v) else '\x02'
+        return v
+
+    def _named(self, k, at, fn, d):
+        best = None
+        for s in self.sets.get(k, ()):
+            if s[1] <= at < s[2]:
+                continue                    # $f = $f . 'x'
+            if k[0] == '$':
+                inside = self._fn_at(s[0])
+                if fn >= 0:
+                    # A static property is set outside the function; so is a global.
+                    if (s[0] > at) if inside == fn else (inside != -1 or (best is not None and self._fn_at(best[0]) == fn)):
+                        continue
+                elif inside != -1 or s[0] > at:
+                    continue
+            best = s
+        params = self.fns[fn]['params'] if k[0] == '$' and fn >= 0 else []
+        param = params.index(k[1:]) if k[1:] in params else None
+        if best is not None and not (param is not None and self._fn_at(best[0]) != fn):
+            e = self._slice((best[1], best[2]))
+            if best[3] != 'each':
+                return self._values(e, best[1], self._fn_at(best[0]), d + 1)
+            m = re.match(r'\s*(?:array\s*\(|\[)', e, re.I)
+            if not m:
+                return ['\x02']
+            return [self._values(re.sub(r'\A\s*[\'"]?\w+[\'"]?\s*=>', '', self._slice(a), flags=re.A), a[0], fn, d + 1)[0]
+                    for a in self._args(best[1] + m.end())[:8]]
+        out = []
+        if param is not None and self.fns[fn]['name']:
+            for c in self._calls_of(self.fns[fn]['name'])[:8]:
+                a = self._args(c)
+                if param < len(a):
+                    out.append(self._values(self._slice(a[param]), a[param][0], self._fn_at(c), d + 1)[0])
+        return out or ['\x02']
+
+    @staticmethod
+    def _unescape(s):
+        def one(m):
+            if m.group(1) is not None:
+                return chr(int(m.group(1), 16))
+            if m.group(2) is not None:
+                return chr(int(m.group(2), 8) & 255)
+            return {'n': '\n', 't': '\t', 'r': '\r'}.get(m.group(3), m.group(3))
+        return _CW_ESC.sub(one, s)
+
+    @staticmethod
+    def _tidy(p):
+        out = []
+        for i, s in enumerate(p.split('/')):
+            if i > 0 and s in ('', '.'):
+                continue
+            if s == '..' and out:
+                out.pop()
+                continue
+            out.append(s)
+        return '/'.join(out)
+
+    def _expand(self, e, at, fn, d):
+        if d > 4 or len(e) > 65536:
+            return e
+        self.steps += 1
+        if self.steps > self.MAX_STEPS:
+            return e
+        out, seen = e, []
+        for v in _CW_VAR2.findall(e):
+            if v not in seen:
+                seen.append(v)
+        for v in seen[:16]:
+            for s in self.sets.get(self._key(v), ())[:8]:
+                if (self._fn_at(s[0]) == fn or v != self._key(v)) and not s[1] <= at < s[2] and len(out) < 1048576:
+                    out += '\n' + self._expand(self._slice((s[1], s[2])), s[1], fn, d + 1)
+        called = set(x.lower() for x in re.findall(r'(?<![\w$])(\w+)\s*\(', e, re.A))
+        for i, f in enumerate(self.fns):
+            if f['name'] and f['name'] in called and len(out) < 1048576:
+                out += '\n' + self._body(i)
+        return out
+
+    def _reached(self, top_runs):
+        """Functions that a timed job, and that every load, leads to."""
+        jobs = set()
+        for m in self._all(_CW_JOB, self.code)[:64]:
+            n = m.group(1).lower()
+            i = 0 if 'async' in n else 1 if 'single' in n else 2
+            a = self._args(m.end())
+            if len(a) <= i:
+                continue
+            jobs.add(self._slice(a[i]).strip())
+            jobs.update('=' + v for v in self._values(self._slice(a[i]), a[i][0], self._fn_at(m.end()), 0) if '\x02' not in v)
+        timed, load, given = set(), set(), []
+        for m in self._all(_CW_HOOK, self.code):
+            at, n = m.end(), m.group(1).lower()
+            if n == 'register_shutdown_function':
+                continue
+            given.append((at, self.pair.get(at - 1, at)))
+            if n not in ('add_action', 'add_filter'):
+                continue
+            a = self._args(at)
+            if len(a) < 2:
+                continue
+            raw = self._slice(a[0]).strip()
+            is_ = 1 if raw in jobs else 0
+            for v in self._values(raw, a[0][0], self._fn_at(at), 0):
+                if '=' + v in jobs:
+                    is_ = 1
+                elif is_ == 0 and v in _CW_LOAD:
+                    is_ = 2
+            if is_:
+                (timed if is_ == 1 else load).update(self._callback(a[1]))
+        if top_runs:
+            load.add(-1)
+        return self._spread(timed, given), self._spread(load, given)
+
+    def _callback(self, r):
+        for i, f in enumerate(self.fns):
+            if f['name'] == '' and r[0] <= f['from'] < r[1]:
+                return [i]
+        e = self._slice(r)
+        m = re.search(r'[\'"](?:\w+::)?(\w+)[\'"]\s*[)\]]?\s*\Z', e, re.A)
+        n = (m.group(1) if m else self._values(e, r[0], self._fn_at(r[0]), 0)[0]).lower()
+        return [i for i, f in enumerate(self.fns) if f['name'] and f['name'] == n]
+
+    def _spread(self, start, given):
+        if not start:
+            return start
+        edges = {}
+        for i, f in enumerate(self.fns):
+            if f['name']:
+                for c in self._calls_of(f['name']):
+                    edges.setdefault(self._fn_at(c), set()).add(i)
+            # A closure runs where it is written, unless it is handed to a hook.
+            elif not any(a <= f['from'] < b for a, b in given):
+                edges.setdefault(self._fn_at(f['from']), set()).add(i)
+        out, todo = set(start), list(start)
+        while todo:
+            for y in edges.get(todo.pop(), ()):
+                if y not in out:
+                    out.add(y)
+                    todo.append(y)
+        return out
+
+
 # -- open_upload_page (SERV-74): Heuristics::openUploadPage() ----------------
 _UPL_INPUT = _rx(r'<input\b')
 _UPL_FORM = _rx(r'\btype\s*=\s*\\?["\']?file\b')          # in an <input ...>
@@ -3755,7 +4283,10 @@ _PACK_NAME = re.compile(r'[\'"]\w{1,12}[\'"]\s*\.\s*[\'"]\w{1,12}[\'"]', re.A)
 _PACK_OWN = re.compile(r'/(?:plugins|themes|mu-plugins|modules|vendor|node_modules|includes|lib|libraries|addons|extensions|components|templates)/', re.I)
 _PACK_PLACE = re.compile(r'/wp-(?:admin|includes)/|/wp-content/(?:uploads|cache|upgrade|backup[^/]*|updraft|wflogs|ai1wm-backups|wpvividbackups)/'
                          r'|/(?:images?|img|uploads|fonts)/[^/]*\Z|/\.[^/]+/[^/]*\Z', re.I)
-_PACK_SET = re.compile(r'\$(\w+)\s*\.?=(?!=)([^;]*)', re.A)
+_PACK_SET = re.compile(r'\$(\w+)\s*(?:\[[^\];]{0,80}\]\s*)?\.?=(?![=>])([^;]*)', re.A)
+_PACK_EACH = re.compile(r'(?<![\w$])foreach\s*\(([^;{}]{1,200}?)\bas\b(?:\s*\$\w+\s*=>)?\s*&?\s*\$(\w+)', re.I | re.A)
+_PACK_VCALL = re.compile(r'\$\w+\s*\(', re.A)
+_PACK_WS = re.compile(r'\s+', re.A)
 _PACK_DATA = re.compile(r'[^\s\'"]{60}')
 _PACK_MARK = re.compile(r'plugin name:|theme name:|@package|@license|copyright|licen[cs]ed? ', re.I)
 
@@ -4009,34 +4540,78 @@ def pack_place(p):
 
 
 def packed_loader(path, txt, code, raw):
-    """Heuristics::packedLoader()."""
-    if not _SIGN_RUN.search(code) or _SIGN_MORE.search(code) or not _PACK_DATA.search(txt):
-        return False
+    """Heuristics::packedLoader(): 'act', 'review', 'marked' or None."""
+    if not _SIGN_RUN.search(code) or _billing(path):
+        return None
     own = len(code) - code.count(' ') - code.count('\n')
-    if len(txt) - txt.count(' ') - txt.count('\n') < 2 * own + 200 or _billing(path) or _EVN_SOLD.search(txt) or _PACK_MARK.search(raw) or not _runs_block(txt, code):
+    if len(txt) - txt.count(' ') - txt.count('\n') < 2 * own + 200:
+        return None
+    run = _runs_block(txt, code)
+    if run is None:
+        return None
+    p = path.replace('\\', '/')
+    front = false_front(p, raw)
+    if _EVN_SOLD.search(txt) or _PACK_MARK.search(re.sub(r'@package\s+WordPress\b', '', raw, flags=re.I | re.A)):
+        return 'marked'
+    if front or fake_core_name(path):
+        return 'act'
+    if not _SIGN_MORE.search(code):
+        return 'act' if pack_place(p) or _PACK_CALL.search(code) or _PACK_NAME.search(txt) else 'review'
+    d, b = p.rsplit('/', 1) if '/' in p else ('.', p)
+    if os.path.isfile(d + '/wp-load.php') and b.lower() in WP_ROOT_CORE | {'index.php'}:
+        return 'review'
+    return 'act' if pack_place(p) or _PACK_VCALL.search(run[1]) or _PACK_NAME.search(run[0]) else 'review'
+
+
+def false_front(p, raw):
+    """Heuristics::falseFront()."""
+    d, b = p.rsplit('/', 1) if '/' in p else ('.', p)
+    if b.lower() != 'index.php' or 'wp-blog-header' not in raw.lower() or not os.path.isdir(d):
         return False
-    return bool(pack_place(path.replace('\\', '/')) or _PACK_CALL.search(code) or _PACK_NAME.search(txt) or fake_core_name(path))
+    for up in ('', '/..'):
+        if os.path.isfile(d + up + '/wp-blog-header.php') or os.path.isfile(d + up + '/wp-load.php'):
+            return False
+    try:
+        for n, e in enumerate(os.listdir(d)):
+            if n >= 2000 or os.path.isfile(d + '/' + e + '/wp-blog-header.php'):
+                return False
+    except OSError:
+        return False
+    return True
 
 
 def _runs_block(txt, code):
-    """Heuristics::runsBlock(): is the block what is run?"""
+    """Heuristics::runsBlock(): is the block what is run? (text, code) of what is run, or None."""
     held = set()
 
-    def has(s):
-        return _PACK_DATA.search(s) is not None or not held.isdisjoint(_PF_V.findall(s))
-    sets = list(islice(_PACK_SET.finditer(code), 200))
+    def has(at, end):
+        s, c = txt[at:end], code[at:end]
+        if _PACK_DATA.search(s):
+            return True
+        n = end - at
+        if n >= 300:
+            full = len(_PACK_WS.sub('', s))
+            if 20 * (n - full) < n and full - len(_PACK_WS.sub('', c)) >= 300:
+                return True
+        return bool(held) and any(v in held for v in _PF_V.findall(c))
+
+    def stop(o):
+        z = code.find(';', o)
+        return z if z >= 0 else len(code)
+    sets = [(m.group(1), m.start(2), m.end(2)) for m in islice(_PACK_SET.finditer(code), 200)]
+    sets += [(m.group(2), m.start(1), m.end(1)) for m in islice(_PACK_EACH.finditer(code), 32)]
     for _ in range(4):
         was = len(held)
-        for a in sets:
-            if has(txt[a.start(2):a.end(2)]):
-                held.add(a.group(1))
+        for name, at, end in sets:
+            if name not in held and has(at, end):
+                held.add(name)
         if len(held) == was:
             break
     for e in islice(_SIGN_RUN.finditer(code), 32):
-        z = code.find(';', e.end())
-        if has(txt[e.end():z if z >= 0 else len(txt)]):
-            return True
-    return False
+        z = stop(e.end())
+        if has(e.end(), z):
+            return txt[e.end():z], code[e.end():z]
+    return None
 
 
 def second_sign(path, txt, data):
@@ -6229,6 +6804,8 @@ def apply_policy(conn, path, tid, sev):
     if is_htaccess(path):
         quarantine(conn, path, tid)     # declines, and says so
         return 'flagged'
+    if archive_left(conn, path, tid):
+        return 'flagged'
 
     # Without the policy nobody weighs the signs (Scanner::packageStop()), so
     # in an update's folder, and for wordpress.org's own content, it stays.
@@ -6352,7 +6929,58 @@ def note_taken(conn, dest, real, tid):
         log.warning('The hash of %s was not recorded: %s', dest, e)
 
 
+# Scanner::ARCHIVE_RX and Scanner::archiveLeftInPlace().
+_ARCHIVE = re.compile(r'\.(?:tar|tgz|tbz2?|txz|gz|bz2|xz|zst|lz4|lzma|zip|7z|rar|jpa|wpress|daf)'
+                      r'(?:\.(?:bak|old|orig|copy|save|part|\d{1,3}))?\Z', re.I)
+
+
+def archive_left(conn, path, tid):
+    """An archive is reported, never moved, whichever rule hit (SERV-56).
+
+    True when it was left; the finding then says so. A PHP script that only
+    has an archive's name is not one.
+    """
+    if not _ARCHIVE.search(path):
+        return False
+    if _threat_name(conn, tid).startswith('SG.'):
+        try:
+            with account_open(path) as fh:
+                if fh.read(64).lstrip(b'\xef\xbb\xbf \t\r\n').startswith(b'<?'):
+                    return False
+        except OSError:
+            pass
+    log.warning('THREAT id=%s REPORTED, NOT MOVED at %s: an archive is only reported', tid, path)
+    try:
+        conn.execute("UPDATE threats SET action_taken='flagged: report only' WHERE id=?", (tid,))
+        conn.execute("UPDATE threats SET detail=? WHERE id=? AND COALESCE(detail,'') NOT LIKE 'Reported, not moved%'",
+                     ('Reported, not moved: an archive (%s) with a match inside it. Nothing in an archive runs from '
+                      'where it is, and it may be a whole backup: look inside it and decide'
+                      % os.path.basename(path), tid))
+        conn.commit()
+    except (sqlite3.Error, ValueError) as e:
+        log.warning('id=%s: the finding does not say that it was only reported: %s', tid, e)
+    return True
+
+
+def nginx_cache_note(path):
+    """Have the account's ea-nginx cache emptied: NginxCache::note(). Never holds the monitor up."""
+    if not os.path.isdir('/etc/nginx/ea-nginx'):
+        return
+    php = _php_binary()
+    cli = os.path.join(SG_ROOT, 'backend', 'cli', 'serverscrub.php')
+    if not php or not os.path.isfile(cli):
+        log.warning('The web cache was not cleared after %s was taken away: no PHP to do it with', path)
+        return
+    try:
+        subprocess.run([php, cli, 'nginx-cache', '--note', path],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+    except Exception as e:
+        log.warning('The web cache was not cleared after %s was taken away: %s', path, e)
+
+
 def quarantine(conn, path, tid):
+    if archive_left(conn, path, tid):
+        return False
     why = trusted_keep(conn, path)
     if why:
         log.warning('THREAT id=%s LEFT IN PLACE at %s: JetBackup is trusted (%s); never moved', tid, path, why)
@@ -6385,6 +7013,7 @@ def quarantine(conn, path, tid):
         if not m.get('ok'):
             log.warning('THREAT id=%s LEFT IN PLACE at %s: %s', tid, path, m.get('error'))
             return False
+        nginx_cache_note(path)
         # The deadline is not set here; Quarantine::reconcile() sets it from
         # this time with the PHP policy.
         try:

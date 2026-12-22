@@ -205,7 +205,8 @@ t_ok(substr_count($sc, '$baseThreats + count($threats)') >= 4,
      'every progress write is cumulative now, so threats_found rises across '
    . 'the whole sweep instead of restarting at each account');
 
-$cron = t_code($repo . '/backend/cron/scan.php');
+// The job's ending moved into Scanner::finishJob()/failJob() (retried while the database is locked, job 12706).
+$cron = t_code($repo . '/backend/cron/scan.php') . str_replace('self::', 'Scanner::', t_fn_body(t_code($repo . '/backend/lib/Scanner.php'), 'finishJob', 'php') . t_fn_body(t_code($repo . '/backend/lib/Scanner.php'), 'failJob', 'php'));
 t_contains($cron, 'SELECT COUNT(*) AS c FROM threats WHERE scan_job_id=?',
      'and the final figure a finished job records is counted from the rows, '
    . 'not from whatever this worker happened to hold in memory');

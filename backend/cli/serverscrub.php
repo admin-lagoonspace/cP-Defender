@@ -58,6 +58,7 @@ require_once $BASE . '/lib/LinkWatch.php';
 require_once $BASE . '/lib/SignInLimit.php';
 require_once $BASE . '/lib/PanelAccess.php';
 require_once $BASE . '/lib/MailShield.php';
+require_once $BASE . '/lib/NginxCache.php';
 require_once $BASE . '/lib/MailShieldStore.php';
 
 // ── Arg parsing ───────────────────────────────────────────────────────────────
@@ -978,6 +979,21 @@ try {
      *
      * Prints one line of JSON so the caller can log what happened.
      */
+    /* Started by NginxCache::note() and by the monitor, after a file was taken away.
+     *   nginx-cache --clear <cPanel user>   the worker: waits a moment, then clears
+     *   nginx-cache --note <path>           asks for it */
+    case 'nginx-cache': {
+        $arg = (string) ($rest[1] ?? '');
+        if ($arg === '' || !in_array($rest[0], ['--clear', '--note'], true)) {
+            fwrite(STDERR, "usage: serverscrub nginx-cache --clear <cPanel user> | --note <path>" . PHP_EOL);
+            exit(2);
+        }
+        if ($rest[0] === '--note') { NginxCache::note($arg); exit(0); }
+        $r = NginxCache::clear($arg);
+        echo json_encode($r) . PHP_EOL;
+        exit($r['cleared'] ? 0 : 1);
+    }
+
     case 'apply-policy': {
         $id = (int) ($rest[0] ?? 0);
         if ($id <= 0) {
@@ -1187,7 +1203,8 @@ try {
              * path is a directory, is never acted on -- dry run or not. */
             $ro = Scanner::reportOnlyFinding((string) $t['threat_name'], $path)
                ?? Scanner::reviewOnlyFinding((string) $t['threat_name'])
-               ?? Scanner::flaggedOnly($id);
+               ?? Scanner::flaggedOnly($id)
+               ?? Scanner::archiveLeftInPlace($path, (string) $t['threat_name']);
             if ($ro !== null) {
                 $counts['report-only'] = ($counts['report-only'] ?? 0) + 1;
                 printf("  id=%-6d %-8s %-28s REPORT ONLY  %s%s", $id,

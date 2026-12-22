@@ -1037,7 +1037,9 @@ class WAFInstaller
     const ELEMENTOR_FP_RULES = ['932130', '942190'];
     // #82: OWASP libinjection SQLi read a quoted link in block HTML
     // (<a href="/x/">) as SQL. Gutenberg's page field only; our 30151 reads it instead.
-    const GUTENBERG_FP_RULES = ['942100'];
+    // 942240 cannot finish on a page of a few dozen paragraphs ("PCRE limits
+    // exceeded"): it checked nothing and wrote an error for every save.
+    const GUTENBERG_FP_RULES = ['942100', '942240'];
     const MULTIPART_TEXT_CAP = 10485760;
     const CAP_MIN = 8192;
     const CAP_MAX = 10485760;
@@ -1148,6 +1150,37 @@ class WAFInstaller
         // split (#85). Never in Blocking, where 30155 refuses it, and where no
         // rule may switch body inspection off (#75).
         $offW = $mode === 'On' ? '' : ',ctl:requestBodyAccess=Off';
+        /* The block editor's two save routes, each written twice. A firewall
+         * gap was closed here (SERV-188). */
+        $gutRule = [
+            '30148' => function (string $id, string $len) use ($fpContent): string { return <<<CONF
+    SecRule REQUEST_METHOD "@streq POST" \
+        "id:{$id},phase:1,pass,nolog,t:none,chain"
+        SecRule REQUEST_URI_RAW "@rx ^/(?:[A-Za-z0-9_-]+/)*wp-json/wp/v2/(?!(?:users|comments|settings|plugins|themes|media)/)[a-z0-9_-]+/[0-9]+(?:/autosaves)?/?(?:\?_locale=user)?$" "chain"
+        SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^application/json" "chain"
+        {$len} "setvar:tx.sg_own=1,setvar:tx.sg_editor=1,ctl:ruleRemoveTargetById=941000-941999;ARGS:content{$fpContent}"
+
+CONF;
+            },
+            '30149' => function (string $id, string $len) use ($fpContent): string { return <<<CONF
+    SecRule REQUEST_METHOD "@streq POST" \
+        "id:{$id},phase:1,pass,nolog,t:none,chain"
+        SecRule REQUEST_URI_RAW "@rx ^/(?:[A-Za-z0-9_-]+/)*(?:index\.php)?\?rest_route=[^&#]*(?:&_locale=user)?$" "chain"
+        SecRule REQUEST_FILENAME "@rx ^/(?:[A-Za-z0-9_-]+/)*(?:index\.php)?$" "chain"
+        SecRule &ARGS_GET:rest_route "@eq 1" "chain"
+        SecRule ARGS_GET:rest_route "@rx ^/wp/v2/(?!(?:users|comments|settings|plugins|themes|media)/)[a-z0-9_-]+/[0-9]+(?:/autosaves)?/?$" "chain"
+        SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^application/json" "chain"
+        {$len} "setvar:tx.sg_own=1,setvar:tx.sg_editor=1,ctl:ruleRemoveTargetById=941000-941999;ARGS:content{$fpContent}"
+
+CONF;
+            },
+        ];
+        $gut = [];
+        foreach (['30148' => '30162', '30149' => '30163'] as $gid => $twin) {
+            $gut[$gid] = $gutRule[$gid]((string) $gid, 'SecRule REQUEST_HEADERS:Content-Length "@le 2097152"')
+                       . $gutRule[$gid]($twin, 'SecRule &REQUEST_HEADERS:Content-Length "@eq 0"');
+        }
+        $panelApi = str_replace('\\', '/', SG_ROOT) . '/backend/api';
         $body = <<<CONF
 # ServerScrub — WAF configuration
 # Generated automatically. Change the mode from the dashboard, not here:
@@ -1217,6 +1250,10 @@ class WAFInstaller
     SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^application/(?:[\w.+-]*\+)?json" \
         "id:30141,phase:1,pass,nolog,t:none,chain"
         SecRule REQUEST_HEADERS:Content-Length "@le 2097152" "ctl:requestBodyProcessor=JSON"
+    # A firewall gap was closed here (SERV-188).
+    SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^application/(?:[\w.+-]*\+)?json" \
+        "id:30161,phase:1,pass,nolog,t:none,chain"
+        SecRule &REQUEST_HEADERS:Content-Length "@eq 0" "t:none,ctl:requestBodyProcessor=JSON,ctl:requestBodyLimit=2097153"
     SecRule REQUEST_HEADERS:Content-Type "!@rx (?i)^multipart/" \
         "id:30139,phase:1,pass,nolog,t:none,chain"
         SecRule REQUEST_HEADERS:Content-Length "@gt {$capBody}" "ctl:forceRequestBodyVariable=On"
@@ -1273,11 +1310,12 @@ class WAFInstaller
     SecDebugLog /var/log/modsec_debug.log
     SecDebugLogLevel 0
 
-    # The dashboard itself must never be filtered: a false positive would lock
-    # the operator out of the tool needed to turn the WAF off.
-    <LocationMatch "^/serverscrub">
+    # The panel's API must never be filtered: a false positive would lock the
+    # operator out of the tool needed to turn the WAF off. Tied to the API's
+    # own directory. A firewall gap was closed here (SERV-187).
+    <Directory "{$panelApi}">
         SecRuleEngine Off
-    </LocationMatch>
+    </Directory>
 
     # These four switch the engine on for the request they match
     # (a ctl action setting ruleEngine to On) and deny, in DetectionOnly too: 4.40.4 on prod sat in
@@ -1371,22 +1409,9 @@ class WAFInstaller
     # removal is checked for every rule and field, and by tag it cost 2.6 s
     # more on a 24000-field body with the OWASP rules first; by range 1.1 s
     # (1.9 s without any exemption). A genuine save has a few dozen fields.
-    SecRule REQUEST_METHOD "@streq POST" \
-        "id:30148,phase:1,pass,nolog,t:none,chain"
-        SecRule REQUEST_URI_RAW "@rx ^/(?:[A-Za-z0-9_-]+/)*wp-json/wp/v2/(?!(?:users|comments|settings|plugins|themes|media)/)[a-z0-9_-]+/[0-9]+(?:/autosaves)?/?(?:\?_locale=user)?$" "chain"
-        SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^application/json" "chain"
-        SecRule REQUEST_HEADERS:Content-Length "@le 2097152" "setvar:tx.sg_own=1,setvar:tx.sg_editor=1,ctl:ruleRemoveTargetById=941000-941999;ARGS:content{$fpContent}"
-    # Plain permalinks: the front controller with ONE rest_route naming the
+{$gut['30148']}    # Plain permalinks: the front controller with ONE rest_route naming the
     # same routes. Only / or /index.php -- not ?rest_route on any script.
-    SecRule REQUEST_METHOD "@streq POST" \
-        "id:30149,phase:1,pass,nolog,t:none,chain"
-        SecRule REQUEST_URI_RAW "@rx ^/(?:[A-Za-z0-9_-]+/)*(?:index\.php)?\?rest_route=[^&#]*(?:&_locale=user)?$" "chain"
-        SecRule REQUEST_FILENAME "@rx ^/(?:[A-Za-z0-9_-]+/)*(?:index\.php)?$" "chain"
-        SecRule &ARGS_GET:rest_route "@eq 1" "chain"
-        SecRule ARGS_GET:rest_route "@rx ^/wp/v2/(?!(?:users|comments|settings|plugins|themes|media)/)[a-z0-9_-]+/[0-9]+(?:/autosaves)?/?$" "chain"
-        SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^application/json" "chain"
-        SecRule REQUEST_HEADERS:Content-Length "@le 2097152" "setvar:tx.sg_own=1,setvar:tx.sg_editor=1,ctl:ruleRemoveTargetById=941000-941999;ARGS:content{$fpContent}"
-    # The same two Gutenberg requests carry X-HTTP-Method-Override: PUT,
+{$gut['30149']}    # The same two Gutenberg requests carry X-HTTP-Method-Override: PUT,
     # which OWASP 920450 refuses as a restricted header. For them alone, and
     # only that one header name, 920450 stands aside; any other restricted
     # header, or this one on any other request, is still refused (#82).

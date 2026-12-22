@@ -60,9 +60,12 @@ class PhpFlow
     private const MASK = '/<<<[ \t]*([\'"]?)([A-Za-z_\x80-\xff][\w\x80-\xff]*)\1\r?\n[\s\S]{0,65535}?\n[ \t]*\2(?![\w\x80-\xff])'
         . '|\'[^\'\\\\]*+(?:\\\\(?:[\s\S]|\z)[^\'\\\\]*+)*+(?:\'|\z)'
         . '|"[^"\\\\]*+(?:\\\\(?:[\s\S]|\z)[^"\\\\]*+)*+(?:"|\z)'
-        . '|\/\*[\s\S]*?(?:\*\/|\z)'
+        // Comments and inline HTML without a lazy [\s\S]*?: on PHP without the
+        // PCRE JIT that cost one step per byte, and a 600 KB comment ran out
+        // of pcre.backtrack_limit, so masks() gave up and the file went unread.
+        . '|\/\*(?:[^*]++|\*(?!\/))*+(?:\*\/|\z)'
         . '|(?:\/\/|#(?!\[))[^\n?]*+(?:\?(?!>)[^\n?]*+)*+'
-        . '|\?>[\s\S]*?(?:<\?php|<\?=|\z)/';
+        . '|\?>(?:[^<]++|<(?!\?(?:php|=)))*+(?:<\?php|<\?=|\z)/';
 
     /**
      * The two texts the constructor wants. In the second a string keeps its

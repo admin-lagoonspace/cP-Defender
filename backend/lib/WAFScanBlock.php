@@ -64,6 +64,8 @@
  */
 
 require_once __DIR__ . '/Database.php';
+require_once __DIR__ . '/Logger.php';
+require_once __DIR__ . '/SiteFront.php';
 
 class WAFScanBlock
 {
@@ -205,6 +207,14 @@ class WAFScanBlock
         }
         $allow = implode(',', array_merge(['127.0.0.1', '::1'], self::serverAddresses(), $s['allow']));
         $L = (int) $s['limit']; $W = (int) $s['window']; $B = (int) $s['block']; $N = (int) $s['net_limit'];
+        // SERV-192: a proxy in front of a hosted site carries every visitor of
+        // it, so what it asks of THAT site is not counted and not refused for
+        // the count. Probes for secrets are refused one by one as before, and
+        // on every other site it is an ordinary address.
+        try { $pairs = SiteFront::pairs(); } catch (Throwable $e) {
+            $pairs = [];
+            Logger::error('Scanner rule: written without the site proxies, which could not be read: ' . $e->getMessage());
+        }
         $deny = 'phase:1,deny,status:403,log,auditlog,t:none';
         $r = [];
         $r[] = '    # Scanner blocking (30120-30131): 404 bursts per address and per /24, the cut-off';
@@ -215,9 +225,17 @@ class WAFScanBlock
         $r[] = '    SecRule REMOTE_ADDR "@streq %{SERVER_ADDR}" "id:30133,phase:1,pass,nolog,t:none,setvar:tx.sg_sb_allow=1"';
         $r[] = '    SecAction "id:30121,phase:1,pass,nolog,initcol:user=sgip_%{REMOTE_ADDR}"';
         $r[] = '    SecRule REMOTE_ADDR "@rx ^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$" "id:30122,phase:1,pass,nolog,t:none,capture,initcol:resource=sgnet_%{TX.1}"';
+        if ($pairs) {
+            $r[] = '    # Proxies in front of hosted sites, each for its own site (from public DNS).';
+            $r[] = '    SecAction "id:30158,phase:1,pass,nolog,setvar:\'tx.sg_sb_pair=%{REMOTE_ADDR} %{SERVER_NAME}\'"';
+            $r[] = '    SecRule TX:SG_SB_PAIR "@rx ^(?:' . implode('|', array_map(function ($p) { return preg_quote($p); }, $pairs))
+                 . ')$" "id:30159,phase:1,pass,nolog,t:none,t:lowercase,setvar:tx.sg_sb_front=1,setvar:tx.sg_sb_nocount=1"';
+        }
         $r[] = '    SecRule &TX:SG_SB_ALLOW "@eq 0" "id:30123,' . $deny . ',msg:\'ServerScrub: scanner refused (too many missing pages from this address)\',chain"';
+        if ($pairs) { $r[] = '        SecRule &TX:SG_SB_FRONT "@eq 0" "chain"'; }
         $r[] = '        SecRule USER:BLOCK "@eq 1" "setenv:SG_WAF_DENIED=1,ctl:ruleEngine=On"';
         $r[] = '    SecRule &TX:SG_SB_ALLOW "@eq 0" "id:30124,' . $deny . ',msg:\'ServerScrub: scanner refused (too many missing pages from this /24)\',chain"';
+        if ($pairs) { $r[] = '        SecRule &TX:SG_SB_FRONT "@eq 0" "chain"'; }
         $r[] = '        SecRule RESOURCE:BLOCK "@eq 1" "chain"';
         $r[] = '        SecRule USER:N404NET "@ge ' . self::netMin($L) . '" "setenv:SG_WAF_DENIED=1,ctl:ruleEngine=On"';
         $r[] = '    SecRule &TX:SG_SB_ALLOW "@eq 0" "id:30125,' . $deny . ',msg:\'ServerScrub: scanner refused (cut-off browser name used by secret-file hunters)\',chain"';

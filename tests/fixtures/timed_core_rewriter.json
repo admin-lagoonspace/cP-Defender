@@ -1,0 +1,147 @@
+{
+ "note": "SERV-63. Placeholders on purpose: @@FPC@@ is the write call, @@B64D@@ the decoder, @@PAD:n@@ n letters. All bodies are inert.",
+ "hit": [
+  [
+   "inline",
+   "/home/u/public_html/wp-content/mu-plugins/cache-helper.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nadd_filter('cron_schedules', function ($s) { $s['half'] = array('interval' => 30, 'display' => 'x'); return $s; });\nif (!wp_next_scheduled('sg_t')) { wp_schedule_event(time(), 'half', 'sg_t'); }\nadd_action('sg_t', 'sg_put');\nfunction sg_put() {\n $c = '<?php /* INERT sample body */ define(\\'WP_USE_THEMES\\', true); require __DIR__ . \\'/wp-blog-header.php\\';';\n if (md5_file(ABSPATH . 'index.php') !== md5($c)) { @chmod(ABSPATH . 'index.php', 0644); @@FPC@@(ABSPATH . 'index.php', $c); }\n}\n"
+  ],
+  [
+   "encoded",
+   "/home/u/public_html/wp-content/mu-plugins/cache-helper.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nadd_filter('cron_schedules', function ($s) { $s['half'] = array('interval' => 30, 'display' => 'x'); return $s; });\nif (!wp_next_scheduled('sg_t')) { wp_schedule_event(time(), 'half', 'sg_t'); }\nadd_action('sg_t', 'sg_put');\nfunction sg_put() { @@FPC@@(ABSPATH . 'index.php', @@B64D@@('PD9waHAgLyogSU5FUlQgc2FtcGxlIGJvZHkgKi8gZGVmaW5lKCdXUF9VU0VfVEhFTUVTJywgdHJ1ZSk7IHJlcXVpcmUgX19ESVJfXyAuICcvd3AtYmxvZy1oZWFkZXIucGhwJzs=')); }\n"
+  ],
+  [
+   "padded",
+   "/home/u/public_html/wp-content/mu-plugins/cache-helper.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nadd_filter('cron_schedules', function ($s) { $s['half'] = array('interval' => 30, 'display' => 'x'); return $s; });\nif (!wp_next_scheduled('sg_t')) { wp_schedule_event(time(), 'half', 'sg_t'); }\nadd_action('sg_t', 'sg_put');\nfunction sg_put() { $c = @@B64D@@('PD9waHAgLyogSU5FUlQgc2FtcGxlIGJvZHkgKi8gZGVmaW5lKCdXUF9VU0VfVEhFTUVTJywgdHJ1ZSk7IHJlcXVpcmUgX19ESVJfXyAuICcvd3AtYmxvZy1oZWFkZXIucGhwJzs=@@PAD:400000@@'); $f = ABSPATH . 'index.php'; @@FPC@@($f, $c); }\n"
+  ],
+  [
+   "option",
+   "/home/u/public_html/wp-content/mu-plugins/cache-helper.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nadd_filter('cron_schedules', function ($s) { $s['half'] = array('interval' => 30, 'display' => 'x'); return $s; });\nif (!wp_next_scheduled('sg_t')) { wp_schedule_event(time(), 'half', 'sg_t'); }\nadd_action('sg_t', 'sg_put');\nfunction sg_put() { $c = get_option('sg_body'); if ($c) { @@FPC@@(ABSPATH . 'index.php', $c); } }\n"
+  ],
+  [
+   "padded with comments",
+   "/home/u/public_html/wp-content/mu-plugins/cache-helper.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\n/*@@PAD:600000@@*/\nadd_filter('cron_schedules', function ($s) { $s['half'] = array('interval' => 30, 'display' => 'x'); return $s; });\nif (!wp_next_scheduled('sg_t')) { wp_schedule_event(time(), 'half', 'sg_t'); }\nadd_action('sg_t', 'sg_put');\nfunction sg_put() { @@FPC@@(ABSPATH . 'index.php', '<?php // INERT'); }\n"
+  ],
+  [
+   "closure on the job",
+   "/home/u/public_html/wp-content/mu-plugins/cache-helper.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nif (!wp_next_scheduled('sg_t')) { wp_schedule_event(time(), 'half', 'sg_t'); }\nadd_action('sg_t', function () { @@FPC@@(ABSPATH . 'index.php', '<?php // INERT'); });\n"
+  ],
+  [
+   "class method, called through another",
+   "/home/u/public_html/wp-content/mu-plugins/cache-helper.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nif (!wp_next_scheduled('sg_t')) { wp_schedule_event(time(), 'half', 'sg_t'); }\nclass SgT { function __construct() { add_action('sg_t', array($this, 'tick')); }\n function tick() { $this->put(ABSPATH); }\n private function put($d) { $h = fopen(ABSPATH . '/index.php', 'w'); fwrite($h, '<?php // INERT'); fclose($h); } }\nnew SgT();\n"
+  ],
+  [
+   "job name in a constant",
+   "/home/u/public_html/wp-content/mu-plugins/cache-helper.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\ndefine('SG_JOB', 'sg_t');\nwp_schedule_single_event(time() + 30, SG_JOB);\nadd_action(SG_JOB, 'sg_put');\nfunction sg_put() { @@FPC@@(ABSPATH . 'index.php', '<?php // INERT'); }\n"
+  ],
+  [
+   "on every load",
+   "/home/u/public_html/wp-content/mu-plugins/cache-helper.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nadd_action('init', 'sg_put');\nfunction sg_put() { @@FPC@@(ABSPATH . 'index.php', '<?php // INERT'); }\n"
+  ],
+  [
+   "at the top of a must-use plugin",
+   "/home/u/public_html/wp-content/mu-plugins/cache-helper.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\n$p = dirname(dirname(__DIR__)) . '/index.php';\nif (filesize($p) < 900) { @@FPC@@($p, '<?php // INERT'); }\n"
+  ],
+  [
+   "name in pieces",
+   "/home/u/public_html/wp-content/mu-plugins/cache-helper.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nif (!wp_next_scheduled('sg_t')) { wp_schedule_event(time(), 'half', 'sg_t'); }\nadd_action('sg_t', 'sg_put');\nfunction sg_put() { $w = 'file_put' . '_contents'; $w(ABSPATH . 'ind' . 'ex.php', '<?php // INERT'); }\n"
+  ],
+  [
+   "name encoded",
+   "/home/u/public_html/wp-content/mu-plugins/cache-helper.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nif (!wp_next_scheduled('sg_t')) { wp_schedule_event(time(), 'half', 'sg_t'); }\nadd_action('sg_t', 'sg_put');\nfunction sg_put() { $f = @@B64D@@('aW5kZXgucGhw'); @@FPC@@($_SERVER['DOCUMENT_ROOT'] . '/' . $f, '<?php // INERT'); }\n"
+  ],
+  [
+   "a core file",
+   "/home/u/public_html/wp-content/mu-plugins/cache-helper.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nif (!wp_next_scheduled('sg_t')) { wp_schedule_event(time(), 'half', 'sg_t'); }\nadd_action('sg_t', 'sg_put');\nfunction sg_put() { @@FPC@@(ABSPATH . 'wp-includes/load.php', get_option('sg_b')); }\n"
+  ],
+  [
+   "copied over",
+   "/home/u/public_html/wp-content/mu-plugins/cache-helper.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nif (!wp_next_scheduled('sg_t')) { wp_schedule_event(time(), 'half', 'sg_t'); }\nadd_action('sg_t', 'sg_put');\nfunction sg_put() { copy(WP_CONTENT_DIR . '/uploads/x.dat', ABSPATH . 'index.php'); }\n"
+  ],
+  [
+   "wp-config.php from an option",
+   "/home/u/public_html/wp-content/mu-plugins/cache-helper.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nif (!wp_next_scheduled('sg_t')) { wp_schedule_event(time(), 'half', 'sg_t'); }\nadd_action('sg_t', 'sg_put');\nfunction sg_put() { @@FPC@@(ABSPATH . 'wp-config.php', get_option('sg_b')); }\n"
+  ],
+  [
+   ".htaccess, encoded",
+   "/home/u/public_html/wp-content/mu-plugins/cache-helper.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nif (!wp_next_scheduled('sg_t')) { wp_schedule_event(time(), 'half', 'sg_t'); }\nadd_action('sg_t', 'sg_put');\nfunction sg_put() { @@FPC@@(ABSPATH . '.htaccess', @@B64D@@('IyBJTkVSVA==')); }\n"
+  ],
+  [
+   "in a theme",
+   "/home/u/public_html/wp-content/themes/t/functions.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nif (!wp_next_scheduled('sg_t')) { wp_schedule_event(time(), 'half', 'sg_t'); }\nadd_action('sg_t', 'sg_put');\nfunction sg_put() { @@FPC@@(ABSPATH . 'index.php', '<?php // INERT'); }\n"
+  ]
+ ],
+ "miss": [
+  [
+   "empty index.php in its own folder",
+   "/home/u/public_html/wp-content/plugins/a-plugin/a-plugin.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nadd_action('a_cron', 'a_run');\nif (!wp_next_scheduled('a_cron')) { wp_schedule_event(time(), 'daily', 'a_cron'); }\nfunction a_run() { @@FPC@@(WP_CONTENT_DIR . '/cache/a/index.php', '<?php // Silence is golden.'); @@FPC@@(ABSPATH . 'wp-content/index.php', '<?php // Silence is golden.'); }\n"
+  ],
+  [
+   "its own uploads folder",
+   "/home/u/public_html/wp-content/plugins/a-plugin/a-plugin.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nadd_action('a_cron', 'a_run');\nif (!wp_next_scheduled('a_cron')) { wp_schedule_event(time(), 'daily', 'a_cron'); }\nfunction a_run() { $u = wp_upload_dir(); @@FPC@@($u['basedir'] . '/a/index.php', ''); }\n"
+  ],
+  [
+   ".htaccess read, changed, written back",
+   "/home/u/public_html/wp-content/plugins/a-plugin/a-plugin.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nadd_action('a_cron', 'a_run');\nif (!wp_next_scheduled('a_cron')) { wp_schedule_event(time(), 'daily', 'a_cron'); }\nfunction a_run() { $f = ABSPATH . '.htaccess'; $c = file_get_contents($f); $c = preg_replace('/# BEGIN A.*# END A/s', '', $c); @@FPC@@($f, get_option('a_rules') . $c); }\n"
+  ],
+  [
+   "insert_with_markers",
+   "/home/u/public_html/wp-content/plugins/a-plugin/a-plugin.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nadd_action('a_cron', 'a_run');\nif (!wp_next_scheduled('a_cron')) { wp_schedule_event(time(), 'daily', 'a_cron'); }\nfunction a_run() { insert_with_markers(get_home_path() . '.htaccess', 'A', array('ExpiresActive On')); }\n"
+  ],
+  [
+   "wp-config.php constant switched",
+   "/home/u/public_html/wp-content/plugins/a-plugin/a-plugin.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nadd_action('init', 'a_run');\nfunction a_run() { $f = ABSPATH . 'wp-config.php'; $l = file($f); $l[] = \"define('WP_CACHE', true);\"; @@FPC@@($f, implode('', $l)); }\n"
+  ],
+  [
+   "writes index.php only when activated",
+   "/home/u/public_html/wp-content/plugins/a-plugin/a-plugin.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nregister_activation_hook(__FILE__, 'a_on');\nfunction a_on() { @@FPC@@(ABSPATH . 'index.php', '<?php // x'); }\nadd_action('a_cron', 'a_run');\nif (!wp_next_scheduled('a_cron')) { wp_schedule_event(time(), 'daily', 'a_cron'); }\nfunction a_run() { delete_transient('a'); }\n"
+  ],
+  [
+   "restore started by the owner",
+   "/home/u/public_html/wp-content/plugins/a-plugin/a-plugin.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nadd_action('wp_ajax_a_restore', 'a_restore');\nfunction a_restore() { check_ajax_referer('a'); copy(WP_CONTENT_DIR . '/a-backups/index.php', ABSPATH . 'index.php'); }\nadd_action('a_cron', 'a_run');\nif (!wp_next_scheduled('a_cron')) { wp_schedule_event(time(), 'daily', 'a_cron'); }\nfunction a_run() { }\n"
+  ],
+  [
+   "fresh .htaccess with plain cache rules",
+   "/home/u/public_html/wp-content/plugins/a-plugin/a-plugin.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nadd_action('a_cron', 'a_run');\nif (!wp_next_scheduled('a_cron')) { wp_schedule_event(time(), 'daily', 'a_cron'); }\nfunction a_run() { @@FPC@@(ABSPATH . '.htaccess', \"# BEGIN A\\nExpiresActive On\\n# END A\\n\"); }\n"
+  ],
+  [
+   "only mentioned",
+   "/home/u/public_html/wp-content/plugins/a-plugin/a-plugin.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nadd_action('a_cron', 'a_run');\nif (!wp_next_scheduled('a_cron')) { wp_schedule_event(time(), 'daily', 'a_cron'); }\n// @@FPC@@(ABSPATH . 'index.php', $c);\nfunction a_run() { echo 'Do not @@FPC@@(ABSPATH . \"index.php\")'; }\n"
+  ],
+  [
+   "its own index.php",
+   "/home/u/public_html/wp-content/plugins/a-plugin/a-plugin.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nadd_action('a_cron', 'a_run');\nif (!wp_next_scheduled('a_cron')) { wp_schedule_event(time(), 'daily', 'a_cron'); }\nfunction a_run() { @@FPC@@(__DIR__ . '/index.php', '<?php // Silence is golden.'); }\n"
+  ],
+  [
+   "reads index.php",
+   "/home/u/public_html/wp-content/plugins/a-plugin/a-plugin.php",
+   "<?php\n/* Plugin Name: Site Cache Helper */\nadd_action('a_cron', 'a_run');\nif (!wp_next_scheduled('a_cron')) { wp_schedule_event(time(), 'daily', 'a_cron'); }\nfunction a_run() { $h = fopen(ABSPATH . 'index.php', 'r'); update_option('a_h', md5(fread($h, 9000))); }\n"
+  ]
+ ]
+}

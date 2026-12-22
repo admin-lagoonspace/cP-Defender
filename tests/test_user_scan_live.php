@@ -86,7 +86,8 @@ t_contains(t_fn_body($src, 'recordProgress', 'php'), 'publishUserStatus',
 
 // Every way a scan can end has to reach the page. A missed one leaves the
 // customer looking at "Scanning now" forever.
-$scan = (string) file_get_contents($repo . '/backend/cron/scan.php');
+// The job's ending moved into Scanner::finishJob()/failJob() (retried while the database is locked, job 12706).
+$scan = (string) file_get_contents($repo . '/backend/cron/scan.php') . str_replace('self::', 'Scanner::', t_fn_body(t_code($repo . '/backend/lib/Scanner.php'), 'finishJob', 'php') . t_fn_body(t_code($repo . '/backend/lib/Scanner.php'), 'failJob', 'php'));
 t_contains($scan, 'Scanner::publishUserStatus($jobId)',
      'a finished scan says so');
 t_eq(3, substr_count($scan, 'Scanner::publishUserStatus('),

@@ -79,7 +79,8 @@ t_ok((int)$row2['files_scanned'] <= 40,
     'files_scanned counts what was examined, not a directory census');
 
 // ── The worker no longer overwrites the real count ───────────────────────────
-$worker = t_code($ctx['repo'] . '/backend/cron/scan.php');
+// The job's ending moved into Scanner::finishJob()/failJob() (retried while the database is locked, job 12706).
+$worker = t_code($ctx['repo'] . '/backend/cron/scan.php') . str_replace('self::', 'Scanner::', t_fn_body(t_code($ctx['repo'] . '/backend/lib/Scanner.php'), 'finishJob', 'php') . t_fn_body(t_code($ctx['repo'] . '/backend/lib/Scanner.php'), 'failJob', 'php'));
 t_ok(strpos($worker, 'files_scanned=?,threats_found=?') === false,
     'the worker no longer overwrites files_scanned when finishing');
 t_contains($worker, 'SELECT files_scanned FROM scan_jobs',

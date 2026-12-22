@@ -78,6 +78,24 @@ headings_only() {
     END { exit bad }'
 }
 
+# 4.42.3 (user, 21 Dec 2026: "change in release notes do not require a full
+# test"): CHANGELOG.md may change in any line, provided that is all it is.
+# A plain-text edit of the same regular file: status M, mode 100644 on both
+# sides (no mode change, symlink or creation/deletion), not binary. A rename
+# cannot pass: --no-renames makes it a deletion plus an addition.
+# Both paths for CHANGELOG.md also require plain text, mode 100644: before
+# this, a binary CHANGELOG ("Binary files differ", no +/- lines) or a chmod
+# passed headings_only. $3 is the allowed status letters.
+changelog_plain() {
+  local raw num
+  raw=$(git diff --no-renames --raw --no-abbrev "$1" "$2" -- CHANGELOG.md)
+  [[ $raw =~ ^:(100644|000000)\ 100644\ [0-9a-f]+\ [0-9a-f]+\ [$3]$'\t'CHANGELOG\.md$ ]] || return 1
+  [[ ${BASH_REMATCH[1]} == 000000 && $3 != *A* ]] && return 1
+  num=$(git diff --no-renames --numstat "$1" "$2" -- CHANGELOG.md)
+  [[ $num =~ ^[0-9]+$'\t'[0-9]+$'\t'CHANGELOG\.md$ ]]
+}
+changelog_text_only() { changelog_plain "$1" "$2" M; }
+
 # Every critical and major row of $1's tiers.tsv is PASS in stamp $2.
 rows_missing() {
   local want
@@ -87,7 +105,7 @@ rows_missing() {
 }
 
 field() { sed -n "s/^$1 //p" "$2" | head -1; }
-best=""; why=""
+best=""; why=""; cl=""
 if [[ -d $GD ]]; then
   for f in "$GD"/*.txt; do
     [[ -f $f ]] || continue
@@ -100,24 +118,26 @@ if [[ -d $GD ]]; then
     fi
     miss=$(rows_missing "$c" "$f")
     if [[ -n $miss ]]; then why="${why}  ${c:0:7}: GREEN, but not a full gate result (no PASS for: $miss)"$'\n'; continue; fi
-    extra=""
+    extra=""; notes=""
     while read -r p; do
       [[ -z $p || $p =~ $ALLOWED ]] && continue
       [[ $p =~ $VERSION_ONLY ]] && version_only "$c" "$TARGET" "$p" && continue
-      [[ $p == CHANGELOG.md ]] && headings_only "$c" "$TARGET" && continue
+      [[ $p == CHANGELOG.md ]] && changelog_plain "$c" "$TARGET" MA && headings_only "$c" "$TARGET" && continue
+      [[ $p == CHANGELOG.md ]] && changelog_text_only "$c" "$TARGET" && { notes=1; continue; }
       extra="${extra}${p}"$'\n'
     done < <(git diff --no-renames --name-only "$c" "$TARGET")
     extra=${extra%$'\n'}
     if [[ -n $extra ]]; then
       why="${why}  ${c:0:7}: GREEN, but $(printf '%s\n' "$extra" | wc -l | tr -d ' ') file(s) changed since, e.g. $(printf '%s\n' "$extra" | head -3 | tr '\n' ' ')"$'\n'; continue
     fi
-    best=$f; break
+    best=$f; cl=$notes; break
   done
 fi
 if [[ -n $best ]]; then
   c=$(field commit "$best")
   echo "release gate: GREEN for ${c:0:7} ($(field date "$best")), covers ${TARGET:0:7}"
-  awk '/^--- results/{r=1;next} r' "$best" | awk -F'\t' '{n[$1]++; if($3=="PASS")p[$1]++} END{for(t in n) printf "  %-9s %d/%d passed\n", t, p[t], n[t]}' | sort
+  [[ -n $cl ]] && echo "  CHANGELOG.md text changed since: release notes only, result carried over from stamped commit $c"
+  awk '/^--- results/{r=1;next} r' "$best" | awk -F'\t' 'NF>=3{n[$1]++; if($3=="PASS")p[$1]++} END{for(t in n) printf "  %-9s %d/%d passed\n", t, p[t], n[t]}' | sort
   exit 0
 fi
 echo "release gate: NO green gate result covers ${TARGET:0:7}." >&2

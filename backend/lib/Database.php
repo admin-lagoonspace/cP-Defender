@@ -139,6 +139,9 @@ class Database {
         return (bool) $st->fetchColumn();
     }
 
+    /** Tests point this at a sandbox. */
+    public static string $cpanelDir = '/usr/local/cpanel';
+
     private static function once(PDO $db, string $marker, callable $work): bool
     {
         $st = $db->prepare("SELECT 1 FROM settings WHERE key = ?");
@@ -556,10 +559,6 @@ class Database {
                 ('ALLOW_SSH',          'in',   'tcp', '22',   'ACCEPT', 'Allow SSH access'),
                 ('ALLOW_HTTP',         'in',   'tcp', '80',   'ACCEPT', 'Allow HTTP'),
                 ('ALLOW_HTTPS',        'in',   'tcp', '443',  'ACCEPT', 'Allow HTTPS'),
-                ('ALLOW_cPanel',       'in',   'tcp', '2082', 'ACCEPT', 'Allow cPanel'),
-                ('ALLOW_WHM',          'in',   'tcp', '2086', 'ACCEPT', 'Allow WHM'),
-                ('ALLOW_cPanelSSL',    'in',   'tcp', '2083', 'ACCEPT', 'Allow cPanel SSL'),
-                ('ALLOW_WHMSSL',       'in',   'tcp', '2087', 'ACCEPT', 'Allow WHM SSL'),
                 ('BLOCK_NULL_PACKETS', 'in',   'tcp', NULL,   'DROP',   'Block NULL packets'),
                 ('BLOCK_XMAS',         'in',   'tcp', NULL,   'DROP',   'Block XMAS packets'),
                 ('RATE_LIMIT_SSH',     'in',   'tcp', '22',   'LIMIT',  'Rate limit SSH brute force');
@@ -625,6 +624,18 @@ class Database {
                            ON firewall_rules (name, direction, COALESCE(protocol,''),
                                 COALESCE(port,''), COALESCE(source_ip,''),
                                 COALESCE(dest_ip,''), action)");
+        }
+
+        // cPanel's and WHM's ports, on a cPanel server only. A plain Linux
+        // server listed ALLOW_cPanel and three more for software it does not
+        // have (SERV-173). Rows an earlier version added stay: a rule may
+        // have been switched on since, and an update removes nobody's rule.
+        if (is_dir(self::$cpanelDir)) {
+            $db->exec("INSERT OR IGNORE INTO firewall_rules (name, direction, protocol, port, action, comment) VALUES
+                ('ALLOW_cPanel',    'in', 'tcp', '2082', 'ACCEPT', 'Allow cPanel'),
+                ('ALLOW_WHM',       'in', 'tcp', '2086', 'ACCEPT', 'Allow WHM'),
+                ('ALLOW_cPanelSSL', 'in', 'tcp', '2083', 'ACCEPT', 'Allow cPanel SSL'),
+                ('ALLOW_WHMSSL',    'in', 'tcp', '2087', 'ACCEPT', 'Allow WHM SSL')");
         }
 
         // Incremental migrations — safe to run on every boot (IF NOT EXISTS / IGNORE)
@@ -1298,6 +1309,43 @@ class Database {
                 reversed_at  INTEGER,
                 undone_at    INTEGER
             )");
+    }
+
+    /** Seconds between the tries of busyRetry(). Tests shorten them. @var float[] */
+    public static array $busyWaits = [1, 2, 4, 8, 16];
+
+    /**
+     * Run $fn, and run it again while SQLite says "database is locked".
+     *
+     * busy_timeout waits 10 seconds for another writer, and that was not
+     * enough: scan job 12706 read all of /home in 12 hours and then ended as
+     * 'error' because its final writes met the 16:00 cron tick, when BotShield,
+     * HttpFlood, the firewall, the WAF ingest and admin-watch all write. Five
+     * more tries, 31 seconds apart in all, each with its own 10 seconds.
+     *
+     * Only for a statement that stands on its own, or work that can be done
+     * twice: inside a transaction a lock error means the transaction is gone.
+     *
+     * @return mixed what $fn returns
+     */
+    public static function busyRetry(callable $fn)
+    {
+        for ($i = 0; ; $i++) {
+            try {
+                return $fn();
+            } catch (PDOException $e) {
+                if (!self::isBusy($e) || $i >= count(self::$busyWaits)) { throw $e; }
+                usleep((int) (self::$busyWaits[$i] * 1000000));
+            }
+        }
+    }
+
+    /** SQLITE_BUSY (5) or SQLITE_LOCKED (6). */
+    public static function isBusy(Throwable $e): bool
+    {
+        $code = $e instanceof PDOException ? (int) ($e->errorInfo[1] ?? 0) : 0;
+        return in_array($code, [5, 6], true)
+            || preg_match('/database (?:table )?is locked|database is busy/i', $e->getMessage()) === 1;
     }
 
     public static function query(string $sql, array $params = []): PDOStatement {

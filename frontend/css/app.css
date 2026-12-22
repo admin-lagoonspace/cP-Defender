@@ -945,6 +945,8 @@ button.avatar{padding:0;font:inherit}
 .sg-table td{white-space:nowrap}
 .sg-table td.path-cell{white-space:normal}
 .page-header{flex-wrap:wrap;gap:10px}
+.page-header>div{flex-wrap:wrap}
+#ov-row,#ov-charts,#bf-cols{grid-template-columns:minmax(0,1fr)!important}
 #geo-block-grid{grid-template-columns:repeat(3,1fr)!important}
 }
 @media (max-width:600px){

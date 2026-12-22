@@ -202,71 +202,13 @@ try {
     $run        = $scanner->runPaths($paths, $jobId, (string) $job['scan_type']);
     $threats    = $run['threats'];
     $incomplete = $run['incomplete'];
-    $ms      = (int)((microtime(true)-$t)*1000);
-
-    // files_scanned is written incrementally by the scan itself. It used to be
-    // overwritten here with countFiles($scanPath) -- a fresh directory walk
-    // performed AFTER the scan, which counted what was present rather than what
-    // was examined, and only ever appeared once the job had already finished.
-    $row   = Database::fetchOne('SELECT files_scanned FROM scan_jobs WHERE id=?', [$jobId]);
-    $files = (int)($row['files_scanned'] ?? 0);
-
-    // A cancelled scan stops mid-way and returns what it found so far. Writing
-    // 'done' over that would report a partial scan as a complete one -- the
-    // operator would believe the tree had been examined when most of it had
-    // not.
-    $final = Database::fetchOne('SELECT status FROM scan_jobs WHERE id=?', [$jobId]);
-    /* 'halted' stays in this list for the jobs that already carry it.
-     *
-     * Nothing in the product sets it any more: the mass-detection bound used
-     * to halt the scan, and that is the behaviour removed today -- it would
-     * have stopped the 30 Apr ransomware scan at its 500th ransom note. But
-     * rows written by the earlier build exist, and writing 'done' over one
-     * would report a scan that stopped itself as a scan that finished. A
-     * status the product no longer produces still has to render truthfully. */
-    /* A quick scan that hit a bound, or could not open an account, has not
-     * looked at everything. 'done' is what the dashboard and the customer's
-     * page render as "Clean", so Scanner::finalStatus() writes 'incomplete'
-     * with the accounts and bounds as the reason. */
-    [$endStatus, $why] = Scanner::finalStatus((string) ($final['status'] ?? ''), $incomplete, count($paths));
-    if ($why !== '') {
-        Database::query('UPDATE scan_jobs SET stop_reason=? WHERE id=?', [$why, $jobId]);
-        Logger::warn("scan.php: job $jobId $why");
-    }
-
-    /* threats_found comes from the TABLE, not from this process's count.
-     * count($threats) is what this worker happened to collect in memory, and
-     * on a 120-path sweep it was being overwritten per path -- job 12457
-     * recorded 32,003 of 154,323. The rows are the fact. */
-    $trueFound = (int) (Database::fetchOne(
-        'SELECT COUNT(*) AS c FROM threats WHERE scan_job_id=?', [$jobId])['c'] ?? count($threats));
-    Database::query(
-        'UPDATE scan_jobs SET status=?,finished_at=?,threats_found=? WHERE id=?',
-        [$endStatus, time(), $trueFound, $jobId]
-    );
-    Database::setSetting('last_scan', (string)time());
-
-    // Tell the customer's page it has finished. Without this the last thing
-    // they were shown is the final progress update, and the card sits on
-    // "running" until the next report is built a quarter of an hour later.
-    Scanner::publishUserStatus($jobId);
-
-    $msg = count($threats) . " threat(s) found in $files files";
-    Logger::info("scan.php: Job $jobId done -- $msg ({$ms}ms)");
-    Database::insert('cron_log', [
-        'job_name'=>"scan_$jobId",'status'=>'ok',
-        'message'=>$msg,'duration_ms'=>$ms,'ran_at'=>time()
-    ]);
+    // Every write from here on is retried while the database is locked:
+    // job 12706 lost its ending to the 16:00 cron tick after 12 hours of
+    // reading (Scanner::finishJob()).
+    Scanner::finishJob($jobId, $threats, $incomplete, count($paths), (int)((microtime(true)-$t)*1000));
 } catch (Throwable $e) {
-    Logger::error("scan.php: Job $jobId failed -- " . $e->getMessage());
-    Database::query('UPDATE scan_jobs SET status=?,finished_at=? WHERE id=?',['error',time(),$jobId]);
-    // A failure is still an answer. Leaving the page on "running" is not.
-    Scanner::publishUserStatus($jobId);
-    Database::insert('cron_log', [
-        'job_name'=>"scan_$jobId",'status'=>'error',
-        'message'=>$e->getMessage(),
-        'duration_ms'=>(int)((microtime(true)-$t)*1000),'ran_at'=>time()
-    ]);
+    // The reason goes into the job row too: 12706 said only 'error'.
+    Scanner::failJob($jobId, $e, (int)((microtime(true)-$t)*1000));
     exit(1);
 }
 exit(0);

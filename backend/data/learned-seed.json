@@ -10222,5 +10222,13 @@
   "source_sha256": "f40f651d5eca5e0bfbfd8d616961890f0576773352f4a78eafb8b0ce4e3849e6",
   "example": "hidden key-gated uploader /.Nx_l574di.php, written via PEAR config-create on a production cPanel server, December 2026",
   "learned_at": "2026-12-15"
+ },
+ {
+  "kind": "exact",
+  "value": "76f1b5984e52263e16385607a8ab8c5f5d6322fdedde9bc6d3384e764e1c6052",
+  "from": "incident-2026-12-21-spam-index",
+  "source_sha256": "76f1b5984e52263e16385607a8ab8c5f5d6322fdedde9bc6d3384e764e1c6052",
+  "example": "packed index.php that serves a spam shop to every visitor, in place of the site's own, removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-21"
  }
 ]

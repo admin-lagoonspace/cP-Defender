@@ -43,6 +43,7 @@ require_once __DIR__ . '/WpConfigRepair.php';
 require_once __DIR__ . '/CoreReleaseData.php';
 require_once __DIR__ . '/CoreReleases.php';
 require_once __DIR__ . '/Heuristics.php';
+require_once __DIR__ . '/CoreRewriter.php';
 require_once __DIR__ . '/LearnedSignatures.php';
 
 class CoreIntegrity
@@ -891,8 +892,37 @@ class CoreIntegrity
         $why = 'rewritten again after ' . $n . ' repairs in 24 hours: something still running rewrites it. Not repaired again '
              . 'until it is found and stopped' . ($who ? '. Running in this site: ' . implode('; ', $who) : '. No process was found running in this site');
         $said = Database::fetchOne("SELECT id FROM prevent_actions WHERE rule='core_rewrite_loop' AND path=? AND at>=?", [$p, $now - self::REPAIR_WINDOW]);
-        if (!$said) { Logger::event('core_rewrite_loop', 'critical', '', $p, 'WordPress core file ' . $p . ' ' . $why); }
+        if (!$said) {
+            // Once a day, so that a loop does not read the folder every minute.
+            [$files, $left] = self::rewriterFiles(self::siteRoot(dirname($p)));
+            if ($files) { $why .= '. This must-use plugin code writes WordPress files by itself, look at it first: ' . implode(', ', $files); }
+            if ($left > 0) { $why .= '. ' . $left . ' must-use plugin file(s) could not be checked'; }
+            Logger::event('core_rewrite_loop', 'critical', '', $p, 'WordPress core file ' . $p . ' ' . $why);
+        }
         return $why;
+    }
+
+    /** Must-use plugin files read for one alert, and how deep: the folder and the folders in it. */
+    public const MU_FILES = 200;
+
+    /**
+     * Must-use plugins of this site that write core files by themselves
+     * (SERV-63: a job every 30 seconds, not a process, so writers() saw
+     * nothing), and how many files were not judged.
+     * @return array{0:string[],1:int}
+     */
+    public static function rewriterFiles(string $site): array
+    {
+        $mu = $site . '/wp-content/mu-plugins';
+        $files = array_merge(glob($mu . '/*.php') ?: [], glob($mu . '/*/*.php') ?: []);
+        $out = []; $left = max(0, count($files) - self::MU_FILES);
+        foreach (array_slice($files, 0, self::MU_FILES) as $f) {
+            $c = is_link($f) || (int) @filesize($f) > CoreRewriter::MAX ? false : AccountRead::contents($f, CoreRewriter::MAX);
+            if (!is_string($c)) { $left++; continue; }
+            try { $r = CoreRewriter::find($f, $c); } catch (Throwable $e) { $left++; continue; }
+            if ($r !== null) { $out[] = substr($f, strlen($site) + 1) . ' (' . $r['target'] . ')'; }
+        }
+        return [array_slice($out, 0, 5), $left];
     }
 
     /**

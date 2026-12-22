@@ -86,7 +86,8 @@ t_contains($sc, 'clamscanPidsForGroup',
     'and any clamscan left behind is counted rather than ignored');
 
 // -- The worker detaches so it HAS a group of its own ------------------------
-$worker = t_code($repo . '/backend/cron/scan.php');
+// The job's ending moved into Scanner::finishJob()/failJob() (retried while the database is locked, job 12706).
+$worker = t_code($repo . '/backend/cron/scan.php') . str_replace('self::', 'Scanner::', t_fn_body(t_code($repo . '/backend/lib/Scanner.php'), 'finishJob', 'php') . t_fn_body(t_code($repo . '/backend/lib/Scanner.php'), 'failJob', 'php'));
 t_contains($worker, 'posix_setsid', 'the worker detaches into its own session');
 t_contains($worker, 'worker_pgid', 'and records the group for the stopper to signal');
 

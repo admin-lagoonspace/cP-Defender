@@ -41,6 +41,11 @@ trap _cleanup EXIT
 trap '_cleanup; trap - EXIT; echo "RESULT: INTERRUPTED (no verdict, no stamp)"; exit 130' INT
 trap '_cleanup; trap - EXIT; echo "RESULT: INTERRUPTED (no verdict, no stamp)"; exit 143' TERM
 tr -d '\r' < "$TSV" | awk -F'\t' 'NR>1 && NF>=3' > "$WORK/tsv"
+# Private tests: tests/private/ is never committed (listed in .git/info/exclude).
+# Where it exists its tiers.tsv rows are run like the others; a public
+# checkout has none and skips them without failing.
+PRIV="$REPO/tests/private"
+if [[ -f "$PRIV/tiers.tsv" ]]; then tr -d '\r' < "$PRIV/tiers.tsv" | awk -F'\t' 'NF>=3' | tee "$WORK/private" >> "$WORK/tsv"; else : > "$WORK/private"; fi
 # A row with a tier this script does not run is never run and never
 # required: cross_account_acl, tiered "blocker", was skipped by every gate
 # (finding 43). Refuse the file instead of skipping the row.
@@ -63,7 +68,7 @@ if [[ $TIER == gate ]] && ! $LIST; then
 fi
 
 # ── classification coverage: every test file has a tier ──────────────────────
-ls "$REPO"/tests/test_*.php "$REPO"/tests/test_*.py 2>/dev/null | sed -E 's#.*/test_##; s/\.(php|py)$//' | sort -u > "$WORK/files"
+ls "$REPO"/tests/test_*.php "$REPO"/tests/test_*.py "$PRIV"/test_*.php "$PRIV"/test_*.py 2>/dev/null | sed -E 's#.*/test_##; s/\.(php|py)$//' | sort -u > "$WORK/files"
 awk -F'\t' '$2=="unit"{print $3}' "$WORK/tsv" | sort -u > "$WORK/classified"
 comm -23 "$WORK/files" "$WORK/classified" > "$WORK/unclassified"
 comm -13 "$WORK/files" "$WORK/classified" > "$WORK/vanished"
@@ -102,7 +107,7 @@ $UNITS_ONLY && [[ -s "$WORK/scen" ]] && INCOMPLETE=true
 [[ -n "$ONLY" ]] && INCOMPLETE=true
 if ! $UNITS_ONLY; then
   while IFS=$'\t' read -r t i; do
-    s="$REPO/docker/tiers/$i.sh"
+    s="$REPO/docker/tiers/$i.sh"; [[ -f "$s" ]] || s="$PRIV/tiers/$i.sh"
     [[ -f "$s" ]] || { add "$t" "$i" FAIL 0 "no scenario docker/tiers/$i.sh"; continue; }
     echo "scenario: $i ..."
     t0=$(date +%s); bash "$s" > "$WORK/scen-$i.out" 2>&1; rc=$?; d=$(( $(date +%s) - t0 ))
@@ -119,6 +124,8 @@ printf '%-9s %-34s %-6s %6s  %s\n' TIER ITEM RESULT SECS NOTE
 printf '%s\n' "------------------------------------------------------------------------------------------------"
 sort -t$'\t' -k3,3r -k1,1 -k2,2 "$WORK/results" | awk -F'\t' '$3!="PASS"{printf "%-9s %-34s %-6s %6s  %s\n",$1,$2,$3,$4,$5}'
 awk -F'\t' '$3=="PASS"' "$WORK/results" | wc -l | xargs printf '(%s items passed, not listed one by one)\n'
+np=$(awk -F'\t' 'NR==FNR{p[$3]=1; next} ($2 in p)' "$WORK/private" "$WORK/results" | wc -l)
+echo "private tests: $np run$([[ -f "$PRIV/tiers.tsv" ]] || echo ' (none here: tests/private/ is absent)')"
 echo
 block=0
 for t in critical major cosmetic; do

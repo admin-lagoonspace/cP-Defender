@@ -43,7 +43,7 @@
        is per server, with no account limit and no account tiers. A server with 30 accounts and
        a server with 900 cost the same.</p>
     <p class="lede">On a server where no licence key has ever been entered, a first install runs
-       for 14 days without one. Entering any key, even a wrong one, ends that.</p>
+       for 3 days without one. Entering any key, even a wrong one, ends that.</p>
   </div>
 </div>
 
@@ -132,8 +132,8 @@
         <p>For a message still in the queue, the panel shows the headers that name the sending
            script, when cPanel adds them. It also alerts on server-wide queue depth, frozen mail
            and clusters of delivery failures.</p>
-        <p>It never suspends an account on its own. Deleting stuck queued mail is off on a new
-           install; Mail &gt; Settings has the switch and the age. To slow an
+        <p>It never suspends an account on its own. By default it does delete mail that has been
+           in the queue for 72 hours or more, up to 500 messages in each hourly run. To slow an
            account down, you choose an hourly limit and ServerScrub sets it in WHM.</p>
       </div>
     </div>
