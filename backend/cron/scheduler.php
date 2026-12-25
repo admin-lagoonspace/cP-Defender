@@ -45,6 +45,7 @@ require_once SG_ROOT . '/backend/lib/UpdateChecker.php';
 require_once SG_ROOT . '/backend/lib/Updater.php';
 require_once SG_ROOT . '/backend/lib/PanelAccess.php';
 require_once SG_ROOT . '/backend/lib/Scanner.php';
+require_once SG_ROOT . '/backend/lib/Quarantine.php';
 require_once SG_ROOT . '/backend/lib/IPReputation.php';
 require_once SG_ROOT . '/backend/lib/GeoCountry.php';
 require_once SG_ROOT . '/backend/lib/HtaccessClean.php';
@@ -58,6 +59,7 @@ require_once SG_ROOT . '/backend/lib/License.php';
 require_once SG_ROOT . '/backend/lib/CMSGuard.php';
 require_once SG_ROOT . '/backend/lib/WPDatabaseScanner.php';
 require_once SG_ROOT . '/backend/lib/BotShield.php';
+require_once SG_ROOT . '/backend/lib/LogRotate.php';
 require_once SG_ROOT . '/backend/lib/ProxyRanges.php';
 require_once SG_ROOT . '/backend/lib/GoodBots.php';
 require_once SG_ROOT . '/backend/lib/HttpFlood.php';
@@ -703,6 +705,17 @@ $tasks = [
         },
     ],
 
+    // SERV-197: ServerScrub's own logs within their caps, every tick (a stat
+    // per log). monitor.log reached 134 MB against a 50 MB cap on prod.
+    'logrotate' => [
+        'schedule' => 'every',
+        'time'     => '00:00',
+        'day'      => 0,
+        'run'      => function () {
+            foreach (LogRotate::run() as $line) { slog('  logs: ' . $line); }
+        },
+    ],
+
     // SERV-178: the ModSecurity audit log kept under 4 x 100 MB. A stat per
     // file each tick; a copy and an emptying only past 100 MB.
     'wafauditlog' => [
@@ -1249,6 +1262,14 @@ if (!$dryRun) {
 // JetBackup at most once a day (cached), on every tick whatever is scheduled,
 // so the monitor -- which only reads the cache -- knows them too.
 try { TrustedSoftware::dirs(); } catch (Throwable $e) { slog('trusted software: ERROR ' . $e->getMessage()); }
+
+// Once after the upgrade to 4.42.4, on the first tick, whether or not the
+// quarantine clean-up is scheduled: held files get deadlines under the rule
+// that keeps them for quarantine_retention_days (Quarantine::deadline()).
+try {
+    $rd = Quarantine::redateHeld();
+    if ($rd !== null) { slog('quarantine deadlines redone: ' . $rd['later'] . ' later, ' . $rd['removed'] . ' removed, of ' . $rd['seen']); }
+} catch (Throwable $e) { slog('quarantine deadlines: ERROR ' . $e->getMessage()); Logger::error('scheduler[redate]: ' . $e->getMessage()); }
 
 foreach ($tasks as $name => $t) {
     if (sgUninstalling()) { fwrite(STDERR, "scheduler: uninstall started; stopping before $name\n"); break; }

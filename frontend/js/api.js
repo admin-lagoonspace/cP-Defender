@@ -450,6 +450,7 @@ async function req(method, path, data = null, opts2 = {}) {
     htCleanStart:   (path) => req('POST', 'prevent/htclean-start', { path }),
     twinTaken:      ()     => req('GET',  'prevent/twin-taken'),
     appleDoubleTaken: ()   => req('GET',  'prevent/appledouble-taken'),
+    encodedTaken:   ()     => req('GET',  'prevent/encoded-taken'),
     hfStatus:  ()      => req('GET',  'httpflood/status'),
     hfAnalyse: ()      => req('GET',  'httpflood/analyse'),
     hfOffenders: ()    => req('GET',  'httpflood/offenders'),

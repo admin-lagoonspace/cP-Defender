@@ -63,6 +63,10 @@ class ThreatStore
      */
     public static function record(array $row): ?int
     {
+        // SERV-210: a finding by name only (a file inside a live MySQL data
+        // folder) is never opened here either: no hash, no size.
+        $noRead = !empty($row['_no_read']);
+        unset($row['_no_read']);
         $path = trim((string) ($row['file_path'] ?? ''));
         if ($path === '') {
             // Nothing sane to do with a pathless finding, and it cannot be
@@ -107,7 +111,7 @@ class ThreatStore
         }
 
         $hash = strtolower(trim((string) ($row['hash'] ?? '')));
-        if ($hash === '' && @is_file($path) && @is_readable($path)) {
+        if ($hash === '' && !$noRead && @is_file($path) && @is_readable($path)) {
             $hash = strtolower((string) (@hash_file('sha256', $path) ?: ''));
             if ($hash !== '') {
                 $row['hash'] = $hash;
@@ -122,7 +126,7 @@ class ThreatStore
         // Size is as useful as the hash for judging a finding and costs one
         // stat(). The realtime daemon wrote neither, so every realtime row in
         // the UI read "0 B".
-        if (!array_key_exists('size', $row) || (int) ($row['size'] ?? 0) === 0) {
+        if (!$noRead && (!array_key_exists('size', $row) || (int) ($row['size'] ?? 0) === 0)) {
             $sz = @is_file($path) ? @filesize($path) : false;
             if ($sz !== false) { $row['size'] = (int) $sz; }
         }

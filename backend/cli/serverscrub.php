@@ -994,6 +994,17 @@ try {
         exit($r['cleared'] ? 0 : 1);
     }
 
+    /* SERV-206: what the panel's "Not malware" does, for a shell. A finding
+     * closed by editing the database leaves no verdict, and the same bytes
+     * were raised again within hours. */
+    case 'not-malware': {
+        $id = (int) ($rest[0] ?? 0);
+        if ($id <= 0) { fwrite(STDERR, "usage: serverscrub not-malware <threat-id> [note]" . PHP_EOL); exit(2); }
+        $r = Verdicts::clearThreat($id, implode(' ', array_slice($rest, 1)), 'cli');
+        echo json_encode($r) . PHP_EOL;
+        exit(!empty($r['success']) ? 0 : 1);
+    }
+
     case 'apply-policy': {
         $id = (int) ($rest[0] ?? 0);
         if ($id <= 0) {

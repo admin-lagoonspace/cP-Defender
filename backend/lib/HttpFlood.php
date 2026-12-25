@@ -61,6 +61,8 @@ require_once __DIR__ . '/ExternalDefence.php';
 require_once __DIR__ . '/Firewall.php';
 require_once __DIR__ . '/WAFScanBlock.php';
 require_once __DIR__ . '/SiteFront.php';
+require_once __DIR__ . '/VisitorBlock.php';
+require_once __DIR__ . '/GoodBots.php';
 
 class HttpFlood
 {
@@ -222,6 +224,21 @@ class HttpFlood
      *   - this server's own addresses, read from the interfaces
      *   - any address with a live authenticated panel session
      */
+    /**
+     * Why $ip is never blocked, or null: an entry of neverBlock(), or a range
+     * of the allow list (SERV-202; neverBlock() holds exact addresses only).
+     * $prevented: the caller knows a block was due, so it is counted for the
+     * entry (the flood guard asks before judging, and does not count).
+     */
+    public static function neverWhy(array $never, string $ip, bool $prevented = false): ?string
+    {
+        $by = BruteForce::allowedBy($ip);
+        if ($by !== null && $prevented) { BruteForce::notePrevented($by, $ip); }
+        if (isset($never[$ip])) { return $never[$ip]; }
+        if ($by === null) { return null; }
+        return 'allow list (' . $by . ')';
+    }
+
     public static function neverBlock(): array
     {
         $out = [];
@@ -369,6 +386,15 @@ class HttpFlood
         return array_slice($all, -$lines);
     }
 
+    /** SERV-196: a request naming a crawler GoodBots can verify by DNS. Only a reason to check its address, never proof. */
+    public const CLAIM_RX = '/googlebot|google-inspectiontool|adsbot-google|bingbot|bingpreview|msnbot|slurp|yandex|baiduspider|duckduckbot|applebot|gptbot|claudebot/i';
+
+    /** The user agent of a combined-log line ('' when there is none). */
+    private static function uaOf(string $line): string
+    {
+        return preg_match('/"[^"]*"\s+\d{3}\s+\S+\s+"(?:[^"\\\\]|\\\\.)*"\s+"((?:[^"\\\\]|\\\\.)*)"/', $line, $m) ? $m[1] : '';
+    }
+
     /**
      * Parse one combined-log line.
      *
@@ -400,7 +426,8 @@ class HttpFlood
         $proxy = ProxyRanges::nameFor($ip);
         if ($proxy !== null) {
             $real = ProxyRanges::clientFromLine($line);
-            if ($real !== null) { $ip = $real; }
+            // SERV-195: remembered, so a block of it goes to the web server.
+            if ($real !== null) { $ip = $real; VisitorBlock::sawVia($real, $proxy); }
         }
 
         return ['ip' => $ip, 'ts' => $ts, 'method' => $m[3],
@@ -434,6 +461,9 @@ class HttpFlood
         $signed  = self::signedIn();   // "ip|site" => last proof
         $since   = time() - self::SESSION_TTL;
         $scanned = 0;
+        // SERV-196: verified crawlers are left out before counting.
+        $crawled = [];   // crawler => requests not counted
+        GoodBots::newRun();
 
         foreach ($logs as $file) {
             [$site] = SiteLogs::siteOf($file);
@@ -461,6 +491,15 @@ class HttpFlood
                 if ($r['ts'] > 0 && $r['ts'] < $cutoff) { $old++; continue; }
                 $old = 0;
                 $scanned++;
+
+                // A verified crawler (published range, or a crawler name
+                // confirmed by forward-checked reverse DNS) following dead
+                // links is not an attack: not counted, and nothing logged per
+                // request. A client that only claims the name is counted.
+                if (($bot = GoodBots::verifiedCrawler($ip, (bool) preg_match(self::CLAIM_RX, self::uaOf($line)))) !== null) {
+                    $crawled[$bot] = ($crawled[$bot] ?? 0) + 1;
+                    continue;
+                }
 
                 if (!isset($seen[$ip][$site][$layout])) {
                     $seen[$ip][$site][$layout] = ['total' => 0, 'misses' => 0, 'secrets' => 0, 'volume' => 0, 'dynamic' => 0];
@@ -524,7 +563,7 @@ class HttpFlood
         // A + C: per-address shapes.
         foreach ($byIp as $ip => $c) {
             $ip = (string) $ip;
-            if (self::isLocal($ip) || isset($never[$ip])) { continue; }
+            if (self::isLocal($ip) || self::neverWhy($never, $ip) !== null) { continue; }
 
             $vhosts = count($c['vhosts']);
 
@@ -579,6 +618,7 @@ class HttpFlood
             'endpoints' => $endpoints,
             'monitor_only' => self::monitorOnly(),
             'protected' => count($never),
+            'crawlers'  => $crawled,
         ];
     }
 
@@ -635,12 +675,19 @@ class HttpFlood
 
         $res      = self::analyse();
         $blocked  = 0;
+        // One line per run at most, never one per request (SERV-196).
+        if (!empty($res['crawlers'])) {
+            $parts = [];
+            foreach ($res['crawlers'] as $bot => $n) { $parts[] = $bot . ' ' . $n; }
+            Logger::info('HttpFlood: ' . array_sum($res['crawlers']) . ' requests from verified crawlers not counted (' . implode(', ', $parts) . ')');
+        }
         $failed   = [];
         $monitor  = self::monitorOnly();
         self::saveSignedIn($res['signed_in']);
 
         // Fail safe: with this server's own addresses unknown, a finding may
         // be the server itself. Recorded and said, not blocked.
+        $queued   = [];
         $selfUnknown = !self::knowsOwnAddresses();
         if ($selfUnknown && $res['findings'] && !$monitor) {
             Logger::error('HttpFlood: this server\'s own addresses could not be read, so nothing was blocked');
@@ -674,7 +721,10 @@ class HttpFlood
             $fw  = new Firewall();
             $out = $fw->blockIP($ip, 'HTTP ' . $f['kind'] . ': ' . $f['reason'],
                                 false, self::blockSeconds(), false, 'http_flood');
-            if (!empty($out['success'])) {
+            if (!empty($out['queued'])) {
+                $queued[$ip] = $f;
+                Database::query('UPDATE http_flood_offenders SET block_error = ? WHERE ip_address = ?', [mb_substr((string) $out['error'], 0, 200), $ip]);
+            } elseif (!empty($out['success'])) {
                 $blocked++;
                 Logger::warn(ExternalDefence::qualify('HttpFlood: blocked ' . $ip . ' — ' . $f['reason']));
                 Logger::event('http_flood_blocked', 'high', $ip, '',
@@ -689,6 +739,23 @@ class HttpFlood
                 Database::query(
                     'UPDATE http_flood_offenders SET block_error = ? WHERE ip_address = ?',
                     [mb_substr($why, 0, 200), $ip]);
+            }
+        }
+
+        // SERV-195: web-server blocks, loaded once for the whole run, and
+        // called blocked only when loaded.
+        try { $vb = VisitorBlock::apply(); } catch (Throwable $e) { $vb = ['error' => $e->getMessage()]; }
+        foreach ($queued as $ip => $f) {
+            $st = VisitorBlock::state((string) $ip);
+            if ($st && $st['state'] === 'loaded') {
+                $blocked++;
+                Logger::warn('HttpFlood: blocked ' . $ip . ' at the web server (arrives through ' . $st['via'] . ') — ' . $f['reason']);
+                Logger::event('http_flood_blocked', 'high', (string) $ip, '', 'Blocked ' . $ip . ' at the web server: ' . $f['reason']);
+                Database::query('UPDATE http_flood_offenders SET blocked = 1, block_error = NULL WHERE ip_address = ?', [$ip]);
+            } else {
+                $why = $st ? $st['label'] : 'NOT blocked: ' . ($vb['error'] ?? 'unknown');
+                if ($st && $st['state'] !== 'pending') { $failed[] = ['ip' => $ip, 'error' => $why]; }
+                Database::query('UPDATE http_flood_offenders SET block_error = ? WHERE ip_address = ?', [mb_substr($why, 0, 200), $ip]);
             }
         }
 

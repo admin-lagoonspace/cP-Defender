@@ -282,16 +282,195 @@ class BruteForce
         return (Database::setting('bf_auto_block', '1') ?? '1') === '1';
     }
 
-    /** Addresses never blocked, however they behave. */
+    /**
+     * Addresses never blocked, however they behave: the EXACT addresses of
+     * the allow list, as a set. Ranges are not in it; ask allowedBy().
+     */
     public static function whitelist(): array
     {
-        $raw = (string) (Database::setting('bf_whitelist', '') ?? '');
-        $out = [];
-        foreach (explode(',', $raw) as $ip) {
-            $ip = trim($ip);
-            if ($ip !== '') { $out[$ip] = true; }
+        return self::allowList()['exact'];
+    }
+
+    // ── The allow list (SERV-202) ────────────────────────────────────────────
+    //
+    // It matched exact addresses only. A range such as Anthropic's crawler
+    // /22, which the user approved trusting, was stored and shown but
+    // protected nothing: the crawler was blocked 5 times on a cleaned site's
+    // dead spam links. Ranges now work, for every guard that reads the list.
+
+    /** At most this many entries. */
+    public const ALLOW_MAX = 1000;
+    /** Narrowest-allowed widths: IPv4 /8, IPv6 /16. */
+    public const ALLOW_MIN_BITS = [4 => 8, 6 => 16];
+
+    /** @var array{raw:?string,list:array}|null parsed once per run */
+    private static $allowMemo = null;
+
+    /**
+     * One entry, checked. Returns [normalised, note, error]: error '' when
+     * usable; note when the stored form differs from what was typed.
+     *
+     * @return array{0:string,1:string,2:string}
+     */
+    public static function allowEntry(string $t): array
+    {
+        $t = trim($t);
+        $ip = $t; $bits = null;
+        if (strpos($t, '/') !== false) { [$ip, $bits] = explode('/', $t, 2); }
+        $v4 = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
+        $v6 = !$v4 && filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
+        if (!$v4 && !$v6) { return ['', '', 'not an IP address or range']; }
+        $fam = $v4 ? 4 : 6; $max = $v4 ? 32 : 128;
+        $packed = (string) inet_pton($ip);
+        if ($bits === null) { return [(string) inet_ntop($packed), '', '']; }
+        if (!preg_match('/^\d{1,3}$/D', $bits) || (int) $bits > $max) { return ['', '', 'the range width must be /0 to /' . $max]; }
+        $bits = (int) $bits;
+        if ($bits < self::ALLOW_MIN_BITS[$fam]) {
+            return ['', '', 'wider than /' . self::ALLOW_MIN_BITS[$fam] . ' (IPv' . $fam . '): too much of the internet to trust'];
+        }
+        $net = (string) inet_ntop(self::maskBits($packed, $bits));
+        $n = $bits === $max ? $net : $net . '/' . $bits;
+        return [$n, strtolower($t) !== strtolower($n) ? 'stored as ' . $n : '', ''];
+    }
+
+    private static function maskBits(string $packed, int $bits): string
+    {
+        $out = '';
+        for ($i = 0, $len = strlen($packed); $i < $len; $i++) {
+            $take = max(0, min(8, $bits - $i * 8));
+            $out .= chr(ord($packed[$i]) & ((0xFF << (8 - $take)) & 0xFF));
         }
         return $out;
+    }
+
+    /**
+     * Check a list typed in the panel. Nothing is saved by this; the caller
+     * saves 'value' only when 'errors' is empty.
+     *
+     * @return array{value:string,errors:string[],notes:string[]}
+     */
+    public static function validateAllowList(string $raw): array
+    {
+        $ok = []; $errors = []; $notes = []; $line = 0;
+        foreach (preg_split('/\r\n|\n|\r/', $raw) ?: [] as $l) {
+            $line++;
+            foreach (preg_split('/[\s,]+/', trim($l)) ?: [] as $t) {
+                if ($t === '') { continue; }
+                [$n, $note, $err] = self::allowEntry($t);
+                $show = mb_substr($t, 0, 60);
+                if ($err !== '') { $errors[] = 'line ' . $line . ': "' . $show . '" ' . $err; continue; }
+                if ($note !== '') { $notes[] = 'line ' . $line . ': "' . $show . '" ' . $note; }
+                $ok[$n] = true;
+            }
+        }
+        if (count($ok) > self::ALLOW_MAX) { $errors[] = count($ok) . ' entries: at most ' . self::ALLOW_MAX; }
+        return ['value' => implode(', ', array_keys($ok)), 'errors' => $errors, 'notes' => $notes];
+    }
+
+    /**
+     * The stored list, parsed once per run (rebuilt only when the setting
+     * changes): exact addresses as a set, ranges grouped by width so a lookup
+     * is one masked hash probe per width in use. An entry that cannot be
+     * parsed is skipped with one warning naming it; the rest still applies.
+     *
+     * @return array{exact:array<string,bool>,ranges:array<int,array<string,string>>,entries:string[],bad:string[]}
+     */
+    public static function allowList(): array
+    {
+        $raw = (string) (Database::setting('bf_whitelist', '') ?? '');
+        if (self::$allowMemo !== null && self::$allowMemo['raw'] === $raw) { return self::$allowMemo['list']; }
+        $l = ['exact' => [], 'ranges' => [], 'entries' => [], 'bad' => []];
+        foreach (preg_split('/[\s,]+/', trim($raw)) ?: [] as $t) {
+            if ($t === '') { continue; }
+            if (count($l['entries']) >= self::ALLOW_MAX) { $l['bad'][] = $t; continue; }
+            [$n, , $err] = self::allowEntry($t);
+            if ($err !== '') { $l['bad'][] = $t; continue; }
+            $l['entries'][] = $n;
+            if (strpos($n, '/') === false) {
+                $l['exact'][$n] = true;
+                // As typed too, so an older caller's exact lookup still matches.
+                if ($t !== $n && filter_var($t, FILTER_VALIDATE_IP) !== false) { $l['exact'][$t] = true; }
+                continue;
+            }
+            [$net, $bits] = explode('/', $n, 2);
+            $l['ranges'][(int) $bits][(string) inet_pton($net)] = $n;
+        }
+        krsort($l['ranges']);   // narrowest first: the most specific entry is named
+        foreach ($l['bad'] as $b) {
+            Logger::warn('Allow list: entry "' . mb_substr($b, 0, 60) . '" cannot be used and is skipped; the rest of the list applies');
+        }
+        self::$allowMemo = ['raw' => $raw, 'list' => $l];
+        self::markActivatedRanges($l);
+        return $l;
+    }
+
+    /** The allow-list entry that covers $ip (the address or its range), or null. */
+    public static function allowedBy(string $ip): ?string
+    {
+        $ip = trim($ip);
+        $p = @inet_pton($ip);
+        if ($p === false) { return null; }
+        $l = self::allowList();
+        $norm = (string) inet_ntop($p);
+        if (isset($l['exact'][$ip])) { return $ip; }
+        if (isset($l['exact'][$norm])) { return $norm; }
+        foreach ($l['ranges'] as $bits => $nets) {
+            if ($bits > strlen($p) * 8) { continue; }
+            $k = self::maskBits($p, $bits);
+            if (isset($nets[$k]) && strlen($k) === strlen($p)) { return $nets[$k]; }
+        }
+        return null;
+    }
+
+    /**
+     * A block the allow list prevented. One per address per entry per day:
+     * the guards re-judge every tick, and a count per tick would say nothing.
+     */
+    public static function notePrevented(string $entry, string $ip): void
+    {
+        try {
+            Database::get()->exec('CREATE TABLE IF NOT EXISTS allow_list_prevented (entry TEXT NOT NULL, day INTEGER NOT NULL, ip TEXT NOT NULL, PRIMARY KEY (entry, day, ip))');
+            Database::query('INSERT OR IGNORE INTO allow_list_prevented (entry, day, ip) VALUES (?, ?, ?)', [$entry, intdiv(time(), 86400), $ip]);
+            Database::query('DELETE FROM allow_list_prevented WHERE day < ?', [intdiv(time(), 86400) - 30]);
+        } catch (Throwable $e) {
+            Logger::warn('Allow list: could not count a prevented block: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Each entry, for the panel: how many blocks it prevented in the last 7
+     * days, and whether it is a range saved before ranges worked.
+     *
+     * @return array<int,array{entry:string,prevented_7d:int,note:string}>
+     */
+    public static function allowListPanel(): array
+    {
+        $l = self::allowList();
+        $n = [];
+        try {
+            Database::get()->exec('CREATE TABLE IF NOT EXISTS allow_list_prevented (entry TEXT NOT NULL, day INTEGER NOT NULL, ip TEXT NOT NULL, PRIMARY KEY (entry, day, ip))');
+            foreach (Database::fetchAll('SELECT entry, COUNT(*) AS n FROM allow_list_prevented WHERE day >= ? GROUP BY entry', [intdiv(time(), 86400) - 6]) as $r) {
+                $n[(string) $r['entry']] = (int) $r['n'];
+            }
+        } catch (Throwable $e) { $n = []; }
+        $activated = array_flip(array_filter(explode(',', (string) (Database::setting('bf_allow_ranges_activated', '') ?? ''))));
+        $out = [];
+        foreach ($l['entries'] as $e) {
+            $out[] = ['entry' => $e, 'prevented_7d' => $n[$e] ?? 0,
+                      'note' => isset($activated[$e]) ? 'now active: saved before ranges worked, it protected nothing until this update' : ''];
+        }
+        foreach ($l['bad'] as $b) { $out[] = ['entry' => $b, 'prevented_7d' => 0, 'note' => 'cannot be used: not an address or an allowed range']; }
+        return $out;
+    }
+
+    /** One-time: name the ranges that were saved before they worked (SERV-202, 3). */
+    private static function markActivatedRanges(array $l): void
+    {
+        if (Database::onceDone('serv202_allow_ranges_activated')) { return; }
+        Database::runOnce('serv202_allow_ranges_activated', function () use ($l) {
+            $r = array_filter($l['entries'], function ($e) { return strpos($e, '/') !== false; });
+            Database::setSetting('bf_allow_ranges_activated', implode(',', $r));
+        });
     }
 
     // ── Reading the logs ─────────────────────────────────────────────────────
@@ -606,7 +785,9 @@ class BruteForce
             // Never act against the server's own addresses or anything the
             // operator has protected: locking the admin out of the box while
             // defending it is not a trade worth making.
-            if (isset($white[$ip]) || self::isLocal($ip)) { $skipped++; continue; }
+            if (self::isLocal($ip)) { $skipped++; continue; }
+            // Ranges too (SERV-202): a listed /22 used to protect nothing.
+            if (($by = self::allowedBy($ip)) !== null) { self::notePrevented($by, $ip); $skipped++; continue; }
 
             $acted++;
             $existing = Database::fetchOne(
@@ -904,6 +1085,7 @@ class BruteForce
             // at all is the other (SERV-169).
             'enforced'       => Firewall::enforcing(),
             'whitelist'      => (string) (Database::setting('bf_whitelist', '') ?? ''),
+            'allow_list'     => self::allowListPanel(),
             'retention_days' => max(1, min(90,
                                    (int) (Database::setting('bf_retention_days', '7') ?? 7))),
             'last_run'       => (int) (Database::setting('bf_last_run', '0') ?? 0),
@@ -1010,7 +1192,7 @@ class BruteForce
                 // will never deny an address in csf.allow.
                 $r['state'] = 'allowlisted_csf';
                 $r['state_reason'] = $ext['note'];
-            } elseif (isset($white[(string) $r['ip_address']])) {
+            } elseif (self::allowedBy((string) $r['ip_address']) !== null) {
                 $r['state'] = 'allowlisted';
             } elseif ($err !== '') {
                 $r['state'] = (stripos($err, 'switched off') !== false)

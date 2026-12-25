@@ -9,6 +9,8 @@
 // enough on its own — derive the path when it is absent.
 // SERV-149's one-time listing reads quarantined copies with VaultKit's content test.
 require_once __DIR__ . '/VaultKit.php';
+// SERV-209's one-time listing reads quarantined copies with EncodedData's tests.
+require_once __DIR__ . '/EncodedData.php';
 
 if (!defined('SG_DB') && defined('SG_ROOT')) {
     define('SG_DB', SG_ROOT . '/database/serverscrub.db');
@@ -457,7 +459,7 @@ class Database {
                 -- How long a dealt-with threat stays in the log. Active ones
                 -- are kept regardless of age: an unresolved threat is exactly
                 -- what the log is for.
-                ('threat_retention_days',   '7'),
+                ('threat_retention_days',   '365'),
                 -- Rootkit scanning runs nightly. It was unseeded, so it fell
                 -- back to the code default of weekly; a rootkit that lands on
                 -- Monday should not wait until Sunday to be noticed. 03:00 is
@@ -1080,6 +1082,21 @@ class Database {
                           . 'nothing was restored automatically', $list]);
         });
 
+        // SERV-204: Softaculous's sign-on files were listed on every sign-in
+        // and again as "returned". Open rows for files that are gone are
+        // closed once; a file still there stays listed.
+        self::once($db, 'softaculous_signon_closed_4424', function (PDO $db) {
+            $rows = $db->query("SELECT id, file_path FROM threats WHERE status='active'
+                                AND (threat_name LIKE '%softaculous_signon_review%'
+                                     OR (file_path LIKE '%/sapp-wp-signon.php' AND threat_name LIKE '%self_deleting_script%'))
+                                ORDER BY id LIMIT 5000")->fetchAll(PDO::FETCH_ASSOC);
+            $up = $db->prepare("UPDATE threats SET status='resolved', resolved_at=strftime('%s','now'),
+                                action_taken='closed: genuine Softaculous sign-on file' WHERE id=? AND status='active'");
+            foreach ($rows as $r) {
+                if (!file_exists((string) $r['file_path'])) { $up->execute([(int) $r['id']]); }
+            }
+        });
+
         // SERV-149: the kit-payload rule took macOS AppleDouble metadata
         // (__MACOSX/.../._x.woff2, about 550 bytes, no PHP). The quarantined
         // copies are read, by content as the rule now is, and the genuine
@@ -1105,6 +1122,34 @@ class Database {
                           . 'nothing was restored automatically', implode("\n", $list)]);
         });
 
+        // SERV-209: the encoded-string rules quarantined files on that sign
+        // alone, a site builder's contact form among them. Those with nothing
+        // in them that can run code are listed once; nothing is restored here.
+        self::once($db, 'encoded_taken_4424', function (PDO $db) {
+            $rows = $db->query("SELECT id, file_path, threat_name, quarantine_path FROM threats WHERE status='quarantined'
+                                AND (threat_name LIKE '%long_b64%' OR threat_name LIKE '%hex_str%' OR threat_name LIKE '%long_base64%'
+                                     OR threat_name LIKE '%hex_string_long%') AND quarantine_path IS NOT NULL
+                                ORDER BY id LIMIT 2000")->fetchAll(PDO::FETCH_ASSOC);
+            $ids = [];
+            $list = [];
+            foreach ($rows as $r) {
+                if (EncodedData::rule((string) $r['threat_name']) === null) { continue; }
+                $q = (string) $r['quarantine_path'];
+                if (!is_file($q) || is_link($q)) { continue; }
+                $b = @file_get_contents($q, false, null, 0, EncodedData::DECODE_MAX);
+                if (!is_string($b) || $b === '' || EncodedData::sink($b) || EncodedData::runs($b)) { continue; }
+                $ids[] = (int) $r['id'];
+                $list[] = '#' . $r['id'] . ' ' . $r['file_path'];
+            }
+            $db->prepare("INSERT OR REPLACE INTO settings (key,value) VALUES ('encoded_taken_ids', ?)")->execute([json_encode($ids)]);
+            if (!$ids) { return; }
+            $db->prepare("INSERT INTO security_events (type, severity, source_ip, target, description, raw_data, timestamp)
+                          VALUES ('encoded_taken_review', 'medium', '', '', ?, ?, strftime('%s','now'))")
+               ->execute([count($ids) . ' file(s) were quarantined only because they hold a long encoded string, and nothing in them '
+                          . 'can run code. They may be genuine; check before restoring. The list is under Settings (Show the files); '
+                          . 'nothing was restored automatically', implode("\n", $list)]);
+        });
+
         // The panel's Save stores every HTTP flood field, so the old default
         // of 600 is on disk wherever anybody pressed it. 600 blocked a
         // customer editing their own site; any other number was chosen and stays.
@@ -1112,9 +1157,24 @@ class Database {
             $db->exec("UPDATE settings SET value = '3000' WHERE key = 'hf_rate_threshold' AND value = '600'");
         });
 
+        // SERV-199: 7 days was the seed, set nowhere in the panel, and an
+        // incident's findings left the list a week later. A 7 on disk is
+        // that seed; any other number was chosen and stays.
+        self::once($db, 'threat_retention_365_4424', function (PDO $db) {
+            $db->exec("UPDATE settings SET value = '365' WHERE key = 'threat_retention_days' AND value = '7'");
+        });
+
         self::once($db, 'quarantine_records_v1', function (PDO $db) {
             $db->exec("INSERT OR IGNORE INTO settings (key,value)
                        VALUES ('quarantine_upgrade_at', CAST(strftime('%s','now') AS TEXT))");
+        });
+
+        // Quarantine::redateHeld() redoes what an older version dated. With
+        // nothing dated yet (a new install) there is nothing to redo, and a
+        // deadline set by 4.42.4 itself must not be redone later.
+        self::once($db, 'quarantine_redate_checked_4424', function (PDO $db) {
+            $n = (int) $db->query("SELECT COUNT(*) FROM threats WHERE status='quarantined' AND quarantine_expires_at IS NOT NULL")->fetchColumn();
+            if ($n === 0) { $db->exec("INSERT OR IGNORE INTO settings (key,value) VALUES ('quarantine_redated_4424','1')"); }
         });
 
         $migrated = $db->query(

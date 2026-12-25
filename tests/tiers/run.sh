@@ -124,8 +124,11 @@ printf '%-9s %-34s %-6s %6s  %s\n' TIER ITEM RESULT SECS NOTE
 printf '%s\n' "------------------------------------------------------------------------------------------------"
 sort -t$'\t' -k3,3r -k1,1 -k2,2 "$WORK/results" | awk -F'\t' '$3!="PASS"{printf "%-9s %-34s %-6s %6s  %s\n",$1,$2,$3,$4,$5}'
 awk -F'\t' '$3=="PASS"' "$WORK/results" | wc -l | xargs printf '(%s items passed, not listed one by one)\n'
-np=$(awk -F'\t' 'NR==FNR{p[$3]=1; next} ($2 in p)' "$WORK/private" "$WORK/results" | wc -l)
-echo "private tests: $np run$([[ -f "$PRIV/tiers.tsv" ]] || echo ' (none here: tests/private/ is absent)')"
+# SERV-198: counted, passed included, and written into the signed stamp;
+# check-gate.sh holds them against the expected count kept with the key.
+np=$(awk -F'\t' 'NR==FNR{p[$3]=1; next} ($2 in p)' "$WORK/private" "$WORK/results" | wc -l | tr -d ' ')
+npp=$(awk -F'\t' 'NR==FNR{p[$3]=1; next} ($2 in p) && $3=="PASS"' "$WORK/private" "$WORK/results" | wc -l | tr -d ' ')
+echo "private tests: $np run, $npp passed$([[ -f "$PRIV/tiers.tsv" ]] || echo ' (none here: tests/private/ is absent)')"
 echo
 block=0
 for t in critical major cosmetic; do
@@ -158,6 +161,7 @@ if [[ $TIER == gate ]]; then
     mkdir -p "$gd" && {
       printf 'commit %s\ntier gate\nresult %s\nexit %s\nincomplete %s\ndate %s\nhost %s\n' \
         "$STAMP_COMMIT" "$verdict" "$code" "$INCOMPLETE" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(hostname 2>/dev/null || echo ?)"
+      printf 'private tests: %s run, %s passed\n' "$np" "$npp"
       echo "--- results (tier, item, result, secs, note)"; cat "$WORK/results"; } > "$gd/$STAMP_COMMIT.txt.tmp" \
       && _sign "$gd/$STAMP_COMMIT.txt.tmp" \
       && mv -f "$gd/$STAMP_COMMIT.txt.tmp" "$gd/$STAMP_COMMIT.txt" \

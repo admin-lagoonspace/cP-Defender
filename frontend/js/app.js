@@ -1560,10 +1560,10 @@ function renderEventsTable(events, tbodyId, enf) {
   // attack, which is about the worst place for it in a security product.
   tbody.innerHTML = events.map(e => `
     <tr>
-      ${full ? `<td><input type="checkbox" class="event-check" value="${Number(e.id) || 0}"
+      ${full ? `<td><input type="checkbox" class="event-check" value="${Number(e.id) || 0}" aria-label="Select event ${Number(e.id) || 0}"
                      onchange="updateEventBulkBar()" ${eventResolved(e) ? 'disabled' : ''}></td>` : ''}
       <td>${sevBadge(e.severity)}</td>
-      <td class="primary">${esc(e.type)}${!full ? evEnfNote(e.description, enf, e.type) : ''}${e.type === 'twin_dir_taken_review' ? TWIN_TAKEN_LINK : ''}${e.type === 'appledouble_taken_review' ? TWIN_TAKEN_LINK : ''}</td>
+      <td class="primary">${esc(e.type)}${!full ? evEnfNote(e.description, enf, e.type) : ''}${e.type === 'twin_dir_taken_review' ? TWIN_TAKEN_LINK : ''}${e.type === 'appledouble_taken_review' || e.type === 'encoded_taken_review' ? TWIN_TAKEN_LINK : ''}</td>
       <td class="mono">${esc(e.source_ip) || '—'}</td>
       <td class="mono">${esc(e.target) || '—'}</td>
       ${full ? `<td class="dim" style="max-width:320px;overflow:hidden;text-overflow:ellipsis">${esc(e.description)}</td>` : ''}
@@ -3072,6 +3072,10 @@ async function blockIP() {
     const q = enfLabel(res.enforcement);
     toast(q ? `${esc(ip)} added to CSF, ${esc(q)}` : `${ip} blocked`, q ? 'warn' : 'success');
     loadFirewall();
+  } else if (res?.queued) {
+    // SERV-195: arrives through Cloudflare; the web server loads it, the list says when.
+    toast(`${ip}: ${res.error}`, 'warn');
+    loadFirewall();
   }
   else toast(res?.error || 'Block failed', 'error');
 }
@@ -3188,7 +3192,8 @@ async function renderGeoGrid() {
   grid.innerHTML = GEO_COUNTRIES.map(([cc, name]) => {
     const sel = State.geoSelected.has(cc);
     return `
-      <div onclick="toggleGeo('${cc}', this)"
+      <div onclick="toggleGeo('${cc}', this)" role="button" tabindex="0" aria-pressed="${sel ? 'true' : 'false'}" aria-label="${esc(name)}"
+           onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"
            style="padding:8px 10px;border-radius:8px;cursor:pointer;font-size:.72rem;
                   border:1px solid ${sel ? 'var(--red)' : 'var(--border)'};
                   background:${sel ? 'var(--red-dim)' : 'var(--card2)'};
@@ -3204,6 +3209,7 @@ async function renderGeoGrid() {
 function toggleGeo(cc, el) {
   const sel = el.dataset.sel === '1';
   el.dataset.sel = sel ? '0' : '1';
+  el.setAttribute('aria-pressed', sel ? 'false' : 'true');
   el.style.border  = sel ? '1px solid var(--border)' : '1px solid var(--red)';
   el.style.background = sel ? 'var(--card2)' : 'var(--red-dim)';
   el.style.color   = sel ? 'var(--txt2)' : 'var(--red)';
@@ -4244,7 +4250,12 @@ async function loadBruteForce() {
     if (wl) {
       const list = String(d.whitelist || '').split(',')
                      .map(x => x.trim()).filter(Boolean);
-      wl.textContent = list.length
+      // SERV-202: per entry, ranges included, with the blocks it prevented.
+      const al = Array.isArray(d.allow_list) ? d.allow_list : null;
+      wl.textContent = al && al.length
+        ? 'Never blocked: ' + al.map(e => e.entry + ' (' + (Number(e.prevented_7d) || 0) + ' block(s) prevented, 7 days'
+            + (e.note ? '; ' + e.note : '') + ')').join(', ')
+        : list.length
         ? 'Never blocked: ' + list.join(', ')
         : 'Nothing is allow-listed — every address can be blocked, including '
           + 'the one you are connected from.';
@@ -4625,7 +4636,7 @@ async function loadFirewallRules() {
       <td>${actionBadge(r.action)}</td>
       <td>
         <label class="toggle">
-          <input type="checkbox" ${r.enabled ? 'checked' : ''}
+          <input type="checkbox" ${r.enabled ? 'checked' : ''} aria-label="Rule ${esc(r.name || '')} on"
                  onchange="toggleRule(${Number(r.id) || 0}, this.checked)">
           <span class="toggle-slider"></span>
         </label>
@@ -5132,7 +5143,7 @@ async function mqSearch(offset) {
       : (m.bounce ? '<span class="badge badge-gray">bounce</span>'
                   : '<span class="badge badge-blue">queued</span>');
     return '<tr>'
-      + '<td><input type="checkbox" class="mq-pick" value="' + esc(m.id) + '"'
+      + '<td><input type="checkbox" class="mq-pick" value="' + esc(m.id) + '" aria-label="Select message ' + esc(m.id) + '"'
         + ' data-frozen="' + (m.frozen ? '1' : '0') + '" onchange="mqUpdateBar()"></td>'
       + '<td>' + esc(m.age || '') + '</td>'
       + '<td>' + esc(m.size || '') + '</td>'
@@ -5631,7 +5642,7 @@ async function bfSave() {
 
   const res = await API.saveSettings(payload);
   if (status) {
-    status.textContent = res?.success ? 'Saved' : (res?.error || 'Could not save');
+    status.textContent = res?.success ? 'Saved' + (res.notes?.length ? ': ' + res.notes.join('; ') : '') : (res?.error || 'Could not save');
     status.style.color = res?.success ? 'var(--ok)' : 'var(--red)';
     setTimeout(() => { status.textContent = ''; }, 4000);
   }
@@ -6188,13 +6199,16 @@ async function loadTwinTaken() {
   if (!box || Demo.active) return;
   // Two lists, same shape: SERV-133's look-alike folder files, and SERV-149's
   // macOS metadata files (found by content at upgrade) the font-payload rule took.
-  const [res, ad] = await Promise.all([API.twinTaken(), API.appleDoubleTaken()]);
+  // SERV-209: files quarantined for an encoded string alone, with nothing in them that runs code.
+  const [res, ad, en] = await Promise.all([API.twinTaken(), API.appleDoubleTaken(), API.encodedTaken()]);
   box.textContent = '';
   if (!res?.success) { box.appendChild(htEl('div', 'Could not read the look-alike folder list: ' + (res?.error || 'no answer'), 'font-size:.75rem;color:var(--danger)')); }
   if (!ad?.success) { box.appendChild(htEl('div', 'Could not read the macOS metadata list: ' + (ad?.error || 'no answer'), 'font-size:.75rem;color:var(--danger)')); }
+  if (!en?.success) { box.appendChild(htEl('div', 'Could not read the encoded-string list: ' + (en?.error || 'no answer'), 'font-size:.75rem;color:var(--danger)')); }
   const groups = [
     [res?.success ? (res.data || []) : [], ' file(s) quarantined by 4.41.2\'s look-alike folder rule. Some were genuine library files: check each and restore the genuine ones.'],
     [ad?.success ? (ad.data || []) : [], ' macOS metadata file(s) (__MACOSX/._*) quarantined as a font payload. They hold no code: check each and restore it.'],
+    [en?.success ? (en.data || []) : [], ' file(s) quarantined only for a long encoded string, with nothing in them that runs code. They may be genuine; check before restoring.'],
   ];
   groups.forEach(([rows, what]) => {
   if (!rows.length) return;
@@ -7416,7 +7430,7 @@ async function loadStorageStats() {
       defaults:   { quarantine_dir: '/home/.serverscrub/quarantine',
                     log_dir: '/usr/local/serverscrub/logs' },
       settings:   { quarantine_dir: '', log_dir: '', log_retention_days: 30,
-                    quarantine_retention_days: '7', quarantine_retention_valid: true, db_max_waf_events: 100000,
+                    quarantine_retention_days: '7', quarantine_retention_valid: true, threat_retention_days: 365, db_max_waf_events: 100000,
                     db_max_security_events: 50000, db_max_cron_log: 1000, monitor_log_max_mb: 50 },
     });
     return;
@@ -7472,6 +7486,7 @@ function populateStorageUI(d) {
   if (lf) lf.textContent = l.files || 0;
   const lm = document.getElementById('stor-log-monitor');
   if (lm) lm.textContent = fmtBytes(l.monitor_log_bytes || 0);
+  renderLogCaps(lm, l.caps);
   const lPath = document.getElementById('stor-log-path');
   if (lPath) lPath.textContent = l.path || def.log_dir || '—';
   const ldInput = document.getElementById('stor-log-dir');
@@ -7505,6 +7520,8 @@ function populateStorageUI(d) {
   if (dbc) dbc.textContent = fmtNum(db.rows?.cron_log || 0);
   const mwInput = document.getElementById('stor-db-max-waf');
   if (mwInput && s.db_max_waf_events !== undefined) mwInput.value = s.db_max_waf_events;
+  const tdInput = document.getElementById('stor-threat-days');
+  if (tdInput && s.threat_retention_days !== undefined) tdInput.value = s.threat_retention_days;
   const msInput = document.getElementById('stor-db-max-sec');
   if (msInput && s.db_max_security_events !== undefined) msInput.value = s.db_max_security_events;
 }
@@ -7570,6 +7587,7 @@ async function saveStorageSettings() {
     monitor_log_max_mb:        parseInt(g('stor-mon-mb-range')?.value      || '50'),
     db_max_waf_events:         parseInt(g('stor-db-max-waf')?.value        || '100000'),
     db_max_security_events:    parseInt(g('stor-db-max-sec')?.value        || '50000'),
+    threat_retention_days:     parseInt(g('stor-threat-days')?.value       || '365'),
   };
   // Sent only when it was changed, so saving the page cannot alter it.
   const qd = g('stor-quar-days-range');
@@ -8526,6 +8544,26 @@ function _demoUpdate() {
    rootkit findings embed filesystem paths — an attacker who can create a file
    named `<img onerror=...>` would otherwise get script execution in the
    admin's browser, from inside the tool meant to detect them. */
+// SERV-197: each log against its cap, and a rotation that failed.
+function renderLogCaps(anchor, c) {
+  if (!anchor || !c || !Array.isArray(c.logs)) return;
+  const mon = c.logs.find(x => x.name === 'monitor.log');
+  if (mon) anchor.textContent = fmtBytes(mon.bytes) + ' of ' + fmtBytes(mon.cap);
+  const grid = anchor.closest('div').parentElement;
+  let box = document.getElementById('stor-log-caps');
+  if (!box && grid && grid.parentElement) {
+    box = document.createElement('div'); box.id = 'stor-log-caps';
+    box.style.cssText = 'font-size:.75rem;margin:.4rem 0';
+    grid.parentElement.insertBefore(box, grid.nextSibling);
+  }
+  if (!box) return;
+  const over = c.logs.filter(x => x.bytes > x.cap).length;
+  box.innerHTML = (c.error ? '<div class="sev-high" role="alert">Log rotation failed: ' + esc(c.error) + '</div>' : '')
+    + c.logs.slice(0, 6).map(x => '<div class="mono"' + (x.bytes > x.cap ? ' style="color:var(--bad)"' : '') + '>'
+      + esc(x.name) + ': ' + esc(fmtBytes(x.bytes)) + ' of ' + esc(fmtBytes(x.cap)) + '</div>').join('')
+    + (over ? '<div>' + over + ' over the cap until the next check (within 15 minutes)</div>' : '');
+}
+
 function esc(v) {
   if (v === null || v === undefined) return '';
   return String(v)
@@ -10378,7 +10416,7 @@ async function loadVerdicts() {
     }
     return `
     <tr>
-      <td><input type="checkbox" class="verdict-check" data-id="${id}"></td>
+      <td><input type="checkbox" class="verdict-check" data-id="${id}" aria-label="Select ${esc(path)}"></td>
       <td class="mono" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;
                               white-space:nowrap" title="${esc(path)}">${esc(path)}</td>
       <td class="mono" style="color:var(--txt3);font-size:.75rem">${esc(v.threat_name || '—')}</td>
@@ -10525,11 +10563,18 @@ async function loadMailShield() {
   if (!d.available) {
     lines.push('<strong>Not available on this server:</strong> ' + esc(d.reason || 'unknown') + '. Nothing has been written.');
   } else {
-    lines.push('Exim block: ' + (d.installed ? 'installed' : 'not installed')
-      + ' &middot; live config: ' + (d.live ? 'contains it' : '<strong style="color:var(--bad)">does not contain it</strong>')
-      + (d.presence_checked ? ' &middot; last checked ' + esc(reltime(d.presence_checked)) : ''));
+    // SERV-207: off is an expected state. Only a Mail Shield that is on and
+    // missing from Exim is shown as a problem.
+    if (!d.enabled && !d.live) {
+      lines.push('Mail Shield is off: its Exim block is not installed.');
+    } else {
+      lines.push('Exim block: ' + (d.installed ? 'installed' : 'not installed')
+        + ' &middot; live config: ' + (d.live ? 'contains it' : (d.enabled ? '<strong style="color:var(--bad)">does not contain it</strong>' : 'does not contain it'))
+        + (d.presence_checked ? ' &middot; last checked ' + esc(reltime(d.presence_checked)) : ''));
+    }
     if (d.foreign_block) {
-      lines.push('<span style="color:var(--warn)">A hand-written Exim block is in place. Turning Mail Shield on backs it up first and restores it when turned off.</span>');
+      lines.push('A hand-written Exim block is in place' + (d.foreign_av ? '; it calls ClamAV itself' : '')
+        + '. Turning Mail Shield on backs it up first and restores it when turned off.');
     }
     if (d.backup) { lines.push('Previous hand-written block backed up at <code>' + esc(d.backup) + '</code>'); }
     lines.push('Malware engine: ' + (d.engine === 'clamd'
@@ -10557,7 +10602,7 @@ async function loadMailShield() {
   const c = d.counts || null;
   const put = (k) => {
     setText('ms-c-' + k, c ? fmtNum(c['24h'][k] || 0) : '\u2014');
-    setText('ms-c-' + k + '-7', c ? '7d ' + fmtNum(c['7d'][k] || 0) : '7d \u2014');
+    setText('ms-c-' + k + '-7', c ? '7d ' + fmtNum(c['7d'][k] || 0) : (d.enabled ? '7d \u2014' : 'Mail Shield is off; turn it on to count'));
   };
   ['scanned', 'refused', 'quarantined', 'flagged'].forEach(put);
   const more = g('ms-counts-more');
@@ -10569,7 +10614,7 @@ async function loadMailShield() {
           + fmtNum(c[w].report_only) + ' &middot; released ' + fmtNum(c[w].released)
           + ' &middot; script mail ' + fmtNum(c[w].script_mail || 0)).join('<br>')
         + '<br><span class="dim">"Refused" counts only refusals Exim logged; "quarantined" only messages in the store.</span>'
-      : 'No counts yet: Mail Shield is off.';
+      : (d.enabled ? 'No counts yet.' : 'Mail Shield is off; turn it on to count.');
   }
   await msQPage(0);
   loadHoldBanner();

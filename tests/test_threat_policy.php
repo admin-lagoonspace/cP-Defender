@@ -102,6 +102,9 @@ t_ok(!file_exists($path . '.serverscrub_removed'), 'no note is left where the fi
 t_contains((string) $ev['description'], 'sha256', 'the event records what was destroyed');
 
 // ── Medium: quarantined with a 5-day deadline ───────────────────────────────
+// Since 4.42.4 only where policy_medium_action is explicitly 'delete'; without
+// it the file is kept for quarantine_retention_days (test_quarantine_deadline_ceiling).
+Database::setSetting('policy_medium_action', 'delete');
 [$path, $id] = mk($work, 'medium.php', 'medium');
 $r = $scanner->applyThreatPolicy($path, $id, 'medium');
 t_eq('quarantined', $r['action'], 'a medium-severity file is quarantined');

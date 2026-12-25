@@ -86,6 +86,7 @@ require_once __DIR__ . '/../lib/SignatureSuppressions.php';
 require_once __DIR__ . '/../lib/Prevent.php';
 require_once __DIR__ . '/../lib/HtaccessClean.php';
 require_once __DIR__ . '/../lib/CoreFiles.php';
+require_once __DIR__ . '/../lib/LogRotate.php';
 
 // ── CORS & Headers ────────────────────────────────────────────────────────────
 header('Content-Type: application/json');
@@ -1523,12 +1524,24 @@ function routeSettings(string $action, string $method, array $body, ?array $user
                                 . $body['rt_max_watches'] . ' by ' . (string) ($user['username'] ?? $user['sub'] ?? 'unknown'));
                         }
                     }
+                    // SERV-202: every allow-list entry checked before anything
+                    // is stored; one bad line refuses the whole save, naming it.
+                    $allowNotes = [];
+                    if (array_key_exists('bf_whitelist', $body)) {
+                        $al = BruteForce::validateAllowList((string) $body['bf_whitelist']);
+                        if ($al['errors']) {
+                            return ['success' => false, 'code' => 400, 'errors' => $al['errors'],
+                                    'error' => 'Allow list not saved: ' . implode('; ', array_slice($al['errors'], 0, 5))];
+                        }
+                        $body['bf_whitelist'] = $al['value'];
+                        $allowNotes = $al['notes'];
+                    }
                     foreach ($body as $k => $v) {
                         if (preg_match('/^[a-z_]+$/', $k)) {
                             Database::setSetting($k, (string)$v);
                         }
                     }
-                    return ['success' => true];
+                    return $allowNotes ? ['success' => true, 'notes' => $allowNotes] : ['success' => true];
                 })()
                 : ['success' => false, 'code' => 405];
         default: return ['success' => false, 'error' => 'Not found', 'code' => 404];
@@ -1592,6 +1605,13 @@ function routePrevent(string $action, string $method, array $body, array $q, ?ar
         // SERV-149: macOS metadata the kit-payload rule took, found by content at upgrade.
         case 'appledouble-taken':
             $ids = array_values(array_filter(array_map('intval', (array) json_decode((string) Database::setting('appledouble_taken_ids', '[]'), true))));
+            if (!$ids) { return ['success' => true, 'data' => []]; }
+            $ids = array_slice($ids, 0, 500);
+            return ['success' => true, 'data' => Database::fetchAll("SELECT id, file_path, detected_at, cpanel_user FROM threats WHERE status='quarantined'
+                AND id IN (" . implode(',', array_fill(0, count($ids), '?')) . ") ORDER BY id", $ids)];
+        // SERV-209: quarantined for an encoded string alone, found by content at upgrade.
+        case 'encoded-taken':
+            $ids = array_values(array_filter(array_map('intval', (array) json_decode((string) Database::setting('encoded_taken_ids', '[]'), true))));
             if (!$ids) { return ['success' => true, 'data' => []]; }
             $ids = array_slice($ids, 0, 500);
             return ['success' => true, 'data' => Database::fetchAll("SELECT id, file_path, detected_at, cpanel_user FROM threats WHERE status='quarantined'
@@ -1801,6 +1821,8 @@ function routeStorage(string $action, string $method, array $body, ?array $user)
                         'writable'        => is_writable($logDir),
                         'monitor_log_bytes' => file_exists($logDir . '/monitor.log')
                             ? filesize($logDir . '/monitor.log') : 0,
+                        // SERV-197: each log against its cap, and a failed rotation.
+                        'caps'            => LogRotate::status($logDir),
                     ],
                     'database' => [
                         'path'       => $dbFile,
@@ -1838,6 +1860,7 @@ function routeStorage(string $action, string $method, array $body, ?array $user)
                         // "|| 90" in the panel showed a 0 as 90.
                         'quarantine_retention_days' => Quarantine::retention()['raw'],
                         'quarantine_retention_valid' => Quarantine::retention()['valid'],
+                        'threat_retention_days'     => Quarantine::findingDays(),
                         'db_max_waf_events'         => (int)Database::setting('db_max_waf_events', '100000'),
                         'db_max_security_events'    => (int)Database::setting('db_max_security_events', '50000'),
                         'db_max_cron_log'           => (int)Database::setting('db_max_cron_log', '1000'),
@@ -1862,13 +1885,11 @@ function routeStorage(string $action, string $method, array $body, ?array $user)
                     }
                 }
 
-                $maxMonMB = (int)Database::setting('monitor_log_max_mb', '50');
-                $monLog   = $logDir . '/monitor.log';
-                $monRotated = false;
-                if (file_exists($monLog) && filesize($monLog) > ($maxMonMB * 1048576)) {
-                    @rename($monLog, $monLog . '.' . date('Ymd-His') . '.old');
-                    $monRotated = true;
-                }
+                // SERV-197: this renamed monitor.log to a dated .old file;
+                // systemd kept writing into the renamed file and no .old was
+                // ever capped. Now the same rotation as the scheduler's.
+                $rot = LogRotate::run(true, $logDir);
+                $monRotated = (bool) array_filter($rot, function ($l) { return strpos($l, 'monitor.log:') === 0; });
 
                 // The same rule as the nightly sweep. This had its own loop: by
                 // mtime, with retention 0 meaning "delete everything".
@@ -1895,7 +1916,13 @@ function routeStorage(string $action, string $method, array $body, ?array $user)
                     'quarantine_dir', 'log_dir', 'log_retention_days',
                     'quarantine_retention_days', 'db_max_waf_events',
                     'db_max_security_events', 'db_max_cron_log', 'monitor_log_max_mb',
+                    'threat_retention_days',
                 ];
+                if (array_key_exists('threat_retention_days', $body)
+                    && (!preg_match('/^\d{1,4}$/D', trim((string) $body['threat_retention_days']))
+                        || (int) $body['threat_retention_days'] < 1 || (int) $body['threat_retention_days'] > 3650)) {
+                    return ['success' => false, 'error' => 'Keep dealt-with findings: a whole number of days from 1 to 3650', 'code' => 400];
+                }
                 if (($why = sg_retention_problem($body)) !== '') {
                     return ['success' => false, 'error' => $why, 'code' => 400];
                 }

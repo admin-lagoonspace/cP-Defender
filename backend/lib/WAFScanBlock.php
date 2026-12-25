@@ -66,6 +66,7 @@
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/SiteFront.php';
+require_once __DIR__ . '/GoodBots.php';
 
 class WAFScanBlock
 {
@@ -223,6 +224,10 @@ class WAFScanBlock
         $r[] = '    # refuses these and nothing else. Change the numbers in the panel, not here.';
         $r[] = '    SecRule REMOTE_ADDR "@ipMatch ' . $allow . '" "id:30120,phase:1,pass,nolog,t:none,setvar:tx.sg_sb_allow=1"';
         $r[] = '    SecRule REMOTE_ADDR "@streq %{SERVER_ADDR}" "id:30133,phase:1,pass,nolog,t:none,setvar:tx.sg_sb_allow=1"';
+        // SERV-196: crawlers verified by their published ranges (Googlebot,
+        // Bingbot, GPTBot, ClaudeBot), by address, never by name: the flood
+        // guard refused them on cleaned sites' dead spam links.
+        $r[] = '    SecRule REMOTE_ADDR "@ipMatch ' . implode(',', GoodBots::publishedRanges()) . '" "id:30175,phase:1,pass,nolog,t:none,setvar:tx.sg_sb_allow=1"';
         $r[] = '    SecAction "id:30121,phase:1,pass,nolog,initcol:user=sgip_%{REMOTE_ADDR}"';
         $r[] = '    SecRule REMOTE_ADDR "@rx ^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$" "id:30122,phase:1,pass,nolog,t:none,capture,initcol:resource=sgnet_%{TX.1}"';
         if ($pairs) {

@@ -182,19 +182,38 @@ $s = stream_socket_server('tcp://0.0.0.0:0');
 $port = (int) substr(strrchr(stream_socket_get_name($s, false), ':'), 1);
 fclose($s);
 $p = null;
-$up = function () use (&$p, $root, $port): void {
-    $p = proc_open(['setsid', PHP_BINARY, '-S', "0.0.0.0:$port", "$root/backend/standalone-router.php"],
-        [1 => ['file', "$root/web.log", 'a'], 2 => ['file', "$root/web.log", 'a']], $x, $root, ['PHP_CLI_SERVER_WORKERS' => '8'] + getenv());
-    for ($i = 0; $i < 100 && !@fsockopen('127.0.0.1', $port); $i++) { usleep(50000); }
-};
-$down = function () use (&$p): void {
+$down = function () use (&$p, $port): void {
     if (!$p) { return; }
     $pid = proc_get_status($p)['pid'];
     exec("kill -9 -- -$pid 2>/dev/null");
     proc_close($p); $p = null;
+    // The workers die after the parent: until the port refuses, a new
+    // server's "up" could be an old worker's last accept.
+    for ($i = 0; $i < 100 && ($c = @fsockopen('127.0.0.1', $port)); $i++) { fclose($c); usleep(50000); }
+};
+/* SERV-153: 9 of 20 runs on testlinux crashed at "a restart does not clear
+   it": the server started again on the same port exited at once (the port
+   was not free yet after the kill), the 5 s wait ran out, and the next try
+   met "Connection refused" -- a TypeError, not a result. Now a server that
+   exits is started again, for up to 10 s, and one that never answers is a
+   FAIL that says so. Nothing about the limit is loosened. */
+$up = function () use (&$p, $root, $port, $down): bool {
+    for ($try = 0; $try < 20; $try++) {
+        $p = proc_open(['setsid', PHP_BINARY, '-S', "0.0.0.0:$port", "$root/backend/standalone-router.php"],
+            [1 => ['file', "$root/web.log", 'a'], 2 => ['file', "$root/web.log", 'a']], $x, $root, ['PHP_CLI_SERVER_WORKERS' => '8'] + getenv());
+        for ($i = 0; $i < 100; $i++) {
+            $c = @fsockopen('127.0.0.1', $port);
+            if ($c) { fclose($c); return true; }
+            if (!proc_get_status($p)['running']) { break; }   // it could not take the port
+            usleep(50000);
+        }
+        $down();
+        usleep(500000);
+    }
+    return false;
 };
 register_shutdown_function($down);
-$up();
+if (!$up()) { t_ok(false, 'the panel starts on its port (web.log: ' . substr((string) @file_get_contents("$root/web.log"), -300) . ')'); return; }
 // Finding 49: on Linux a connection from 127.0.0.x is looked up in
 // /proc/net/tcp and becomes the tunnel (uid:0, the test runs as root), so the
 // cases that mean "someone on the network" got tunnel behaviour and the
@@ -279,7 +298,8 @@ if ($net2 !== '') {
 } else {
     echo "  skipped: no second address in $net/24 here; the /24 rule is covered by the unit case\n";
 }
-$down(); $up();
+$down();
+t_ok($up(), 'the panel starts again on the same port after a restart');
 t_eq(429, $send([$wrong])[0][0], 'a restart does not clear it');
 
 $wait = (int) ($send([$wrong])[0][1]['retry_after'] ?? 0);
@@ -383,7 +403,8 @@ t_eq(200, $at('root', '127.0.0.2', ['username' => 'boss', 'password' => $good]),
 $clear();
 
 // ── Under WHM and cPanel nothing is different ───────────────────────────────
-$down(); $mode('cpanel'); $clear(); $up();
+$down(); $mode('cpanel'); $clear();
+t_ok($up(), 'and again in cPanel mode');
 $r = $code($send(array_fill(0, 10, $wrong)));
 t_eq('{"401":10}', json_encode(array_count_values($r)), 'cPanel mode has its own protection and is left alone');
 t_eq(0, (int) $pdo->query('SELECT COUNT(*) FROM signin_limits')->fetchColumn(), 'nothing is counted there');

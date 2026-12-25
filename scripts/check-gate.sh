@@ -26,11 +26,28 @@
 # Renames are never detected (--no-renames): a moved file is a deletion at
 # its old path, so `git mv backend/lib/X.php docs/findings/` is refused
 # (Shakaal, 17 Dec 2026: it passed GREEN, listed only by its new path).
+# SERV-198 (Shakaal #93): private tests (tests/private, never committed)
+# did not count. A gate run on a checkout without them came out GREEN and
+# could release. The stamp now says "private tests: N run, P passed", signed
+# with the rest, and a stamp is refused without that line, with N below the
+# expected count, or with any private test failed. The expected count is kept
+# beside the signing key under a name derived from the key, so no public file
+# says where it is; it is set with
+#   bash scripts/check-gate.sh --expect-private N
+# A missing or unreadable count refuses ("expected private count unknown").
+# Lowering it is allowed, deliberately, and said: "expected private count
+# lowered from A to B".
 # Exit 0 covered, 1 not covered, 2 usage error.
 set -euo pipefail
+SET_EXPECT=""
+if [[ ${1:-} == --expect-private ]]; then
+  [[ ${2:-} =~ ^[0-9]+$ ]] || { echo "check-gate: --expect-private needs a whole number" >&2; exit 2; }
+  SET_EXPECT=$2
+fi
 REV=${1:-HEAD}
+[[ -z $SET_EXPECT ]] || REV=HEAD
 cd "$(dirname "$0")/.."
-TARGET=$(git rev-parse --verify -q "${REV}^{commit}") || { echo "check-gate: no such commit: $REV" >&2; exit 2; }
+TARGET=$(git rev-parse --verify -q "${REV}^{commit}") || [[ -n $SET_EXPECT ]] || { echo "check-gate: no such commit: $REV" >&2; exit 2; }
 GD="$(cd "$(git rev-parse --git-common-dir)" && pwd)/serverscrub-gate"
 # docs/specs/, docs/design/ and .gitignore (4.42.2): written for people, never
 # run or shipped as product; 4.42.1 needed a full gate rerun only because 8
@@ -51,6 +68,36 @@ _hmac() {  # _hmac KEYFILE < data: HMAC-SHA256 hex (openssl, else python3, else 
   else return 1; fi
 }
 sig_of() { grep -v '^signature ' "$1" | _hmac "$KEY_FILE"; }
+
+# ── the expected private-test count (SERV-198) ──────────────────────────────
+# Named from the key: whoever cannot read the key cannot find, or guess, it.
+_priv_path() { local n; [[ -s $KEY_FILE ]] && n=$(printf '%s' "serverscrub private test count $1" | _hmac "$KEY_FILE") && [[ -n $n ]] && printf '%s/.%s' "$(dirname "$KEY_FILE")" "${n:0:24}"; }
+_on_windows() { case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) return 0 ;; esac; return 1; }
+if [[ -n $SET_EXPECT ]]; then
+  p=$(_priv_path expected) || { echo "check-gate: no gate key yet; run the gate once first" >&2; exit 2; }
+  (umask 077; printf '%s\n' "$SET_EXPECT" > "$p.tmp" && chmod 600 "$p.tmp" && mv -f "$p.tmp" "$p") \
+    || { echo "check-gate: could not write the expected private count" >&2; exit 2; }
+  echo "expected private count set to $SET_EXPECT"
+  exit 0
+fi
+EXPECT=""
+if p=$(_priv_path expected) && [[ -f $p && -r $p ]]; then
+  e=$(tr -d '\r\n ' < "$p")
+  # Readable by the release user only (POSIX modes mean nothing on Windows).
+  if [[ $e =~ ^[0-9]+$ ]] && { _on_windows || [[ $(stat -c '%a' "$p" 2>/dev/null || stat -f '%Lp' "$p" 2>/dev/null) =~ ^[67]00$|^400$ ]]; }; then
+    EXPECT=$e
+  fi
+fi
+if [[ -n $EXPECT ]] && seen=$(_priv_path seen); then
+  last=$(tr -d '\r\n ' 2>/dev/null < "$seen" || true)
+  if [[ $last =~ ^[0-9]+$ && $EXPECT -lt $last ]]; then
+    echo "check-gate: expected private count lowered from $last to $EXPECT" >&2
+    printf '%s expected private count lowered from %s to %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$last" "$EXPECT" >> "$(_priv_path log)" 2>/dev/null || true
+  fi
+  [[ $last == "$EXPECT" ]] || (umask 077; printf '%s\n' "$EXPECT" > "$seen") 2>/dev/null || true
+fi
+# "N run, P passed" from a stamp's own line, or nothing.
+private_line() { sed -n 's/^private tests: \([0-9][0-9]*\) run, \([0-9][0-9]*\) passed\r\{0,1\}$/\1 \2/p' "$1" | head -1; }
 signed() { local s; [[ -s $KEY_FILE ]] && s=$(sig_of "$1") && [[ -n $s ]] && [[ $(sed -n 's/^signature hmac-sha256 //p' "$1" | head -1) == "$s" ]]; }
 VERSION_ONLY='^(backend/config/config\.php|frontend/index\.html)$'
 
@@ -116,6 +163,12 @@ if [[ -d $GD ]]; then
     if [[ $(field tier "$f") != gate || $(field result "$f") != GREEN || $(field exit "$f") != 0 || $(field incomplete "$f") != false ]]; then
       why="${why}  ${c:0:7}: $(field result "$f") (exit $(field exit "$f"))"$'\n'; continue
     fi
+    pl=$(private_line "$f")
+    if [[ -z $pl ]]; then why="${why}  ${c:0:7}: no private-tests line (a stamp from before 4.42.4): run the gate again"$'\n'; continue; fi
+    read -r pn pp <<< "$pl"
+    if [[ -z $EXPECT ]]; then why="${why}  ${c:0:7}: expected private count unknown (set it: bash scripts/check-gate.sh --expect-private N)"$'\n'; continue; fi
+    if [[ $pn -lt $EXPECT ]]; then why="${why}  ${c:0:7}: private tests: $pn run, $EXPECT expected"$'\n'; continue; fi
+    if [[ $pp -lt $pn ]]; then why="${why}  ${c:0:7}: private tests: $((pn - pp)) of $pn failed"$'\n'; continue; fi
     miss=$(rows_missing "$c" "$f")
     if [[ -n $miss ]]; then why="${why}  ${c:0:7}: GREEN, but not a full gate result (no PASS for: $miss)"$'\n'; continue; fi
     extra=""; notes=""
@@ -136,6 +189,7 @@ fi
 if [[ -n $best ]]; then
   c=$(field commit "$best")
   echo "release gate: GREEN for ${c:0:7} ($(field date "$best")), covers ${TARGET:0:7}"
+  echo "  $(grep -m1 '^private tests: ' "$best" | tr -d '\r') (expected $EXPECT)"
   [[ -n $cl ]] && echo "  CHANGELOG.md text changed since: release notes only, result carried over from stamped commit $c"
   awk '/^--- results/{r=1;next} r' "$best" | awk -F'\t' 'NF>=3{n[$1]++; if($3=="PASS")p[$1]++} END{for(t in n) printf "  %-9s %d/%d passed\n", t, p[t], n[t]}' | sort
   exit 0

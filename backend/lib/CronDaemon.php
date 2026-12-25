@@ -196,6 +196,7 @@ class CronDaemon
             $after = strrpos($st, ')');
             $f = $after === false ? [] : preg_split('/\s+/', trim(substr($st, $after + 1)));
             if ((int) ($f[1] ?? -1) !== 1) { continue; }
+            if (self::vendorService($proc, (int) $d, (string) @readlink("$proc/$d/exe"))) { continue; }
             $uid = -1;
             if (preg_match('/^Uid:\s+(\d+)/m', (string) @file_get_contents("$proc/$d/status", false, null, 0, 4096), $m)) { $uid = (int) $m[1]; }
             $hits[] = ['pid' => (int) $d, 'uid' => $uid, 'target' => $t, 'renamed' => $renamed,
@@ -223,6 +224,24 @@ class CronDaemon
         $e = preg_replace('/ \(deleted\)$/', '', $exe);
         if ($e !== '' && (substr($exe, -10) === ' (deleted)' || preg_match(self::PLACE_DIR, dirname($e)))) { return true; }
         return $c !== '' && self::hexHome($c);
+    }
+
+    /**
+     * SERV-205: the main process of a systemd service whose unit file lies in
+     * /usr/lib/systemd/system and belongs to an installed package, running a
+     * binary that is not deleted from a hosting vendor's own tree (JetBackup,
+     * cPanel, CSF, Imunify, Softaculous). A unit file must be a package's: root
+     * can write one. Anything systemd or the package database cannot answer
+     * is not this, and is judged as before. vendor_service() in monitor.py.
+     */
+    public static function vendorService(string $proc, int $pid, string $exe): bool
+    {
+        if ($exe === '' || substr($exe, -10) === ' (deleted)' || !preg_match(TrustedSoftware::VENDOR_EXE, $exe)) { return false; }
+        $cg = (string) @file_get_contents("$proc/$pid/cgroup", false, null, 0, 4096);
+        if (!preg_match('#/system\.slice/(?:[^/\n]+\.slice/)*([^/\n]+\.service)$#m', $cg, $m)) { return false; }
+        $s = TrustedSoftware::service($m[1]);
+        if ($s === null || $s['pid'] !== $pid || dirname($s['unit']) !== '/usr/lib/systemd/system') { return false; }
+        return TrustedSoftware::packaged($s['unit']) === true;
     }
 
     /** JetBackup's own process titles (prod: "jetbackup5d-main", "jetbackup5d-backup Account <user>"). */

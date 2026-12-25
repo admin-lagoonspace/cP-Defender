@@ -79,7 +79,30 @@ class Verdicts
 
     public static function isCleared(string $path, ?string $hash): bool
     {
-        return self::covering($path, $hash) !== null;
+        return self::covering($path, $hash) !== null || self::markedFinding($path, $hash) !== null;
+    }
+
+    /**
+     * A finding on these bytes at this path already closed as not malware,
+     * with no verdict row: set by hand in the database, or by an older build
+     * (SERV-206: a Loginizer file marked that way was raised again twice in
+     * four hours). Its id, or null. Same path only; never carried to a copy.
+     * Not a row closed BY a verdict: a verdict withdrawn must stop counting.
+     */
+    public static function markedFinding(string $path, ?string $hash): ?int
+    {
+        $path = trim($path);
+        $hash = strtolower(trim((string) $hash));
+        if ($path === '' || !preg_match(self::SHA256_RE, $hash)) {
+            return null;
+        }
+        $r = Database::fetchOne(
+            "SELECT id FROM threats WHERE status = 'not_malware' AND file_path = ? AND lower(hash) = ?
+               AND COALESCE(action_taken, '') <> 'marked not malware'
+               AND COALESCE(detail, '') NOT LIKE 'Left in place: an operator marked these bytes not malware%' LIMIT 1",
+            [$path, $hash]
+        );
+        return $r ? (int) $r['id'] : null;
     }
 
     /** The verdict row covering these bytes, for explaining a suppression. */

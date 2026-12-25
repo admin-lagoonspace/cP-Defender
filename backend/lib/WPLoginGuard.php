@@ -8,6 +8,7 @@ require_once __DIR__ . '/FirewallEngine.php';
 require_once __DIR__ . '/SiteLogs.php';
 require_once __DIR__ . '/SiteFront.php';
 require_once __DIR__ . '/ProxyRanges.php';
+require_once __DIR__ . '/VisitorBlock.php';
 
 /**
  * WordPress sign-in brute force, per address, across every site (SERV-135).
@@ -213,6 +214,13 @@ class WPLoginGuard
                 }
                 $r = self::parse($line);
                 if ($r === null) continue;
+                // SERV-195: through Cloudflare the first field is the edge, which is never
+                // blocked, so the attacker never was. Counted by the visitor Cloudflare names
+                // (believed only from a Cloudflare address), and blocked at the web server.
+                if (!isset($fronts[$r['ip']][strtolower($site)]) && ProxyRanges::nameFor($r['ip']) === 'Cloudflare'
+                    && ($real = ProxyRanges::clientFromLine($line)) !== null) {
+                    $r['ip'] = $real; VisitorBlock::sawVia($real, 'Cloudflare');
+                }
                 // Which visitor the site's own proxy names, when its log line has that. For the
                 // report only: the customer controls that proxy, and must not choose whom we firewall.
                 if ($r['kind'] === 'login' && isset($fronts[$r['ip']][strtolower($site)])) $r['value'] = (string) ProxyRanges::clientFromLine($line);
@@ -226,6 +234,7 @@ class WPLoginGuard
             if ($pos < $size) $behind++;
             $save->execute([$p, $ino, $pos, self::now()]);
         }
+        VisitorBlock::flushSeen();
         if ($agg) {
             $db->beginTransaction();
             $ins = $db->prepare('INSERT INTO wpl_hits (ip, site, scheme, kind, value, minute, n) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -249,7 +258,7 @@ class WPLoginGuard
             return 'private or reserved address (a proxy or this network)';
         }
         $never = HttpFlood::neverBlock();
-        if (isset($never[$ip])) return 'never blocked: ' . $never[$ip];
+        if (($nw = HttpFlood::neverWhy($never, $ip, true)) !== null) return 'never blocked: ' . $nw;
         return '';
     }
 
@@ -337,7 +346,22 @@ class WPLoginGuard
                 } catch (Throwable $e) {
                     $res = ['success' => false, 'error' => $e->getMessage()];
                 }
-                if (empty($res['success'])) {
+                if (!empty($res['queued'])) {
+                    // Called blocked only once the web server has loaded it.
+                    try { VisitorBlock::apply(); } catch (Throwable $e) { Logger::error('Visitor blocks: ' . $e->getMessage()); }
+                    $st = VisitorBlock::state($ip);
+                    $row['until'] = $now + $secs;
+                    if ($st && $st['state'] === 'loaded') {
+                        $row['status'] = 'blocked'; $row['reason'] = $st['label']; $out['blocked']++;
+                        Logger::warn("WordPress sign-in: blocked $ip at the web server (arrives through Cloudflare) after $tries tries");
+                    } elseif ($st && $st['state'] === 'pending') {
+                        // Batched: loaded at the next reload; the Firewall page says when.
+                        $row['status'] = 'unconfirmed'; $row['reason'] = mb_substr($st['label'], 0, 300); $out['unconfirmed']++;
+                    } else {
+                        $row['status'] = 'not_blocked'; $row['reason'] = mb_substr($st ? $st['label'] : 'NOT blocked: web-server block not recorded', 0, 300);
+                        $out['failed']++;
+                    }
+                } elseif (empty($res['success'])) {
                     $row['status'] = 'not_blocked';
                     $row['reason'] = mb_substr(trim((string) ($res['error'] ?? '')) ?: 'the firewall refused the block', 0, 300);
                     $out['failed']++;

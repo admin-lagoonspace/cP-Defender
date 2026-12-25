@@ -11,6 +11,8 @@ require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/GoodBots.php';
 require_once __DIR__ . '/ExternalDefence.php';
+require_once __DIR__ . '/VisitorBlock.php';
+require_once __DIR__ . '/BruteForce.php';
 
 /**
  * ServerScrub — Firewall Module
@@ -85,6 +87,15 @@ class Firewall {
         require_once __DIR__ . '/ProxyRanges.php';
         require_once __DIR__ . '/GoodBots.php';
 
+        // The allow list, ranges included (SERV-202), whoever asks: a guard
+        // that reads it, or a block typed in the panel.
+        if (!$force && ($by = BruteForce::allowedBy($ip)) !== null) {
+            BruteForce::notePrevented($by, $ip);
+            Logger::info('Firewall: declined to block ' . $ip . ' — on the allow list (' . $by . ')');
+            return ['success' => false, 'error' => $ip . ' is on the allow list (' . $by . ')', 'allowed' => $by,
+                    'backend' => FirewallEngine::detect()];
+        }
+
         // This server itself, whichever detector asks (4.42.2). HTTP flood
         // blocked the server's own address twice because its list of own
         // addresses came back empty under cron.
@@ -130,6 +141,22 @@ class Firewall {
             Logger::warn('Firewall: declined to block ' . $ip . ' — ' . $proxy . ' proxy address');
             return ['success' => false, 'error' => $why, 'proxy' => $proxy,
                     'backend' => FirewallEngine::detect()];
+        }
+
+        // SERV-195: a visitor that arrives through Cloudflare never connects
+        // here, so a firewall block of it stops nothing while the panel shows
+        // it as blocked. It is blocked at the web server instead, from the
+        // header Cloudflare sets. Queued, not claimed: VisitorBlock::apply()
+        // loads it and says whether it did. The allow list applies here too.
+        $via = VisitorBlock::arrivesVia($ip);
+        if ($via !== null) {
+            if (isset(BruteForce::whitelist()[$ip])) {
+                return ['success' => false, 'error' => $ip . ' is on the allow list', 'allowed' => true,
+                        'backend' => FirewallEngine::detect()];
+            }
+            $q = VisitorBlock::add($ip, $reason, $ttl, $source, $via, $permanent);
+            $this->logEvent('block_ip', "Queued web-server block of $ip (arrives through $via) — $reason");
+            return $q + ['backend' => 'webserver'];
         }
 
         // Delegate to the built-in engine. It picks the right backend
@@ -213,6 +240,9 @@ class Firewall {
             [$now]
         );
 
+        // Web-server blocks (SERV-195) end and lift in their own list.
+        try { VisitorBlock::apply(); } catch (Throwable $e) { Logger::error('Visitor blocks: ' . $e->getMessage()); }
+
         $fw       = new self();
         $released = 0;
         $failed   = 0;
@@ -237,6 +267,18 @@ class Firewall {
 
     public function unblockIP(string $ip): array {
         $this->validateIP($ip);
+
+        // The operator's Unblock lifts a web-server block the same way.
+        if (VisitorBlock::remove($ip)) {
+            $a = VisitorBlock::apply();
+            $this->logEvent('unblock_ip', "Unblocked IP $ip at the web server");
+            if ($a['error'] !== '') {
+                return ['success' => false, 'error' => 'Removed from the list, but the web server could not reload: ' . $a['error']];
+            }
+            if (!$a['reloaded']) {
+                return ['success' => true, 'pending' => true, 'output' => 'Lifted at the next web-server reload (batched, at most once a minute)'];
+            }
+        }
 
         require_once __DIR__ . '/FirewallEngine.php';
         $res  = FirewallEngine::unblock($ip);
@@ -270,6 +312,20 @@ class Firewall {
         $q   = $enf['qualified'] ? ['state' => $enf['state'], 'label' => $enf['label']] : null;
         foreach ($rows as &$r) { $r['enforcement'] = $q; }
         unset($r);
+        // SERV-195: visitors behind Cloudflare, blocked (or not) at the web
+        // server, each saying which. Never qualified as firewall blocks.
+        if ($offset === 0) {
+            $vb = [];
+            try { $vb = VisitorBlock::all($limit); } catch (Throwable $e) { $vb = []; }
+            foreach ($vb as $v) {
+                $rows[] = ['ip_address' => $v['ip'], 'reason' => $v['label'] . ' — ' . $v['reason'], 'source' => $v['source'],
+                           'permanent' => $v['expires_at'] === null ? 1 : 0, 'blocked_at' => $v['blocked_at'],
+                           'expires_at' => $v['expires_at'], 'webserver' => true, 'state' => $v['state'],
+                           'blocked' => $v['blocked'], 'enforcement' => null];
+            }
+            usort($rows, function ($a, $b) { return (int) $b['blocked_at'] <=> (int) $a['blocked_at']; });
+            $rows = array_slice($rows, 0, max(1, $limit));
+        }
         return $rows;
     }
 

@@ -11,6 +11,7 @@ require_once __DIR__ . '/Logger.php';
 // Database and Logger, so no cycle.
 require_once __DIR__ . '/WAFExclusions.php';
 require_once __DIR__ . '/WAFScanBlock.php';
+require_once __DIR__ . '/VisitorBlock.php';
 
 /**
  * ServerScrub — ModSecurity + OWASP CRS provisioning
@@ -1100,6 +1101,9 @@ class WAFInstaller
         }
 
         $scan = WAFScanBlock::render();
+        try { $visitor = VisitorBlock::render(); } catch (Throwable $e) {
+            $visitor = "    # Visitor blocks (30170-30172): not written: " . str_replace("\n", ' ', $e->getMessage()) . "\n";
+        }
 
         $rules = '';
         if ($crsDir) {
@@ -1471,6 +1475,7 @@ CONF;
         "id:30114,phase:2,deny,status:403,log,auditlog,t:none,chain,msg:'ServerScrub: PHP code in a large request body'"
         SecRule ARGS|ARGS_NAMES "@rx (?i)<\?(?:php\b|=)" "t:none,t:utf8toUnicode,t:urlDecodeUni,t:removeNulls{$den}"
 
+{$visitor}
 {$scan}
 {$rules}{$excl}
     SecMarker SERVERSCRUB_PHASE2_END

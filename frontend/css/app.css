@@ -484,6 +484,8 @@ code, pre, kbd, samp { font-family: var(--f-mono); }
   transition: border-color .2s;
 }
 .stat-card:hover { border-color: var(--rule-strong); }
+/* SERV-171: the mail-queue tiles that open a list are reached by keyboard too. */
+.stat-card[role="button"]:focus-visible { outline: 3px solid var(--signal); outline-offset: 2px; border-color: var(--signal); }
 /* The site's corner LED, NEUTRAL. The tile's colour class (blue, red,
    green, amber) is fixed in the markup and says which category the tile is;
    nothing in app.js changes it with the data. A coloured light driven by it

@@ -115,6 +115,9 @@ $brace = function (string $src, string $fn): string {
     }
     return $out;
 };
+// routeStorage() reports log sizes against their caps (SERV-197); index.php
+// loads LogRotate at the top, which the functions taken out of it here need.
+require_once $repo . '/backend/lib/LogRotate.php';
 $api = file_get_contents($repo . '/backend/api/index.php');
 foreach (['sg_retention_problem', 'routeStorage', 'routeSettings'] as $fn) {
     $code = $brace($api, $fn);
@@ -271,7 +274,9 @@ $real = function () {
 foreach ($volumes as $vol => $q) {
     Database::setSetting('quarantine_dir', $q . '-p2');
     @mkdir($q . '-p2', 0700, true);
-    foreach ([['button', 'critical', 7], ['button', 'low', 7], ['auto', 'medium', 5], ['auto', 'low', 7]] as [$via, $sev, $days]) {
+    // 4.42.4: an automatic medium quarantine is kept the retention (7 here),
+    // not policy_medium_days, unless policy_medium_action is 'delete'.
+    foreach ([['button', 'critical', 7], ['button', 'low', 7], ['auto', 'medium', 7], ['auto', 'low', 7]] as [$via, $sev, $days]) {
         foreach ([30, -30] as $age) {
             $real();
             [$f, $id] = $mk($sev, $age, 20);

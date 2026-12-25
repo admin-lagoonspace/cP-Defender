@@ -5,6 +5,7 @@
  * because writeAll() catches Throwable per account. require_once is
  * idempotent and safe across the cycles these classes form. */
 require_once __DIR__ . '/ProxyRanges.php';
+require_once __DIR__ . '/Database.php';
 
 /**
  * ServerScrub — crawlers that must never be blocked.
@@ -53,7 +54,80 @@ class GoodBots
         '207.46.13.0/24'  => 'Bingbot',
         '40.77.167.0/24'  => 'Bingbot',
         '204.79.197.0/24' => 'Bingbot',
+        // SERV-196: OpenAI's GPTBot, the 18 prefixes of
+        // https://openai.com/gptbot.json (creationTime 2026-09-22), and
+        // Anthropic's ClaudeBot, trusted by the user's approval (23 Dec 2026).
+        // Both were blocked by the flood guard on cleaned sites' dead spam links.
+        '132.196.86.0/24'  => 'GPTBot', '172.182.202.0/25' => 'GPTBot', '172.182.207.0/25' => 'GPTBot',
+        '20.125.66.80/28'  => 'GPTBot', '20.171.206.0/24'  => 'GPTBot', '20.171.207.0/24'  => 'GPTBot',
+        '4.227.36.0/25'    => 'GPTBot', '52.230.152.0/24'  => 'GPTBot', '74.7.175.128/25'  => 'GPTBot',
+        '74.7.227.0/25'    => 'GPTBot', '74.7.227.128/25'  => 'GPTBot', '74.7.228.0/25'    => 'GPTBot',
+        '74.7.230.0/25'    => 'GPTBot', '74.7.241.0/25'    => 'GPTBot', '74.7.241.128/25'  => 'GPTBot',
+        '74.7.242.0/25'    => 'GPTBot', '74.7.243.128/25'  => 'GPTBot', '74.7.244.0/25'    => 'GPTBot',
+        '216.73.216.0/22'  => 'ClaudeBot',
     ];
+
+    /** DNS verifications per run, at most (SERV-196). Each lookup is bounded at 2 s by dig. */
+    public const LOOKUPS_PER_RUN = 50;
+    /** Verdicts kept between runs: a confirmed crawler 6 h, a refused one 1 h. */
+    public const CACHE_OK = 21600;
+    public const CACHE_NO = 3600;
+
+    /** @var array<string,?string> ip => crawler (null: not one), this run */
+    private static $runMemo = [];
+    private static $lookups = 0;
+
+    /** A new run: the lookup budget starts again. The persisted cache stays. */
+    public static function newRun(): void { self::$runMemo = []; self::$lookups = 0; }
+
+    /** The published crawler ranges (CIDR list), for the WAF scanner rule's exemption. */
+    public static function publishedRanges(): array { return array_keys(self::CRAWLER_RANGES); }
+
+    /** Published range only, no DNS: the crawler, or null. */
+    public static function inPublishedRange(string $ip): ?string
+    {
+        foreach (self::CRAWLER_RANGES as $cidr => $name) {
+            if (ProxyRanges::inRange($ip, $cidr)) { return $name; }
+        }
+        return null;
+    }
+
+
+    /**
+     * Is this address a verified crawler? For the counting guards: no log
+     * line, ever (SERV-196: ~470 "could not block, IP is Googlebot" in a few
+     * hours). Published ranges need no DNS. $lookUp: the caller has a reason
+     * to spend a DNS check (HttpFlood: the request names a crawler); it is
+     * forward-confirmed reverse DNS, by address only, cached between runs,
+     * at most LOOKUPS_PER_RUN per run. A failed or skipped lookup is "not
+     * verified": the client is counted as before.
+     */
+    public static function verifiedCrawler(string $ip, bool $lookUp): ?string
+    {
+        if (array_key_exists($ip, self::$runMemo)) { return self::$runMemo[$ip]; }
+        $r = self::inPublishedRange($ip);
+        if ($r !== null) { return self::$runMemo[$ip] = $r; }
+        if (!$lookUp) { return null; }   // not memoised: a later request may give a reason
+        $now = time();
+        try {
+            Database::get()->exec('CREATE TABLE IF NOT EXISTS good_bot_cache (ip TEXT PRIMARY KEY, name TEXT, checked_at INTEGER NOT NULL)');
+            $c = Database::fetchOne('SELECT name, checked_at FROM good_bot_cache WHERE ip = ?', [$ip]);
+            if ($c && $now - (int) $c['checked_at'] < ((string) $c['name'] !== '' ? self::CACHE_OK : self::CACHE_NO)) {
+                return self::$runMemo[$ip] = ((string) $c['name'] !== '' ? (string) $c['name'] : null);
+            }
+        } catch (Throwable $e) {
+            $c = null;
+        }
+        if (self::$lookups >= self::LOOKUPS_PER_RUN) { return null; }   // over budget: counted, asked again next run
+        self::$lookups++;
+        $name = self::verifyByDns($ip);
+        try {
+            Database::query('INSERT INTO good_bot_cache (ip, name, checked_at) VALUES (?, ?, ?)
+                             ON CONFLICT(ip) DO UPDATE SET name = excluded.name, checked_at = excluded.checked_at', [$ip, (string) $name, $now]);
+            Database::query('DELETE FROM good_bot_cache WHERE checked_at < ?', [$now - self::CACHE_OK]);
+        } catch (Throwable $e) { /* the verdict still holds for this run */ }
+        return self::$runMemo[$ip] = $name;
+    }
 
     /**
      * rDNS suffix => operator. A name must END with one of these, matched on a
@@ -171,8 +245,12 @@ class GoodBots
      * @param string[] $args
      * @return string[]|null
      */
+    /** Tests: replaces dig. @var (callable(array):?array)|null */
+    public static $digStub = null;
+
     private static function dig(array $args): ?array
     {
+        if (self::$digStub !== null) { return (self::$digStub)($args); }
         static $bin = null;
         if ($bin === null) {
             $bin = false;

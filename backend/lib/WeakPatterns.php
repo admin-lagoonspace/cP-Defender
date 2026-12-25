@@ -29,6 +29,8 @@ require_once __DIR__ . '/Heuristics.php';
 require_once __DIR__ . '/HiddenRun.php';
 require_once __DIR__ . '/CoreReleaseData.php';
 require_once __DIR__ . '/Signatures.php';
+require_once __DIR__ . '/TwoSigns.php';
+require_once __DIR__ . '/EncodedData.php';
 
 class WeakPatterns
 {
@@ -230,6 +232,30 @@ class WeakPatterns
             Logger::event('weak_file_returns', 'high', '', $path, 'Left in place: ' . $why);
         }
         return $why;
+    }
+
+    /**
+     * SERV-209: why an encoded-string finding with no second sign is only
+     * reported, or null. Asked after wordpress.org's lists, which withdraw a
+     * plugin's own file altogether.
+     */
+    public static function encodedAlone(string $path, string $threatName): ?string
+    {
+        if (EncodedData::rule($threatName) === null || self::secondSign($path)) { return null; }
+        return 'Left in place: all that was seen is a long encoded string, and nothing else in the file speaks against it: it does '
+             . 'not run what it decodes. Site builders and plugins keep form definitions, pictures and keys that way';
+    }
+
+    /**
+     * SERV-209: is there more against this file than an encoded string? It
+     * runs what it decodes (HiddenRun), or one of TwoSigns' signs holds. An
+     * unreadable file has none: it is reported, not moved.
+     */
+    public static function secondSign(string $path): bool
+    {
+        $c = self::read($path);
+        if ($c === '') { return false; }
+        return EncodedData::runs(self::code($c)) || TwoSigns::signs($path, $c) !== [];
     }
 
     /**

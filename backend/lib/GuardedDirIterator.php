@@ -31,6 +31,26 @@ class GuardedDirIterator extends RecursiveDirectoryIterator
     private static string $rootReal = '';
     private static ?bool $procFd = null;
 
+    /**
+     * A path in one form: forward slashes, no "//", no "/./", no trailing
+     * slash. String work only; ".." and links are left alone. SERV-203: a
+     * walk root with a doubled slash gave children "a//b", /proc/self/fd gave
+     * "a/b", and every folder below it was named "not walked", every night.
+     */
+    public static function norm(string $p): string
+    {
+        $p = str_replace('\\', '/', $p);
+        $p = preg_replace('#/(?:\.?/)+#', '/', $p) ?? $p;
+        if (substr($p, -2) === '/.') { $p = substr($p, 0, -2); }
+        return $p === '/' ? '/' : (rtrim($p, '/') === '' ? '/' : rtrim($p, '/'));
+    }
+
+    /** Always opened by its normal form, so every path below it has one too (getChildren() comes here). */
+    public function __construct(string $directory, int $flags = FilesystemIterator::KEY_AS_PATHNAME | FilesystemIterator::CURRENT_AS_FILEINFO)
+    {
+        parent::__construct(self::norm($directory), $flags);
+    }
+
     /** Forget the failures counted so far (one account's walks). */
     public static function reset(): void
     {
@@ -41,9 +61,9 @@ class GuardedDirIterator extends RecursiveDirectoryIterator
     /** Start a walk of $root. */
     public static function begin(string $root): void
     {
-        self::$root = rtrim(str_replace('\\', '/', $root), '/');
-        $r = @realpath($root);
-        self::$rootReal = $r === false ? self::$root : rtrim(str_replace('\\', '/', $r), '/');
+        self::$root = self::norm($root);
+        $r = @realpath(self::$root);
+        self::$rootReal = $r === false ? self::$root : self::norm($r);
         if (self::$procFd === null) { self::$procFd = PHP_OS_FAMILY === 'Linux' && @is_dir('/proc/self/fd'); }
     }
 
@@ -170,6 +190,7 @@ class GuardedDirIterator extends RecursiveDirectoryIterator
     /** What $path should resolve to: the resolved root, plus the path below it. */
     private static function real(string $path): string
     {
+        $path = self::norm($path);
         if (self::$root !== '' && strpos($path, self::$root . '/') === 0) { return self::$rootReal . substr($path, strlen(self::$root)); }
         return $path;
     }

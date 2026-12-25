@@ -1496,6 +1496,17 @@ PY;
         return $out;
     }
 
+    /** Does an Exim ACL text scan mail with ClamAV itself: an av_scanner or a malware condition? */
+    public static function callsAv(string $acl): bool
+    {
+        foreach (preg_split('/\R/', $acl) ?: [] as $l) {
+            $l = ltrim($l);
+            if ($l === '' || $l[0] === '#') { continue; }
+            if (preg_match('/^(?:av_scanner\b|malware\s*=)/i', $l)) { return true; }
+        }
+        return false;
+    }
+
     public static function status(): array
     {
         $av = self::availability();
@@ -1507,6 +1518,8 @@ PY;
             'available' => $av['available'], 'reason' => $av['reason'], 'enabled' => self::enabled(),
             'installed' => self::isOurs($file), 'live' => $live,
             'foreign_block' => $file !== '' && !self::isOurs($file),
+            // SERV-207: whether that block itself asks ClamAV, said only when it does.
+            'foreign_av' => $file !== '' && !self::isOurs($file) && self::callsAv($file),
             'engine' => $av['clamd'] !== null ? 'clamd' : 'none', 'clamd_socket' => $av['clamd'],
             'engine_outage_since' => (int) Database::setting('ms_engine_outage', '0') ?: null,
             'presence_checked' => (int) Database::setting('ms_presence_at', '0') ?: null,

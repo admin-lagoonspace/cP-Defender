@@ -697,6 +697,23 @@ def site_relative(path):
     return w.group(1) if w else rest
 
 
+# Rows closed BY a verdict, which may since be withdrawn (Verdicts::markedFinding()).
+_MARKED_SKIP = ('marked not malware',)
+_MARKED_SKIP_DETAIL = 'Left in place: an operator marked these bytes not malware%'
+
+
+def marked_finding(conn, path, digest):
+    """Verdicts::markedFinding(): these bytes at this path closed as not malware with no verdict row."""
+    try:
+        return conn.execute(
+            "SELECT 1 FROM threats WHERE status='not_malware' AND file_path=? AND lower(hash)=?"
+            " AND COALESCE(action_taken,'') NOT IN (?) AND COALESCE(detail,'') NOT LIKE ? LIMIT 1",
+            (path, digest.lower(), _MARKED_SKIP[0], _MARKED_SKIP_DETAIL)).fetchone() is not None
+    except Exception as e:
+        log.debug('marked_finding: %s', e)
+        return False
+
+
 def is_cleared(conn, path, digest):
     """Has an operator already judged these exact bytes at this exact path?
 
@@ -717,14 +734,13 @@ def is_cleared(conn, path, digest):
             return True
         # The same bytes at the same place on another site (Verdicts.php).
         rel = site_relative(path)
-        if rel is None:
-            return False
-        for (p,) in conn.execute(
-                "SELECT file_path FROM file_verdicts WHERE sha256=? AND verdict='not_malware'"
-                " ORDER BY id LIMIT 500", (digest,)):
-            if site_relative(p or '') == rel:
-                return True
-        return False
+        if rel is not None:
+            for (p,) in conn.execute(
+                    "SELECT file_path FROM file_verdicts WHERE sha256=? AND verdict='not_malware'"
+                    " ORDER BY id LIMIT 500", (digest,)):
+                if site_relative(p or '') == rel:
+                    return True
+        return marked_finding(conn, path, digest)
     except Exception as e:
         # No table yet (pre-4.14.0 database, or a migration that has not run).
         # Fail OPEN -- report the threat. A monitor that silently stops
@@ -883,6 +899,105 @@ _HIDDEN_RUN = re.compile(rb'(?:[A-Za-z0-9+/]{32,}[\r\n]*)+[A-Za-z0-9+/]*={0,2}')
 _HIDDEN_PHP = re.compile(rb'<\?(?:php\b|=)|(?<![\w$])(?<!->|::)(?:eval|assert|system|shell_exec|passthru|exec)\s*\(\s*[\w$@\'"]'
                          rb'|\$_(?:GET|POST|REQUEST|COOKIE)\s*\[', re.I)
 _HEX_RUN = re.compile(rb'[0-9A-Fa-f]+\Z')
+
+
+# SERV-209: EncodedData.php. A long encoded run that is JSON, in a file that
+# cannot run code, is data: no finding. Same constants, same order.
+ENCODED = frozenset(('long_b64', 'hex_str', 'long_base64', 'hex_string_long'))
+_ENC_DECODE_MAX = 4194304
+_ENC_JSON_MS = 50
+_ENC_RUNS_MAX = 32
+_ENC_B64 = re.compile(rb'[\'"]([A-Za-z0-9+/]{500,}={0,2})[\'"]')
+_ENC_HEX = re.compile(rb'(?<![0-9a-fA-F])([0-9a-fA-F]{200,})(?![0-9a-fA-F])')
+_ENC_SINK = re.compile(
+    rb'(?<![\w$>:])(?:eval|assert|create_function|call_user_func(?:_array)?|system|exec|shell_exec|passthru|popen|proc_ope[n])\s*\('
+    rb'|preg_replace\s*\(\s*([\'"]).{0,200}?/[a-z]*e[a-z]*\1'
+    rb'|(?<![\w$>:])(?:include|require)(?:_once)?\b[^;]{0,200}\$'
+    rb'|(?<![\w$>:&])\$\w+\s*\(', re.I | re.S)
+_ENC_ASKED_CALL = re.compile(
+    rb'(?<![\w$>:])(?:array_map|array_filter|array_walk(?:_recursive)?|array_reduce|u[ak]?sort|iterator_apply|register_shutdown_function'
+    rb'|register_tick_function|set_error_handler|set_exception_handler|ob_start|forward_static_call(?:_array)?)\s*\([^;]{0,120}?'
+    rb'\$_(?:GET|POST|REQUEST|COOKIE|SERVER|FILES)\b', re.I)
+_ENC_WRITES = re.compile(rb'(?<![\w$>:])(?:file_put_contents|fopen|copy|rename|move_uploaded_file)\s*\(\s*([^,;]{1,200}?)\s*,', re.I)
+_ENC_LOADS = re.compile(rb'(?<![\w$>:])(?:include|require)(?:_once)?\b\s*\(?\s*([^;]{1,200}?)\s*\)?\s*;', re.I)
+_ENC_PHP_IN = re.compile(r'<\?(?:php\b|=)', re.I)
+_ENC_TO_JSON = re.compile(rb'json_decode\s*\(\s*(?:base64_decode|hex2bin)\s*\(\s*[\'"]', re.I)
+_ENC_RULE = re.compile(r'\ASG\.(?:RT|PHP)\.(\w+?)(?:\.recurring)*\Z', re.A)
+
+
+def encoded_rule(t):
+    """EncodedData::rule(): the rule, if the finding is one of the four that see only an encoded run."""
+    m = _ENC_RULE.match(_WEAK_LEARNED.sub('', t or ''))
+    return m.group(1) if m and m.group(1) in ENCODED else None
+
+
+def _enc_norm(b):
+    return re.sub(rb'\s+', b'', b.strip(b' \t\r\n()')).lower()
+
+
+def encoded_sink(data):
+    """EncodedData::sink(): anything that could run what it decodes."""
+    if _ENC_SINK.search(data) or _ENC_ASKED_CALL.search(data):
+        return True
+    targets = set(_enc_norm(m.group(1)) for m in islice(_ENC_WRITES.finditer(data), 2000))
+    if not targets:
+        return False
+    return any(_enc_norm(m.group(1)) in targets for m in islice(_ENC_LOADS.finditer(data), 2000))
+
+
+def _enc_holds_php(raw):
+    """EncodedData::holdsPhp(): PHP code in the decoded text, also once JSON escapes are undone."""
+    t = raw.decode('utf-8', 'replace')
+    if _ENC_PHP_IN.search(t):
+        return True
+    try:
+        v = json.loads(t)
+    except ValueError:
+        return False
+    return _ENC_PHP_IN.search(json.dumps(v, ensure_ascii=False).replace('\\/', '/')) is not None
+
+
+def _enc_json(raw):
+    raw = raw.lstrip(b'\xef\xbb\xbf \t\r\n')
+    if not raw or raw[:1] not in (b'{', b'['):
+        return False
+    try:
+        json.loads(raw.decode('utf-8'))
+        return True
+    except (ValueError, UnicodeDecodeError):
+        return False
+
+
+def encoded_blob(data):
+    """EncodedData::blob(): every encoded run is JSON, or handed to json_decode(), and nothing can run code."""
+    try:
+        if encoded_sink(data):
+            return False
+        runs = [('b', m.group(1), m.start(1)) for m in _ENC_B64.finditer(data)]
+        runs += [('h', m.group(1), m.start(1)) for m in _ENC_HEX.finditer(data)]
+        if not runs or len(runs) > _ENC_RUNS_MAX:
+            return False
+        direct = set(m.end() for m in _ENC_TO_JSON.finditer(data))
+        t0 = time.time()
+        for k, s, at in runs:
+            if len(s) > _ENC_DECODE_MAX * 2:
+                return False
+            if k == 'b' and _HEX_RUN.match(s.rstrip(b'=')):
+                continue
+            if k == 'h' and any(kk == 'b' and o <= at < o + len(ss) and not _HEX_RUN.match(ss.rstrip(b'=')) for kk, ss, o in runs):
+                continue
+            try:
+                raw = base64.b64decode(s + b'=' * (-len(s) % 4), validate=True) if k == 'b' else binascii.unhexlify(s[:len(s) & ~1])
+            except (binascii.Error, ValueError):
+                return False
+            if (not _enc_json(raw) and at not in direct) or _enc_holds_php(raw):
+                return False
+            if (time.time() - t0) * 1000 > _ENC_JSON_MS:
+                return False
+        return True
+    except Exception as e:
+        log.debug('encoded_blob: %s', e)
+        return False
 
 
 def weak_name(t):
@@ -2425,8 +2540,13 @@ def heuristic(path, data):
             continue
         hits.append((name, sev))
     if any(h[0] == 'self_deleting_script' for h in hits) and not signs(path, data):
-        review = ('softaculous_signon_review', 'low') if softaculous_signon(path, data) else ('self_deleting_script_review', 'medium')
+        if softaculous_signon(path, data):
+            # SERV-204: Heuristics::signonFresh(): no finding while it can be the sign-on in progress.
+            review = None if signon_fresh(path) else ('softaculous_signon_review', 'medium')
+        else:
+            review = ('self_deleting_script_review', 'medium')
         hits = [h if h[0] != 'self_deleting_script' else review for h in hits]
+        hits = [h for h in hits if h is not None]
     if not any(acts(n) and SEV_ORDER[s] >= SEV_ORDER['high'] for n, s in hits) and fake_well_known(path, data):
         hits.append(('fake_well_known', 'high'))
     hits.extend(prevent_hits(path, data))
@@ -2524,6 +2644,17 @@ _core_names = set()
 _SOFTACULOUS_PASS = re.compile(rb'\$_(?:GET|REQUEST)\s*\[\s*[\'"]pass[\'"]\s*\]\s*(?:!==?|===?)\s*[\'"][A-Za-z0-9]{32}[\'"]'
                                rb'|[\'"][A-Za-z0-9]{32}[\'"]\s*(?:!==?|===?)\s*\$_(?:GET|REQUEST)\s*\[\s*[\'"]pass[\'"]\s*\]')
 _UNLINK_SELF = re.compile(rb'@?unlink\s*\(\s*__FILE__\s*\)', re.I)
+
+
+SIGNON_FRESH = 3600       # Heuristics::SIGNON_FRESH
+
+
+def signon_fresh(path):
+    """Heuristics::signonFresh(): written less than an hour ago, by mtime; unknown is not fresh."""
+    try:
+        return time.time() - os.path.getmtime(path) < SIGNON_FRESH
+    except OSError:
+        return False
 
 
 def softaculous_signon(path, data):
@@ -5819,15 +5950,19 @@ def _trusted_under(p, root):
     return bool(root) and (p == root or p.startswith(root + '/'))
 
 
-def _trusted_run(argv):
-    """(exit code, stdout); 127 when the tool is not installed."""
+def _trusted_run(argv, timeout=60, errors=False):
+    """(exit code, stdout, and stderr too with errors); 127 when the tool is not installed."""
     try:
-        r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
+        r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if errors else subprocess.DEVNULL,
+                           timeout=timeout)
         return r.returncode, r.stdout.decode('utf-8', 'replace')
     except (OSError, ValueError):
         return 127, ''
     except subprocess.TimeoutExpired:
         return 124, ''
+
+
+_TRUSTED_RUN = _trusted_run
 
 
 def trusted_parse_verify(out):
@@ -5846,14 +5981,22 @@ def _trusted_package(p):
         return ''
     if time.time() - _trusted['pkg_at'] > 3600:
         _trusted['owner'], _trusted['pkg'], _trusted['pkg_at'] = {}, {}, time.time()
+        _trusted_unknown.clear()
+        _trusted_units.clear()
     if p in _trusted['owner']:
         return _trusted['owner'][p]
     pkg = ''
-    rc, out = _trusted_run(['rpm', '-qf', '--qf', '%{NAME}\n', p])
+    rc, out = (_trusted_run(['rpm', '-qf', '--qf', '%{NAME}\n', p], 60, True) if _trusted_run is _TRUSTED_RUN
+               else _trusted_run(['rpm', '-qf', '--qf', '%{NAME}\n', p]))
+    if rc != 127 and _rpm_owned(rc, out) is None:
+        _trusted_unknown.add(p)
+        rc = -1
     if rc == 0:
         pkg = next((n.strip() for n in out.splitlines() if TRUSTED_PACKAGE.match(n.strip())), '')
     elif rc == 127:
         rc, out = _trusted_run(['dpkg', '-S', p])
+        if rc not in (0, 1):
+            _trusted_unknown.add(p)
         m = re.match(r'^([^:]+):\s', out) if rc == 0 else None
         if m:
             for n in re.split(r',\s*', m.group(1)):
@@ -5865,6 +6008,81 @@ def _trusted_package(p):
         _trusted['owner'] = {}
     _trusted['owner'][p] = pkg
     return pkg
+
+
+_trusted_unknown = set()      # TrustedSoftware::$unknown: the package database could not answer
+_trusted_units = {}           # TrustedSoftware::$units
+TRUSTED_JETAPPS = '/usr/local/jetapps/'
+TRUSTED_QUICK = 2
+TRUSTED_UNITS_MAX = 50
+TRUSTED_VENDOR_EXE = re.compile(r'^(?:/usr/local/jetapps/|/usr/local/cpanel/|/usr/local/csf/|/usr/sbin/(?:lfd|csf)$|/usr/bin/imunify[^/]*$|/opt/imunify[^/]*/|/usr/local/softaculous/)')
+_RPM_ERROR = re.compile(r'^error:|\brpmdb\b|\bBDB\d|cannot open .*(?:database|index)', re.M | re.I)
+_SERVICE_UNIT = re.compile(r'^[A-Za-z0-9@_.:-]{1,120}\.service$')
+_CGROUP_UNIT = re.compile(r'/system\.slice/(?:[^/\n]+\.slice/)*([^/\n]+\.service)$', re.M)
+
+
+def _trusted_quick(argv):
+    """_trusted_run() with the vendor check's 2 s bound; a stand-in runner (tests) is used as it is."""
+    if _trusted_run is _TRUSTED_RUN:
+        return _trusted_run(argv, TRUSTED_QUICK, argv[:2] == ['rpm', '-qf'])
+    return _trusted_run(argv)
+
+
+def _rpm_owned(rc, out):
+    """TrustedSoftware::rpmOwned(): True, False, or None for a database that failed."""
+    if _RPM_ERROR.search(out):
+        return None
+    if rc == 0:
+        return out.strip() != ''
+    if rc == 1:                      # "is not owned by any package"
+        return False
+    return None
+
+
+def trusted_packaged(path):
+    """TrustedSoftware::packaged(): owned by any installed package; None when unknown."""
+    p = trusted_norm(path)
+    if not p:
+        return False
+    rc, out = _trusted_quick(['rpm', '-qf', '--qf', '%{NAME}\n', p])
+    if rc != 127:
+        return _rpm_owned(rc, out)
+    rc, out = _trusted_quick(['dpkg', '-S', p])
+    if rc == 0:
+        return out.strip() != ''
+    return False if rc == 1 else None
+
+
+def trusted_service(unit):
+    """TrustedSoftware::service(): {'pid', 'unit'} or None."""
+    if not _SERVICE_UNIT.match(unit):
+        return None
+    if unit in _trusted_units:
+        return _trusted_units[unit]
+    if len(_trusted_units) >= TRUSTED_UNITS_MAX:
+        return None
+    rc, out = _trusted_quick(['systemctl', 'show', '-p', 'MainPID', '-p', 'FragmentPath', unit])
+    a = re.search(r'^MainPID=(\d+)$', out, re.M) if rc == 0 else None
+    b = re.search(r'^FragmentPath=(.*)$', out, re.M) if rc == 0 else None
+    r = {'pid': int(a.group(1)), 'unit': b.group(1).strip()} if a and b else None
+    _trusted_units[unit] = r
+    return r
+
+
+def vendor_service(root, pid, exe):
+    """CronDaemon::vendorService() (SERV-205)."""
+    if not exe or exe.endswith(' (deleted)') or not TRUSTED_VENDOR_EXE.match(exe):
+        return False
+    try:
+        with open(root + '/proc/%s/cgroup' % pid, 'rb') as fh:
+            cg = fh.read(4096).decode('utf-8', 'replace')
+    except OSError:
+        return False
+    m = _CGROUP_UNIT.search(cg)
+    s = trusted_service(m.group(1)) if m else None
+    if s is None or s['pid'] != int(pid) or os.path.dirname(s['unit']) != '/usr/lib/systemd/system':
+        return False
+    return trusted_packaged(s['unit']) is True
 
 
 def _trusted_changed(p, pkg):
@@ -5924,6 +6142,10 @@ def trusted_process(uid, exe):
         return False
     e = trusted_norm(exe)
     pkg = _trusted_package(e) if e else ''
+    if not pkg and e in _trusted_unknown and e.startswith(TRUSTED_JETAPPS):
+        # SERV-205: a package database that failed is "unknown", not "unowned".
+        log.warning('JetBackup process %s: the package check failed (package database), not flagged; vendor check not possible', e)
+        return True
     return bool(pkg) and not _trusted_changed(e, pkg)
 
 
@@ -6523,8 +6745,15 @@ def scan(path, max_size=None):
             if n not in WEAK and p.search(data): return ('SG.RT.' + n, SEV.get(n, 'medium'))
         if h: return ('SG.WP.' + h[0], h[1])
         # Last: "it is encoded" says less than any of the above (SERV-85).
+        blob = None
         for n, p in PATTERNS:
-            if n in WEAK and p.search(data): return ('SG.RT.' + n, 'medium')
+            if n in WEAK and p.search(data):
+                # SERV-209: JSON data in a file that cannot run code is no finding.
+                if n in ENCODED:
+                    blob = encoded_blob(data) if blob is None else blob
+                    if blob:
+                        continue
+                return ('SG.RT.' + n, 'medium')
         # A web address alone only reports: it must not hide the patterns above.
         if lm: return lm
         if _PHP_NAME.search(path) and foreign_owner(path):
@@ -6604,9 +6833,11 @@ def judge(conn, path, hit, full=False):
     genuine = genuine == 'report'
     weak = weak_name(t)
     address = t.startswith(LEARNED_ADDRESS)
-    if (weak or address) and _already_left(conn, path, t):
+    # SERV-204: a sign-on file is reported once, never as a return.
+    signon = t.endswith('softaculous_signon_review')
+    if (weak or address or signon) and _already_left(conn, path, t):
         return
-    if not weak and not address and _seen_before(path):
+    if not weak and not address and not signon and _seen_before(path):
         sev = 'critical'
         if not t.endswith('.recurring'):
             t = t + '.recurring'
@@ -6815,6 +7046,10 @@ def apply_policy(conn, path, tid, sev):
     except OSError:
         own = False
     name = _threat_name(conn, tid)
+    if encoded_rule(name):
+        # SERV-209: an encoded string alone never moves a file; without the policy nobody weighs a second sign.
+        log.warning('THREAT id=%s LEFT IN PLACE at %s: the policy could not be reached, and all that was seen is an encoded string', tid, path)
+        return 'none'
     if own or ((weak_name(name) or _single_name(name)) and (_P_SOFTWARE.search(path.replace('\\', '/')) or _P_COREFILE.search(path))) or (_P_UPDATE.search(path.replace('\\', '/')) and not _threat_name(conn, tid).startswith('SG.Learned.exact.')):
         log.warning('THREAT id=%s LEFT IN PLACE at %s: the policy could not be reached, and the file is %s', tid, path,
                     "wordpress.org's own" if own else 'part of a plugin, a theme or an update')
@@ -7653,6 +7888,12 @@ def cron_daemon_sweep(root=''):
                 st = fh.read(1024)
             f = st[st.rfind(b')') + 1:].split()
             if len(f) < 2 or f[1] != b'1':
+                continue
+            try:
+                vexe = os.readlink(root + '/proc/%s/exe' % d)
+            except OSError:
+                vexe = ''
+            if vendor_service(root, d, vexe):
                 continue
             out.append(('cron_php_daemon_process', 'PID %s runs %s' % (d, t)))
         except (OSError, ValueError):

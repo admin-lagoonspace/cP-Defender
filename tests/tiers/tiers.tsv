@@ -1,4 +1,8 @@
 tier	kind	item	incident
+major	unit	walk_root_forms	SERV-203: a scan root ending in // left 133 folders of a site unwalked every night
+major	unit	gate_private_count	SERV-198: a gate run without tests/private came out GREEN and could release
+major	unit	a11y_click_targets	SERV-171: mail-queue tiles, profile choices and the geo grid answered the mouse only; 21 controls had no name
+major	unit	mysql_datadir	SERV-210: full /home scan read live InnoDB files in /home/mysql for 15+ hours
 major	unit	panel_scanner_list	SERV-173/172: a critical finding could sit on page 2; panel cut off at 375 px
 major	unit	account_files	
 major	unit	account_reads_guarded	
@@ -14,6 +18,7 @@ major	unit	backup_gate_off
 major	unit	bash_locator	
 major	unit	blockchain_payload_eval	
 major	unit	blocklist	
+cosmetic	unit	log_rotate	SERV-197: monitor.log 134 MB against a 50 MB cap; logs never rotated
 cosmetic	unit	botshield_describe	
 major	unit	botshield_paging	
 major	unit	bruteforce	
@@ -400,3 +405,14 @@ critical	unit	nginx_cache_clear	4.42.2: a removed spam page went on being served
 critical	unit	packed_loader_plain_names	4.42.2: a packed spam page before the genuine index.php went unnoticed
 critical	unit	waf_audit_small_disk	Shakaal 4.42.2: rotation copied the whole audit log, filled a small disk and lost the entries
 critical	unit	scan_end_locked	4.42.1 job 12706: 12 h of scanning ended as error on "database is locked", no reason saved
+major	unit	serv204_softaculous_signon_silent	SERV-204: 31 rows on 9 paths for genuine Softaculous sign-on files
+major	unit	serv205_vendor_service	SERV-205: a broken rpm database made JetBackup's daemon a hidden cron daemon
+major	unit	serv205_vendor_service_monitor	SERV-205: the same in the monitor
+major	unit	serv206_verdict_sticks	SERV-206: a Loginizer file marked not malware was raised again
+cosmetic	unit	serv207_mail_shield_off	SERV-207: Mail Shield off shown as a fault
+critical	unit	serv209_encoded_alone	SERV-209: a JSON blob alone quarantined a site builder contact form
+critical	unit	quarantine_deadline_ceiling	22 Dec: a customer account archive was deleted from quarantine after 5 days with retention 3650; 5,038 findings left the list after 7 days
+critical	unit	visitor_block	SERV-195: Cloudflare visitors firewalled for nothing and shown blocked; edge counted
+critical	docker	waf-visitor-block	SERV-195: listed Cloudflare visitor refused before PHP, Apache+nginx, HTTP+HTTPS
+major	unit	flood_verified_crawlers	SERV-196: ~470 failed-block lines for Googlebot; GPTBot/ClaudeBot blocked on dead links
+major	unit	allow_list_ranges	SERV-202: a listed /22 (approved crawler range) protected nothing; exact addresses only

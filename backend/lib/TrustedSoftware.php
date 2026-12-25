@@ -34,6 +34,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/Database.php';
+require_once __DIR__ . '/Logger.php';
 
 class TrustedSoftware
 {
@@ -58,7 +59,19 @@ class TrustedSoftware
     private static array $pkgChanged = [];
     /** @var array<string,string> path => owning JetBackup package ('' none) */
     private static array $owner = [];
+    /** @var array<string,bool> paths whose owner could not be read: the package database failed */
+    private static array $unknown = [];
+    /** @var array<string,?array{pid:int,unit:string}> systemd unit => MainPID and unit file, null when not known */
+    private static array $units = [];
     private static ?array $dirs = null;
+    /** JetBackup's own tree: where its daemon runs from. */
+    public const JETAPPS = '/usr/local/jetapps/';
+    /** Seconds a systemctl or package query may take for the vendor check (SERV-205). */
+    public const QUICK = 2;
+    /** Units looked up per run, at most. */
+    public const UNITS_MAX = 50;
+    /** Vendor trees a packaged service may run from (SERV-205). */
+    public const VENDOR_EXE = '#^(?:/usr/local/jetapps/|/usr/local/cpanel/|/usr/local/csf/|/usr/sbin/(?:lfd|csf)$|/usr/bin/imunify[^/]*$|/opt/imunify[^/]*/|/usr/local/softaculous/)#';
 
     /** Why this path is real JetBackup, or null. */
     public static function covers(string $path): ?string
@@ -107,7 +120,70 @@ class TrustedSoftware
         $e = self::norm($exe);
         if ($e === '') { return false; }
         $pkg = self::package($e);
+        if ($pkg === '' && isset(self::$unknown[$e]) && strpos($e, self::JETAPPS) === 0) {
+            // SERV-205: the package database could not answer (prod, 20-24 Dec:
+            // DB_RUNRECOVERY). Unknown is not "owned by nobody": JetBackup's own
+            // binary in its own tree is not flagged for it.
+            Logger::warn('JetBackup process ' . $e . ': the package check failed (package database), not flagged; vendor check not possible');
+            return true;
+        }
         return $pkg !== '' && !self::changed($e, $pkg);
+    }
+
+    /** Could the owner of this path not be read (package database failing)? */
+    public static function ownerUnknown(string $path): bool
+    {
+        $p = self::norm($path);
+        if ($p === '') { return false; }
+        self::package($p);
+        return isset(self::$unknown[$p]);
+    }
+
+    /**
+     * Does any installed package own this file? true, false, or null when
+     * rpm and dpkg cannot say (missing, failing or slow). SERV-205.
+     */
+    public static function packaged(string $path): ?bool
+    {
+        $p = self::norm($path);
+        if ($p === '') { return false; }
+        [$rc, $out] = self::run(['rpm', '-qf', '--qf', '%{NAME}\n', $p], self::QUICK, true);
+        if ($rc !== 127) { return self::rpmOwned($rc, $out); }
+        [$rc, $out] = self::run(['dpkg', '-S', $p], self::QUICK);
+        if ($rc === 0) { return trim($out) !== ''; }
+        return $rc === 1 ? false : null;
+    }
+
+    /**
+     * rpm -qf, its errors included: owned, not owned, or null for a database
+     * that failed. A broken database (prod, 20-24 Dec: BDB DB_RUNRECOVERY)
+     * makes rpm print "is not owned by any package" for every file, exit 1:
+     * only its "error:" lines tell the two apart.
+     */
+    private static function rpmOwned(int $rc, string $out): ?bool
+    {
+        if (preg_match('/^error:|\brpmdb\b|\bBDB\d|cannot open .*(?:database|index)/mi', $out)) { return null; }
+        if ($rc === 0) { return trim($out) !== ''; }
+        if ($rc === 1) { return false; }                // "is not owned by any package"
+        return null;
+    }
+
+    /**
+     * A systemd service's MainPID and unit file: one systemctl call per unit,
+     * cached for the run, at most UNITS_MAX. Null when systemd cannot say.
+     * @return ?array{pid:int,unit:string}
+     */
+    public static function service(string $unit): ?array
+    {
+        if (!preg_match('/^[A-Za-z0-9@_.:-]{1,120}\.service$/D', $unit)) { return null; }
+        if (array_key_exists($unit, self::$units)) { return self::$units[$unit]; }
+        if (count(self::$units) >= self::UNITS_MAX) { return null; }
+        [$rc, $out] = self::run(['systemctl', 'show', '-p', 'MainPID', '-p', 'FragmentPath', $unit], self::QUICK);
+        $r = null;
+        if ($rc === 0 && preg_match('/^MainPID=(\d+)$/m', $out, $a) && preg_match('/^FragmentPath=(.*)$/m', $out, $b)) {
+            $r = ['pid' => (int) $a[1], 'unit' => trim($b[1])];
+        }
+        return self::$units[$unit] = $r;
     }
 
     /**
@@ -228,7 +304,7 @@ class TrustedSoftware
     /** Tests only. */
     public static function reset(): void
     {
-        self::$pkgChanged = []; self::$owner = []; self::$dirs = null;
+        self::$pkgChanged = []; self::$owner = []; self::$dirs = null; self::$unknown = []; self::$units = [];
         self::$runner = null; self::$dirsOverride = null;
     }
 
@@ -238,13 +314,15 @@ class TrustedSoftware
         if (preg_match(self::NEVER_PACKAGED, $p)) { return ''; }
         if (array_key_exists($p, self::$owner)) { return self::$owner[$p]; }
         $pkg = '';
-        [$rc, $out] = self::run(['rpm', '-qf', '--qf', '%{NAME}\n', $p]);
+        [$rc, $out] = self::run(['rpm', '-qf', '--qf', '%{NAME}\n', $p], self::RUN_TIMEOUT, true);
+        if ($rc !== 127 && self::rpmOwned($rc, $out) === null) { self::$unknown[$p] = true; $rc = -1; }
         if ($rc === 0) {
             foreach (preg_split('/\R/', trim($out)) ?: [] as $n) {
                 if (preg_match(self::PACKAGE, trim($n))) { $pkg = trim($n); break; }
             }
         } elseif ($rc === 127) {
             [$rc, $out] = self::run(['dpkg', '-S', $p]);
+            if ($rc !== 0 && $rc !== 1) { self::$unknown[$p] = true; }
             if ($rc === 0 && preg_match('/^([^:]+):\s/', $out, $m)) {
                 foreach (preg_split('/,\s*/', $m[1]) ?: [] as $n) {
                     $n = trim(explode(':', $n)[0]);
@@ -252,7 +330,7 @@ class TrustedSoftware
                 }
             }
         }
-        if (count(self::$owner) > 5000) { self::$owner = []; }
+        if (count(self::$owner) > 5000) { self::$owner = []; self::$unknown = []; }
         return self::$owner[$p] = $pkg;
     }
 
@@ -291,12 +369,12 @@ class TrustedSoftware
     }
 
     /** @return array{0:int,1:string} exit code (127: not installed) and stdout. */
-    private static function run(array $argv): array
+    private static function run(array $argv, int $timeout = self::RUN_TIMEOUT, bool $errors = false): array
     {
         if (self::$runner !== null) { return (self::$runner)($argv); }
         if (DIRECTORY_SEPARATOR === '\\' || !function_exists('exec')) { return [127, '']; }
-        $cmd = 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin timeout ' . self::RUN_TIMEOUT . ' '
-             . implode(' ', array_map('escapeshellarg', $argv)) . ' 2>/dev/null';
+        $cmd = 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin timeout ' . $timeout . ' '
+             . implode(' ', array_map('escapeshellarg', $argv)) . ($errors ? ' 2>&1' : ' 2>/dev/null');
         $o = []; $rc = 0;
         @exec($cmd, $o, $rc);
         return [(int) $rc, implode("\n", $o)];

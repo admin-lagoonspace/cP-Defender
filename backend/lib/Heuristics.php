@@ -1277,16 +1277,22 @@ class Heuristics
                 if ($s) {
                     $hits[$i]['why'] .= '. It also ' . implode(', and ', $s);
                 } elseif (self::softaculousSignon($path, $content)) {
-                    $hits[$i] = ['name' => 'softaculous_signon_review', 'severity' => 'low', 'report_only' => true,
-                                 'why'  => 'Looks like the one-time sign-on file Softaculous writes when someone signs in to '
-                                         . 'WordPress from cPanel: opened once with a ?pass= token, then it deletes itself. Left in place; '
-                                         . 'if nobody signed in from cPanel just now, read it'];
+                    // SERV-204: Softaculous's own file, as it writes it, is no
+                    // finding while it can still be the sign-on in progress (prod:
+                    // 31 rows on 9 paths, every one a real sign-on that deleted
+                    // itself). Still there an hour later it is reported.
+                    if (self::signonFresh($path)) { unset($hits[$i]); continue; }
+                    $hits[$i] = ['name' => 'softaculous_signon_review', 'severity' => 'medium', 'report_only' => true,
+                                 'why'  => 'The one-time sign-on file Softaculous writes when someone signs in to WordPress from '
+                                         . 'cPanel, still here more than an hour after it was written; it deletes itself when it is '
+                                         . 'opened. Left in place: if nobody signed in from cPanel, read it'];
                 } else {
                     $hits[$i] = ['name' => 'self_deleting_script_review', 'severity' => 'medium', 'report_only' => true,
                                  'why'  => 'Suspected: deletes itself after it has run. Droppers do, and so do installers and the '
                                          . 'sign-on files of hosting panels. Nothing else in it is known to be malware, so it is left for review'];
                 }
             }
+            $hits = array_values($hits);
             if (self::fakeWellKnown($path, $content)) {
                 $hits[] = [
                     'name'     => 'fake_well_known',
@@ -3462,6 +3468,16 @@ class Heuristics
      * ?pass= token of 32 characters, and it deletes itself. Only asked when
      * signs() found nothing else; it is still reported. softaculous_signon() in monitor.py.
      */
+    /** Seconds a Softaculous sign-on file may stand before it is reported (SERV-204). */
+    public const SIGNON_FRESH = 3600;
+
+    /** Written less than SIGNON_FRESH ago, by its mtime; unknown is not fresh. signon_fresh() in monitor.py. */
+    public static function signonFresh(string $path): bool
+    {
+        $m = @filemtime($path);
+        return $m !== false && time() - $m < self::SIGNON_FRESH;
+    }
+
     public static function softaculousSignon(string $path, string $content): bool
     {
         if (strcasecmp(basename(str_replace('\\', '/', $path)), 'sapp-wp-signon.php') !== 0 || strlen($content) > 65536) { return false; }

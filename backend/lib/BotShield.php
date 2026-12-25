@@ -14,6 +14,7 @@ require_once __DIR__ . '/SiteLogs.php';
 require_once __DIR__ . '/HttpFlood.php';
 require_once __DIR__ . '/Firewall.php';
 require_once __DIR__ . '/SiteFront.php';
+require_once __DIR__ . '/VisitorBlock.php';
 
 /**
  * ServerScrub — Bot Shield Module
@@ -364,6 +365,13 @@ class BotShield {
             // What it did, so the block can be judged later. Old rows have none.
             $why = $reason . (isset($proof['text']) ? ': ' . $proof['text'] : '');
             $res = $fw->blockIP($ip, 'Bot Shield: ' . $why, false, $ttl, false, 'bot_shield');
+            // SERV-195: through Cloudflare the block is made at the web server,
+            // and is a block only once the web server has loaded it.
+            if (!empty($res['queued'])) {
+                try { VisitorBlock::apply(); } catch (Throwable $e) { Logger::error('Visitor blocks: ' . $e->getMessage()); }
+                $st  = VisitorBlock::state($ip);
+                $res = $st && $st['state'] === 'loaded' ? ['success' => true] : ['success' => false, 'error' => $st ? $st['label'] : 'web-server block not recorded'];
+            }
             if (empty($res['success'])) {
                 $no = trim((string) ($res['error'] ?? '')) ?: 'the firewall refused the block';
                 Logger::warn("BotShield: could NOT block {$ip} — {$no} ({$why})");
@@ -489,7 +497,7 @@ class BotShield {
             if (!$acts) { $crawlers++; continue; }
             $hits = $acts;
             if (HttpFlood::isLocal($ip)) { $spared[$ip] = 'local address'; continue; }
-            if (isset($never[$ip])) { $spared[$ip] = $never[$ip]; continue; }
+            if (($nw = HttpFlood::neverWhy($never, $ip, true)) !== null) { $spared[$ip] = $nw; continue; }
             if ($this->isBlockedNow($ip)) { $already++; continue; }
 
             // Only requests since the last block or unblock: the same old

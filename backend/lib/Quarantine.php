@@ -210,18 +210,31 @@ class Quarantine
     /**
      * When a file quarantined at $at may be deleted, or null for never.
      *
+     * quarantine_retention_days is the time a file is kept. Until 4.42.4 an
+     * automatic quarantine of a high or critical finding was given
+     * policy_medium_days instead (5), whatever the retention said: with 3650
+     * days set, a customer's whole account archive was deleted after five.
+     * Now a severity shortens it only where its policy_<severity>_action is
+     * explicitly 'delete' (medium and low). For high and critical,
+     * policy_high_action=delete acts on the live file; what is in quarantine
+     * was spared on purpose and keeps the full time.
+     *
+     * An archive, or anything a rule only reports, gets no deadline at all.
+     *
      * @param string|null $autoSeverity the severity, for automatic quarantine;
      *                                  null for an operator's own decision
+     * @param string      $path         where the file was found
      */
-    public static function deadline(int $at, ?string $autoSeverity, string $threatName = ''): ?int
+    public static function deadline(int $at, ?string $autoSeverity, string $threatName = '', string $path = ''): ?int
     {
         $r = self::retention();
         if (!$r['valid'] || $r['days'] === 0) { return null; }
         // Taken by 4.40.2 or older for a web address alone: perhaps a plugin's own file.
         if (strpos($threatName, LearnedSignatures::ADDRESS) === 0) { return null; }
+        if (self::neverDue($threatName, $path) !== '') { return null; }
         $days = $r['days'];
         if ($autoSeverity !== null) {
-            $p = Scanner::policyDaysFor($autoSeverity);
+            $p = self::severityDays($autoSeverity);
             // 0 is "delete now", a decision about a live file. It never means
             // a file already in quarantine is due at once.
             if ($p > 0) { $days = min($days, $p); }
@@ -233,6 +246,60 @@ class Quarantine
             $days = max($days, Prevent::RETAIN_DAYS);
         }
         return $at + ($days * 86400);
+    }
+
+    /** Days a severity's policy shortens the retention to, or 0 for not at all. */
+    private static function severityDays(string $severity): int
+    {
+        $s = strtolower($severity);
+        if ($s === 'critical' || $s === 'high') { return 0; }
+        $key = $s === 'medium' ? 'medium' : 'low';
+        if (trim((string) (Database::setting('policy_' . $key . '_action', '') ?? '')) !== 'delete') { return 0; }
+        return Scanner::policyDaysFor($s);
+    }
+
+    /** Why a quarantined file is never deleted on a deadline, or ''. */
+    public static function neverDue(string $threatName, string $path): string
+    {
+        if ($path !== '' && Scanner::isArchiveName($path)) { return 'an archive'; }
+        if ($threatName !== '' && Scanner::reviewOnlyFinding($threatName) !== null) { return 'a report-only finding'; }
+        if ($threatName !== '' && $path !== '' && strpos($threatName, 'SG.Anomaly.') === 0) { return 'a report-only finding'; }
+        return '';
+    }
+
+    /**
+     * Once, after the upgrade to 4.42.4: the deadlines of what is already held,
+     * under the rule above. A deadline is only ever moved later or removed,
+     * never brought forward, and a file without one keeps none.
+     *
+     * @return array{seen:int,later:int,removed:int}|null null when it had run before
+     */
+    public static function redateHeld(): ?array
+    {
+        $out = ['seen' => 0, 'later' => 0, 'removed' => 0];
+        $ran = Database::runOnce('quarantine_redated_4424', function () use (&$out) {
+            $rows = Database::fetchAll("SELECT id, severity, threat_name, file_path, quarantined_at, quarantine_expires_at
+                                          FROM threats WHERE status='quarantined' AND quarantine_expires_at IS NOT NULL");
+            foreach ($rows as $r) {
+                $out['seen']++;
+                $old = (int) $r['quarantine_expires_at'];
+                $new = self::deadline((int) $r['quarantined_at'], (string) ($r['severity'] ?? 'low'),
+                                      (string) ($r['threat_name'] ?? ''), (string) ($r['file_path'] ?? ''));
+                if ($new === null) {
+                    Database::query('UPDATE threats SET quarantine_expires_at=NULL WHERE id=?', [(int) $r['id']]);
+                    $out['removed']++;
+                } elseif ($new > $old) {
+                    Database::query('UPDATE threats SET quarantine_expires_at=? WHERE id=?', [$new, (int) $r['id']]);
+                    $out['later']++;
+                }
+            }
+        });
+        if (!$ran) { return null; }
+        if ($out['later'] || $out['removed']) {
+            Logger::warn('Quarantine: deadlines redone under the 4.42.4 rule for ' . $out['seen'] . ' held file(s): '
+                . $out['later'] . ' kept longer, ' . $out['removed'] . ' no longer deleted on a deadline (archives, report-only)');
+        }
+        return $out;
     }
 
     // ── Where ────────────────────────────────────────────────────────────────
@@ -767,6 +834,7 @@ class Quarantine
                 Logger::warn('Quarantine sweep: ' . $why . '.');
             } else {
                 self::markOthers();
+                self::redateHeld();
                 $out['reconcile'] = self::reconcile();
                 $out = self::deleteDue(null, $out);
                 $out = self::retire($out);
@@ -783,6 +851,15 @@ class Quarantine
                 'at' => self::now(), 'deleted' => $out['expired'], 'left' => $out['left'],
                 'stopped' => $out['stopped'], 'error' => $out['error'],
                 'failed' => $out['failed']]));
+            if ($out['deleted_paths']) {
+                $p = $out['deleted_paths'];
+                Logger::warn('Quarantine sweep: ' . count($p) . ' quarantined file(s) DELETED for good at their deadline: '
+                    . implode(', ', array_slice($p, 0, 50)) . (count($p) > 50 ? ', and ' . (count($p) - 50) . ' more' : ''));
+            }
+            if ($out['records_retired'] > 0) {
+                Logger::warn('Quarantine sweep: ' . $out['records_retired'] . ' dealt-with finding(s) older than '
+                    . self::findingDays() . ' days removed from the list (threat_retention_days)');
+            }
             if ($out['expired'] > 0 || $out['records_retired'] > 0 || $out['failed'] > 0) {
                 Logger::info('Quarantine sweep: ' . $out['expired'] . ' deleted at their deadline, '
                     . $out['failed'] . ' could not be deleted, ' . $out['records_retired']
@@ -848,7 +925,7 @@ class Quarantine
         return ['expired' => 0, 'expired_bytes' => 0, 'failed' => 0, 'missing' => 0,
                 'kept_unknown' => 0, 'refused' => 0, 'records_retired' => 0, 'dirs_removed' => 0,
                 'left' => 0, 'stopped' => '', 'error' => '', 'retention_invalid' => false,
-                'reconcile' => null,
+                'reconcile' => null, 'deleted_paths' => [],
                 // Kept for callers of the old shape. Nothing goes by age any more.
                 'aged_out' => 0, 'aged_bytes' => 0, 'legacy_removed' => 0, 'reconciled' => 0,
                 'kept' => 0];
@@ -906,7 +983,7 @@ class Quarantine
             if (microtime(true) - $start >= self::bound('secs')) { $out['stopped'] = 'time'; break; }
             $want = min(self::bound('page'), self::bound('rows') - $seen);
             $rows = Database::fetchAll(
-                "SELECT id, file_path, quarantine_path, quarantined_at, quarantine_note, hash, quarantine_hash, status, detail
+                "SELECT id, file_path, quarantine_path, quarantined_at, quarantine_note, hash, quarantine_hash, status, detail, threat_name
                    FROM threats WHERE $due AND id > ? ORDER BY id LIMIT " . $want,
                 array_merge($args, [$cursor]));
             if (!$rows) { $ended = true; break; }
@@ -919,7 +996,14 @@ class Quarantine
             $gone = [];
             $many = [];
             $own  = [];
+            $spare = [];
             foreach ($rows as $row) {
+                // An archive or a report-only finding is never deleted on a
+                // deadline, whatever an older version recorded for it.
+                if ($days === null && self::neverDue((string) ($row['threat_name'] ?? ''), (string) ($row['file_path'] ?? '')) !== '') {
+                    $spare[] = (int) $row['id'];
+                    continue;
+                }
                 // Closing this finding for one copy would lose track of the other.
                 $mine = array_filter($names[(int) $row['id']] ?? [], function ($n) use ($row) {
                     return self::isNameOf($row, $n);
@@ -949,7 +1033,10 @@ class Quarantine
                 }
                 $out['missing']++;
             }
-            self::tx(function () use (&$todo, $due, $args, $gone, $many, $own, $now, &$out) {
+            self::tx(function () use (&$todo, $due, $args, $gone, $many, $own, $spare, $now, &$out) {
+                foreach ($spare as $id) {
+                    Database::query('UPDATE threats SET quarantine_expires_at=NULL WHERE id=?', [$id]);
+                }
                 foreach ($own as $id => [$say]) {
                     Database::query('UPDATE threats SET quarantine_expires_at=NULL, quarantine_note=NULL, detail=? WHERE id=?', [$say, $id]);
                 }
@@ -982,7 +1069,7 @@ class Quarantine
                 if (microtime(true) - $start >= self::bound('secs')) { $out['stopped'] = 'time'; break; }
                 $size = (int) @filesize($f);
                 $err  = self::unlinkOurs($f);
-                if ($err === '') { $done[] = $id; $out['expired_bytes'] += $size; }
+                if ($err === '') { $done[] = $id; $out['expired_bytes'] += $size; $out['deleted_paths'][] = $f; }
                 else             { $bad[$id] = $err; }
             }
             self::tx(function () use ($done, $bad, $now, $days, &$out) {
@@ -1082,7 +1169,7 @@ class Quarantine
                        . 'so no finding was retired this time.');
             return $out;
         }
-        $keep = max(1, min(365, (int) (Database::setting('threat_retention_days', '7') ?? 7)));
+        $keep = self::findingDays();
         $cut  = self::now() - ($keep * 86400);
         $last = 0;
         $marked = self::markedRoots();
@@ -1114,6 +1201,17 @@ class Quarantine
                     AND id IN (" . implode(',', array_fill(0, count($ids), '?')) . ')', $ids)->rowCount();
         }
         return $out;
+    }
+
+    /**
+     * Days a dealt-with finding stays listed (threat_retention_days). It was 7,
+     * set nowhere in the panel: 5,038 findings of an incident a week earlier
+     * left the list in one night. 365 by default now.
+     */
+    public static function findingDays(): int
+    {
+        $raw = trim((string) (Database::setting('threat_retention_days', '365') ?? '365'));
+        return preg_match('/^\d{1,4}$/D', $raw) ? max(1, min(3650, (int) $raw)) : 365;
     }
 
     /** @return array{ids:array<int,bool>,complete:bool} */
@@ -1333,7 +1431,7 @@ class Quarantine
                 return ['as' => 'unknown', 'set' => $set];
             }
             $exp = self::deadline($at, $rec !== '' ? (string) ($row['severity'] ?? 'low') : null,
-                                  (string) ($row['threat_name'] ?? ''));
+                                  (string) ($row['threat_name'] ?? ''), (string) ($row['file_path'] ?? ''));
             if ($exp !== null && $grace) {
                 // From now, not from the upgrade: if this ran late -- an
                 // unmounted volume, a stopped run -- the file still gets its

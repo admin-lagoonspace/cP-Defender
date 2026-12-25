@@ -29,6 +29,7 @@ require_once __DIR__ . '/ThreatStore.php';
 require_once __DIR__ . '/HtaccessGuard.php';
 require_once __DIR__ . '/LearnedSignatures.php';
 require_once __DIR__ . '/WeakPatterns.php';
+require_once __DIR__ . '/EncodedData.php';
 // The bound on destructive action at scale. Consulted before anything is
 // quarantined, disabled or deleted.
 require_once __DIR__ . '/MassDetection.php';
@@ -52,6 +53,7 @@ require_once __DIR__ . '/GenuineFiles.php';
 require_once __DIR__ . '/VaultKit.php';
 require_once __DIR__ . '/CronDaemon.php';
 require_once __DIR__ . '/GuardedDirIterator.php';
+require_once __DIR__ . '/MySQLDatadir.php';
 require_once __DIR__ . '/TwoSigns.php';
 require_once __DIR__ . '/HtaccessClean.php';
 require_once __DIR__ . '/TrustedSoftware.php';
@@ -3023,6 +3025,10 @@ class Scanner {
         $this->jobType = $type;
         $this->notScanned = ['stats' => 0, 'mail_skipped' => 0, 'mail_big' => 0, 'mail_code' => 0, 'mail_head_only' => 0];
         $this->mailForce = [];
+        $this->datadirs = null;            // SERV-210: found again for each scan
+        $this->datadirDone = [];
+        $this->datadirRootReal = [];
+        $this->datadirJob = $jobId;
 
         // SERV-126: crontab lines and detached php processes, once per job,
         // before the walk, so the walk knows which files cron runs.
@@ -3031,6 +3037,8 @@ class Scanner {
 
         try {
         foreach ($paths as $i => $one) {
+            // One form for every log line, record and comparison (SERV-203).
+            $one = GuardedDirIterator::norm((string) $one);
             $acct = basename(rtrim($one, '/'));
             $until = $sweepEnd + $this->engineWaited;
             if ($bounded && microtime(true) >= $until) {
@@ -3156,6 +3164,103 @@ class Scanner {
         return ['threats' => array_merge($threats, $late), 'incomplete' => $short];
     }
 
+    // ── SERV-210: live MySQL / MariaDB data folders ─────────────────────────
+    // Prod, 24 Dec 2026: a /home scan read /home/mysql's .ibd files for 15
+    // hours at 21 KB/s. A datadir is not walked; it is named once in the log
+    // and the "Not scanned" list (the job is not incomplete for it), and only
+    // its entries' names and owners are looked at.
+    private ?array $datadirs = null;
+    private array $datadirDone = [];
+    private array $datadirRootReal = [];
+    private ?int $datadirJob = null;
+    /** Guessing by ibdata1 costs a stat per folder, so only this near the top of a walk. */
+    private const DATADIR_GUESS_DEPTH = 3;
+
+    /**
+     * Is $dir (met while walking $root) a datadir or inside one? Records it
+     * the first time. $isRoot: $dir is the walk's own root.
+     */
+    private function datadirPrune(string $dir, string $root, bool $isRoot = false): bool
+    {
+        $hit = $this->datadirOf($dir, $root, $isRoot);
+        if ($hit === null) { return false; }
+        [$dd, $src] = $hit;
+        if (!isset($this->datadirDone[$dd])) {
+            $this->datadirDone[$dd] = true;
+            $label = $dd . ($src === 'guessed' ? ' (guessed: InnoDB files owned by the mysql user)' : '');
+            $this->notScanned['mysql'][] = $label;
+            Logger::info('Scan job ' . (int) $this->datadirJob . ': MySQL data folder ' . $label . ': not read (live database files)');
+            $this->datadirNames($dd);
+        }
+        return true;
+    }
+
+    /** @return array{0:string,1:string}|null [datadir, source] */
+    private function datadirOf(string $dir, string $root, bool $isRoot): ?array
+    {
+        if ($this->datadirs === null) {
+            try { $this->datadirs = MySQLDatadir::discover(); }
+            catch (\Throwable $e) { $this->datadirs = [MySQLDatadir::DEFAULT_DIR => 'default']; }
+        }
+        $d = MySQLDatadir::norm($dir);
+        $r = MySQLDatadir::norm($root);
+        // The same folder by its resolved name: the root is resolved once, the
+        // folders below it by string, so no lookup per folder.
+        $cands = [$d];
+        if (!isset($this->datadirRootReal[$r])) {
+            $rr = @realpath($r);
+            $this->datadirRootReal[$r] = $rr !== false ? MySQLDatadir::norm($rr) : $r;
+        }
+        $real = $this->datadirRootReal[$r];
+        if ($real !== $r && ($d === $r || strpos($d, $r . '/') === 0)) { $cands[] = $real . substr($d, strlen($r)); }
+        if ($isRoot && ($rr = @realpath($d)) !== false) { $cands[] = MySQLDatadir::norm($rr); }
+        foreach ($cands as $c) {
+            foreach ($this->datadirs as $dd => $src) {
+                if ($c === $dd || strpos($c, $dd . '/') === 0) { return [$c === $dd ? $d : $dd, $src]; }
+            }
+        }
+        $depth = $d === $r ? 0 : ($r === '/' ? substr_count($d, '/') : substr_count(substr($d, strlen($r)), '/'));
+        if ($depth <= self::DATADIR_GUESS_DEPTH && MySQLDatadir::looksLikeOne($d)) {
+            $this->datadirs[$d] = 'guessed';
+            return [$d, 'guessed'];
+        }
+        return null;
+    }
+
+    /** Names only: runnable names or files not owned by mysql, high, report only. */
+    private function datadirNames(string $dd): void
+    {
+        $r = MySQLDatadir::inspectNames($dd, MySQLDatadir::mysqlUid());
+        if ($r['capped']) { Logger::warn('MySQL data folder ' . $dd . ': names checked for the first ' . MySQLDatadir::MAX_ENTRIES . ' entries only'); }
+        if ($this->datadirJob === null || $this->datadirJob <= 0) { return; }
+        foreach (array_slice($r['odd'], 0, 200) as $o) {
+            $why = 'Inside the MySQL data folder ' . $dd . ': ' . $o['why'] . '. Database servers do not put such files '
+                 . 'there; the April 2026 attack did. The file was not opened; look at it and remove it if it is not yours';
+            try {
+            $id = ThreatStore::record([
+                '_no_read'     => true,
+                'scan_job_id'  => $this->datadirJob,
+                'file_path'    => $o['path'],
+                'threat_name'  => 'SG.MySQL.foreign_file_in_datadir',
+                'threat_type'  => 'anomaly',
+                'severity'     => 'high',
+                'hash'         => null,
+                'size'         => 0,
+                'status'       => 'active',
+                'cpanel_user'  => self::getCpanelUser($o['path']),
+                'detail'       => $why,
+                'action_taken' => 'flagged: report only (inside a live database folder, not read)',
+            ]);
+            } catch (\Throwable $e) {
+                Logger::warn('MySQL data folder ' . $dd . ': could not record ' . $o['path'] . ': ' . $e->getMessage());
+                continue;
+            }
+            if ($id === null) { continue; }
+            Logger::event('malware_detected', 'high', '', $o['path'], 'File in the MySQL data folder: ' . $o['path'] . ' - ' . $o['why']);
+            $this->toolkitNew[] = ['id' => $id, 'file' => $o['path'], 'name' => 'SG.MySQL.foreign_file_in_datadir', 'why' => $why];
+        }
+    }
+
     /**
      * Report a directory tree the walk cut. Medium, report only: the tree is
      * directories, nothing in it is moved or deleted, and the operator decides.
@@ -3225,7 +3330,9 @@ class Scanner {
      */
     private function walkFiles(string $path): Generator
     {
+        $path = GuardedDirIterator::norm($path);
         if (!$this->rootInTree($path)) { return; }
+        if ($this->datadirPrune($path, $path, true)) { return; }   // SERV-210
         if (is_file($path)) { yield $path; return; }
         if (!is_dir($path)) { return; }
 
@@ -3256,6 +3363,8 @@ class Scanner {
                 if ($this->prunedName($current->getPathname())) {
                     return false;
                 }
+                // SERV-210: a live MySQL data folder is not read, its names only checked.
+                if (!$current->isLink() && $this->datadirPrune($current->getPathname(), $path)) { return false; }
                 if ($this->boundPrunesDir($current->getPathname())) { return false; }
                 $this->toolkitSeen($current->getPathname());
                 $this->vaultSeen($current->getPathname());
@@ -3476,6 +3585,9 @@ class Scanner {
         if (($n['stats'] ?? 0) > 0) { $out[] = (int) $n['stats'] . ' log or stats file(s) skipped as data'; }
         if (($n['mail_skipped'] ?? 0) > 0) { $out[] = (int) $n['mail_skipped'] . ' mail file(s) without an attachment that can run code (quick)'; }
         if (($n['mail_big'] ?? 0) > 0) { $out[] = (int) $n['mail_big'] . ' mail message(s) over 25 MB not examined (quick)'; }
+        foreach (array_slice((array) ($n['mysql'] ?? []), 0, 20) as $d) {
+            $out[] = 'MySQL data folder ' . (string) $d . ': not read (live database files)';
+        }
         if (($n['mail_head_only'] ?? 0) > 0) { $out[] = (int) $n['mail_head_only'] . ' mail message(s) over 1 MB: attachments looked for in the first 1 MB only (quick)'; }
         return $out;
     }
@@ -4669,6 +4781,8 @@ class Scanner {
                 $content = WeakPatterns::code($content);
                 foreach ($this->flatOrder() as $sigName => $pattern) {
                     if (preg_match(PhpFlow::fast($pattern, $content), $content)) {
+                        // SERV-209: a JSON blob in a file that cannot run code is data, not a finding.
+                        if (EncodedData::rule("SG.PHP.$sigName") !== null && EncodedData::blob($content)) { continue; }
                         $flat = true;
                         $only = in_array($sigName, Signatures::REPORT_ONLY, true);
                         // A report-only rule has already put this file on the list,
@@ -5266,6 +5380,8 @@ class Scanner {
      *    whole-filesystem scan.
      */
     private function getPhpFiles(string $path): Generator {
+        $path = GuardedDirIterator::norm($path);
+        if ($this->datadirPrune($path, $path, true)) { return; }   // SERV-210
         // Built from SCAN_SKIP_DIRS so the two walks cannot disagree again.
         // They already had: this regex pruned virtfs and walkFiles() did not,
         // and the walk that fed ClamAV was the one without it.
@@ -5285,6 +5401,7 @@ class Scanner {
                 ),
                 $cb = function ($current) use ($path) {
                     if (!$this->inPass($current, $path)) { return false; }
+                    if ($current->isDir() && !$current->isLink() && $this->datadirPrune($current->getPathname(), $path)) { return false; }
                     if ($current->isDir() && !$current->isLink()
                         && ($this->boundPrunesDir($current->getPathname()) || Heuristics::markedNoScan($current->getPathname())
                             || (strcasecmp($current->getFilename(), '.trash') === 0 && $this->prunedName($current->getPathname())))) {
@@ -5478,6 +5595,12 @@ class Scanner {
             && strncmp(ltrim((string) AccountRead::contents($path, 64), "\xEF\xBB\xBF \t\r\n"), '<?', 2) === 0) { return null; }
         return 'an archive (' . basename($path) . ') with a match inside it. Nothing in an archive runs from where it is, '
              . 'and it may be a customer\'s whole backup, so it was not moved: look inside it and decide';
+    }
+
+    /** Does the name say archive? For a file no longer where it was found (quarantine). */
+    public static function isArchiveName(string $path): bool
+    {
+        return preg_match(self::ARCHIVE_RX, $path) === 1;
     }
 
     /** archiveLeftInPlace(), written on the finding: reported, not moved, and what the rule saw. */
@@ -5897,9 +6020,12 @@ class Scanner {
         // row; this is the same rule where something acts.
         if (is_file($filePath) && !is_link($filePath)) {
             $sha = (string) AccountRead::sha256($filePath);
-            if ($sha !== '' && ($v = Verdicts::covering($filePath, $sha)) !== null) {
+            $v = $sha !== '' ? Verdicts::covering($filePath, $sha) : null;
+            $m = $sha !== '' && $v === null ? Verdicts::markedFinding($filePath, $sha) : null;
+            if ($v !== null || $m !== null) {
                 Database::query("UPDATE threats SET status='not_malware', action_taken=?, detail=? WHERE id=?",
-                    [self::FLAGGED_ONLY, 'Left in place: an operator marked these bytes not malware (verdict #' . (int) $v['id'] . ')', $threatId]);
+                    [self::FLAGGED_ONLY, 'Left in place: an operator marked these bytes not malware ('
+                     . ($v !== null ? 'verdict #' . (int) $v['id'] : 'finding #' . $m) . ')', $threatId]);
                 return ['action' => 'none', 'report_only' => true, 'reason' => 'marked not malware by an operator'];
             }
         }
@@ -5965,7 +6091,7 @@ class Scanner {
         // is now: an update may have replaced it since it was judged.
         if (($r = self::officialStop($filePath, $threatId, $threatName)) !== null) { return $r; }
         $ro = ProductFiles::changed($filePath) ? 'Left in place: ' . ProductFiles::finding()['why'] : null;
-        if (($ro = $ro ?? WeakPatterns::inSoftware($filePath, $threatName) ?? WeakPatterns::oneSign($filePath, $threatName) ?? $this->packageStop($filePath, $threatName)) !== null) {
+        if (($ro = $ro ?? WeakPatterns::inSoftware($filePath, $threatName) ?? WeakPatterns::encodedAlone($filePath, $threatName) ?? WeakPatterns::oneSign($filePath, $threatName) ?? $this->packageStop($filePath, $threatName)) !== null) {
             Database::query('UPDATE threats SET action_taken=?, detail=? WHERE id=?', [self::FLAGGED_ONLY, $ro, $threatId]);
             return ['action' => 'flagged', 'report_only' => true, 'reason' => 'report only: ' . $ro];
         }
@@ -6605,7 +6731,7 @@ class Scanner {
         try {
             $det = Database::fetchOne('SELECT detected_at, threat_name FROM threats WHERE id=?', [$threatId]);
             $bad = Quarantine::problemWithNow($at, (int) ($det['detected_at'] ?? 0));
-            $exp = $bad === '' ? Quarantine::deadline($at, $autoSeverity, (string) ($det['threat_name'] ?? '')) : null;
+            $exp = $bad === '' ? Quarantine::deadline($at, $autoSeverity, (string) ($det['threat_name'] ?? ''), $filePath) : null;
             $n = Database::query(
                 "UPDATE threats SET status='quarantined', action_taken='quarantine', resolved_at=?,
                         quarantined_at=?, quarantine_path=?, quarantine_expires_at=?,

@@ -1,7 +1,7 @@
 # Functions that change or open files, and how many such calls each makes. An
 # inventory, not a judgement. See test_account_writes_declared.py. Tab separated.
 backend/api/index.php	routeStorage	3
-backend/api/index.php	sg_file_count	3
+backend/api/index.php	sg_file_count	2
 backend/cli/panel-dispatch.php		1
 backend/cli/serverscrub.php	valid_ip	1
 backend/cron/scan.php		3
@@ -113,6 +113,9 @@ backend/lib/LearnedSignatures.php	update	5
 backend/lib/License.php	installedAt	4
 backend/lib/License.php	setSecret	6
 backend/lib/LinkWatch.php	judge	1
+backend/lib/LogRotate.php	copyFrom	1
+backend/lib/LogRotate.php	rotate	7
+backend/lib/LogRotate.php	trimInPlace	1
 backend/lib/Logger.php	write	2
 backend/lib/MailGuard.php	addSubjects	1
 backend/lib/MailGuard.php	collect	1
@@ -161,6 +164,8 @@ backend/lib/SiteFront.php	sitesSeen	1
 backend/lib/SiteLogs.php	measure	1
 backend/lib/Updater.php	launch	2
 backend/lib/UserScanRequest.php	lock	3
+backend/lib/VisitorBlock.php	apply	1
+backend/lib/VisitorBlock.php	writeList	5
 backend/lib/WAF.php	addCustomRule	3
 backend/lib/WAF.php	capAuditCopies	1
 backend/lib/WAF.php	copyAuditTail	3
@@ -186,6 +191,7 @@ backend/daemon/monitor.py	projectsend_file	1
 backend/lib/WAFHealth.php	send	1
 backend/lib/WPLoginGuard.php	collect	1
 backend/daemon/monitor.py	pear_written	1
+backend/daemon/monitor.py	vendor_service	1
 backend/cron/admin-watch.php		2
 backend/daemon/mailshield_inspect.py	clamd_scan	1
 backend/daemon/mailshield_inspect.py	decide	1

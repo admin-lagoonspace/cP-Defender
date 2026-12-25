@@ -72,7 +72,9 @@ t_ok(!is_file($evil), 'a changed file of a plugin wordpress.org has a list for i
 // It was taken until 4.40.3: a list can be of the version before the one being
 // unpacked, so "differs, and something is encoded" is what a genuine file can be.
 t_ok(is_file($bad) && strpos((string) ($row($bad)['detail'] ?? ''), 'is encoded') !== false, 'but not for encoding alone, with a list or without');
-t_ok(!is_file($out), 'the same shape outside an update folder is acted on, as before');
+// SERV-209 changed this: a long encoded string with nothing else against the
+// file is reported anywhere and moves nothing (a site builder's contact form).
+t_ok(is_file($out) && Scanner::flaggedOnly((int) ($row($out)['id'] ?? 0)) !== null, 'the same shape outside an update folder is reported, not moved (SERV-209: encoding alone)');
 t_eq(['SG.WP.goto_flattened_dropper', 'quarantined'], [$row($door)['threat_name'] ?? null, $row($door)['status'] ?? null],
      'a backdoor in the update folder is quarantined: it is no hiding place');
 

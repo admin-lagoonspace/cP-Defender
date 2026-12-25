@@ -65,10 +65,14 @@ putenv("SG_GATE_KEY_FILE=$d-gate.key");
 $stamp = function (string $c, string $result = 'GREEN', string $exit = '0', string $inc = 'false', ?string $name = null,
                   string $rows = "critical\tx\tPASS\t1\t\nmajor\ty\tPASS\t9\t3 checks\n", ?string $signKey = null) use ($gd, &$key) {
     @mkdir($gd, 0755, true);
-    $body = "commit $c\ntier gate\nresult $result\nexit $exit\nincomplete $inc\ndate 2026-12-16T00:00:00Z\nhost t\n--- results (tier, item, result, secs, note)\n" . $rows;
+    // SERV-198: a stamp without the private-tests line is refused, so the
+    // helper writes one (changed on purpose; the expected count is set to 0
+    // below). tests/test_gate_private_count.php covers the line itself.
+    $body = "commit $c\ntier gate\nresult $result\nexit $exit\nincomplete $inc\ndate 2026-12-16T00:00:00Z\nhost t\nprivate tests: 0 run, 0 passed\n--- results (tier, item, result, secs, note)\n" . $rows;
     $sig = $signKey === '' ? '' : 'signature hmac-sha256 ' . hash_hmac('sha256', $body, $signKey ?? $key) . "\n";
     file_put_contents("$gd/" . ($name ?? $c) . '.txt', $body . $sig);
 };
+$sh('bash scripts/check-gate.sh --expect-private 0');
 $check = function (string $rev = 'HEAD') use ($sh) { return $sh('bash scripts/check-gate.sh ' . escapeshellarg($rev)); };
 
 [$rc, $out] = $check();

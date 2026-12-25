@@ -19,7 +19,11 @@ PREV=$(cat "$TIER_TMP/previous.version"); CAND=$(tr -d '[:space:]' < "$TIER_REPO
 ok "previous $PREV -> candidate $CAND"
 P=$(tier_pass)
 # Keys that are the product's own bookkeeping, not the operator's settings.
-VOLATILE='^(rt_|fw_|fwcache_|license_|quarantine_reconcil|local_admin_hash=|quarantine_dir=$|update_available=|update_latest_ver=|clam_db_update=|scan_cpu_cap_mode=)|_(at|began|ts|time|seen|checked)=|^last_|_last_[a-z]+='
+# threat_retention_days: 4.42.4 turns the old 7-day seed into 365 (SERV-199);
+# any other value is an operator's and is still compared.
+# admin_watch_cursor and admin_watch_round_*: where the admin watch is in its
+# round, moved by its own cron between two snapshots; not a setting.
+VOLATILE='^(rt_|fw_|fwcache_|license_|quarantine_reconcil|local_admin_hash=|quarantine_dir=$|update_available=|update_latest_ver=|clam_db_update=|scan_cpu_cap_mode=)|_(at|began|ts|time|seen|checked)=|^last_|_last_[a-z]+=|^threat_retention_days=(7|365)$|^admin_watch_(cursor|round_)'
 
 inner() { cat <<'IN'
 set -u; M=$1; P=$2; D=/usr/local/serverscrub; DB=$D/database/serverscrub.db; C=/etc/serverscrub/waf/serverscrub-waf.conf

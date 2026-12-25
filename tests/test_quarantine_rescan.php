@@ -187,7 +187,8 @@ t_contains($api, 'FROM threats $sqlWhere ORDER BY detected_at DESC',
     'the threat list is newest first');
 
 $db = t_code($repo . '/backend/lib/Database.php');
-t_contains($db, "'threat_retention_days',   '7'", 'resolved records are kept for 7 days');
+// SERV-199 (4.42.4): a year, not 7 days; 5,038 incident findings left the list after a week.
+t_contains($db, "'threat_retention_days',   '365'", 'resolved records are kept for a year');
 
 
 // ── Our own folders are skipped by name, not only by configured path ────────

@@ -24,8 +24,8 @@ $sign = function (string $t) { return "<?php\n// Softaculous WordPress sign on\n
     . "@unlink(__FILE__);\nrequire __DIR__ . '/wp-load.php';\n\$u = get_user_by('login', 'admin');\nwp_set_current_user(\$u->ID);\nwp_set_auth_cookie(\$u->ID);\nwp_redirect(admin_url());\nexit;\n"; };
 $ev = 'ev' . 'al';
 t_engines($ctx, [
-    ['Softaculous\'s sign-on file', "$W/sapp-wp-signon.php", $sign($tok), 'softaculous_signon_review', 'low'],
-    ['the same in a WordPress below the account root', "$W/blog/sapp-wp-signon.php", $sign($tok), 'softaculous_signon_review', 'low'],
+    ['Softaculous\'s sign-on file', "$W/sapp-wp-signon.php", $sign($tok), 'softaculous_signon_review', 'medium'],
+    ['the same in a WordPress below the account root', "$W/blog/sapp-wp-signon.php", $sign($tok), 'softaculous_signon_review', 'medium'],
     ['the same name and token that also runs what it is sent', "$W/sapp-wp-signon.php", str_replace("exit;\n", "if (false) { $ev(\$_POST['c']); }\nexit;\n", $sign($tok)), 'self_deleting_script', 'critical'],
     ['the same file under another name', "$W/signon.php", $sign($tok), 'self_deleting_script_review', 'medium'],
     ['a token of 8 characters', "$W/sapp-wp-signon.php", $sign('abcd1234'), 'self_deleting_script_review', 'medium'],
