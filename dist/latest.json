@@ -1,7 +1,7 @@
 {
-  "version": "4.42.3",
-  "url": "https://serverscrub.com/releases/dist/serverscrub-4.42.3.zip",
-  "mirror": "https://raw.githubusercontent.com/admin-lagoonspace/cP-Defender/main/dist/serverscrub-4.42.3.zip",
-  "sha256": "d87726b398e3698e41e2ea045239b15eb129675fed2fa43a3b4bb8df3dd33d2f",
-  "notes": "https://github.com/admin-lagoonspace/cP-Defender/blob/main/dist/notes-4.42.3.md"
+  "version": "4.42.4",
+  "url": "https://serverscrub.com/releases/dist/serverscrub-4.42.4.zip",
+  "mirror": "https://raw.githubusercontent.com/admin-lagoonspace/cP-Defender/main/dist/serverscrub-4.42.4.zip",
+  "sha256": "c0d04c63f8fb924aca670be55f75dcdca2252fd73ad03fc9dd0c2dce433a4cac",
+  "notes": "https://github.com/admin-lagoonspace/cP-Defender/blob/main/dist/notes-4.42.4.md"
 }
