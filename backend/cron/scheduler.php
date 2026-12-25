@@ -707,6 +707,20 @@ $tasks = [
 
     // SERV-197: ServerScrub's own logs within their caps, every tick (a stat
     // per log). monitor.log reached 134 MB against a 50 MB cap on prod.
+    // SERV-211: JetBackup's package files by hash while the package database
+    // answers, so a failing database does not make /usr/local/jetapps/ a
+    // place where any root binary is trusted.
+    'jetbackup_known' => [
+        'schedule' => 'daily',
+        'time'     => '05:40',
+        'day'      => 0,
+        'run'      => function () {
+            $r = TrustedSoftware::recordKnown();
+            slog('  JetBackup files: ' . ($r['ok'] ? $r['files'] . ' recorded' . ($r['complete'] ? '' : ' (not all: over the bounds)') : $r['why']));
+            return true;
+        },
+    ],
+
     'logrotate' => [
         'schedule' => 'every',
         'time'     => '00:00',

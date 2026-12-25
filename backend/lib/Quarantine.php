@@ -144,17 +144,26 @@ class Quarantine
                 : ['first' => $now, 'last' => $now, 'n' => 1];
             $n = $p['n'];
             if ($n >= self::CONFIRM_RUNS && $now - $p['first'] >= self::CONFIRM_SECS) {
-                Logger::warn('Quarantine: the clock moved ' . round($step / 86400, 1) . ' days since the last '
-                    . 'clean-up; ' . $n . ' clean-ups agree with it, so it is accepted.');
+                Logger::warn('Quarantine: clean-up resumed. The last one was ' . round($step / 86400, 1)
+                    . ' days earlier; ' . $n . ' clean-ups since agree on the date, so it is accepted.');
                 $save(['at' => $now]);
                 return '';
             }
             $save(['at' => is_array($c) ? (int) ($c['at'] ?? 0) : 0, 'pending' => $p]);
         }
-        return 'the clock has moved ' . ($step < 0 ? 'back ' : 'forward ') . round(abs($step) / 86400, 1)
-             . ' days since the last clean-up (' . date('Y-m-d H:i', $base) . '), so nothing was deleted or retired. '
-             . 'If the clock is right, clean-up resumes by itself once ' . self::CONFIRM_RUNS
-             . ' runs agree over two days (' . $n . ' so far)';
+        // SERV-216: a forward step is usually clean-up paused or the server
+        // off, not a wrong clock, and the old "the clock has moved forward 12
+        // days" read as a fault after a pause. Same safety, plainer words.
+        $wait = 'Clean-up resumes by itself once ' . self::CONFIRM_RUNS
+              . ' runs agree on the date over two days (' . $n . ' so far)';
+        if ($step < 0) {
+            return 'the clock has moved back ' . round(-$step / 86400, 1) . ' days since the last clean-up ('
+                 . date('Y-m-d H:i', $base) . '), so nothing was deleted or retired. If the clock is right, '
+                 . lcfirst($wait);
+        }
+        return 'the last clean-up was ' . round($step / 86400, 1) . ' days ago (' . date('Y-m-d H:i', $base)
+             . '), longer than the schedule allows. That is normal after clean-up was paused or the server was '
+             . 'off, but a clock set ahead looks the same, so nothing was deleted or retired yet. ' . $wait;
     }
 
     /**

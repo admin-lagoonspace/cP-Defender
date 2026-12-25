@@ -10230,5 +10230,85 @@
   "source_sha256": "76f1b5984e52263e16385607a8ab8c5f5d6322fdedde9bc6d3384e764e1c6052",
   "example": "packed index.php that serves a spam shop to every visitor, in place of the site's own, removed from a production cPanel server, December 2026",
   "learned_at": "2026-12-21"
+ },
+ {
+  "kind": "exact",
+  "value": "fc97988d4c7b7443ceb46436f3e4f91a3c732dfcbf93e0667f6f36c3379958da",
+  "from": "incident-2026-12-22-library-plant",
+  "source_sha256": "fc97988d4c7b7443ceb46436f3e4f91a3c732dfcbf93e0667f6f36c3379958da",
+  "example": "packed PHP loader planted among a site's library and asset files (some behind an image header), removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-25"
+ },
+ {
+  "kind": "exact",
+  "value": "1272ddaa6cf45cd97ddfc0a70a200e473d1ba7458299f03e0d3ad01ab152a66b",
+  "from": "incident-2026-12-22-library-plant",
+  "source_sha256": "1272ddaa6cf45cd97ddfc0a70a200e473d1ba7458299f03e0d3ad01ab152a66b",
+  "example": "packed PHP loader planted among a site's library and asset files (some behind an image header), removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-25"
+ },
+ {
+  "kind": "exact",
+  "value": "b84e2342e95db96592ccc197274a6f106826bcbc212d7a5d6c295eddff97af19",
+  "from": "incident-2026-12-22-library-plant",
+  "source_sha256": "b84e2342e95db96592ccc197274a6f106826bcbc212d7a5d6c295eddff97af19",
+  "example": "packed PHP loader planted among a site's library and asset files (some behind an image header), removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-25"
+ },
+ {
+  "kind": "exact",
+  "value": "697f9db2f8e23812ad08eed55aecf375193515e3ced0084b16c7551eef7eaccd",
+  "from": "incident-2026-12-22-library-plant",
+  "source_sha256": "697f9db2f8e23812ad08eed55aecf375193515e3ced0084b16c7551eef7eaccd",
+  "example": "packed PHP loader planted among a site's library and asset files (some behind an image header), removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-25"
+ },
+ {
+  "kind": "exact",
+  "value": "5859d86a4a1a8af5f1c81c09630ad0d41fc27489e3f4a2220a0db153b163d05c",
+  "from": "incident-2026-12-22-library-plant",
+  "source_sha256": "5859d86a4a1a8af5f1c81c09630ad0d41fc27489e3f4a2220a0db153b163d05c",
+  "example": "packed PHP loader planted among a site's library and asset files (some behind an image header), removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-25"
+ },
+ {
+  "kind": "exact",
+  "value": "96c85ea1007a891921073e03c09dbba3c27a35e33b4f47f5ae586eaff4b11e71",
+  "from": "incident-2026-12-22-library-plant",
+  "source_sha256": "96c85ea1007a891921073e03c09dbba3c27a35e33b4f47f5ae586eaff4b11e71",
+  "example": "packed PHP loader planted among a site's library and asset files (some behind an image header), removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-25"
+ },
+ {
+  "kind": "exact",
+  "value": "142fbe3e7e14a967bb491dc1340fcc9bcfa08a03e627a71bdd6bd8942582dcd7",
+  "from": "incident-2026-12-22-library-plant",
+  "source_sha256": "142fbe3e7e14a967bb491dc1340fcc9bcfa08a03e627a71bdd6bd8942582dcd7",
+  "example": "packed PHP loader planted among a site's library and asset files (some behind an image header), removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-25"
+ },
+ {
+  "kind": "exact",
+  "value": "14e93ea9bb8af568e9b1f009892c953899731187478314478df44cec52a1e5a7",
+  "from": "incident-2026-12-22-library-plant",
+  "source_sha256": "14e93ea9bb8af568e9b1f009892c953899731187478314478df44cec52a1e5a7",
+  "example": "packed PHP loader planted among a site's library and asset files (some behind an image header), removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-25"
+ },
+ {
+  "kind": "exact",
+  "value": "7f5c6df9e6cf9e60e273e86f1957874dd8eb26200a916f6f9aa9989af1d8467b",
+  "from": "incident-2026-12-22-library-plant",
+  "source_sha256": "7f5c6df9e6cf9e60e273e86f1957874dd8eb26200a916f6f9aa9989af1d8467b",
+  "example": "packed PHP loader planted among a site's library and asset files (some behind an image header), removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-25"
+ },
+ {
+  "kind": "exact",
+  "value": "1a0469f7df2b65b5b88e98ca11bd1cd5ebaed9d69ef1746407b06ba7200fa91b",
+  "from": "incident-2026-12-22-library-plant",
+  "source_sha256": "1a0469f7df2b65b5b88e98ca11bd1cd5ebaed9d69ef1746407b06ba7200fa91b",
+  "example": "packed PHP loader planted among a site's library and asset files (some behind an image header), removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-25"
  }
 ]

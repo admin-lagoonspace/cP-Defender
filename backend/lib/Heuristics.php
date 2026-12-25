@@ -1409,6 +1409,9 @@ class Heuristics
                                        . ', so it is left for review'];
                 }
             }
+            // SERV-200: a script that starts as a picture, or behind a few bytes of something else.
+            $hd = $try('php_behind_media_header', function () use ($path, $whole) { return self::headerHit($path, $whole); });
+            if ($hd !== null) { $hits[] = $hd; }
             if ($en !== null) {
                 $hits[] = $en === 'act'
                     ? ['name' => 'eval_by_variable_name', 'severity' => 'critical',
@@ -1527,7 +1530,7 @@ class Heuristics
                                     'php_in_core_twin_dir', 'vault_kit_manifest', 'vault_kit_file', 'vault_kit_payload', 'vault_kit_snapshot',
                                     'php_in_twin_dir', 'eval_layered_decode', 'one_variable_obfuscation',
                                     'entry_registry', 'entry_registry_shell', 'entry_registry_file', 'shell_stash_dir',
-                                    'cron_php_daemon'];
+                                    'cron_php_daemon', 'php_behind_media_header', 'php_behind_prefix'];
 
     /**
      * Acted on for WHERE they are, so their bytes must never become a
@@ -1956,7 +1959,7 @@ class Heuristics
                                   'vault_kit_manifest', 'vault_kit_file', 'vault_kit_payload', 'vault_kit_snapshot',
                                   'php_in_twin_dir', 'eval_layered_decode', 'one_variable_obfuscation',
                                   'entry_registry', 'entry_registry_shell', 'entry_registry_file', 'shell_stash_dir',
-                                  'cron_php_daemon'];
+                                  'cron_php_daemon', 'php_behind_media_header', 'php_behind_prefix'];
 
     /** Rules that only report. Kept in step with monitor.py REPORT_ONLY. */
     public const PREVENT_REPORT = ['php_in_twin_dir_review', 'php_in_twin_dir_leftover', 'product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'softaculous_signon_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'site_redirect_away', 'seo_gambling_hidden_links',
@@ -1966,7 +1969,7 @@ class Heuristics
                                    'eval_by_variable_name_review', 'php_in_core_assets_review',
                                    'entry_registry_target', 'entry_registry_log',
                                    'cron_php_daemon_review', 'cron_php_daemon_cron', 'cron_php_daemon_process',
-                                   'timed_core_rewriter'];
+                                   'timed_core_rewriter', 'media_header_php_name', 'php_prefix_review'];
 
     /** @return string[] every rule whose findings a person must judge, whichever table it is in */
     public static function reportOnlyRules(): array
@@ -3363,13 +3366,110 @@ class Heuristics
         // WordPress's own comment, on the genuine lines after the loader, is no author's mark: core is never packed.
         if (self::rx(self::EVN_SOLD, $txt)
             || self::rx(self::PACK_MARK, (string) preg_replace('/@package\s+WordPress\b/i', '', $raw))) { return 'marked'; }
-        if ($front || self::fakeCoreName($path)) { return 'act'; }
+        if ($front || self::fakeCoreName($path) || self::libraryMisfit($p)) { return 'act'; }
         if (!PhpFlow::has(self::SIGN_MORE, $code)) {
             return self::packPlace($p) || PhpFlow::has('/\$\w+\s*\(|\$\{/', $code) || PhpFlow::has(self::PACK_NAME, $txt) ? 'act' : 'review';
         }
         $d = dirname($p);
         if (@is_file($d . '/wp-load.php') && in_array(strtolower(basename($p)), array_merge(self::WP_ROOT_CORE, ['index.php']), true)) { return 'review'; }
         return self::packPlace($p) || preg_match('/\$\w+\s*\(/', $run[1]) || preg_match(self::PACK_NAME, $run[0]) ? 'act' : 'review';
+    }
+
+    // ── php_behind_media_header / php_behind_prefix (SERV-200) ──────────────
+    /** Names PHP runs. Not .phps, which only shows the source. */
+    private const RUN_NAME = '/\.(?:php\d{0,2}|pht|phtml|phar)$/iD';
+    /** ServerScrub's own quarantine and backup copies are never judged by this. */
+    private const OWN_COPY = '#/\.?serverscrub/(?:quarantine|backups?)/#i';
+    private const OPEN_TAG = '/<\?(?:php\b|=)/i';
+    public const PREFIX_MAX = 64;
+    /** Decoding, or a name built from pieces. */
+    private const OBF_DECODE = '/(?<![\w$>:])(?:base64_decode|gzinflate|gzuncompress|gzdecode|str_rot13|strrev|hex2bin|convert_uudecode)\s*\(|chr\s*\(\s*\d+\s*\)\s*\.\s*chr\s*\(/i';
+    private const OBF_RUN = '/(?<![\w$>:])(?:eval|assert)\s*\([^;]{0,300}?(?:base64_decode|gzinflate|gzuncompress|str_rot13|strrev|hex2bin)/i';
+    private const VAR_CALL = '/(?<![\w$>:&])\$\w+\s*\(/';
+
+    /** The picture format a file's first bytes announce, or null. media_magic() in monitor.py. */
+    public static function mediaMagic(string $c): ?string
+    {
+        if (strncmp($c, "\xFF\xD8\xFF", 3) === 0) { return 'JPEG'; }
+        if (strncmp($c, "\x89PNG\r\n\x1A\n", 8) === 0) { return 'PNG'; }
+        if (strncmp($c, 'GIF87a', 6) === 0 || strncmp($c, 'GIF89a', 6) === 0) { return 'GIF'; }
+        if (strncmp($c, 'RIFF', 4) === 0 && substr($c, 8, 4) === 'WEBP') { return 'WebP'; }
+        if (strncmp($c, "II*\x00", 4) === 0 || strncmp($c, "MM\x00*", 4) === 0) { return 'TIFF'; }
+        if (strncmp($c, "\x00\x00\x01\x00", 4) === 0) { return 'ICO'; }
+        if (strncmp($c, 'BM', 2) === 0 && strlen($c) >= 14 && substr($c, 6, 4) === "\x00\x00\x00\x00") { return 'BMP'; }
+        return null;
+    }
+
+    /** Decoding that is run, or variable-function calls beside decoding. obfuscated() in monitor.py. */
+    public static function obfuscated(string $c): bool
+    {
+        return PhpFlow::has(self::OBF_RUN, $c)
+            || (PhpFlow::has(self::OBF_DECODE, $c) && PhpFlow::all(self::VAR_CALL, $c) >= 3);
+    }
+
+    /**
+     * What stands before the first PHP tag: 'binary' (up to PREFIX_MAX bytes
+     * that are not text), 'shebang', or null (nothing, a BOM, blank space, or
+     * text such as HTML). tag_prefix() in monitor.py.
+     */
+    public static function tagPrefix(string $c): ?string
+    {
+        if (preg_match(self::OPEN_TAG, substr($c, 0, self::PREFIX_MAX + 8), $m, PREG_OFFSET_CAPTURE) !== 1) { return null; }
+        $pre = substr($c, 0, (int) $m[0][1]);
+        if (strncmp($pre, "\xEF\xBB\xBF", 3) === 0) { $pre = (string) substr($pre, 3); }
+        if ($pre === '' || trim($pre) === '' || strlen($pre) > self::PREFIX_MAX) { return null; }
+        if (preg_match('/\A#![\x20-\x7E]{1,60}\r?\n\z/', $pre)) { return 'shebang'; }
+        return preg_match('/[\x00-\x08\x0E-\x1F\x7F-\xFF]/', $pre) ? 'binary' : null;
+    }
+
+    /** SERV-200 requirements 7 and 8. header_hit() in monitor.py. */
+    private static function headerHit(string $path, string $raw): ?array
+    {
+        $p = str_replace('\\', '/', $path);
+        if (preg_match(self::RUN_NAME, $p) !== 1 || preg_match(self::OWN_COPY, $p) === 1 || $raw === '') { return null; }
+        $fmt = self::mediaMagic(substr($raw, 0, 16));
+        if ($fmt !== null) {
+            return preg_match(self::OPEN_TAG, $raw) === 1
+                ? ['name' => 'php_behind_media_header', 'severity' => 'critical',
+                   'why'  => "A script PHP runs that starts with a $fmt picture header: a picture and a program in one file, "
+                           . 'which is how a web shell passes for an image. Genuine software never ships one']
+                : ['name' => 'media_header_php_name', 'severity' => 'medium', 'report_only' => true,
+                   'why'  => "An image saved with a PHP name ($fmt header, no PHP in it). Left in place: find out what put it here"];
+        }
+        $kind = self::tagPrefix($raw);
+        if ($kind === null) { return null; }
+        if (self::obfuscated($raw)) {
+            return ['name' => 'php_behind_prefix', 'severity' => 'critical',
+                    'why'  => 'Hidden PHP: ' . ($kind === 'shebang' ? 'a command-line line' : 'a few bytes that are not text')
+                            . ' before the PHP tag, and the code decodes what it runs or calls functions by computed names'];
+        }
+        return $kind === 'binary'
+            ? ['name' => 'php_prefix_review', 'severity' => 'medium', 'report_only' => true,
+               'why'  => 'A few bytes that are not text stand before the PHP tag. Nothing else in it is known to be malware, so it is left for review']
+            : null;
+    }
+
+    /**
+     * SERV-200: library folders whose file names follow a fixed pattern, and
+     * the pattern. A file there that does not fit is no file of the library.
+     * Added only with the library's real release listing as evidence:
+     *  - PHPMailer language/: every release from 5.2 to 6.9 ships only
+     *    phpmailer.lang-<code>.php there (e.g. -de, -pt_br, -zh_cn, -sr_latn,
+     *    -ka, -ba); github.com/PHPMailer/PHPMailer/tree/master/language.
+     * The path alone: no listing, no extra read. library_misfit() in monitor.py.
+     */
+    private const LIBRARY_NAMES = [
+        '#/phpmailer(?:/phpmailer)?/language/[^/]+$#i' => '/^phpmailer\.lang-[a-z]{2,3}(?:[_-][a-z0-9]{2,8})?\.php$/i',
+    ];
+
+    /** Does the file sit in such a folder under a name the library never uses? */
+    public static function libraryMisfit(string $p): bool
+    {
+        $p = str_replace('\\', '/', $p);
+        foreach (self::LIBRARY_NAMES as $dir => $name) {
+            if (preg_match($dir, $p) === 1 && preg_match($name, basename($p)) !== 1) { return true; }
+        }
+        return false;
     }
 
     /** An index.php that names WordPress's front file where there is no WordPress, nor in a folder in it. false_front(). */

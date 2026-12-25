@@ -2601,6 +2601,10 @@ def heuristic(path, data):
         ca = core_asset_php(path, data)
         if ca is not None:
             hits.append(('php_in_core_assets', 'high') if ca == 'act' else ('php_in_core_assets_review', 'medium'))
+    # SERV-200: a script that starts as a picture, or behind a few bytes of something else.
+    hd = header_hit(path, whole)
+    if hd is not None:
+        hits.append(hd)
     if fm is not None:
         hits.append(('standalone_file_manager', 'critical') if fm == 'act' else ('standalone_file_manager_review', 'medium'))
     if data is not whole and hides_code(path, whole):
@@ -2926,7 +2930,7 @@ PREVENT_RULES = {'alfa_web_shell', 'file_manager_shell', 'fake_plugin_dropper',
                  'vault_kit_manifest', 'vault_kit_file', 'vault_kit_payload', 'vault_kit_snapshot',
                  'php_in_twin_dir', 'eval_layered_decode', 'one_variable_obfuscation',
                  'entry_registry', 'entry_registry_shell', 'entry_registry_file', 'shell_stash_dir',
-                 'cron_php_daemon'}
+                 'cron_php_daemon', 'php_behind_media_header', 'php_behind_prefix'}
 # TwoSigns::RULES (SERV-86): handed to apply-policy, which decides.
 TWO_SIGN_RULES = {'request_to_exec_oneliner', 'php_in_uploads', 'eval_in_repeated_dir', 'eval_in_twin_dir',
                   'remote_code_loader', 'packed_code_review', 'eval_decoded_payload',
@@ -2935,7 +2939,8 @@ PREVENT_REPORT = {'entry_registry_target', 'entry_registry_log', 'timed_core_rew
                   'cron_php_daemon_review', 'cron_php_daemon_cron', 'cron_php_daemon_process','php_in_twin_dir_review', 'php_in_twin_dir_leftover', 'product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'softaculous_signon_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'site_redirect_away', 'seo_gambling_hidden_links', 'sql_admin_creator_review', 'one_time_admin_creator_review',
                   'packed_code_review', 'packed_loader_review', 'foreign_owner_php', 'open_upload_page_review',
                   'php_disguised_review', 'attack_toolkit_dir', 'standalone_file_manager_review',
-                  'hidden_code_in_data', 'eval_by_variable_name_review', 'php_in_core_assets_review', 'login_password_stealer_review'}
+                  'hidden_code_in_data', 'eval_by_variable_name_review', 'php_in_core_assets_review', 'login_password_stealer_review',
+                  'media_header_php_name', 'php_prefix_review'}
 # Every rule that reports and never acts: the SEO content rules and the
 # SERV-45 name-or-folder-only rules.
 REPORT_RULES = REPORT_ONLY | REVIEW_ONLY | PREVENT_REPORT
@@ -4684,7 +4689,7 @@ def packed_loader(path, txt, code, raw):
     front = false_front(p, raw)
     if _EVN_SOLD.search(txt) or _PACK_MARK.search(re.sub(r'@package\s+WordPress\b', '', raw, flags=re.I | re.A)):
         return 'marked'
-    if front or fake_core_name(path):
+    if front or fake_core_name(path) or library_misfit(p):
         return 'act'
     if not _SIGN_MORE.search(code):
         return 'act' if pack_place(p) or _PACK_CALL.search(code) or _PACK_NAME.search(txt) else 'review'
@@ -4692,6 +4697,82 @@ def packed_loader(path, txt, code, raw):
     if os.path.isfile(d + '/wp-load.php') and b.lower() in WP_ROOT_CORE | {'index.php'}:
         return 'review'
     return 'act' if pack_place(p) or _PACK_VCALL.search(run[1]) or _PACK_NAME.search(run[0]) else 'review'
+
+
+# SERV-200, Heuristics::headerHit() and its helpers, step for step.
+_RUN_NAME = re.compile(r'\.(?:php\d{0,2}|pht|phtml|phar)\Z', re.I)
+_OWN_COPY = re.compile(r'/\.?serverscrub/(?:quarantine|backups?)/', re.I)
+_HDR_TAG = re.compile(rb'<\?(?:php\b|=)', re.I)
+PREFIX_MAX = 64
+_OBF_DECODE = re.compile(rb'(?<![\w$>:])(?:base64_decode|gzinflate|gzuncompress|gzdecode|str_rot13|strrev|hex2bin|convert_uudecode)\s*\('
+                         rb'|chr\s*\(\s*\d+\s*\)\s*\.\s*chr\s*\(', re.I)
+_OBF_RUN = re.compile(rb'(?<![\w$>:])(?:eval|assert)\s*\([^;]{0,300}?(?:base64_decode|gzinflate|gzuncompress|str_rot13|strrev|hex2bin)', re.I)
+_VAR_CALL = re.compile(rb'(?<![\w$>:&])\$\w+\s*\(')
+
+
+def media_magic(c):
+    """Heuristics::mediaMagic(): the picture format a file's first bytes announce, or None."""
+    if c[:3] == b'\xff\xd8\xff': return 'JPEG'
+    if c[:8] == b'\x89PNG\r\n\x1a\n': return 'PNG'
+    if c[:6] in (b'GIF87a', b'GIF89a'): return 'GIF'
+    if c[:4] == b'RIFF' and c[8:12] == b'WEBP': return 'WebP'
+    if c[:4] in (b'II*\x00', b'MM\x00*'): return 'TIFF'
+    if c[:4] == b'\x00\x00\x01\x00': return 'ICO'
+    if c[:2] == b'BM' and len(c) >= 14 and c[6:10] == b'\x00\x00\x00\x00': return 'BMP'
+    return None
+
+
+def obfuscated(c):
+    """Heuristics::obfuscated()."""
+    if _OBF_RUN.search(c):
+        return True
+    if not _OBF_DECODE.search(c):
+        return False
+    return sum(1 for _ in islice(_VAR_CALL.finditer(c), 3)) >= 3
+
+
+def tag_prefix(c):
+    """Heuristics::tagPrefix(): 'binary', 'shebang' or None."""
+    m = _HDR_TAG.search(c[:PREFIX_MAX + 8])
+    if not m:
+        return None
+    pre = c[:m.start()]
+    if pre[:3] == b'\xef\xbb\xbf':
+        pre = pre[3:]
+    if not pre or not pre.strip() or len(pre) > PREFIX_MAX:
+        return None
+    if re.match(rb'#![\x20-\x7e]{1,60}\r?\n\Z', pre):
+        return 'shebang'
+    return 'binary' if re.search(rb'[\x00-\x08\x0e-\x1f\x7f-\xff]', pre) else None
+
+
+def header_hit(path, raw):
+    """Heuristics::headerHit(): SERV-200 requirements 7 and 8."""
+    p = path.replace('\\', '/')
+    if not _RUN_NAME.search(p) or _OWN_COPY.search(p) or not raw:
+        return None
+    if media_magic(raw[:16]) is not None:
+        return ('php_behind_media_header', 'critical') if _HDR_TAG.search(raw) else ('media_header_php_name', 'medium')
+    kind = tag_prefix(raw)
+    if kind is None:
+        return None
+    if obfuscated(raw):
+        return ('php_behind_prefix', 'critical')
+    return ('php_prefix_review', 'medium') if kind == 'binary' else None
+
+
+# SERV-200: Heuristics::LIBRARY_NAMES, with the same evidence (PHPMailer releases
+# 5.2-6.9 ship only phpmailer.lang-<code>.php in language/).
+LIBRARY_NAMES = (
+    (re.compile(r'/phpmailer(?:/phpmailer)?/language/[^/]+\Z', re.I), re.compile(r'\Aphpmailer\.lang-[a-z]{2,3}(?:[_-][a-z0-9]{2,8})?\.php\Z', re.I)),
+)
+
+
+def library_misfit(p):
+    """Heuristics::libraryMisfit(): in a fixed-name library folder under a name the library never uses."""
+    p = p.replace('\\', '/')
+    b = p.rsplit('/', 1)[-1]
+    return any(d.search(p) and not n.match(b) for d, n in LIBRARY_NAMES)
 
 
 def false_front(p, raw):
@@ -6144,9 +6225,83 @@ def trusted_process(uid, exe):
     pkg = _trusted_package(e) if e else ''
     if not pkg and e in _trusted_unknown and e.startswith(TRUSTED_JETAPPS):
         # SERV-205: a package database that failed is "unknown", not "unowned".
-        log.warning('JetBackup process %s: the package check failed (package database), not flagged; vendor check not possible', e)
+        # SERV-211: the binary must then match JetBackup's files as last recorded.
+        k = trusted_known_match(e)
+        if k is True:
+            return True
+        if k is False:
+            log.warning("JetBackup process %s: the package check failed and the file does not match JetBackup's recorded files; not trusted", e)
+            return False
+        log.warning("JetBackup process %s: the package check failed (package database) and no record of JetBackup's files exists yet; not flagged", e)
         return True
     return bool(pkg) and not _trusted_changed(e, pkg)
+
+
+# SERV-211: TrustedSoftware::knownMatch(), the list scheduler.php writes daily
+# while the package database answers.
+TRUSTED_KNOWN_HEADER = '# serverscrub jetbackup known-good v1'
+TRUSTED_KNOWN_MAX = 20000
+TRUSTED_KNOWN_FILE_MAX = 268435456
+TRUSTED_KNOWN_FILE = os.path.join(os.path.dirname(SG_DB), 'jetbackup-known.sha256')
+_trusted_known = {'stamp': None, 'list': None, 'sha': {}}
+
+
+def _trusted_known_list():
+    try:
+        st = os.stat(TRUSTED_KNOWN_FILE)
+    except OSError:
+        return None
+    # Written by root, readable by root only: a list anybody else could edit proves nothing.
+    if os.name == 'posix' and (st.st_uid != 0 or st.st_mode & 0o022):
+        return None
+    stamp = (st.st_size, st.st_mtime, st.st_ino)
+    if _trusted_known['stamp'] == stamp:
+        return _trusted_known['list']
+    try:
+        with open(TRUSTED_KNOWN_FILE, encoding='utf-8', errors='replace') as fh:
+            lines = fh.read(16777216).splitlines()
+    except OSError:
+        return None
+    if not lines or not lines[0].startswith(TRUSTED_KNOWN_HEADER):
+        return None
+    k = {'complete': ' complete=1' in lines[0], 'sha': {}}
+    for line in lines[1:TRUSTED_KNOWN_MAX + 1]:
+        m = re.match(r'^([0-9a-f]{64})  (/.+)$', line)
+        if m:
+            k['sha'][m.group(2)] = m.group(1)
+    _trusted_known['stamp'], _trusted_known['list'] = stamp, k
+    return k
+
+
+def _trusted_file_sha(p):
+    try:
+        st = os.stat(p)
+        if st.st_size > TRUSTED_KNOWN_FILE_MAX:
+            return ''
+        key = (p, st.st_size, st.st_mtime, st.st_ino)
+        if key not in _trusted_known['sha']:
+            if len(_trusted_known['sha']) > 2000:
+                _trusted_known['sha'] = {}
+            h = hashlib.sha256()
+            with open(p, 'rb') as fh:
+                for chunk in iter(lambda: fh.read(1048576), b''):
+                    h.update(chunk)
+            _trusted_known['sha'][key] = h.hexdigest()
+        return _trusted_known['sha'][key]
+    except OSError:
+        return ''
+
+
+def trusted_known_match(path):
+    """True: same hash as recorded; False: different, or absent from a complete list; None: cannot tell."""
+    p = trusted_norm(path)
+    k = _trusted_known_list()
+    if not p or k is None:
+        return None
+    if p not in k['sha']:
+        return False if k['complete'] else None
+    sha = _trusted_file_sha(p)
+    return bool(sha) and sha == k['sha'][p]
 
 
 # -- Our own files (ProductFiles.php) ------------------------------------------
@@ -7040,14 +7195,19 @@ def apply_policy(conn, path, tid, sev):
 
     # Without the policy nobody weighs the signs (Scanner::packageStop()), so
     # in an update's folder, and for wordpress.org's own content, it stays.
+    data = b''
     try:
         with account_open(path) as fh:
-            own = known_official(fh.read(MAX_SZ))
+            data = fh.read(MAX_SZ)
+        own = known_official(data)
     except OSError:
         own = False
     name = _threat_name(conn, tid)
-    if encoded_rule(name):
-        # SERV-209: an encoded string alone never moves a file; without the policy nobody weighs a second sign.
+    # SERV-214: with the policy out of reach the monitor weighs the second sign
+    # itself: a file that could run what it decodes (encoded_sink) goes on to
+    # the containment below, as in 4.42.3. Anything else is only an encoded string.
+    if encoded_rule(name) and not (data and encoded_sink(code_only(data))):
+        # SERV-209: an encoded string alone never moves a file.
         log.warning('THREAT id=%s LEFT IN PLACE at %s: the policy could not be reached, and all that was seen is an encoded string', tid, path)
         return 'none'
     if own or ((weak_name(name) or _single_name(name)) and (_P_SOFTWARE.search(path.replace('\\', '/')) or _P_COREFILE.search(path))) or (_P_UPDATE.search(path.replace('\\', '/')) and not _threat_name(conn, tid).startswith('SG.Learned.exact.')):

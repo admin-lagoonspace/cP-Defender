@@ -18,6 +18,7 @@ major	unit	backup_gate_off
 major	unit	bash_locator	
 major	unit	blockchain_payload_eval	
 major	unit	blocklist	
+cosmetic	unit	scanav_stop_clean	serverscrub-scanav logged Failed exit-code at every scan end
 cosmetic	unit	log_rotate	SERV-197: monitor.log 134 MB against a 50 MB cap; logs never rotated
 cosmetic	unit	botshield_describe	
 major	unit	botshield_paging	
@@ -406,6 +407,8 @@ critical	unit	packed_loader_plain_names	4.42.2: a packed spam page before the ge
 critical	unit	waf_audit_small_disk	Shakaal 4.42.2: rotation copied the whole audit log, filled a small disk and lost the entries
 critical	unit	scan_end_locked	4.42.1 job 12706: 12 h of scanning ended as error on "database is locked", no reason saved
 major	unit	serv204_softaculous_signon_silent	SERV-204: 31 rows on 9 paths for genuine Softaculous sign-on files
+major	unit	jetbackup_known_good	SERV-211: broken rpmdb made any root binary in JetBackup's tree trusted
+major	unit	jetbackup_known_good_monitor	SERV-211: the same in the monitor
 major	unit	serv205_vendor_service	SERV-205: a broken rpm database made JetBackup's daemon a hidden cron daemon
 major	unit	serv205_vendor_service_monitor	SERV-205: the same in the monitor
 major	unit	serv206_verdict_sticks	SERV-206: a Loginizer file marked not malware was raised again
@@ -416,3 +419,7 @@ critical	unit	visitor_block	SERV-195: Cloudflare visitors firewalled for nothing
 critical	docker	waf-visitor-block	SERV-195: listed Cloudflare visitor refused before PHP, Apache+nginx, HTTP+HTTPS
 major	unit	flood_verified_crawlers	SERV-196: ~470 failed-block lines for Googlebot; GPTBot/ClaudeBot blocked on dead links
 major	unit	allow_list_ranges	SERV-202: a listed /22 (approved crawler range) protected nothing; exact addresses only
+cosmetic	unit	check_gate_expect_rev	Shakaal 4.42.4 #95: --expect-private N REV ignored REV, changed the count and exited 0
+cosmetic	unit	quarantine_pause_wording	SERV-216: after a 12-day pause the sweep said the clock moved forward
+critical	unit	serv214_monitor_loaders	SERV-214: with the policy out of reach the monitor left a loader in place
+critical	unit	serv200_library_and_header	SERV-200: a packed loader in PHPMailer/language was left; picture-header PHP not caught

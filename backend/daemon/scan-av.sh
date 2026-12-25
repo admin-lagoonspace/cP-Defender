@@ -27,7 +27,12 @@ main() {
     "$bin" --config-file="$conf" &
     child=$!
     # shellcheck disable=SC2064
-    trap "kill -TERM $child 2>/dev/null || true" TERM INT EXIT
+    trap "kill -TERM $child 2>/dev/null || true" EXIT
+    # Stopped by systemd (TERM to the whole unit) is the normal end of a scan,
+    # not a failure: without this, set -e turned the interrupted sleep into
+    # exit 143 and the journal said "Failed with result 'exit-code'".
+    # shellcheck disable=SC2064
+    trap "kill -TERM $child 2>/dev/null || true; exit 0" TERM INT
 
     exec 9<>"$lease"
     while kill -0 "$child" 2>/dev/null; do

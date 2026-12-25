@@ -34,6 +34,7 @@
 # beside the signing key under a name derived from the key, so no public file
 # says where it is; it is set with
 #   bash scripts/check-gate.sh --expect-private N
+# (no revision with it: that is refused, exit 2, and the count is unchanged).
 # A missing or unreadable count refuses ("expected private count unknown").
 # Lowering it is allowed, deliberately, and said: "expected private count
 # lowered from A to B".
@@ -42,6 +43,10 @@ set -euo pipefail
 SET_EXPECT=""
 if [[ ${1:-} == --expect-private ]]; then
   [[ ${2:-} =~ ^[0-9]+$ ]] || { echo "check-gate: --expect-private needs a whole number" >&2; exit 2; }
+  # SERV-215 (Shakaal #95): "--expect-private N REV" set the count and exited
+  # 0 without checking REV, so a caller who meant "check REV against N" got a
+  # pass and a changed count. Setting and checking are separate calls.
+  [[ $# -eq 2 ]] || { echo "check-gate: --expect-private N takes no revision; it only sets the count. Check a revision with: bash scripts/check-gate.sh REV" >&2; exit 2; }
   SET_EXPECT=$2
 fi
 REV=${1:-HEAD}

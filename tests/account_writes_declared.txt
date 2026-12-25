@@ -36,6 +36,8 @@ backend/daemon/monitor.py	_plugin_list	8
 backend/daemon/monitor.py	_product_list	1
 backend/daemon/monitor.py	_read_int	1
 backend/daemon/monitor.py	_read_json_list	1
+backend/daemon/monitor.py	_trusted_file_sha	1
+backend/daemon/monitor.py	_trusted_known_list	1
 backend/daemon/monitor.py	_weak_names	1
 backend/daemon/monitor.py	account_open	1
 backend/daemon/monitor.py	core_release	1
@@ -162,6 +164,7 @@ backend/lib/Signatures.php	export	5
 backend/lib/SiteLogs.php	domains	1
 backend/lib/SiteFront.php	sitesSeen	1
 backend/lib/SiteLogs.php	measure	1
+backend/lib/TrustedSoftware.php	recordKnown	4
 backend/lib/Updater.php	launch	2
 backend/lib/UserScanRequest.php	lock	3
 backend/lib/VisitorBlock.php	apply	1

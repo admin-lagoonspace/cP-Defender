@@ -64,6 +64,26 @@ class TrustedSoftware
     /** @var array<string,?array{pid:int,unit:string}> systemd unit => MainPID and unit file, null when not known */
     private static array $units = [];
     private static ?array $dirs = null;
+
+    /*
+     * SERV-211: JetBackup's files as they were when the package database last
+     * answered, by hash. While rpm cannot say who owns a file (prod's rpmdb has
+     * failed since 20 Dec), any root binary under /usr/local/jetapps/ was
+     * trusted, so it was a place to hide. Now it is trusted only if it matches
+     * this list; with no list yet, it is trusted as before, with a warning.
+     */
+    public const KNOWN_HEADER   = '# serverscrub jetbackup known-good v1';
+    public const KNOWN_MAX      = 20000;          // files recorded
+    public const KNOWN_FILE_MAX = 268435456;      // 256 MB: a larger file is not hashed
+    public const KNOWN_BYTES    = 2147483648;     // 2 GB hashed per recording
+    /** Tests only: where the list is, and JetBackup's tree. */
+    public static ?string $knownFile = null;
+    public static ?string $jetappsRoot = null;
+    /** @var array{at:int,complete:bool,sha:array<string,string>}|null */
+    private static ?array $known = null;
+    private static string $knownStamp = '';
+    /** @var array<string,string> "path|size|mtime|ino" => sha256 */
+    private static array $exeSha = [];
     /** JetBackup's own tree: where its daemon runs from. */
     public const JETAPPS = '/usr/local/jetapps/';
     /** Seconds a systemctl or package query may take for the vendor check (SERV-205). */
@@ -120,14 +140,132 @@ class TrustedSoftware
         $e = self::norm($exe);
         if ($e === '') { return false; }
         $pkg = self::package($e);
-        if ($pkg === '' && isset(self::$unknown[$e]) && strpos($e, self::JETAPPS) === 0) {
+        if ($pkg === '' && isset(self::$unknown[$e]) && strpos($e, self::$jetappsRoot ?? self::JETAPPS) === 0) {
             // SERV-205: the package database could not answer (prod, 20-24 Dec:
-            // DB_RUNRECOVERY). Unknown is not "owned by nobody": JetBackup's own
-            // binary in its own tree is not flagged for it.
-            Logger::warn('JetBackup process ' . $e . ': the package check failed (package database), not flagged; vendor check not possible');
+            // DB_RUNRECOVERY). Unknown is not "owned by nobody". SERV-211: the
+            // binary must then match JetBackup's files as last recorded.
+            $k = self::knownMatch($e);
+            if ($k === true) { return true; }
+            if ($k === false) {
+                Logger::warn('JetBackup process ' . $e . ': the package check failed and the file does not match JetBackup\'s recorded files; not trusted');
+                return false;
+            }
+            Logger::warn('JetBackup process ' . $e . ': the package check failed (package database) and no record of JetBackup\'s files exists yet; not flagged');
             return true;
         }
         return $pkg !== '' && !self::changed($e, $pkg);
+    }
+
+    /**
+     * Does $path match JetBackup's recorded files? true: same hash; false: a
+     * different hash, or absent from a complete list; null: no list, or an
+     * incomplete one without it (cannot tell).
+     */
+    public static function knownMatch(string $path): ?bool
+    {
+        $p = self::norm($path);
+        $k = self::knownList();
+        if ($p === '' || $k === null) { return null; }
+        if (!isset($k['sha'][$p])) { return $k['complete'] ? false : null; }
+        $sha = self::fileSha($p);
+        return $sha !== '' && hash_equals($k['sha'][$p], $sha);
+    }
+
+    /**
+     * Record JetBackup's package files, while the package database answers:
+     * every regular file of a jet* package under /usr/local/jetapps/ that
+     * verifies unchanged. A failing database leaves the last list in place.
+     * Bounded: KNOWN_MAX files, KNOWN_FILE_MAX each, KNOWN_BYTES in all.
+     *
+     * @return array{ok:bool,why:string,files:int,complete:bool}
+     */
+    public static function recordKnown(): array
+    {
+        $no = function (string $why): array { return ['ok' => false, 'why' => $why, 'files' => 0, 'complete' => false]; };
+        [$rc, $out] = self::run(['rpm', '-qa', '--qf', '%{NAME}\n'], self::RUN_TIMEOUT, true);
+        $deb = false;
+        if ($rc === 127) {
+            [$rc, $out] = self::run(['dpkg-query', '-W', '-f', '${Package}\n']);
+            $deb = true;
+            if ($rc === 127) { return $no('no package manager'); }
+        }
+        if ($rc !== 0 || (!$deb && preg_match('/^error:|\brpmdb\b|\bBDB\d|cannot open .*(?:database|index)/mi', $out))) {
+            return $no('the package database did not answer; the last record is kept');
+        }
+        $pkgs = [];
+        foreach (preg_split('/\R/', trim($out)) ?: [] as $n) {
+            $n = trim($n);
+            if ($n !== '' && preg_match(self::PACKAGE, $n)) { $pkgs[$n] = true; }
+        }
+        if (!$pkgs) { return $no('no JetBackup package installed'); }
+        $sha = []; $bytes = 0; $complete = true;
+        foreach (array_slice(array_keys($pkgs), 0, 20) as $n) {
+            $pkg = $deb ? 'deb:' . $n : $n;
+            [$lrc, $list] = $deb ? self::run(['dpkg', '-L', $n]) : self::run(['rpm', '-ql', $n]);
+            if ($lrc !== 0) { return $no('the file list of ' . $n . ' could not be read; the last record is kept'); }
+            foreach (preg_split('/\R/', trim($list)) ?: [] as $f) {
+                $f = self::norm(trim($f));
+                if ($f === '' || strpos($f, self::$jetappsRoot ?? self::JETAPPS) !== 0 || isset($sha[$f])) { continue; }
+                $st = @lstat($f);
+                if (!is_array($st) || ($st['mode'] & 0170000) !== 0100000) { continue; }
+                if (self::changed($f, $pkg)) { continue; }                 // not as packaged: never recorded
+                if (count($sha) >= self::KNOWN_MAX || $st['size'] > self::KNOWN_FILE_MAX
+                    || $bytes + $st['size'] > self::KNOWN_BYTES) { $complete = false; continue; }
+                $h = (string) @hash_file('sha256', $f);
+                if ($h === '') { $complete = false; continue; }
+                $sha[$f] = $h; $bytes += (int) $st['size'];
+            }
+        }
+        if (count($pkgs) > 20) { $complete = false; }
+        $lines = [self::KNOWN_HEADER . ' complete=' . ($complete ? 1 : 0) . ' at=' . time()];
+        foreach ($sha as $f => $h) { $lines[] = $h . '  ' . $f; }
+        $file = self::knownPath();
+        $tmp = $file . '.tmp' . getmypid();
+        $old = umask(077);
+        $okw = @file_put_contents($tmp, implode("\n", $lines) . "\n") !== false && @chmod($tmp, 0600) && @rename($tmp, $file);
+        umask($old);
+        if (!$okw) { @unlink($tmp); return $no('could not write ' . $file); }
+        self::$known = null; self::$knownStamp = '';
+        return ['ok' => true, 'why' => '', 'files' => count($sha), 'complete' => $complete];
+    }
+
+    private static function knownPath(): string
+    {
+        return self::$knownFile ?? (dirname(defined('SG_DB') ? SG_DB : '/usr/local/serverscrub/database/x') . '/jetbackup-known.sha256');
+    }
+
+    /** The recorded list, re-read when the file changes; null when there is none or it is not ours. */
+    private static function knownList(): ?array
+    {
+        $f = self::knownPath();
+        clearstatcache(true, $f);
+        $st = @stat($f);
+        if (!is_array($st)) { self::$known = null; self::$knownStamp = ''; return null; }
+        // Written by root, readable by root only: a list anybody else could edit proves nothing.
+        if (DIRECTORY_SEPARATOR === '/' && ((int) $st['uid'] !== 0 || ($st['mode'] & 0022) !== 0)) { return null; }
+        $stamp = $st['size'] . '|' . $st['mtime'] . '|' . $st['ino'];
+        if (self::$known !== null && $stamp === self::$knownStamp) { return self::$known; }
+        $txt = (string) @file_get_contents($f, false, null, 0, 16777216);
+        $lines = preg_split('/\R/', $txt) ?: [];
+        if (strpos((string) ($lines[0] ?? ''), self::KNOWN_HEADER) !== 0) { return null; }
+        $k = ['complete' => strpos($lines[0], ' complete=1') !== false, 'sha' => []];
+        foreach (array_slice($lines, 1, self::KNOWN_MAX) as $l) {
+            if (preg_match('#^([0-9a-f]{64})  (/.+)$#', $l, $m)) { $k['sha'][$m[2]] = $m[1]; }
+        }
+        self::$known = $k; self::$knownStamp = $stamp;
+        return $k;
+    }
+
+    private static function fileSha(string $p): string
+    {
+        $st = @stat($p);
+        if (!is_array($st) || $st['size'] > self::KNOWN_FILE_MAX) { return ''; }
+        $key = $p . '|' . $st['size'] . '|' . $st['mtime'] . '|' . $st['ino'];
+        if (!isset(self::$exeSha[$key])) {
+            if (count(self::$exeSha) > 2000) { self::$exeSha = []; }
+            self::$exeSha[$key] = (string) @hash_file('sha256', $p);
+        }
+        return self::$exeSha[$key];
     }
 
     /** Could the owner of this path not be read (package database failing)? */
@@ -306,6 +444,7 @@ class TrustedSoftware
     {
         self::$pkgChanged = []; self::$owner = []; self::$dirs = null; self::$unknown = []; self::$units = [];
         self::$runner = null; self::$dirsOverride = null;
+        self::$knownFile = null; self::$jetappsRoot = null; self::$known = null; self::$knownStamp = ''; self::$exeSha = [];
     }
 
     /** The JetBackup package that owns $p ('' none, or not a JetBackup package). rpm, else dpkg. */
