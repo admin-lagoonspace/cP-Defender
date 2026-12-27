@@ -14,7 +14,7 @@
  * to press it again, then open a ticket.
  *
  * So this runs every minute and does one thing. It is deliberately cheap: a
- * glob over /var/cpanel/users and a stat of one path per account. On the
+ * read of the account list (SiteInventory, cached) and a stat of one path per account. On the
  * common tick there are no requests and it exits having touched nothing.
  *
  * It does NOT scan. It asks Scanner::startScan(), which enforces

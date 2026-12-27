@@ -293,8 +293,17 @@ $ur = (string) file_get_contents($repo . '/backend/lib/UserReport.php');
 t_contains($ur, 'public static function domainsFor',
      'the privileged side resolves the account\'s domains — a WAF event is '
    . 'keyed on a HOST, which is the only thing tying it to a customer');
-t_contains($ur, "preg_match('/^DNS\d*=(.+)\$/'",
+// SERV-137 moved the reading of cPanel's account file into SiteInventory,
+// so this asserts what it does rather than the regex it used to contain.
+require_once $repo . '/backend/lib/UserReport.php';
+$cpu = $ctx['sandbox'] . '/usr-cpusers';
+@mkdir($cpu, 0700, true);
+file_put_contents("$cpu/acct", "DNS=a-site.example\nDNS1=b-site.example\nDNS2=bad host\nUSER=acct\n");
+SiteInventory::setCpanelUsersDir($cpu);
+$dom = UserReport::domainsFor('acct'); sort($dom);
+t_eq(['a-site.example', 'b-site.example'], $dom,
      'read from the account\'s own cPanel file, DNS= and DNS1..n');
+SiteInventory::setCpanelUsersDir(null);
 t_contains($ur, "preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\$/', \$d)",
      'and every value validated as a hostname — this feeds SQL placeholders '
    . 'and a page, from a file cPanel writes rather than us');

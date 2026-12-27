@@ -10310,5 +10310,13 @@
   "source_sha256": "1a0469f7df2b65b5b88e98ca11bd1cd5ebaed9d69ef1746407b06ba7200fa91b",
   "example": "packed PHP loader planted among a site's library and asset files (some behind an image header), removed from a production cPanel server, December 2026",
   "learned_at": "2026-12-25"
+ },
+ {
+  "kind": "exact",
+  "value": "54d74eb2d7b6ae56e2ac0c4964f02f2608c0288c2fcfc1d218a947e0604ea1e3",
+  "from": "incident-2026-12-26-archive-header",
+  "source_sha256": "54d74eb2d7b6ae56e2ac0c4964f02f2608c0288c2fcfc1d218a947e0604ea1e3",
+  "example": "PHP loader behind a gzip header in a site's web root, removed from a production cPanel server, December 2026",
+  "learned_at": "2026-12-26"
  }
 ]

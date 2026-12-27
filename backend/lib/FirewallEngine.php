@@ -56,6 +56,8 @@ class FirewallEngine
     const STATE_DIR = '/etc/serverscrub';
 
     private static $backend = null;
+    /** Where CSF keeps its deny list; tests point it at a fixture. */
+    public static $csfDeny = '/etc/csf/csf.deny';
 
     // ── Backend detection ────────────────────────────────────────────────────
 
@@ -410,6 +412,18 @@ class FirewallEngine
                 $r = self::sh('nft add element inet ' . self::TABLE . ' ' .
                               self::SET_DENY . ' { ' . escapeshellarg($ip) . ' }'); break;
             case 'firewalld':
+                // A range is a rule of its own: our ipset is hash:ip and takes
+                // no ranges, and a second ipset would need a reload (SERV-183).
+                if (self::isRange($ip)) {
+                    $r = self::sh('firewall-cmd --add-rich-rule=' . escapeshellarg(self::rangeRule($ip)) . ' 2>&1');
+                    if ($r['code'] === 0) {
+                        $r = self::sh('firewall-cmd --permanent --add-rich-rule=' . escapeshellarg(self::rangeRule($ip)) . ' 2>&1');
+                        // Not half done: the caller is told "failed" and keeps no
+                        // record, so nothing would ever release the running rule.
+                        if ($r['code'] !== 0) { self::sh('firewall-cmd --remove-rich-rule=' . escapeshellarg(self::rangeRule($ip)) . ' 2>&1'); }
+                    }
+                    break;
+                }
                 // No ipset yet: set it up first. While the operator has unsaved
                 // rules that is refused (it needs a reload), and the block says
                 // why instead of firewalld's bare "INVALID_IPSET: sg_deny".
@@ -459,6 +473,13 @@ class FirewallEngine
                 $r = self::sh('nft delete element inet ' . self::TABLE . ' ' .
                               self::SET_DENY . ' { ' . escapeshellarg($ip) . ' }'); break;
             case 'firewalld':
+                if (self::isRange($ip)) {
+                    // Either one left behind is still a block: the saved rule comes back at the next reload.
+                    $saved = self::sh('firewall-cmd --permanent --remove-rich-rule=' . escapeshellarg(self::rangeRule($ip)) . ' 2>&1');
+                    $r = self::sh('firewall-cmd --remove-rich-rule=' . escapeshellarg(self::rangeRule($ip)) . ' 2>&1');
+                    if ($saved['code'] !== 0) { $r = $saved; }
+                    break;
+                }
                 $r = self::sh('firewall-cmd --permanent --ipset=' . self::SET_DENY .
                               ' --remove-entry=' . escapeshellarg($ip));
                 self::sh('firewall-cmd --ipset=' . self::SET_DENY . ' --remove-entry=' . escapeshellarg($ip));
@@ -507,7 +528,9 @@ class FirewallEngine
                 $out = [];
                 foreach (($j['nftables'] ?? []) as $n) {
                     foreach (($n['set']['elem'] ?? []) as $e) {
-                        $out[] = is_array($e) ? ($e['prefix']['addr'] ?? '') : (string)$e;
+                        // A range keeps its length: "x.x.x.0/24", not one address.
+                        $out[] = !is_array($e) ? (string) $e
+                               : (isset($e['prefix']['addr']) ? $e['prefix']['addr'] . '/' . (int) ($e['prefix']['len'] ?? 32) : '');
                     }
                 }
                 return array_values(array_filter($out));
@@ -517,13 +540,36 @@ class FirewallEngine
                 return $m[1] ?? [];
             case 'firewalld':
                 $o = self::sh('firewall-cmd --permanent --ipset=' . self::SET_DENY . ' --get-entries')['out'];
-                return array_values(array_filter(array_map('trim', explode("\n", $o))));
+                $ips = array_values(array_filter(array_map('trim', explode("\n", $o))));
+                return array_merge($ips, self::firewalldRanges());
             case 'csf':
-                $o = @file_get_contents('/etc/csf/csf.deny') ?: '';
-                preg_match_all('/^([0-9.]+)/m', $o, $m);
+                $o = @file_get_contents(self::$csfDeny) ?: '';
+                // IPv6 too: brute force reads this back to confirm a block, and
+                // an IPv4-only pattern would call every IPv6 block a failure.
+                // A range keeps its /prefix (SERV-183), so a range block reads back.
+                preg_match_all('#^([0-9a-fA-F]{0,4}[:.][0-9a-fA-F:.]*(?:/\d{1,3})?)#m', $o, $m);
                 return $m[1] ?? [];
         }
         return [];
+    }
+
+    private static function isRange(string $ip): bool
+    {
+        return strpos($ip, '/') !== false && substr($ip, -3) !== '/32';
+    }
+
+    /** firewalld's rule for one blocked range. */
+    private static function rangeRule(string $cidr): string
+    {
+        return 'rule family="ipv4" source address="' . $cidr . '" drop';
+    }
+
+    /** Ranges dropped by a rule in firewalld's RUNNING configuration. @return string[] */
+    private static function firewalldRanges(): array
+    {
+        $o = self::sh('firewall-cmd --list-rich-rules')['out'];
+        preg_match_all('#^rule family="ipv4" source address="([0-9.]+/\d{1,2})" drop$#m', $o, $m);
+        return $m[1];
     }
 
     private static function countRules(): int { return count(self::listBlocked()); }
@@ -603,6 +649,13 @@ class FirewallEngine
                 self::sh('ipset destroy ' . self::SET_PROBE . ' 2>/dev/null');   // the probe log (Shakaal 60)
                 break;
             case 'firewalld':
+                // Our range rules, by our own records: a rule the operator
+                // wrote looks the same and stays.
+                try {
+                    foreach (Database::fetchAll("SELECT ip_address FROM blocked_ips WHERE ip_address LIKE '%/%'") as $b) {
+                        if (self::validIp((string) $b['ip_address'])) { self::unblock((string) $b['ip_address']); }
+                    }
+                } catch (Throwable $e) { /* no database left to ask */ }
                 // The rule first. Deleting only the ipset left
                 // `rule source ipset="sg_deny" drop` behind, and firewalld
                 // refuses a configuration naming a missing ipset: --reload

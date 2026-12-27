@@ -23,6 +23,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/Database.php';
+require_once __DIR__ . '/SiteInventory.php';
 
 class LogTrust
 {
@@ -150,8 +151,7 @@ class LogTrust
         if ($uid === 0) { return null; }
         if (self::$untrusted === null) {
             $root = rtrim((string) getenv('SG_SYS_ROOT'), '/');
-            $cp = $root . '/var/cpanel/users';
-            $names = is_dir($cp) ? array_flip(array_filter((array) @scandir($cp), function ($n) { return $n !== '' && $n[0] !== '.'; })) : null;
+            $names = SiteInventory::cpanelAccountNames($root);
             self::$untrusted = [];
             $owners = $names === null ? self::webRootOwners($root) : [];
             foreach (@file($root . '/etc/passwd', FILE_IGNORE_NEW_LINES) ?: [] as $l) {

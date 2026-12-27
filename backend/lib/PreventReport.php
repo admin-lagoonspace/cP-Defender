@@ -14,6 +14,8 @@
  */
 
 declare(strict_types=1);
+// The morning report's plugin/theme section (SERV-123).
+require_once __DIR__ . '/WPComponents.php';
 
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
@@ -51,7 +53,7 @@ class PreventReport
         $rows  = Database::fetchAll('SELECT * FROM prevent_actions WHERE at > ? AND at <= ? ORDER BY id', [$since, $until]);
 
         $cls = ['quarantined' => [], 'locks' => [], 'core' => [], 'core_extra' => [], 'wpconfig' => [],
-                'perms' => [], 'left' => [], 'cleaned' => []];
+                'perms' => [], 'blocks' => [], 'left' => [], 'cleaned' => []];
         foreach ($rows as $r) {
             $done = $r['status'] === 'done';
             if (!$done) {
@@ -67,6 +69,7 @@ class PreventReport
                 case 'permission':      $cls['perms'][] = $r; break;
                 case 'htaccess_clean':  $cls['cleaned'][] = $r; break;     // SERV-81
                 case 'htaccess_clean_stop': $cls['left'][] = $r + ['status' => 'stopped']; break;
+                case 'webshell_block':  $cls['blocks'][] = $r; break;     // SERV-47 R8
             }
         }
         $back = Database::fetchAll("SELECT file_path, threat_name FROM threats WHERE threat_name LIKE '%.recurring'
@@ -77,6 +80,7 @@ class PreventReport
                    'core restored' => count($cls['core']), 'extra core PHP' => count($cls['core_extra']),
                    'wp-config repaired' => count($cls['wpconfig']), 'permissions' => count($cls['perms']),
                    '.htaccess cleaned' => count($cls['cleaned']),
+                   'web-shell senders blocked' => count($cls['blocks']),
                    'came back' => count($back)];
         $handled = array_sum($counts) - $counts['came back'];
         $left = count($cls['left']);
@@ -100,7 +104,9 @@ class PreventReport
                                   : 'Stop reinfection automatically is OFF: indicators were reported, nothing was changed.';
         }
 
-        $make = function (int $cap) use ($cls, $back, $counts, $handled, $left, $cov, $notVerified, $top): string {
+        // Outdated plugins and themes (SERV-123): counts, top 10, and what could not be checked.
+        $comp = WPComponents::reportLines(10);
+        $make = function (int $cap) use ($cls, $back, $counts, $handled, $left, $cov, $notVerified, $top, $comp): string {
             $L = [];
             foreach ($top as $t) { $L[] = '*** ' . $t; }
             if ($top) { $L[] = ''; }
@@ -129,6 +135,7 @@ class PreventReport
             $table('WordPress core files restored', $cls['core'], function ($r) { return $r['path'] . '  (' . $r['action'] . ')'; });
             $table('Extra PHP in core folders quarantined', $cls['core_extra'], $pr);
             $table('wp-config.php repaired', $cls['wpconfig'], function ($r) { return $r['path']; });
+            $table('Web-shell senders blocked', $cls['blocks'], function ($r) { return $r['detail'] . ' -> ' . $r['path'] . '  (' . $r['action'] . ')'; });
             if ($cls['perms']) {
                 $by = [];
                 foreach ($cls['perms'] as $r) { $by[$r['cpanel_user'] ?: '(no account)'] = ($by[$r['cpanel_user'] ?: '(no account)'] ?? 0) + 1; }
@@ -147,6 +154,9 @@ class PreventReport
                 $L[] = '  ' . strtoupper((string) $r['status']) . ' ' . $r['path'] . '  [' . $r['rule'] . '] ' . $r['detail'];
             }
             if (count($cls['left']) > $cap) { $L[] = '  ... and ' . (count($cls['left']) - $cap) . ' more, see the panel'; }
+
+            $L[] = '';
+            foreach ($comp as $c) { $L[] = $c; }
 
             $L[] = '';
             $L[] = 'NOT PROTECTED';

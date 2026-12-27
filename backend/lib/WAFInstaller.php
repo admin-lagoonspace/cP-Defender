@@ -178,20 +178,27 @@ class WAFInstaller
                                            $modsec, $crs, $ruleFiles,
                                            self::currentMode(),
                                            is_file(self::confDir() . '/serverscrub-waf.conf'),
-                                           $inc !== null && is_file($inc)),
+                                           $inc !== null && is_file($inc),
+                                           self::server() === 'nginx' ? 'nginx' : 'Apache'),
             'crs_path'              => $crs,
             'crs_version'           => $crs ? self::crsVersion($crs) : null,
             'mode'                  => self::currentMode(),
             'apache'                => self::apacheFlavour(),
+            // Which web server the engine runs in (SERV-143), and on nginx the
+            // module's own state as the build script recorded it.
+            'server'                => self::server(),
+            'engine'                => self::engineName(),
+            'nginx_module'          => self::server() === 'nginx' ? self::nginxModule() : null,
+            'regex_jit'             => self::regexJit(),
             'package_manager'       => self::pkgManager(),
-            'can_install'           => self::pkgManager() !== null && self::notAvailable() === '',
+            'can_install'           => (self::server() === 'nginx' || self::pkgManager() !== null) && self::notAvailable() === '',
             'apache_present'        => self::apachePresent(),
             'distro_crs'            => self::distroCrs() !== null,
             'not_available'         => self::notAvailable(),
             'managed_by_us'         => is_file(self::confDir() . '/serverscrub-waf.conf'),
             'include_path'          => $inc,
             'include_present'       => $inc !== null && is_file($inc),
-            'validator'             => self::validatorBinary(),
+            'validator'             => self::server() === 'nginx' ? self::nginxBinary() : self::validatorBinary(),
             'inspection'            => self::inspectionLimits(),
         ];
     }
@@ -234,7 +241,7 @@ class WAFInstaller
      */
     public static function engineClaim(bool $modsec, ?string $crs, int $ruleFiles,
                                        string $mode, bool $managedByUs,
-                                       bool $includePresent): string
+                                       bool $includePresent, string $server = 'Apache'): string
     {
         if (!$modsec) {
             return 'No web application firewall engine is active on this '
@@ -254,13 +261,13 @@ class WAFInstaller
         }
         if ($managedByUs && !$includePresent) {
             return 'ModSecurity is installed with ' . $ruleFiles . ' rule file(s), '
-                 . 'but our configuration is NOT included by Apache, so the mode '
+                 . 'but our configuration is NOT included by ' . $server . ', so the mode '
                  . 'shown is not in force and no request is being filtered. '
                  . 'Re-apply the mode to write the include.';
         }
         if ($mode === 'on') {
             return 'ModSecurity is enforcing the OWASP Core Rule Set ('
-                 . $ruleFiles . ' rule file(s)).';
+                 . $ruleFiles . ' rule file(s))' . ($server === 'nginx' ? ' in nginx' : '') . '.';
         }
         if ($mode === 'detectiononly') {
             return 'THE WAF IS ONLY WATCHING, NOT BLOCKING: ModSecurity logs matches against '
@@ -281,6 +288,7 @@ class WAFInstaller
 
     private static function modsecPresent(): bool
     {
+        if (self::server() === 'nginx') { return self::nginxModule()['loaded']; }
         // cPanel/EA4 ships it as ea-apache24-mod_security2; the module file is
         // the reliable signal because the package name differs per platform.
         foreach ([
@@ -297,6 +305,10 @@ class WAFInstaller
 
     private static function modsecVersion(): ?string
     {
+        if (self::server() === 'nginx') {
+            $v = self::nginxModule()['libmodsecurity'];
+            return preg_match('/^[0-9][0-9.]*$/', $v) ? $v : null;
+        }
         foreach (['/etc/apache2/conf.d/modsec/modsecurity.conf',
                   '/etc/httpd/conf.d/mod_security.conf'] as $f) {
             if (is_readable($f)) {
@@ -467,8 +479,9 @@ class WAFInstaller
     /** Why the engine cannot be offered here, or '' when it can. */
     private static function notAvailable(): string
     {
+        if (self::server() === 'nginx') { return self::nginxNotAvailable(); }
         if (!self::apachePresent()) {
-            return 'The WAF is not available on this server: it needs Apache, and Apache is not '
+            return 'The WAF is not available on this server: it needs Apache or nginx, and neither is '
                  . 'installed. ServerScrub does not install a web server. The rest of ServerScrub works.';
         }
         if (self::distroCrs() !== null && !is_file(self::confDir() . '/serverscrub-waf.conf')) {
@@ -502,14 +515,21 @@ class WAFInstaller
         if ($why !== '') {
             return ['success' => false, 'steps' => $steps, 'error' => $why];
         }
-        $pm = self::pkgManager();
+        // On nginx the module is already built (notAvailable() refused
+        // otherwise) and nothing below installs a package.
+        $pm = self::server() === 'nginx' ? 'none' : self::pkgManager();
         if ($pm === null) {
             return ['success' => false, 'steps' => $steps,
                     'error' => 'No supported package manager (dnf/yum/apt-get) found.'];
         }
 
-        // 1. ModSecurity
-        if (self::modsecPresent()) {
+        // 1. ModSecurity. On nginx the module is built by the installer
+        //    (backend/install/nginx-waf.sh); notAvailable() above has already
+        //    refused if it is not loaded, so there is nothing to install here.
+        if (self::server() === 'nginx') {
+            $ok('ModSecurity ' . (self::modsecVersion() ?? '3') . ' module loaded into nginx '
+                . self::nginxModule()['nginx_version']);
+        } elseif (self::modsecPresent()) {
             $ok('ModSecurity already installed — leaving it alone');
         } else {
             $pkg = self::apacheFlavour() === 'ea4' ? 'ea-apache24-mod_security2'
@@ -563,8 +583,9 @@ class WAFInstaller
         $ok('Wrote ServerScrub WAF config (' . $cap . ')');
 
         // 4. Validate BEFORE reloading. A bad include would otherwise take
-        //    Apache down on restart, and with it every site on the server.
-        $v = self::validateApache();
+        //    the web server down on restart, and with it every site on it.
+        $srv = self::server() === 'nginx' ? 'nginx' : 'Apache';
+        if ($srv === 'nginx') { $v = self::validateNginx(); } else { $v = self::validateApache(); }
         if (!$v['ok']) {
             self::disableConfig();
             // "Could not check" is not "checked and rejected". Saying the
@@ -572,16 +593,26 @@ class WAFInstaller
             // syntax error that no program has ever reported.
             return ['success' => false, 'steps' => $steps,
                     'error' => ($v['ran']
-                        ? 'Apache rejected the configuration, so it was removed and '
+                        ? $srv . ' rejected the configuration, so it was removed and '
                           . 'nothing was reloaded: '
-                        : 'No Apache syntax check could be run, so the configuration was '
+                        : 'No ' . $srv . ' syntax check could be run, so the configuration was '
                           . 'removed and nothing was reloaded rather than arming a WAF this '
                           . 'server cannot be asked about: ') . $v['output']];
         }
-        $ok('Apache configuration validated');
+        $ok($srv . ' configuration validated');
 
-        self::reloadApache();
-        $ok('Apache reloaded — WAF active in ' . $cap);
+        // Said only if it happened: a reload that failed leaves the old
+        // configuration running, which is not "WAF active".
+        if (self::reloadServer()) {
+            $ok($srv . ' reloaded — WAF active in ' . $cap);
+        } elseif ($srv === 'nginx') {
+            self::disableConfig();
+            return ['success' => false, 'steps' => $steps,
+                    'error' => 'nginx accepted the configuration (nginx -t) but did not take it on reload, '
+                             . 'so the WAF is not running; its switch was removed again. See the nginx error log.'];
+        } else {
+            $no($srv . ' did not reload: the WAF takes effect at its next reload or restart');
+        }
 
         Database::setSetting('waf_managed', '1');
         Database::setSetting('waf_mode', $keep);
@@ -954,7 +985,7 @@ class WAFInstaller
          * apachectl to read it from -- install() validates after writeConfig()
          * and rolls back there. */
         if (is_file(self::confDir() . '/serverscrub-waf.conf')) {
-            $v = self::validateApache();
+            if (self::server() === 'nginx') { $v = self::validateNginx(); } else { $v = self::validateApache(); }
             if ($v['ran'] && !$v['ok']) {
                 /* Explained BEFORE the swap is undone, while the tree Apache
                  * objected to is still on disk to be read. A new CRS colliding
@@ -1078,7 +1109,10 @@ class WAFInstaller
                         . 'empty fields sent to one of those editor screens, which ModSecurity itself takes up '
                         . 'to about three seconds to split (longer on a busy server) before any rule can run; '
                         . 'the OWASP rules alone held a CPU for over a minute on one '
-                        . 'large field.'];
+                        . 'large field.'
+                        . (self::server() === 'nginx' ? ' On nginx a form body over ' . $kb($mp) . ' is refused in '
+                        . 'Blocking mode and passed unchecked, and logged, in Watching mode, and a large upload is held '
+                        . 'in memory while it is checked.' : '')];
     }
 
     private static function writeConfig(string $mode, ?string $crsDir): array
@@ -1475,6 +1509,7 @@ CONF;
         "id:30114,phase:2,deny,status:403,log,auditlog,t:none,chain,msg:'ServerScrub: PHP code in a large request body'"
         SecRule ARGS|ARGS_NAMES "@rx (?i)<\?(?:php\b|=)" "t:none,t:utf8toUnicode,t:urlDecodeUni,t:removeNulls{$den}"
 
+    # -- end of ServerScrub's own rules --
 {$visitor}
 {$scan}
 {$rules}{$excl}
@@ -1510,6 +1545,11 @@ CONF;
     Require all denied
 </If>
 CONF;
+        // nginx gets the same rules, derived from the text above, so a fix
+        // made there cannot be missing here (4.44.0: nginx still had #71-#86).
+        if (self::server() === 'nginx') {
+            return self::writeNginxConfig($mode, $crsDir, $scan, $excl, $body);
+        }
         if (@file_put_contents($conf, $body) === false) {
             return ['success' => false, 'error' => 'Could not write ' . $conf];
         }
@@ -1547,7 +1587,11 @@ CONF;
         // notice on every call. Look the key up only when there is one.
         $flavour = self::apacheFlavour();
         $incDir  = self::$includeDir;
-        if ($incDir === null && $flavour !== null) {
+        if ($incDir === null && self::server() === 'nginx') {
+            // conf.d is included inside http {} by every nginx layout we
+            // support; nginxNotAvailable() refuses a server where it is not.
+            $incDir = (string) self::$root . '/etc/nginx/conf.d';
+        } elseif ($incDir === null && $flavour !== null) {
             $incDir = (string) self::$root . ([
                 'ea4'    => '/etc/apache2/conf.d',
                 'httpd'  => '/etc/httpd/conf.d',
@@ -1571,7 +1615,10 @@ CONF;
     private static function snapshotConfig(): array
     {
         $snap = [];
-        foreach ([self::confDir() . '/serverscrub-waf.conf', self::includePath()] as $p) {
+        // On nginx the body-size file is written with the config, so it is
+        // rolled back with it (SERV-143).
+        $limits = self::server() === 'nginx' ? self::nginxLimitsPath() : null;
+        foreach ([self::confDir() . '/serverscrub-waf.conf', self::includePath(), $limits] as $p) {
             if ($p === null) { continue; }
             $snap[$p] = is_file($p) ? (string) @file_get_contents($p) : null;
         }
@@ -1727,7 +1774,8 @@ CONF;
     {
         $removed = [];
         $left    = [];
-        foreach ([self::includePath(), self::confDir() . '/serverscrub-waf.conf'] as $p) {
+        $limits = self::server() === 'nginx' ? self::nginxLimitsPath() : null;
+        foreach ([self::includePath(), self::confDir() . '/serverscrub-waf.conf', $limits] as $p) {
             if ($p === null) { continue; }
             if (!file_exists($p)) { $removed[] = $p; continue; }
             @chmod($p, 0644);
@@ -1892,7 +1940,20 @@ CONF;
          * supplying Apache's answers and the filesystem has nothing to say
          * about what that host has. The post-write branch below is the real
          * safety net and is what the suite exercises. */
-        if (self::$runner === null && self::validatorBinary() === null) {
+        if (self::server() === 'nginx') {
+            if (self::$runner === null && self::nginxBinary() === null) {
+                return ['success' => false, 'applied' => false, 'rolled_back' => false,
+                        'error' => 'nginx was not found, so the WAF mode was NOT changed.'];
+            }
+            /* No module, no mode: "modsecurity on" without the module loaded
+             * is an unknown directive, nginx -t refuses it, and the operator
+             * would be told nginx rejected a mode change when the real
+             * answer is that the module is not there. */
+            $why = self::nginxNotAvailable();
+            if ($why !== '') {
+                return ['success' => false, 'applied' => false, 'rolled_back' => false, 'error' => $why];
+            }
+        } elseif (self::$runner === null && self::validatorBinary() === null) {
             return ['success' => false, 'applied' => false, 'rolled_back' => false,
                     'error' => self::NO_CHECKER_ERR];
         }
@@ -1915,14 +1976,26 @@ CONF;
             return $r;
         }
 
-        $v = self::validateApache();
+        if (self::server() === 'nginx') { $v = self::validateNginx(); } else { $v = self::validateApache(); }
         if (!$v['ok']) {
             // Nothing is reloaded, and the config comes back off the disk.
             $rb = self::restoreConfig($snap);
             return self::rejected($v, $rb);
         }
 
-        self::reloadApache();
+        if (self::server() !== 'nginx') {
+            self::reloadApache();
+        } elseif (!self::reloadServer()) {
+            /* Validated but not taken: the running nginx kept its old
+             * configuration. The previous file goes back so what the panel
+             * reads is what nginx is running. */
+            $rb = self::restoreConfig($snap);
+            return ['success' => false, 'applied' => false, 'rolled_back' => $rb['ok'],
+                    'error' => 'nginx accepted the configuration (nginx -t) but did not take it on reload, '
+                             . 'so it is still running the previous one; the previous mode was put back'
+                             . ($rb['ok'] ? '' : ' (the rollback FAILED: ' . self::restoreFailureText($rb, self::neutraliseConfig()) . ')')
+                             . '. See the nginx error log.'];
+        }
         Database::setSetting('waf_mode', strtolower($mode));
         if ($byOperator) {
             // The choice install() and re-apply keep (modeToKeep()).
@@ -1949,9 +2022,10 @@ CONF;
          * operator what to fix. A checker that could not be run gives no
          * verdict at all, and attributing one to Apache sends them looking for
          * a syntax error that no program has ever reported. */
+        $srv = self::server() === 'nginx' ? 'nginx' : 'Apache';
         $why = $v['ran']
-            ? 'Apache rejected the change'
-            : 'no Apache syntax check could be run, so the change was not applied';
+            ? $srv . ' rejected the change'
+            : 'no ' . $srv . ' syntax check could be run, so the change was not applied';
 
         /* "Found another rule with the same id" is the one Apache message an
          * operator cannot act on as it stands: it names the file it was
@@ -1987,10 +2061,10 @@ CONF;
         // of this rollback is that nobody discovers a bad config hours later.
         // Only meaningful because the restore above is confirmed: otherwise
         // this would blame a pre-existing fault for a file this call left behind.
-        $after = self::validateApache();
+        if ($srv === 'nginx') { $after = self::validateNginx(); } else { $after = self::validateApache(); }
         if ($after['ran'] && !$after['ok']) {
             $err .= ' | WARNING: the restored config does not validate either,'
-                  . ' so Apache may already have been unable to restart before'
+                  . ' so ' . $srv . ' may already have been unable to restart before'
                   . ' this change: ' . $after['output'];
         }
         /* Read off the restore result, not written as a literal true, even
@@ -2120,11 +2194,687 @@ CONF;
         return false;
     }
 
+    // ── nginx (SERV-143) ─────────────────────────────────────────────────────
+    //
+    // A server running nginx without Apache had no WAF: everything above looks
+    // for Apache, and the panel said "it needs Apache". ModSecurity 3 with the
+    // nginx connector runs the same rules. On AlmaLinux and Rocky nothing
+    // packages the connector, so backend/install/nginx-waf.sh builds it for the
+    // exact nginx installed and rebuilds it when nginx is updated, recording
+    // what happened in state.json. Everything here READS that file and the
+    // files nginx loads; none of it assumes the build worked.
+
+    /**
+     * Tests only: which server to act for. The nginx path has to be exercised
+     * on a test box that also runs Apache, where server() would answer
+     * 'apache'; root-prefixing (setRoot) cannot help there, because the real
+     * nginx binary and /etc/nginx are what is being tested.
+     */
+    private static ?string $serverOverride = null;
+    public static function setServer(?string $s): void { self::$serverOverride = $s; }
+
+    /** Where the build script records the module's state. */
+    public static function nginxStatePath(): string
+    {
+        return self::confDir() . '/nginx/state.json';
+    }
+
+    /** The build script, as installed. */
+    public static function nginxScript(): string
+    {
+        return dirname(__DIR__) . '/install/nginx-waf.sh';
+    }
+
+    /**
+     * 'apache', 'nginx' or null. Apache wins when both are present: on cPanel
+     * nginx is the caching proxy in front of Apache, and the rules run in
+     * Apache there, as before.
+     */
+    public static function server(): ?string
+    {
+        if (self::$serverOverride !== null) {
+            return self::$serverOverride === '' ? null : self::$serverOverride;
+        }
+        if (self::apachePresent()) { return 'apache'; }
+        return self::nginxBinary() !== null ? 'nginx' : null;
+    }
+
+    /** What the panel names as the engine, read from what is installed. */
+    private static function engineName(): ?string
+    {
+        $s = self::server();
+        if ($s === 'apache') { return 'ModSecurity 2 (Apache module)'; }
+        if ($s === 'nginx') {
+            $v = self::modsecVersion();
+            return 'ModSecurity ' . ($v ?? '3') . ' (nginx module)';
+        }
+        return null;
+    }
+
+    public static function nginxBinary(): ?string
+    {
+        foreach (['/usr/sbin/nginx', '/usr/local/sbin/nginx', '/usr/local/nginx/sbin/nginx'] as $b) {
+            if (is_file(self::$root . $b)) { return self::$root . $b; }
+        }
+        return null;
+    }
+
+    /**
+     * The module as state.json describes it, and whether nginx is actually
+     * told to load it.
+     *
+     * 'loaded' needs all three: the build said ok, the .so it names exists,
+     * and a load_module line naming it is in a file nginx reads. The guard
+     * that parks the WAF before nginx starts on a mismatched version empties
+     * that line -- so after an nginx update this goes false at once, and the
+     * panel stops saying "on" before anyone has to notice.
+     *
+     * @return array{state:string,reason:string,nginx_version:string,built_for:string,
+     *               source:string,module:string,libmodsecurity:string,loaded:bool,at:int}
+     */
+    public static function nginxModule(): array
+    {
+        $raw = @file_get_contents(self::nginxStatePath());
+        $j = is_string($raw) ? json_decode($raw, true) : null;
+        $j = is_array($j) ? $j : [];
+        $m = [];
+        foreach (['state', 'reason', 'nginx_version', 'built_for', 'source', 'module', 'libmodsecurity', 'json'] as $k) {
+            $m[$k] = isset($j[$k]) && is_scalar($j[$k]) ? (string) $j[$k] : '';
+        }
+        if ($m['state'] === '') { $m['state'] = 'none'; }
+        $m['at'] = (int) ($j['at'] ?? 0);
+
+        $so = $m['module'];
+        $loaded = $m['state'] === 'ok' && $so !== '' && is_file($so);
+        if ($loaded && $m['source'] !== 'packaged') {
+            $loaded = false;
+            foreach (self::nginxLoadFiles() as $lf) {
+                $body = is_readable($lf) ? (string) @file_get_contents($lf) : '';
+                if (preg_match('/^\s*load_module\s+' . preg_quote($so, '/') . '\s*;/m', $body)) {
+                    $loaded = true;
+                    break;
+                }
+            }
+        }
+        $m['loaded'] = $loaded;
+        return $m;
+    }
+
+    /** Every place the build script may put the load_module line. */
+    private static function nginxLoadFiles(): array
+    {
+        $r = (string) self::$root;
+        return [
+            $r . '/usr/share/nginx/modules/zz-serverscrub-modsecurity.conf',
+            $r . '/etc/nginx/modules-enabled/zz-serverscrub-modsecurity.conf',
+            self::confDir() . '/nginx/load-module.conf',
+        ];
+    }
+
+    /** Where custom rules live on nginx; our config Includes it. */
+    public static function nginxCustomRulesPath(): string
+    {
+        return self::confDir() . '/custom_rules.conf';
+    }
+
+    /**
+     * One more than rule 30116 allows. ModSecurity 3 stops adding fields at
+     * this limit and says nothing (Transaction::addArgument, 3.0.18), so a
+     * lower one -- it was 1000 -- hides every field after it from every rule.
+     */
+    const NGINX_ARGS_LIMIT = 25001;
+
+    /**
+     * Whether ModSecurity 2 as packaged for Apache gains from JIT (SERV-143
+     * decision 4). Measured on AlmaLinux 8, mod_security 2.9.6, SELinux
+     * enforcing, same CRS: 455 KB bodies took the same time with
+     * httpd_execmem off and on (14.8 s / 14.8 s, 26.4 s / 26.3 s), so the
+     * boolean changes nothing there and is not offered for Apache.
+     */
+    const APACHE_MODSEC_USES_JIT = false;
+
+    /**
+     * PCRE JIT and SELinux (SERV-143 decision, 18 Dec 2026).
+     *
+     * SELinux enforcing with httpd_execmem off (the EL default) refuses the
+     * executable memory JIT needs, silently -- no denial is logged -- and the
+     * WAF falls back to the PCRE interpreter. On AlmaLinux 8, nginx: a
+     * 147 KB page-builder save took 2.8 s instead of 0.08 s, 445 KB 25 s
+     * instead of 0.26 s, 1 MB over a minute, with the worker (and every
+     * connection on it) at full CPU. cPanel requires SELinux disabled, so
+     * cPanel never meets this.
+     *
+     * ServerScrub never flips the boolean by itself: it lets every web
+     * server process, PHP included, map writable+executable memory, which is
+     * the administrator's call. What is checked is the same either way: the
+     * first design read only 16 KB of a body without JIT, and anything after
+     * that much padding passed unread (Shakaal 4.42.1 #74). The slow OWASP
+     * rules now stand down past 16 KB of form data, as on Apache, which has
+     * no JIT at all; without JIT 16 KB of one long value cost 0.34 s.
+     *
+     * @return array{applies:bool,blocked:bool,allowed:bool,server:?string,
+     *               last_change:?array,message:string}
+     */
+    public static function regexJit(): array
+    {
+        $srv = self::server();
+        $r   = (string) self::$root;
+        $enf = trim((string) @file_get_contents($r . '/sys/fs/selinux/enforce'));
+        $b   = trim((string) @file_get_contents($r . '/sys/fs/selinux/booleans/httpd_execmem'));
+        $usesJit = $srv === 'nginx' || ($srv === 'apache' && self::APACHE_MODSEC_USES_JIT);
+        $applies = $usesJit && $enf === '1' && $b !== '';
+        $blocked = $applies && $b[0] === '0';
+        $chg = json_decode((string) Database::setting('waf_regex_jit_change', ''), true);
+        $name = $srv === 'nginx' ? 'nginx' : 'Apache';
+        $msg = '';
+        if ($blocked) {
+            $msg = 'WAF regex acceleration off (SELinux): httpd_execmem is off, so the WAF checks '
+                 . 'patterns without JIT, which is slower. Every request is checked in the same way '
+                 . 'either way. Allowing it relaxes SELinux '
+                 . 'for the web server (' . $name . ' and PHP may then use executable memory).';
+        }
+        return ['applies' => $applies, 'blocked' => $blocked, 'allowed' => $applies && !$blocked,
+                'server' => $srv,
+                'last_change' => is_array($chg) ? $chg : null, 'message' => $msg];
+    }
+
+    /** For WAFHealth: the regex-JIT warning, or ''. */
+    public static function regexJitWarning(): string
+    {
+        return self::regexJit()['message'];
+    }
+
+    /**
+     * The panel's one-click allow / undo. Only ever called from an admin's
+     * click; nothing else in ServerScrub changes this boolean. Logged with
+     * who and when, then the config is rewritten and the web server
+     * reloaded, which recompiles the patterns -- with JIT once it is allowed.
+     */
+    public static function setRegexJit(bool $allow, string $who): array
+    {
+        $st = self::regexJit();
+        if (!$st['applies']) {
+            return ['success' => false, 'error' => 'SELinux is not enforcing here (or the WAF engine '
+                  . 'does not use JIT), so there is nothing to allow or undo.'];
+        }
+        $want = $allow ? '1' : '0';
+        $res = self::sh('setsebool -P httpd_execmem ' . $want);
+        clearstatcache();
+        $now = self::regexJit();
+        if ($now['allowed'] !== $allow) {
+            return ['success' => false, 'error' => 'setsebool did not change httpd_execmem: '
+                  . trim((string) ($res['out'] ?? '')), 'jit' => $now];
+        }
+        $rec = ['allow' => $allow, 'who' => $who, 'at' => time()];
+        Database::setSetting('waf_regex_jit_change', (string) json_encode($rec));
+        Logger::warn('WAF regex JIT ' . ($allow ? 'ALLOWED (httpd_execmem on)' : 'undone (httpd_execmem off)')
+                     . ' by ' . $who);
+        $apply = self::reapplyConfig();
+        return ['success' => true, 'jit' => self::regexJit(), 'apply' => $apply,
+                'note' => $apply['applied'] ? null : ('The setting changed, but the WAF config was not '
+                          . 'rewritten: ' . (string) ($apply['message'] ?? '') . ' Until the web server '
+                          . 'is reloaded, patterns run as before.')];
+    }
+
+    /** The OWASP XSS rule ids (941100-941999) in this rule set, for nginx. @return int[] */
+    private static function crsXssIds(?string $crsDir): array
+    {
+        $ids = [];
+        foreach ($crsDir ? (glob($crsDir . '/rules/*941*.conf') ?: []) : [] as $f) {
+            if (preg_match_all('/\bid:\s*(941[1-9]\d{2})\b/', (string) @file_get_contents($f), $m)) {
+                foreach ($m[1] as $id) { $ids[(int) $id] = true; }
+            }
+        }
+        $ids = array_keys($ids);
+        sort($ids);
+        return $ids;
+    }
+
+    /**
+     * The error-page mark (setenv) taken off a rule text. It is read by the
+     * Apache config's <If>; nothing reads it in nginx, whose module is patched
+     * instead (nginx-waf.sh), and ModSecurity 3's setenv is setenv(3): it
+     * would mark the whole worker process, not the request.
+     */
+    private static function noDenyMark(string $s): string
+    {
+        return str_replace([' "setenv:SG_WAF_DENIED=1"', ',setenv:SG_WAF_DENIED=1', 'setenv:SG_WAF_DENIED=1,'], '', $s);
+    }
+
+    /**
+     * ServerScrub's own rules for ModSecurity 3, derived from the Apache
+     * config text, so the two cannot drift apart: nginx once had a second,
+     * hand-written copy, and it missed every fix of 4.42.1 (#71-#86).
+     *
+     * Changed, each because of how libmodsecurity 3.0.18 works (its source):
+     *  - 30101, 30102, 30139 left out, ctl:requestBodyLimit taken off: there
+     *    is no per-request body limit, and REQUEST_BODY is always kept. The
+     *    whole body is read, to 128 MB. An unknown ctl refuses the config.
+     *  - 30159 added: a form past the 10 MB text limit is not split into
+     *    fields at all, so it is refused (Apache reads its first 10 MB).
+     *  - 30158 added: JSON sent without a Content-Length is parsed too.
+     *    30141 needs the header.
+     *  - JSON fields are named json.<name>, not <name>: "content" becomes
+     *    json.content, and 30113's parameters are read under both names.
+     *  - ruleRemoveTargetById takes one id (a range is read as its first
+     *    number): the OWASP XSS rules are named one by one, or by tag when
+     *    their ids cannot be read. Ids cost less than tags on many fields.
+     *  - 30151's second link reads the field itself. MATCHED_VAR is the last
+     *    match only, so a second "content" could hide the first.
+     *
+     * @param int[] $xssIds
+     */
+    private static function nginxOwnRules(string $apache, array $xssIds): ?string
+    {
+        $end = strpos($apache, "    # -- end of ServerScrub's own rules --");
+        if ($end === false) { return null; }
+        $lines = [];
+        foreach (explode("\n", str_replace("\r\n", "\n", substr($apache, 0, $end))) as $l) {
+            $n = count($lines);
+            if ($n && substr($lines[$n - 1], -1) === '\\') { $lines[] = '    ' . trim($l); continue; }
+            if (preg_match('/^\s*Sec(?:Rule|Action)\s/', $l)) { $lines[] = trim($l); }
+        }
+        // One entry per rule: all its links, continuations included.
+        $rules = []; $open = false; $cur = [];
+        foreach ($lines as $l) {
+            $cur[] = ($open && strncmp($l, 'Sec', 3) === 0 ? '    ' : '') . $l;
+            if (substr($l, -1) === '\\') { continue; }
+            $open = (bool) preg_match('/[",]chain[",]/', $l);
+            if (!$open) { $rules[] = implode("\n", $cur); $cur = []; }
+        }
+        if ($cur) { return null; }
+
+        $xss = function (string $field) use ($xssIds): string {
+            if (!$xssIds) { return 'ctl:ruleRemoveTargetByTag=attack-xss;ARGS:' . $field; }
+            return implode(',', array_map(function (int $id) use ($field): string {
+                return 'ctl:ruleRemoveTargetById=' . $id . ';ARGS:' . $field;
+            }, $xssIds));
+        };
+        $capMp = self::inspectionLimits()['multipart_text'];
+        $out = [
+            'SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^application/(?:[\w.+-]*\+)?json" \\' . "\n"
+            . '    "id:30158,phase:1,pass,nolog,t:none,chain"' . "\n"
+            . '    SecRule &REQUEST_HEADERS:Content-Length "@eq 0" "ctl:requestBodyProcessor=JSON"',
+            'SecRule REQBODY_PROCESSOR "@streq URLENCODED" \\' . "\n"
+            . '    "id:30159,phase:2,deny,status:413,log,auditlog,t:none,ctl:auditLogParts=-I,skipAfter:SERVERSCRUB_PHASE2_END,chain,'
+            . 'msg:\'ServerScrub: a form body too large for the WAF to read (more than ' . $capMp . ' bytes)\'"' . "\n"
+            . '    SecRule REQUEST_BODY_LENGTH "@gt ' . $capMp . '" "t:none"',
+        ];
+        $seen = 0;
+        foreach ($rules as $r) {
+            $id = preg_match('/\bid:(\d+)/', $r, $m) ? $m[1] : '';
+            if (in_array($id, ['30101', '30102', '30139'], true)) { continue; }
+            $r = self::noDenyMark($r);
+            $r = preg_replace('/,ctl:requestBodyLimit=\d+/', '', $r);
+            // ModSecurity 3 refuses a chain link with no action list ("Expecting an action"):
+            // 30103's last link is bare once the deny mark is taken off, and nginx -t failed.
+            $r = preg_replace('/^(\s*SecRule \S+ "[^"]*")$/m', '$1 "t:none"', $r);
+            $r = str_replace('ctl:ruleRemoveTargetById=941000-941999;ARGS:content', $xss('json.content'), $r);
+            $r = str_replace('ctl:ruleRemoveTargetByTag=attack-xss;ARGS:actions', $xss('actions'), $r);
+            $r = preg_replace('/ARGS:content\b/', 'ARGS:json.content', $r);
+            if ($id === '30113') {
+                $r = preg_replace_callback('/^SecRule (\S+)/', function (array $m): string {
+                    return $m[0] . '|' . str_replace('ARGS:', 'ARGS:json.', $m[1]);
+                }, $r);
+            }
+            if ($id === '30151') {
+                $r = preg_replace('/SecRule MATCHED_VAR (.*) "t:none/', 'SecRule ARGS:json.content $1 "t:none,t:utf8toUnicode,t:urlDecodeUni,t:removeNulls', $r);
+            }
+            if (strncmp($id, '3011', 4) === 0) { $seen++; }
+            $out[] = $r;
+        }
+        return $seen >= 4 ? implode("\n", $out) . "\n" : null;
+    }
+
+    /** For WAFHealth: why the WAF is not running in nginx, or '' (also '' off nginx). */
+    public static function nginxProblem(): string
+    {
+        return self::server() === 'nginx' ? self::nginxNotAvailable() : '';
+    }
+
+    /**
+     * Why the WAF cannot run in this nginx right now, or '' when it can.
+     *
+     * The wording follows the spec: a module that WAS working and failed to
+     * rebuild after an nginx update is "WAF OFF: module rebuild failed", with
+     * the build's own reason; one that never built is "not available on this
+     * server". Neither ever reads as "on".
+     */
+    private static function nginxNotAvailable(): string
+    {
+        $r = (string) self::$root;
+        $conf = $r . '/etc/nginx/nginx.conf';
+        $body = is_readable($conf) ? (string) @file_get_contents($conf) : '';
+        if (!is_dir($r . '/etc/nginx/conf.d')
+            || !preg_match('#^\s*include\s+(?:/etc/nginx/)?conf\.d/\*\.conf\s*;#m', $body)) {
+            return 'The WAF is not available on this server: nginx.conf does not include '
+                 . '/etc/nginx/conf.d/*.conf inside http {}, which is where ServerScrub puts the '
+                 . 'WAF switch. nginx was not changed.';
+        }
+
+        $m = self::nginxModule();
+        if ($m['loaded']) { return ''; }
+
+        $reason = $m['reason'] !== '' ? $m['reason'] : 'no reason was recorded';
+        $script = self::nginxScript();
+        switch ($m['state']) {
+            case 'failed':
+                if ($m['built_for'] !== '') {
+                    return 'WAF OFF: module rebuild failed: ' . $reason . '. nginx '
+                         . ($m['nginx_version'] ?: '') . ' is serving without the WAF. Run `bash '
+                         . $script . ' build` to try again.';
+                }
+                return 'The WAF is not available on this server: the ModSecurity module for nginx '
+                     . 'could not be built: ' . $reason . '. Run `bash ' . $script . ' build` to try again.';
+            case 'rebuild_pending':
+                return 'WAF OFF: ' . $reason . '.';
+            case 'building':
+                return $m['built_for'] !== ''
+                    ? 'WAF OFF: module rebuild in progress for nginx ' . $m['nginx_version']
+                      . ' (up to 15 minutes).'
+                    : 'The WAF is not available yet: the ModSecurity module for nginx '
+                      . $m['nginx_version'] . ' is being built (up to 15 minutes).';
+            case 'ok':
+                return 'WAF OFF: the ModSecurity module is built but nginx is not told to load it '
+                     . '(its load_module line is missing). Run `bash ' . $script . ' build` to restore it.';
+            case 'not_loaded':
+            case 'disabled':
+            case 'removed':
+                return 'WAF OFF: ' . $reason . '.';
+        }
+        return 'The WAF is not available on this server: the ModSecurity module for nginx is not '
+             . 'installed. Run `bash ' . $script . ' build` (it builds for the nginx installed, '
+             . 'at most 15 minutes).';
+    }
+
+    /**
+     * Our config for ModSecurity 3 in nginx.
+     *
+     * Same rules, same ids, same modes as the Apache config, and written to
+     * the SAME file, so currentMode(), the audit-log path and the exclusion
+     * re-apply read it unchanged. What differs is what libmodsecurity and
+     * nginx accept: no <IfModule>, <LocationMatch> or <If> (Apache syntax,
+     * which libmodsecurity refuses), Include rather than IncludeOptional, and
+     * the audit log under /var/log/nginx, the one log directory SELinux lets
+     * nginx write to on EL. The rules themselves come from the Apache text
+     * ($apache) through nginxOwnRules(), never from a second copy.
+     *
+     * The include in conf.d is the switch: "modsecurity on" plus the rules
+     * file. The guard in nginx-waf.sh moves it aside when the module is
+     * parked, because the directive is unknown to an nginx without the module.
+     */
+    private static function writeNginxConfig(string $mode, ?string $crsDir, string $scan, string $excl, string $apache): array
+    {
+        $conf = self::confDir() . '/serverscrub-waf.conf';
+        /* libmodsecurity opens the per-address collection with setuid, not
+         * initcol:user= (ModSecurity 2's form), and refuses the whole file
+         * otherwise: "Something wrong with initcol: collection must be `ip',
+         * `global' or `resource'" (nginx -t on AlmaLinux 8, 18 Dec 2026).
+         * Same key, same counters, same rule ids. */
+        $scan = self::noDenyMark(str_replace('initcol:user=', 'setuid:', $scan));
+        $own = self::nginxOwnRules($apache, self::crsXssIds($crsDir));
+        if ($own === null) {
+            return ['success' => false, 'error' => 'Could not derive the nginx rules from ServerScrub\'s own rule set, '
+                  . 'so the config was not written.'];
+        }
+        $parts = preg_match('/^\s*SecAuditLogParts\s+([A-Z]+)\s*$/m', $apache, $pm) ? $pm[1] : 'ABFHZ';
+        $rules = '';
+        if ($crsDir) {
+            $rules = 'Include ' . $crsDir . "/crs-setup.conf\n"
+                   . 'Include ' . $crsDir . "/rules/*.conf\n";
+        }
+        /* Custom rules (WAF::addCustomRule) are Included after everything
+         * else. The file must exist: libmodsecurity's Include of a missing
+         * file is an error, and nginx -t would refuse the whole config. */
+        $custom = self::nginxCustomRulesPath();
+        if (!is_file($custom)
+            && @file_put_contents($custom, "# ServerScrub custom WAF rules (added from the dashboard).\n") === false) {
+            return ['success' => false, 'error' => 'Could not create ' . $custom];
+        }
+        $rules .= 'Include ' . $custom . "\n";
+
+        $capMp = self::inspectionLimits()['multipart_text'];
+        $jitTag = self::regexJit()['blocked'] ? 'blocked' : 'available';
+        $argsLimit = self::NGINX_ARGS_LIMIT;
+        $body = <<<CONF
+# ServerScrub — WAF configuration (ModSecurity 3, nginx)
+# Generated automatically. Change the mode from the dashboard, not here:
+# edits are overwritten whenever the mode is changed.
+
+SecRuleEngine {$mode}
+SecRequestBodyAccess On
+SecResponseBodyAccess Off
+
+# The regex match limit ModSecurity 2 on Apache has built in (1500).
+# ModSecurity 3 has none unless it is set: a 147 KB page-builder save took 20 s
+# and a 400 KB one more than 60 s, with the nginx worker -- and every
+# connection on it -- stuck at full CPU (AlmaLinux 8, 18 Dec 2026).
+SecPcreMatchLimit 1500
+SecPcreMatchLimitRecursion 1500
+
+# The whole body is read, as on Apache. An earlier version read the first
+# 128 KB (16 KB while SELinux denies regex JIT), and a payload behind that much
+# padding passed every rule. What bounds the time now is the Apache design:
+# past 16 KB of form data the OWASP attack rules stand down for ServerScrub's
+# own linear ones. nginx's own limit is raised to match in
+# zz-serverscrub-limits.conf. regex-jit: {$jitTag}
+SecRequestBodyLimit 134217728
+SecRequestBodyNoFilesLimit {$capMp}
+SecRequestBodyLimitAction ProcessPartial
+# ModSecurity 3 leaves fields past this limit unread, without a word. One more
+# than rule 30116 allows, so such a request is refused, not passed unread.
+SecArgumentsLimit {$argsLimit}
+
+SecAuditEngine RelevantOnly
+SecAuditLogRelevantStatus "^(?:5|4(?!04))"
+SecAuditLogParts {$parts}
+SecAuditLogType Serial
+SecAuditLog /var/log/nginx/modsec_audit.log
+
+# ServerScrub's own rules: the Apache config's, by the same ids, written for
+# ModSecurity 3 by WAFInstaller::nginxOwnRules(). The reasons are in
+# writeConfig(). No path is exempt: nginx serves no panel under /serverscrub.
+{$own}
+
+{$scan}
+{$rules}{$excl}
+SecMarker SERVERSCRUB_PHASE2_END
+CONF;
+        if (@file_put_contents($conf, $body) === false) {
+            return ['success' => false, 'error' => 'Could not write ' . $conf];
+        }
+        @chmod($conf, 0644);
+
+        $inc = self::includePath();
+        if ($inc === null) {
+            return ['success' => false, 'error' => 'Could not locate /etc/nginx/conf.d'];
+        }
+        $switch = "# ServerScrub WAF (managed). Parked by nginx-waf.sh when the module is not loaded.\n"
+                . "modsecurity on;\n"
+                . "modsecurity_rules_file {$conf};\n";
+        if (@file_put_contents($inc, $switch) === false) {
+            return ['success' => false, 'error' => 'Could not write ' . $inc];
+        }
+        @chmod($inc, 0644);
+        Database::setSetting('waf_include_path', $inc);
+
+        $lim = self::writeNginxBodyLimit();
+        if (!$lim['success']) { return $lim; }
+        return ['success' => true, 'body_limit' => $lim['note']];
+    }
+
+    /** ModSecurity's SecRequestBodyLimit, as nginx writes it: 128 MB, as on Apache. */
+    const NGINX_BODY_LIMIT = '128m';
+
+    public static function nginxLimitsPath(): string
+    {
+        return (string) self::$root . '/etc/nginx/conf.d/zz-serverscrub-limits.conf';
+    }
+
+    /**
+     * nginx's request-body ceiling, raised to the WAF's.
+     *
+     * nginx refuses any body over client_max_body_size with 413 BEFORE
+     * ModSecurity sees it, and its default is 1 MB. On Apache the ceiling is
+     * the WAF's own 128 MB (the Apache config explains why: page-builder
+     * saves and media uploads). Left at 1 MB, enabling the WAF on nginx looked
+     * like it broke Elementor and WooCommerce uploads -- it was nginx.
+     *
+     * Only the http-level DEFAULT is set: a server or location that sets its
+     * own keeps it. And if the operator already set one at http level, theirs
+     * stays and ours is not written -- a second one in the same block is
+     * "directive is duplicate", which nginx -t refuses.
+     *
+     * In its own file, not in the WAF switch: the start guard parks the
+     * switch after an nginx update, and that must not shrink uploads to 1 MB.
+     *
+     * @return array{success:bool,note:string,error?:string}
+     */
+    private static function writeNginxBodyLimit(): array
+    {
+        $path  = self::nginxLimitsPath();
+        $other = self::nginxHttpBodyLimitElsewhere(basename($path));
+        if ($other !== null) {
+            if (is_file($path)) { @unlink($path); }
+            return ['success' => true,
+                    'note' => 'client_max_body_size is already set at http level (' . $other
+                            . '); it was left as the operator set it'];
+        }
+        $body = "# ServerScrub WAF (managed): nginx's default request-body limit raised to the WAF's\n"
+              . "# (SecRequestBodyLimit, as on Apache). Servers and locations that set their own keep it.\n"
+              . 'client_max_body_size ' . self::NGINX_BODY_LIMIT . ";\n";
+        if (@file_put_contents($path, $body) === false) {
+            return ['success' => false, 'note' => '', 'error' => 'Could not write ' . $path];
+        }
+        @chmod($path, 0644);
+        return ['success' => true, 'note' => 'client_max_body_size ' . self::NGINX_BODY_LIMIT . ' (http default)'];
+    }
+
+    /**
+     * Where client_max_body_size is already set in nginx's http block, as
+     * "file: value", or null. Reads nginx.conf and the files it includes at
+     * http level (conf.d), tracking braces so a server or location setting is
+     * not mistaken for an http one. Bounded: 200 files, 1 MB each.
+     */
+    public static function nginxHttpBodyLimitElsewhere(string $skipBase = ''): ?string
+    {
+        $r = (string) self::$root;
+        $read = function (string $f): string {
+            return (is_file($f) && filesize($f) <= 1048576) ? (string) @file_get_contents($f) : '';
+        };
+        $files = 0;
+        $scan = null;
+        $scan = function (string $file, array $stack) use (&$scan, &$files, $read, $r, $skipBase): ?string {
+            if (++$files > 200 || basename($file) === $skipBase) { return null; }
+            $src = preg_replace('/#[^\n]*/', '', $read($file));
+            $tok = preg_split('/([{};])/', (string) $src, -1, PREG_SPLIT_DELIM_CAPTURE);
+            $stmt = '';
+            foreach ($tok as $t) {
+                if ($t === '{') {
+                    $stack[] = strtolower((string) strtok(trim($stmt), " \t\n"));
+                    $stmt = '';
+                } elseif ($t === '}') {
+                    array_pop($stack);
+                    $stmt = '';
+                } elseif ($t === ';') {
+                    $words = preg_split('/\s+/', trim($stmt));
+                    $stmt = '';
+                    $name = strtolower($words[0] ?? '');
+                    if ($stack === ['http'] && $name === 'client_max_body_size') {
+                        return basename($file) . ': ' . ($words[1] ?? '?');
+                    }
+                    if ($name === 'include' && isset($words[1]) && ($stack === ['http'] || $stack === [])) {
+                        $g = $words[1][0] === '/' ? $words[1] : '/etc/nginx/' . $words[1];
+                        foreach (glob($r . $g) ?: [] as $inc) {
+                            $hit = $scan($inc, $stack);
+                            if ($hit !== null) { return $hit; }
+                        }
+                    }
+                } else {
+                    $stmt .= $t;
+                }
+            }
+            return null;
+        };
+        return $scan($r . '/etc/nginx/nginx.conf', []);
+    }
+
+    /**
+     * The syntax check on nginx: `nginx -t`, which also loads the module and
+     * parses every rule file through libmodsecurity. Same three outcomes as
+     * validateApache(), which the Apache path still calls by name.
+     *
+     * @return array{ok:bool,ran:bool,binary:?string,output:string}
+     */
+    public static function validateNginx(): array
+    {
+        $bin = self::nginxBinary() ?? 'nginx';
+        $r   = self::sh(escapeshellarg($bin) . ' -t');
+        $out = trim($r['out']);
+        if ($r['code'] === 127 || preg_match('/(No such file or directory|command not found)$/i', $out)) {
+            return ['ok' => false, 'ran' => false, 'binary' => null,
+                    'output' => 'Could not run nginx -t on this server'];
+        }
+        return ['ok' => $r['code'] === 0, 'ran' => true, 'binary' => $bin,
+                'output' => $out === ''
+                    ? ($r['code'] === 0 ? 'syntax is ok' : 'nginx -t exited ' . $r['code'] . ' without saying why')
+                    : implode("\n", array_slice(explode("\n", $out), -5))];
+    }
+
+    /**
+     * Reload whichever server runs the rules; true only if it took.
+     *
+     * On nginx a reload is a signal. `systemctl reload nginx` succeeds once
+     * the HUP is delivered, and a master that then refuses the new
+     * configuration logs [emerg] and carries on with the old one. On the test
+     * box that is exactly what happened (a co-hosted server block on a port
+     * SELinux forbids): every command said yes and the WAF was not loaded.
+     * So the answer is read back: a successful reload starts NEW workers, a
+     * refused one leaves the same ones. With no master running there is
+     * nothing to ask, and the command's own answer is all there is.
+     */
+    public static function reloadServer(): bool
+    {
+        if (self::server() !== 'nginx') { return self::reloadApache(); }
+        $master = self::nginxMaster();
+        $before = $master > 0 ? self::nginxWorkers($master) : [];
+        $sent = false;
+        foreach (['systemctl reload nginx', escapeshellarg(self::nginxBinary() ?? 'nginx') . ' -s reload'] as $cmd) {
+            if (self::sh($cmd)['code'] === 0) { $sent = true; break; }
+        }
+        if (!$sent) {
+            Logger::warn('Could not reload nginx: no reload command on this host succeeded');
+            return false;
+        }
+        if ($master <= 0 || $before === []) { return true; }
+        for ($i = 0; $i < 20; $i++) {           // up to 5 s
+            usleep(250000);
+            $m = self::nginxMaster();
+            if ($m <= 0) { continue; }
+            if (array_diff(self::nginxWorkers($m), $before) !== []) { return true; }
+        }
+        Logger::warn('nginx was signalled to reload but started no new workers: it refused the configuration');
+        return false;
+    }
+
+    private static function nginxMaster(): int
+    {
+        $p = (string) self::$root . '/run/nginx.pid';
+        return is_readable($p) ? (int) trim((string) @file_get_contents($p)) : 0;
+    }
+
+    /** @return string[] worker pids of the master */
+    private static function nginxWorkers(int $master): array
+    {
+        $r = self::sh('pgrep -P ' . $master);
+        return array_values(array_filter(array_map('trim', explode("\n", $r['out'])), 'ctype_digit'));
+    }
+
     /** Remove everything we installed. Used by the uninstaller. */
     public static function remove(): void
     {
         self::disableConfig();
         @unlink(self::confDir() . '/serverscrub-waf.conf');
-        self::reloadApache();
+        self::reloadServer();
     }
 }

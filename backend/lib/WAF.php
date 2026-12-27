@@ -598,6 +598,7 @@ class WAF {
             '/var/log/apache2/modsec_audit.log',        // EasyApache 4 (cPanel)
             '/usr/local/apache/logs/modsec_audit.log',  // older cPanel
             '/var/log/httpd/modsec_audit.log',          // RHEL-family httpd
+            '/var/log/nginx/modsec_audit.log',          // nginx, ModSecurity 3 (SERV-143)
             MODSEC_AUDIT,                               // our own config / Debian
             '/var/log/modsec/modsec_audit.log',
         ]), function ($p) { return is_string($p) && trim($p) !== ''; })));
@@ -793,13 +794,19 @@ class WAF {
                     $count++;
                 }
                 $entry = [];
-            } elseif (preg_match('/Message: (.+)/', $line, $m)) {
+            } elseif (preg_match('/Message: (.+)/', $line, $m)
+                      // ModSecurity 3 (nginx, SERV-143) writes section H as
+                      // "ModSecurity: Warning. ..." with no "Message:" in
+                      // front, so without this every nginx event was read as
+                      // having no rule and no action. Anchored: ModSecurity
+                      // 2's "Apache-Error: ... ModSecurity: ..." is not one.
+                      || preg_match('/^ModSecurity: (.+)/', $line, $m)) {
                 preg_match('/\[id "(\d+)"\]/', $m[1], $idM);
                 preg_match('/\[msg "([^"]+)"\]/', $m[1], $msgM);
                 preg_match('/\[severity "(\w+)"\]/', $m[1], $sevM);
                 $entry['rule_id']  = $idM[1]  ?? '';
                 $entry['rule_msg'] = $msgM[1] ?? '';
-                $entry['severity'] = strtolower($sevM[1] ?? 'medium');
+                $entry['severity'] = self::severityName($sevM[1] ?? 'medium');
 
                 // The disruptive action is in the Message line's own preamble:
                 // "Access denied with code 403", "Warning." and so on. One
@@ -904,6 +911,18 @@ class WAF {
         // "Warning." is ModSecurity's word for "matched, allowed through".
         if (preg_match('/\bWarning\b|\bPattern match\b|\bMatched\b/i', $msg)) { return 'detected'; }
         return 'unknown';
+    }
+
+    /**
+     * The severity as a word. ModSecurity 2 writes [severity "CRITICAL"];
+     * ModSecurity 3 writes the syslog number, [severity "2"], which was
+     * stored as the severity "2" and matched no filter on the events page.
+     */
+    public static function severityName(string $raw): string
+    {
+        $names = ['emergency', 'alert', 'critical', 'error', 'warning', 'notice', 'info', 'debug'];
+        if (ctype_digit($raw) && (int) $raw < count($names)) { return $names[(int) $raw]; }
+        return strtolower($raw);
     }
 
     /** Rank of certainty that the request was stopped. */
@@ -1160,7 +1179,14 @@ class WAF {
 
     public static function customRulesPath(): string
     {
-        return self::$customRulesPath ?? MODSEC_CONF . '/serverscrub/custom_rules.conf';
+        if (self::$customRulesPath !== null) { return self::$customRulesPath; }
+        /* On nginx (SERV-143) the Apache vendor folder is read by nothing:
+         * the rules file sits beside our own config, which Includes it, so
+         * nginx -t checks a new rule together with everything else. */
+        if (WAFInstaller::server() === 'nginx') {
+            return WAFInstaller::nginxCustomRulesPath();
+        }
+        return MODSEC_CONF . '/serverscrub/custom_rules.conf';
     }
 
     /**
@@ -1322,13 +1348,17 @@ class WAF {
         @chmod($confPath, 0644);
 
         // -- Validate BEFORE anything reloads --------------------------------
-        $v = WAFInstaller::validateApache();
+        // nginx (SERV-143): nginx -t loads the module and parses this file
+        // through libmodsecurity, because our config Includes it.
+        $ngx = WAFInstaller::server() === 'nginx';
+        $srv = $ngx ? 'nginx' : 'Apache';
+        if ($ngx) { $v = WAFInstaller::validateNginx(); } else { $v = WAFInstaller::validateApache(); }
         if (!$v['ok']) {
             $rb   = WAFInstaller::restoreConfig($snap);
             $why  = $v['ran']
-                ? 'Apache rejected the rule: ' . $v['output']
-                : 'No Apache syntax check could be run on this server, so the rule was not '
-                  . 'applied -- Apache has said nothing about it either way: ' . $v['output'];
+                ? $srv . ' rejected the rule: ' . $v['output']
+                : 'No ' . $srv . ' syntax check could be run on this server, so the rule was not '
+                  . 'applied -- ' . $srv . ' has said nothing about it either way: ' . $v['output'];
             $note = $rb['ok']
                 ? ' The file was put back exactly as it was and nothing was reloaded.'
                 : ' ' . $this->restoreFailed($confPath);
@@ -1336,7 +1366,15 @@ class WAF {
             return ['success' => false, 'rolled_back' => $rb['ok'], 'error' => $why . $note];
         }
 
-        $reloaded = WAFInstaller::reloadApache();
+        if ($ngx) {
+            // Live only if nginx took the reload AND our config, which
+            // Includes this file, is switched on. A rule in a file nothing
+            // loads is not filtering anything.
+            $reloaded = WAFInstaller::reloadServer() && WAFInstaller::nginxProblem() === ''
+                        && WAFInstaller::currentMode() !== 'unknown';
+        } else {
+            $reloaded = WAFInstaller::reloadApache();
+        }
         Logger::info('Custom WAF rule ' . $n . ' added (' . $action . ') and validated with '
                      . (string) $v['binary']);
 
@@ -1351,8 +1389,14 @@ class WAF {
                 'live'         => $reloaded,
                 'note'         => $reloaded
                     ? null
-                    : 'The rule is valid and saved, but Apache could not be reloaded, so it is '
-                      . 'not filtering requests yet. It will take effect at the next reload.'];
+                    : ($ngx
+                        ? 'The rule is valid and saved, but it is not filtering requests yet: '
+                          . (WAFInstaller::nginxProblem() !== '' ? WAFInstaller::nginxProblem()
+                             : (WAFInstaller::currentMode() === 'unknown'
+                                ? 'the WAF is not set up on this server yet.'
+                                : 'nginx did not take the reload.'))
+                        : 'The rule is valid and saved, but Apache could not be reloaded, so it is '
+                          . 'not filtering requests yet. It will take effect at the next reload.')];
     }
 
     /**

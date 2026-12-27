@@ -77,6 +77,23 @@ class ProxyRanges
         return null;
     }
 
+    /** Do these two ranges (or addresses) share an address? */
+    public static function overlap(string $a, string $b): bool
+    {
+        return self::inRange(explode('/', $a, 2)[0], $b) || self::inRange(explode('/', $b, 2)[0], $a);
+    }
+
+    /** The proxy whose ranges overlap this one, or null (range blocks, SERV-183). */
+    public static function rangeName(string $cidr): ?string
+    {
+        foreach (self::providers() as $name => $ranges) {
+            foreach ($ranges as $r) {
+                if (self::overlap($r, $cidr)) { return $name; }
+            }
+        }
+        return null;
+    }
+
     /** True when the address belongs to any known shared proxy. */
     public static function isProxy(string $ip): bool
     {

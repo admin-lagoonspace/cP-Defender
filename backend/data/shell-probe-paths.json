@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "about": "SERV-217: paths that only web-shell hunters ask for. Exact file names (any folder) and path patterns, matched against the lower-cased path without its query. Shipped with the definitions; a site that really serves one of these files is left out for that site.",
+  "names": [
+    "wp_filemanager.php", "wso.php", "wso2.php", "wso25.php", "alfa.php", "alfanew.php", "alfa-rex.php",
+    "alfacgiapi.php", "c99.php", "r57.php", "b374k.php", "shell.php", "sh3ll.php", "cmd.php", "up.php",
+    "uploader.php", "marijuana.php", "indoxploit.php", "priv8.php", "gel4y.php", "mini.php", "minishell.php",
+    "bypass.php", "xleet.php", "0x.php", "tinyfilemanager.php", "wp-shell.php"
+  ],
+  "patterns": [
+    "#^/(?:[^/]+/)*[a-z0-9]{1,40}_hello_world\\.php$#",
+    "#^/\\d{1,6}\\.php$#",
+    "#^/(?:[^/]+/)*(?:alfa|wso|c99|r57|b374k|indoxploit|marijuana)[a-z0-9_-]{0,20}\\.php$#"
+  ]
+}

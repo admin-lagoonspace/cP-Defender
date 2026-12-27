@@ -45,6 +45,8 @@ declare(strict_types=1);
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/MailGuard.php';
 require_once __DIR__ . '/MailShieldStore.php';
+require_once __DIR__ . '/MailServer.php';
+require_once __DIR__ . '/Postfix.php';
 
 class MailQueue
 {
@@ -88,6 +90,7 @@ class MailQueue
     {
         static $cache = null;
         if ($cache !== null) { return $cache; }
+        if (MailServer::isPostfix()) { return $cache = Postfix::localDomains(); }
         $cache = [];
         foreach (['/etc/localdomains', '/etc/exim/localdomains'] as $f) {
             if (!@is_file($f) || !@is_readable($f)) { continue; }
@@ -129,14 +132,22 @@ class MailQueue
             }
         }
 
+        if (MailServer::isPostfix()) {
+            // At most Postfix::MAX_LIST (10,000) messages per build.
+            $snap = Postfix::queue();
+            foreach ($snap['messages'] as &$m) { $m['direction'] = self::directionOf($m['recipients']); }
+            unset($m);
+        } else {
+        $na = MailServer::unsupported();
         $bin = self::eximBin();
-        if ($bin === null) {
+        if ($bin === null || $na !== '') {
             return ['messages' => [], 'total' => 0, 'built_at' => time(),
-                    'truncated' => false, 'error' => 'exim not found'];
+                    'truncated' => false, 'error' => $na !== '' ? 'Mail queue ' . $na : 'exim not found'];
         }
 
         $out = (string) @shell_exec('nice -n 19 ' . escapeshellarg($bin) . ' -bp 2>/dev/null');
         $snap = self::parseQueue($out);
+        }
         $snap['built_at'] = time();
 
         // Best effort: a queue we cannot cache still works, just slower.
@@ -428,6 +439,7 @@ class MailQueue
         if (!MailGuard::isMessageId($id)) {
             return ['success' => false, 'error' => 'Not a valid message id'];
         }
+        if (MailServer::isPostfix()) { return Postfix::grepLog($id, $timeout); }
         $bin = self::exigrepBin();
         if ($bin === null) {
             return ['success' => false, 'error' => 'exigrep not found'];
@@ -459,6 +471,7 @@ class MailQueue
     /** Queue depth without parsing it. */
     public static function count(): int
     {
+        if (MailServer::isPostfix()) { return max(0, Postfix::depth()); }
         $bin = self::eximBin();
         if ($bin === null) { return 0; }
         $o = (string) @shell_exec('nice -n 19 ' . escapeshellarg($bin) . ' -bpc 2>/dev/null');
@@ -556,7 +569,8 @@ class MailQueue
         // Frozen by Mail Shield and waiting to move into its quarantine store
         // (SERV-115 req 22). Quarantined mail is kept for its retention
         // period, never pruned as stale queue.
-        $shield = array_flip(MailShieldStore::pendingIds());
+        // On Postfix the quarantine itself stays on the hold queue (SERV-144).
+        $shield = array_flip(MailShieldStore::pendingIds()) + array_flip(MailShieldStore::keptOnPostfix());
         foreach (($snap['messages'] ?? []) as $m) {
             $out['examined']++;
             if (isset($shield[(string) ($m['id'] ?? '')])) { continue; }
@@ -584,8 +598,8 @@ class MailQueue
                 'severity'    => 'low',
                 'description' => sprintf(
                     '%d queued message(s) older than %d hours were deleted '
-                  . 'automatically. Exim would have retried these until their '
-                  . 'retry data expired; they are not deliverable.%s',
+                  . 'automatically. ' . MailServer::detect()['label'] . ' would have retried these until they '
+                  . 'expired; they are not deliverable.%s',
                     $out['deleted'], $hours,
                     $out['capped'] ? ' The per-run cap was reached, so more remain.' : ''),
             ]);

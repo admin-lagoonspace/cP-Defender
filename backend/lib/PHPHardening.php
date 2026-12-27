@@ -8,6 +8,7 @@
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/UserReport.php';
 require_once __DIR__ . '/AccountFiles.php';
+require_once __DIR__ . '/SiteInventory.php';
 
 /**
  * ServerScrub — PHP Hardening Module
@@ -65,7 +66,22 @@ class PHPHardening {
     // ── Recommendations ───────────────────────────────────────────────────────
 
     public function getRecommendations(): array {
-        $current = $this->getCurrentSettings();
+        $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ||
+                   (!empty($_SERVER['SERVER_PORT']) && (int)$_SERVER['SERVER_PORT'] === 443);
+        return $this->recommendationsFor($this->getCurrentSettings(), $isHttps);
+    }
+
+    /**
+     * The advice for any set of values: the server's php.ini here, and one
+     * PHP-FPM pool's effective values on plain Linux (SERV-140), so a pool is
+     * judged exactly as a cPanel server is. Missing keys count as empty.
+     */
+    public function recommendationsFor(array $current, bool $isHttps = false): array {
+        foreach (['expose_php', 'display_errors', 'display_startup_errors', 'log_errors', 'allow_url_fopen',
+                  'allow_url_include', 'session.cookie_httponly', 'session.cookie_secure', 'session.use_strict_mode',
+                  'disable_functions', 'open_basedir'] as $k) {
+            $current[$k] = (string) ($current[$k] ?? '');
+        }
         $recs    = [];
 
         // expose_php
@@ -132,8 +148,6 @@ class PHPHardening {
         }
 
         // session.cookie_secure — recommend only when on HTTPS
-        $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ||
-                   (!empty($_SERVER['SERVER_PORT']) && (int)$_SERVER['SERVER_PORT'] === 443);
         if ($isHttps && $current['session.cookie_secure'] !== '1') {
             $recs[] = $this->rec(
                 'session.cookie_secure', $current['session.cookie_secure'], '1', 'medium',
@@ -271,13 +285,8 @@ class PHPHardening {
                     $user   = $m[2];
                     $domain = $m[1];
 
-                    // Read php version from /var/cpanel/users/$user
-                    $phpVersion = 'system';
-                    $userFile   = "/var/cpanel/users/$user";
-                    $uf         = @file_get_contents($userFile);
-                    if ($uf && preg_match('/PHPVERSION=(.+)/', $uf, $pv)) {
-                        $phpVersion = trim($pv[1]);
-                    }
+                    // The account's PHP version (SiteInventory: PHPVERSION=).
+                    $phpVersion = SiteInventory::phpFor($user) ?? 'system';
 
                     $accounts[] = [
                         'user'        => $user,
@@ -286,6 +295,15 @@ class PHPHardening {
                         'home'        => "/home/$user",
                     ];
                 }
+            }
+        }
+
+        // Plain Linux (SERV-137): no WHM and no trueuserdomains; the owners
+        // of the web server's sites are the accounts.
+        if (!$accounts && SiteInventory::source() === 'vhosts') {
+            foreach (SiteInventory::accounts() as $user => $home) {
+                $accounts[] = ['user' => $user, 'domain' => (string) (SiteInventory::domainsFor($user)[0] ?? ''),
+                               'php_version' => SiteInventory::phpFor($user) ?? 'system', 'home' => $home];
             }
         }
 

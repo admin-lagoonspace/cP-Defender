@@ -266,7 +266,9 @@ class Firewall {
     }
 
     public function unblockIP(string $ip): array {
-        $this->validateIP($ip);
+        // A range block (SERV-183) is released here too, by expireBlocks().
+        $isRange = self::validRange($ip) !== null;
+        if (!$isRange) { $this->validateIP($ip); }
 
         // The operator's Unblock lifts a web-server block the same way.
         if (VisitorBlock::remove($ip)) {
@@ -283,10 +285,26 @@ class Firewall {
         require_once __DIR__ . '/FirewallEngine.php';
         $res  = FirewallEngine::unblock($ip);
         $out  = [$res['output'] ?? ''];
-        $code = ($res['success'] ?? false) ? 0 : 1;
+        // CSF answers 0 whatever happened, so the deny list is what counts. A
+        // range is always read back: it holds out 256 addresses, and this said
+        // "unblocked" and forgot the row even when the firewall kept the rule.
+        $savedLeft = $isRange && empty($res['success']) && FirewallEngine::detect() === 'firewalld';
+        if ($savedLeft || (($isRange || empty($res['success'])) && in_array($ip, FirewallEngine::listBlocked(), true))) {
+            $why = trim((string) ($res['error'] ?? '')) ?: trim((string) ($res['output'] ?? '')) ?: 'no reason given';
+            Logger::error("Firewall: {$ip} is still blocked: {$why}");
+            return ['success' => false, 'error' => $ip . ' is still in the firewall\'s deny list: ' . $why];
+        }
 
+        if ($isRange) {
+            // Released before its time, by a person: the guard leaves it alone
+            // for a day instead of blocking it again a minute later.
+            try {
+                Database::query("UPDATE wpl_blocks SET status = 'released', until = ? WHERE ip = ? AND status IN ('blocked', 'unconfirmed')
+                                  AND until > CAST(? AS INTEGER)", [time(), $ip, time()]);
+            } catch (Throwable $e) { /* the guard never ran: no table */ }
+        }
         Database::query("DELETE FROM blocked_ips WHERE ip_address = ?", [$ip]);
-        $this->logEvent('unblock_ip', "Unblocked IP $ip");
+        $this->logEvent('unblock_ip', 'Unblocked ' . ($isRange ? 'range ' : 'IP ') . $ip);
         return ['success' => true, 'output' => implode("\n", $out)];
     }
 
@@ -892,6 +910,79 @@ class Firewall {
      * scheduled task mid-run. Throwing lets the router decide the status code
      * and keeps every caller's control flow intact.
      */
+    /** Widest range a detector may block at once: a /16 is 65,536 addresses. */
+    public const RANGE_MIN_BITS = 16;
+
+    /**
+     * An IPv4 range a detector may block, normalised to its network address
+     * ("198.51.100.7/24" -> "198.51.100.0/24"), or null. IPv4 only: the
+     * engine's sets (nftables ipv4_addr, ipset hash:ip, CSF) hold IPv4 ranges.
+     */
+    public static function validRange(string $cidr): ?string
+    {
+        if (!preg_match('#^(\d{1,3}(?:\.\d{1,3}){3})/(\d{1,2})$#', $cidr, $m)) { return null; }
+        if (filter_var($m[1], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) { return null; }
+        $bits = (int) $m[2];
+        if ($bits < self::RANGE_MIN_BITS || $bits > 32) { return null; }
+        $mask = $bits === 0 ? 0 : (~0 << (32 - $bits)) & 0xFFFFFFFF;
+        return long2ip(ip2long($m[1]) & $mask) . '/' . $bits;
+    }
+
+    /**
+     * Block an IPv4 range for $ttl seconds (SERV-183: WordPress sign-in brute
+     * force spread over one /24). The caller has already refused ranges that
+     * hold an address that must never be blocked. As blockIP() does for one
+     * address, this refuses a range that overlaps a known proxy or a search
+     * crawler, and one where any address seen ($seen) is a crawler by
+     * forward-checked reverse DNS. Checks not finished in 20 s refuse too.
+     * Same contract as blockIP(): success only when the firewall took it, the
+     * row written only then, released by expireBlocks().
+     */
+    public function blockRange(string $cidr, string $reason, int $ttl, string $source = 'manual', array $seen = []): array
+    {
+        $source = preg_match('/^[a-z_]{1,32}$/', $source) ? $source : 'manual';
+        $net = self::validRange($cidr);
+        if ($net === null) {
+            return ['success' => false, 'error' => $cidr . ' is not an IPv4 range of /' . self::RANGE_MIN_BITS . ' to /32'];
+        }
+        require_once __DIR__ . '/ProxyRanges.php';
+        if (($proxy = ProxyRanges::rangeName($net)) !== null) {
+            return ['success' => false, 'error' => $net . ' holds ' . $proxy . ' proxy addresses: blocking it drops real visitors',
+                    'proxy' => $proxy, 'backend' => FirewallEngine::detect()];
+        }
+        $crawler = GoodBots::inRange($net);
+        $stop = microtime(true) + 20;
+        foreach ($crawler === null ? $seen : [] as $ip) {
+            if (microtime(true) > $stop) {
+                return ['success' => false, 'error' => 'could not check in time that no search crawler is in ' . $net,
+                        'backend' => FirewallEngine::detect()];
+            }
+            if (($crawler = GoodBots::nameFor((string) $ip)) !== null) { break; }
+        }
+        if ($crawler !== null) {
+            return ['success' => false, 'error' => $net . ' holds ' . $crawler . ': blocking it removes this server from search results',
+                    'crawler' => $crawler, 'backend' => FirewallEngine::detect()];
+        }
+        $res = FirewallEngine::block($net);
+        if (empty($res['success'])) {
+            $why = trim((string) ($res['error'] ?? '')) ?: trim((string) ($res['output'] ?? '')) ?: 'the firewall backend rejected it';
+            Logger::error("Firewall: could not block range {$net} — {$why}");
+            return ['success' => false, 'error' => $why, 'backend' => FirewallEngine::detect()];
+        }
+        $now = time();
+        if (Database::fetchOne('SELECT id FROM blocked_ips WHERE ip_address = ?', [$net])) {
+            Database::query('UPDATE blocked_ips SET reason=?, permanent=0, blocked_at=?, expires_at=?, source=? WHERE ip_address=?',
+                            [$reason, $now, $now + $ttl, $source, $net]);
+        } else {
+            Database::insert('blocked_ips', ['ip_address' => $net, 'reason' => $reason, 'permanent' => 0,
+                                             'blocked_at' => $now, 'expires_at' => $now + $ttl, 'source' => $source]);
+        }
+        $enf = ExternalDefence::enforcement();
+        $this->logEvent('block_ip', ExternalDefence::qualify("Blocked range $net — $reason"));
+        return ['success' => true, 'range' => $net, 'backend' => FirewallEngine::detect(),
+                'enforcement' => $enf['qualified'] ? $enf : null];
+    }
+
     private function validateIP(string $ip): void {
         if (!filter_var($ip, FILTER_VALIDATE_IP)) {
             throw new InvalidArgumentException('Invalid IP address');

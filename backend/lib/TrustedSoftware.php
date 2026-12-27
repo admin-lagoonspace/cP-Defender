@@ -35,6 +35,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
+require_once __DIR__ . '/NetworkGuard.php';
 
 class TrustedSoftware
 {
@@ -92,6 +93,8 @@ class TrustedSoftware
     public const UNITS_MAX = 50;
     /** Vendor trees a packaged service may run from (SERV-205). */
     public const VENDOR_EXE = '#^(?:/usr/local/jetapps/|/usr/local/cpanel/|/usr/local/csf/|/usr/sbin/(?:lfd|csf)$|/usr/bin/imunify[^/]*$|/opt/imunify[^/]*/|/usr/local/softaculous/)#';
+    /** @var string[]|null */
+    private static ?array $addresses = null;
 
     /** Why this path is real JetBackup, or null. */
     public static function covers(string $path): ?string
@@ -334,6 +337,111 @@ class TrustedSoftware
         return false;
     }
 
+    /** Setting: {"ts":..,"api":[ip..],"seen":{ip:last}}. */
+    public const ADDR_KEY = 'trusted_jetbackup_addresses';
+    public const ADDR_KEEP = 2592000;
+    public const ADDR_MAX  = 500;
+    /** DEVELOPMENT ONLY: another /proc and JetBackup root; host => ips. */
+    public static string $sysRoot = '';
+    public static $resolver = null;
+
+    /**
+     * Addresses JetBackup on this server works with, found without anybody
+     * listing them (SERV-183): the hosts of its remote destinations, asked of
+     * JetBackup once a day, and every address a JetBackup process (or a
+     * program it started: ssh, rsync) is connected to now, kept 30 days.
+     * No detector may block them.
+     *
+     * A process counts when root runs it from /usr/local/jetapps, a root-owned
+     * folder no account can write to. The result only ever prevents a block.
+     * @return string[]
+     */
+    public static function serviceAddresses(): array
+    {
+        if (self::$addresses !== null) { return self::$addresses; }
+        self::$addresses = [];
+        if (!is_dir(self::$sysRoot . '/usr/local/jetapps')) { return []; }
+        try {
+            $raw = json_decode((string) Database::setting(self::ADDR_KEY, ''), true);
+            $c = ['ts' => (int) ($raw['ts'] ?? 0), 'api' => (array) ($raw['api'] ?? []), 'seen' => (array) ($raw['seen'] ?? [])];
+            $was = $c; $now = time();
+            if ($c['ts'] <= $now - self::REFRESH) {
+                [$rc, $d] = self::run(['jetbackup5api', '-F', 'listDestinations', '-O', 'json']);
+                if ($rc === 0) {
+                    $ips = [];
+                    foreach (self::parseHosts($d) as $h) {
+                        if (filter_var($h, FILTER_VALIDATE_IP) !== false) { $ips[] = $h; continue; }
+                        foreach (self::$resolver !== null ? (self::$resolver)($h) : (@gethostbynamel($h) ?: []) as $ip) { $ips[] = $ip; }
+                    }
+                    // A failed lookup keeps the last answer rather than emptying it.
+                    if ($ips !== [] || self::parseHosts($d) === []) { $c['api'] = array_values(array_unique($ips)); }
+                }
+                $c['ts'] = $now;
+            }
+            foreach (self::peers() as $ip) {
+                if ((int) ($c['seen'][$ip] ?? 0) < $now - 3600) { $c['seen'][$ip] = $now; }
+            }
+            $c['seen'] = array_filter($c['seen'], function ($t) use ($now) { return (int) $t > $now - self::ADDR_KEEP; });
+            arsort($c['seen']);
+            $c['seen'] = array_slice($c['seen'], 0, self::ADDR_MAX, true);
+            if ($c != $was) { Database::setSetting(self::ADDR_KEY, (string) json_encode($c)); }
+            self::$addresses = array_values(array_unique(array_merge(
+                array_map('strval', $c['api']), array_map('strval', array_keys($c['seen'])))));
+        } catch (\Throwable $e) { /* what was found so far */ }
+        return self::$addresses;
+    }
+
+    /** Hosts named in the options of JetBackup's destinations that are not local. @return string[] */
+    public static function parseHosts(string $raw): array
+    {
+        $j = json_decode($raw, true);
+        $list = is_array($j) ? ($j['data']['destinations'] ?? $j['destinations'] ?? null) : null;
+        $out = [];
+        foreach (is_array($list) ? array_slice($list, 0, self::DIRS_MAX) : [] as $d) {
+            if (!is_array($d) || strcasecmp((string) ($d['type'] ?? ''), 'local') === 0 || !is_array($d['options'] ?? null)) { continue; }
+            foreach ($d['options'] as $k => $v) {
+                if (!is_string($v) || !preg_match('/host|server|endpoint|address/i', (string) $k)) { continue; }
+                $h = preg_match('#^[a-z][a-z0-9+.-]*://([^/:]+)#i', $v, $m) ? $m[1] : (string) preg_replace('/:\d+$/', '', trim($v));
+                if (filter_var($h, FILTER_VALIDATE_IP) !== false || preg_match('/^(?=.*[a-z])[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i', $h)) { $out[] = $h; }
+            }
+        }
+        return array_values(array_unique($out));
+    }
+
+    /** Remote addresses of the sockets JetBackup's processes hold now. @return string[] */
+    private static function peers(): array
+    {
+        $proc = self::$sysRoot . '/proc';
+        $parent = []; $jet = [];
+        foreach (array_slice(array_filter((array) @scandir($proc), 'ctype_digit'), 0, 20000) as $pid) {
+            $st = (string) @file_get_contents("$proc/$pid/stat", false, null, 0, 512);
+            if (!preg_match('/^\d+ \(.*\) \S (\d+)/s', $st, $m)) { continue; }
+            $parent[$pid] = $m[1];
+            $exe = self::$sysRoot === '' ? (string) @readlink("$proc/$pid/exe") : trim((string) @file_get_contents("$proc/$pid/exe"));
+            if (strpos($exe, '/usr/local/jetapps/') === 0 && (self::$sysRoot !== '' || @fileowner("$proc/$pid") === 0)) { $jet[$pid] = true; }
+        }
+        if ($jet === []) { return []; }
+        $ino = [];
+        foreach ($parent as $pid => $_) {
+            for ($p = $pid, $i = 0; $i < 8 && isset($parent[$p]) && !isset($jet[$p]); $i++) { $p = $parent[$p]; }
+            if (!isset($jet[$p])) { continue; }
+            foreach (array_slice((array) @scandir("$proc/$pid/fd"), 0, 4096) as $fd) {
+                $l = self::$sysRoot === '' ? (string) @readlink("$proc/$pid/fd/$fd") : (string) @file_get_contents("$proc/$pid/fd/$fd");
+                if (preg_match('/^socket:\[(\d+)\]/', $l, $m)) { $ino[$m[1]] = true; }
+            }
+        }
+        $out = [];
+        foreach (['tcp', 'tcp6'] as $f) {
+            foreach (NetworkGuard::procNet($f, $proc . '/net/' . $f) as $r) {
+                if (!isset($ino[$r['inode'] ?? ''])) { continue; }
+                $ip = $r['remote_ip'];
+                if (stripos($ip, '::ffff:') === 0 && strpos($ip, '.') !== false) { $ip = substr($ip, 7); }
+                if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false) { $out[$ip] = true; }
+            }
+        }
+        return array_map('strval', array_keys($out));
+    }
+
     /** rpm -V / dpkg -V output: files whose digest (third flag, "5") differs. */
     public static function parseVerify(string $out): array
     {
@@ -445,6 +553,7 @@ class TrustedSoftware
         self::$pkgChanged = []; self::$owner = []; self::$dirs = null; self::$unknown = []; self::$units = [];
         self::$runner = null; self::$dirsOverride = null;
         self::$knownFile = null; self::$jetappsRoot = null; self::$known = null; self::$knownStamp = ''; self::$exeSha = [];
+        self::$addresses = null; self::$sysRoot = ''; self::$resolver = null;
     }
 
     /** The JetBackup package that owns $p ('' none, or not a JetBackup package). rpm, else dpkg. */

@@ -88,6 +88,72 @@ class BotShield {
         return $e !== false && $e !== '' ? explode(',', $e) : self::LOG_PATHS;
     }
 
+    /** Lines read per run across every log, newest logs first. */
+    public const MAX_LINES_PER_RUN = 50000;
+    /** Logs read per run, most recently written first. */
+    public const MAX_LOGS_PER_RUN  = 100;
+    /** No log gets fewer lines than this while lines are left. */
+    public const MIN_LINES_PER_LOG = 500;
+    /** Bytes read from the end of one log, at most. */
+    public const TAIL_BYTES        = 4194304;
+
+    /**
+     * The logs to read and the ones that cannot be (SERV-138). Every site's
+     * own log, the web servers' access logs and cPanel's domain logs, from
+     * SiteLogs: Bot Shield read one main access log, so 160 sqlmap requests
+     * to a site with its own CustomLog were never seen (Shakaal 2, P2). A log
+     * without user agents (common format) cannot show a bot and is listed as
+     * not watched. SG_BOT_LOGS replaces the server-wide logs in tests; the
+     * per-site logs (SiteLogs::all(), SERV-185) are still read beside them.
+     *
+     * @return array{read:string[],not_watched:array<int,array{path:string,site:?string,reason:string}>,sites:array<string,string>}
+     */
+    public static function logsToRead(): array
+    {
+        $e = getenv('SG_BOT_LOGS');
+        $read = [];
+        $not = [];
+        if ($e !== false && $e !== '') {
+            $sites = [];
+            foreach (explode(',', $e) as $p) {
+                // Only a log the web server writes itself, never one an account can (Shakaal 64).
+                if (file_exists($p) && is_readable($p) && LogTrust::file($p) === null) { $read[] = $p; $sites[$p] = ''; }
+            }
+            $m = [];
+            foreach (SiteLogs::all() as $p => $mt) {
+                if (isset($sites[$p]) || !@is_readable($p) || LogTrust::file($p) !== null) { continue; }
+                $m[$p] = (int) $mt;
+            }
+            arsort($m);
+            foreach (array_slice(array_keys($m), 0, max(0, self::MAX_LOGS_PER_RUN - count($read))) as $p) {
+                $read[] = $p; $sites[$p] = SiteLogs::siteOf($p)[0];
+            }
+            return ['read' => $read, 'not_watched' => [], 'sites' => $sites];
+        }
+        $f = SiteLogs::files();
+        $not = $f['not_watched'];
+        $m = [];
+        $sites = [];
+        foreach ($f['watched'] as $p => $meta) {
+            if (empty($meta['combined'])) {
+                $not[] = ['path' => $p, 'site' => $meta['site'] ?? null, 'reason' => 'format (no user agent)'];
+                continue;
+            }
+            // Only a log the web server writes itself, never one an account can (Shakaal 64).
+            if (($why = LogTrust::file($p)) !== null) {
+                $not[] = ['path' => $p, 'site' => $meta['site'] ?? null, 'reason' => $why];
+                continue;
+            }
+            $m[$p] = (int) (@filemtime($p) ?: 0);
+            $from = (string) ($meta['from'] ?? '');
+            $sites[$p] = $from === 'domlogs' ? SiteLogs::siteOf($p)[0]
+                       : ($from === 'vhost' ? strtolower((string) ($meta['site'] ?? '')) : '');
+        }
+        arsort($m);
+        $read = array_slice(array_keys($m), 0, self::MAX_LOGS_PER_RUN);
+        return ['read' => $read, 'not_watched' => $not, 'sites' => array_intersect_key($sites, array_flip($read))];
+    }
+
     public function __construct() {
         $this->ensureSchema();
     }
@@ -129,6 +195,8 @@ class BotShield {
         $whitelisted   = Database::fetchOne("SELECT COUNT(*) as c FROM bot_whitelist")['c'];
         $lastParse     = Database::setting('bot_last_requests_analyzed', '0');
         $log           = (string) Database::setting('bot_log_file', '');
+        $nLogs         = (int) (Database::setting('bot_log_count', '0') ?? 0);
+        $notWatched    = json_decode((string) (Database::setting('bot_logs_not_watched', '[]') ?? '[]'), true);
 
         return [
             'bots_blocked_today'  => (int) $blockedToday,
@@ -142,7 +210,12 @@ class BotShield {
             // A log was found but held nothing (finding 36): on cPanel traffic
             // goes to the domlogs and Apache's own access_log is often 0 bytes.
             // Read nothing is not "no bots".
-            'log_empty'           => $log !== '' && $log !== 'none' && (int) $lastParse === 0,
+            // An incremental run that found nothing NEW in logs that hold
+            // lines is not an empty log (SERV-138).
+            'log_empty'           => $log !== '' && $log !== 'none' && (int) $lastParse === 0
+                                     && (Database::setting('bot_last_incremental', '0') !== '1'
+                                         || (int) (Database::setting('bot_log_bytes', '0') ?? 0) === 0),
+            'incremental'         => Database::setting('bot_last_incremental', '0') === '1',
             'log_tried'           => self::logPaths(),
             'enabled'             => self::enabled(),
             // Qualifies both blocked counts: in CSF TESTING mode they are
@@ -151,6 +224,9 @@ class BotShield {
             // CSF's TESTING switch is one way a block does nothing; no firewall
             // at all is the other (SERV-169).
             'enforced'            => Firewall::enforcing(),
+            // SERV-138: how many logs the last run read, and the ones it could not.
+            'log_count'           => $log === 'none' ? 0 : max($nLogs, $log !== '' ? 1 : 0),
+            'logs_not_watched'    => is_array($notWatched) ? $notWatched : [],
         ];
     }
 
@@ -243,62 +319,93 @@ class BotShield {
 
     // ── Log Analysis ──────────────────────────────────────────────────────────
 
-    public function analyzeLogs(): array {
-        $logFile = null;
-        foreach (self::logPaths() as $path) {
-            // Only a log the web server writes itself, never one an account can (Shakaal 64).
-            if (file_exists($path) && is_readable($path) && LogTrust::file($path) === null) {
-                $logFile = $path;
-                break;
-            }
-        }
+    /**
+     * @param bool $incremental read only what was written since the last
+     *   incremental run (the scheduler; offsets per log, rotation followed by
+     *   inode, SERV-138). The panel's "Analyze" reads the latest lines instead.
+     */
+    public function analyzeLogs(bool $incremental = false): array {
+        $logs = self::logsToRead();
+        // Only a log the web server writes itself, never one an account can (Shakaal 64).
+        // logsToRead() already refuses the rest; checked again where it is read.
+        $logs['read'] = array_values(array_filter($logs['read'], function ($p) { return LogTrust::file($p) === null; }));
+        Database::setSetting('bot_logs_not_watched', json_encode(array_slice($logs['not_watched'], 0, 50), JSON_UNESCAPED_SLASHES));
+        $logFile = $logs['read'][0] ?? null;
 
-        $siteLogs = SiteLogs::recent(self::SITE_LOGS);
+        $siteLogs = array_values(array_filter($logs['read'], function ($p) use ($logs) { return ($logs['sites'][$p] ?? '') !== ''; }));
+        $logFile  = $logs['read'][0] ?? null;
 
-        if ($logFile === null && $siteLogs === []) {
+        if ($logFile === null) {
             Logger::error('BotShield: no accessible access log found');
             Database::setSetting('bot_log_file', 'none');
+            Database::setSetting('bot_log_count', '0');
             Database::setSetting('bot_last_requests_analyzed', '0');
-            return ['error' => 'No access log could be read (looked in ' . implode(', ', array_merge(self::logPaths(), SiteLogs::dirs() ?: SiteLogs::DIRS)) . '): bots are not being watched',
+            return ['error' => 'No access log could be read (looked in ' . implode(', ', array_merge(self::logPaths(), SiteLogs::dirs() ?: SiteLogs::DIRS))
+                             . ($logs['not_watched'] ? ' and ' . count($logs['not_watched']) . ' site log(s) not readable' : '')
+                             . '): bots are not being watched',
                     'findings' => []];
         }
 
         $findings        = [];
         $requestsRead    = 0;
         $whitelistPats   = $this->getWhitelistedBots();
+        $never           = HttpFlood::neverBlock();
 
-        // Read last 50 000 lines to avoid memory exhaustion on large logs,
-        // then the per-site logs (25 x 2,000 lines at most).
+        // At most 50,000 lines and 50 MB a run across every log, newest logs
+        // first; each gets an equal share and no less than 500 lines (SERV-138).
         // Each line keeps its site and layout: one request through nginx to
-        // Apache is a line in both logs, and must count once.
+        // Apache is a line in both logs, and must count once (SERV-185).
         $signed  = HttpFlood::signedIn();   // "ip|site" => last proof
         $since   = time() - HttpFlood::SESSION_TTL;
-        $sources = $logFile !== null ? [[$logFile, 50000, '', 'server']] : [];
-        foreach ($siteLogs as $sl) {
-            $sources[] = [$sl, self::SITE_LINES, SiteLogs::siteOf($sl)[0], SiteLogs::layout($sl)];
+        $own    = array_flip(HttpFlood::serverIPs());
+        $lines  = [];
+        $left   = self::MAX_LINES_PER_RUN;
+        $budget = SiteLogs::BYTES_PER_RUN;
+        $share  = max(self::MIN_LINES_PER_LOG, intdiv(self::MAX_LINES_PER_RUN, count($logs['read'])));
+        foreach ($logs['read'] as $p) {
+            if ($left <= 0 || $budget <= 0) { break; }
+            $n = min($share, $left);
+            if ($incremental) {
+                $r = SiteLogs::readNew('bot', $p, (int) min($budget, self::TAIL_BYTES), $n);
+                $t = array_values(array_filter($r['lines'], function ($l) { return $l !== ''; }));
+                $budget -= $r['bytes'];
+            } else {
+                $t = $this->tailFile($p, $n);
+                $budget -= (int) min((int) (@filesize($p) ?: 0), self::TAIL_BYTES);
+            }
+            $left -= count($t);
+            $fmt    = SiteLogs::parserFor($p);
+            $site   = (string) ($logs['sites'][$p] ?? '');
+            $layout = $site === '' ? 'server' : SiteLogs::layout($p);
+            foreach ($t as $l) { $lines[] = [$l, $fmt, $site, $layout]; }
         }
 
-        foreach ($sources as [$file, $max, $site, $layout]) {
-        foreach ($this->tailFile($file, $max) as $line) {
+        foreach ($lines as [$line, $fmt, $site, $layout]) {
             $requestsRead++;
 
             // The same proof of a signed-in editor that HTTP flood uses.
-            if (strpos($line, '/wp-admin/') !== false && ($r = HttpFlood::parseLine($line)) !== null
+            if (strpos($line, '/wp-admin/') !== false && ($r = HttpFlood::parseLine($line, $fmt)) !== null
                 && $r['ts'] >= $since && HttpFlood::provesSignIn($r)) {
                 $k = $r['ip'] . '|' . $site;
                 $signed[$k] = max($signed[$k] ?? 0, min($r['ts'], time()));
             }
 
-            // Combined Log Format:
-            // 1.2.3.4 - - [date] "METHOD /uri HTTP/1.1" status size "ref" "ua"
-            if (!preg_match(
-                '/^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"(\w+)\s+(\S+)\s+\S+"\s+(\d+)\s+\S+(?:\s+"[^"]*")?\s+"([^"]*)"/',
-                $line, $m
-            )) {
-                continue;
+            if ($fmt !== null) {
+                // The vhost's own LogFormat / log_format (SERV-138).
+                $p = SiteLogs::parse($line, $fmt);
+                if ($p === null || $p['ua'] === '') { continue; }
+                [$ip, $method, $uri, $ua] = [$p['ip'], $p['method'], $p['path'], $p['ua']];
+            } else {
+                // Combined Log Format:
+                // 1.2.3.4 - - [date] "METHOD /uri HTTP/1.1" status size "ref" "ua"
+                if (!preg_match(
+                    '/^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"(\w+)\s+(\S+)\s+\S+"\s+(\d+)\s+\S+(?:\s+"[^"]*")?\s+"([^"]*)"/',
+                    $line, $m
+                )) {
+                    continue;
+                }
+                [, $ip, , $method, $uri, , $ua] = $m;
             }
-
-            [, $ip, , $method, $uri, , $ua] = $m;
 
             // Skip good bots
             if ($this->isGoodBot($ua)) continue;
@@ -309,8 +416,13 @@ class BotShield {
             $threat = $this->detectThreatType($ua, $uri);
             if ($threat === null) continue;
 
-            // The visitor, not the proxy in front of the site.
-            $r = HttpFlood::parseLine($line);
+            // The visitor, not the proxy in front of the site. The allow list,
+            // this server and recent panel users are spared in runAnalysis().
+            $r = HttpFlood::parseLine($line, $fmt);
+            // This server and loopback are never a finding (SERV-138; testlinux:
+            // 80 local sqlmap lines from 127.0.0.2 were findings).
+            $vip = (string) ($r['ip'] ?? $ip);
+            if (strpos($vip, '127.') === 0 || $vip === '::1' || isset($own[$vip])) continue;
 
             $findings[] = [
                 'ip'         => $r['ip'] ?? $ip,
@@ -323,20 +435,27 @@ class BotShield {
                 'threat_type'=> $threat,
             ];
         }
-        }
 
-        $summary = $logFile !== null ? $logFile : '';
+        $server  = array_values(array_diff($logs['read'], $siteLogs));
+        $summary = $server ? $server[0] . (count($server) > 1 ? ' + ' . (count($server) - 1) . ' more' : '') : '';
         if ($siteLogs) {
             $nNginx = count(array_filter($siteLogs, function ($p) { return SiteLogs::layout($p) === 'nginx'; }));
             $summary .= ($summary !== '' ? ' + ' : '') . count($siteLogs) . ' site logs (' . $nNginx . ' nginx, ' . (count($siteLogs) - $nNginx) . ' Apache)';
         }
         Database::setSetting('bot_last_requests_analyzed', (string) $requestsRead);
         Database::setSetting('bot_log_file', $summary);
+        Database::setSetting('bot_log_count', (string) count($logs['read']));
+        Database::setSetting('bot_last_incremental', $incremental ? '1' : '0');
+        $bytes = 0;
+        foreach ($logs['read'] as $p) { $bytes += (int) (@filesize($p) ?: 0); }
+        Database::setSetting('bot_log_bytes', (string) $bytes);
         Logger::info("BotShield: analyzed $requestsRead log lines, found " . count($findings) . " bot hits");
 
         return [
             'log_file'          => $summary,
             'site_logs'         => $siteLogs,
+            'log_count'         => count($logs['read']),
+            'logs_not_watched'  => $logs['not_watched'],
             'requests_analyzed' => $requestsRead,
             'findings'          => $findings,
             'signed_in'         => $signed,
@@ -468,14 +587,14 @@ class BotShield {
      * panel addresses, this server, signed-in editors) and needs repeated
      * evidence. A block an operator asks for goes straight to blockBot().
      */
-    public function runAnalysis(): array {
+    public function runAnalysis(bool $incremental = false): array {
         if (!self::enabled()) {
             $why = 'Bot Shield is switched off in Settings: bots are not being watched';
             return ['requests_analyzed' => 0, 'findings' => 0, 'newly_blocked' => 0, 'already_blocked' => 0,
                     'log_file' => null, 'skipped' => $why, 'error' => $why];
         }
 
-        $result = $this->analyzeLogs();
+        $result = $this->analyzeLogs($incremental);
         $signed = $result['signed_in'] ?? [];
         $byIp   = [];
         foreach ($result['findings'] ?? [] as $f) { $byIp[(string) $f['ip']][] = $f; }
@@ -752,9 +871,12 @@ class BotShield {
     /**
      * Return the last $n lines of a file without loading the whole file into memory.
      */
+    /**
+     * The last $lines lines of a file, at most TAIL_BYTES read (SiteLogs::tail),
+     * without loading the whole file. Was tail(1), which also made the test
+     * Linux-only. Protected with two arguments: tests replace it.
+     */
     protected function tailFile(string $path, int $lines): array {
-        $out = [];
-        exec("tail -n $lines " . escapeshellarg($path) . " 2>/dev/null", $out);
-        return $out;
+        return array_values(array_filter(SiteLogs::tail($path, $lines, self::TAIL_BYTES) ?? [], function ($l) { return $l !== ''; }));
     }
 }

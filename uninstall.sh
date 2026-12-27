@@ -247,6 +247,10 @@ rm -rf /usr/local/lib/serverscrub 2>/dev/null || true
 # The panel's root half (4.41.0+), and the user its web half ran as.
 stop_service "serverscrub-helper"  "/etc/systemd/system/serverscrub-helper.service"
 stop_service "serverscrub-monitor" "${MONITOR_SERVICE}"
+# Postfix's sending-limit milter (SERV-139): unit removed, main.cf put back.
+if [[ -f "${INSTALL_DIR}/backend/install/postfix-sendlimit.sh" ]]; then
+    bash "${INSTALL_DIR}/backend/install/postfix-sendlimit.sh" remove "${INSTALL_DIR}" || true
+fi
 # Left running, this keeps a PHP process alive against a database that is
 # about to be deleted.
 stop_service "serverscrub-scans"   "${SCANS_SERVICE}"
@@ -432,6 +436,13 @@ rm -rf /etc/serverscrub/nftables.rules /etc/serverscrub/iptables.rules 2>/dev/nu
 for _WAFINC in /etc/apache2/conf.d/zz-serverscrub-waf.conf                /etc/httpd/conf.d/zz-serverscrub-waf.conf                /etc/apache2/conf-enabled/zz-serverscrub-waf.conf; do
     [[ -f "$_WAFINC" ]] && rm -f "$_WAFINC" && ok "Removed WAF include: $_WAFINC" || true
 done
+# nginx (SERV-143): the switch in conf.d, the load_module line, the start guard
+# and the rebuild hooks go BEFORE the module and its library do. Left behind,
+# the load_module line names a deleted file and nginx refuses to start.
+if [[ -f /etc/serverscrub/waf/nginx/state.json && -f "${INSTALL_DIR}/backend/install/nginx-waf.sh" ]]; then
+    bash "${INSTALL_DIR}/backend/install/nginx-waf.sh" remove && ok "Removed the nginx WAF module configuration" || true
+    rm -rf /usr/local/lib/serverscrub-modsecurity 2>/dev/null || true
+fi
 rm -rf /etc/serverscrub/waf 2>/dev/null || true
 
 # ── 2. Remove cron jobs ────────────────────────────────────────────────────────
@@ -443,6 +454,16 @@ for _CRON in "${CRON_FILE}" /etc/cron.d/serverscrub "${CRON_FILE}".* /etc/cron.d
 done
 # Cron could have started one between the first look and now.
 stop_scans
+
+# Mailbox Lock on plain Linux (SERV-194): without the product nobody can
+# unlock, so the deny list stops being read. Locked mailboxes sign in again.
+if [[ -f "${INSTALL_DIR}/backend/install/mailbox-lock-setup.sh" ]]; then
+    bash "${INSTALL_DIR}/backend/install/mailbox-lock-setup.sh" --remove || true
+elif [[ -f /etc/dovecot/conf.d/09-serverscrub-mailbox-lock.conf ]]; then
+    rm -f /etc/dovecot/conf.d/09-serverscrub-mailbox-lock.conf
+    command -v doveadm >/dev/null 2>&1 && { doveadm reload >/dev/null 2>&1 || true; }
+    ok "Removed the Dovecot mailbox-lock passdb"
+fi
 
 # ── 3. Remove Apache config ────────────────────────────────────────────────────
 section "Removing Apache config"
@@ -935,6 +956,12 @@ if command -v semanage >/dev/null 2>&1 && semanage fcontext -l -C 2>/dev/null | 
 fi
 if command -v semanage >/dev/null 2>&1 && semanage fcontext -l -C 2>/dev/null | grep -q '^/etc/cron\.d/serverscrub '; then
     semanage fcontext -d /etc/cron.d/serverscrub >/dev/null 2>&1 && ok "Removed SELinux label rule for /etc/cron.d/serverscrub" || true
+fi
+
+section "Restoring nginx log owners"
+# SERV-218: install.sh made nginx's access logs root's; put back what it found.
+if [[ -f "${INSTALL_DIR}/backend/cli/serverscrub.php" ]] && command -v php >/dev/null 2>&1; then
+    php "${INSTALL_DIR}/backend/cli/serverscrub.php" nginx-logs restore 2>&1 | sed 's/^/    /' || true
 fi
 
 section "Removing install directory"

@@ -10,6 +10,7 @@ require_once __DIR__ . '/Logger.php';
 // For the engine report. Scanner requires this file too; neither extends the
 // other, so the cycle is harmless.
 require_once __DIR__ . '/Scanner.php';
+require_once __DIR__ . '/SiteInventory.php';
 
 /**
  * ServerScrub — Real-Time Monitor Manager
@@ -206,6 +207,8 @@ class RealTimeMonitor {
 
         // Watch paths
         $paths = Database::setting('scan_paths', '/home');
+        $watch = array_values(array_filter(array_map('trim', explode(',', (string) $paths)), 'strlen'));
+        try { $extra = SiteInventory::extraRoots(array_filter($watch, 'is_dir')); } catch (Throwable $e) { $extra = []; }
 
         // A daemon can be "running" and yet doing nothing — wrong watch paths,
         // an exception in its loop, inotify watches exhausted. It stamps
@@ -218,7 +221,9 @@ class RealTimeMonitor {
             'running'           => $running,
             'pid'               => $pid,
             'engine'            => $engine,
-            'watch_paths'       => array_map('trim', explode(',', $paths)),
+            'watch_paths'       => $watch,
+            // Plain Linux: site roots outside the scan paths, watched too.
+            'watch_site_roots'  => $extra,
             'files_checked'     => $filesChecked,
             'threats_found'     => $threatsFound,
             'detections_24h'    => (int) $rt24h,

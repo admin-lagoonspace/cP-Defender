@@ -20,6 +20,7 @@
    serverscrub waf triage [days]        (what arming the engine would do)
    serverscrub db-check                 (SQLite integrity check)
    serverscrub mail-shield status|enable|disable|check|move   (SERV-115)
+   serverscrub mailboxes status|run|list|review-past|lock|unlock|not-suspicious|accept-batch   (SERV-194)
  *   serverscrub reputation <ip>
  *   serverscrub update-sigs
  * Global flag: --json  (machine-readable output for any command)
@@ -60,6 +61,10 @@ require_once $BASE . '/lib/PanelAccess.php';
 require_once $BASE . '/lib/MailShield.php';
 require_once $BASE . '/lib/NginxCache.php';
 require_once $BASE . '/lib/MailShieldStore.php';
+require_once $BASE . '/lib/NginxLogOwner.php';
+require_once $BASE . '/lib/SiteInventory.php';
+require_once $BASE . '/lib/PhpExecHardening.php';
+require_once $BASE . '/lib/WebShellRequests.php';
 
 // ── Arg parsing ───────────────────────────────────────────────────────────────
 $argv0 = 'serverscrub';
@@ -300,7 +305,7 @@ try {
         }
         case 'unblock': {
             need_root();
-            $ip = $rest[1] ?? ''; if (!valid_ip($ip)) fail('usage: serverscrub firewall unblock <ip>');
+            $ip = $rest[1] ?? ''; if (!valid_ip($ip) && Firewall::validRange($ip) !== $ip) fail('usage: serverscrub firewall unblock <ip or range>');
             out($fw->unblockIP($ip));
             break;
         }
@@ -588,6 +593,15 @@ try {
         break;
     }
 
+    // Planted mailboxes (SERV-194). One implementation of the commands, in
+    // cli/mailbox-watch.php; lock and unlock still need --yes there.
+    case 'mailboxes': {
+        $cmdline = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($BASE . '/cli/mailbox-watch.php');
+        foreach ($rest as $a) { $cmdline .= ' ' . escapeshellarg($a); }
+        passthru($cmdline, $rc);
+        exit((int) $rc);
+    }
+
     case 'db-check': {
         $r = Database::integrityCheck(50);
         out($r);
@@ -634,6 +648,21 @@ try {
     }
 
     // For the owner of a standalone panel who is being made to wait.
+    case 'site-inventory': {
+        // SERV-137: accounts, sites and document roots, from cPanel or the
+        // web server's vhosts. --refresh rebuilds now (the monitor asks for
+        // it when the cache is missing or old); --json prints all of it.
+        need_root();
+        $inv = SiteInventory::get(in_array('--refresh', $args, true));
+        if (in_array('--quiet', $args, true)) { break; }
+        if (in_array('--json', $args, true)) { echo json_encode($inv, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL; break; }
+        echo 'Source: ' . $inv['source'] . ($inv['sites_known'] ? '' : ' (sites unknown: accounts from home directories only)') . PHP_EOL
+           . 'Accounts: ' . count($inv['accounts']) . ', sites: ' . count($inv['sites']) . ', unresolved: ' . count($inv['unresolved']) . PHP_EOL;
+        foreach ($inv['sites'] as $st) { echo '  ' . $st['owner'] . '  ' . $st['domain'] . '  ' . $st['docroot'] . '  [' . $st['source'] . ']' . PHP_EOL; }
+        foreach ($inv['unresolved'] as $u) { echo '  unresolved: ' . $u['file'] . ': ' . $u['reason'] . PHP_EOL; }
+        break;
+    }
+
     case 'signin-limit': {
         need_root();
         if (($args[1] ?? '') === 'clear') {
@@ -643,6 +672,31 @@ try {
         }
         echo 'Waiting now: ' . SignInLimit::waiting() . PHP_EOL
            . 'To clear: serverscrub signin-limit clear' . PHP_EOL;
+        break;
+    }
+
+    case 'harden-php': {
+        // SERV-47 R9.7. preview writes nothing; apply runs now, past the daily limit.
+        need_root();
+        $sub = $args[1] ?? 'preview';
+        if ($sub === 'apply') {
+            $r = PhpExecHardening::apply(null, true);
+            echo $r['message'] . PHP_EOL;
+            exit($r['state'] === 'error' ? 1 : 0);
+        }
+        echo PhpExecHardening::preview();
+        break;
+    }
+
+    case 'webshell-requests': {
+        // SERV-47 R8, one tick now.
+        need_root();
+        $r = WebShellRequests::run();
+        echo $r['error'] !== '' ? $r['error'] . PHP_EOL
+           : sprintf('mode %s: %d log(s), %d byte(s), %d POST target(s), %d judged, %d malicious, %d blocked, %d not blocked%s',
+                     $r['mode'], $r['logs'], $r['bytes'], $r['candidates'], $r['verdicts'], count($r['malicious']),
+                     count($r['blocked']), count($r['not_blocked']), $r['left'] ? ' (more next run)' : '') . PHP_EOL;
+        foreach ($r['not_blocked'] as $n) { echo '  not blocked ' . $n['ip'] . ': ' . $n['why'] . PHP_EOL; }
         break;
     }
 
@@ -924,6 +978,17 @@ try {
             ? 'STILL RUNNING: ' . count($left) . ' scan worker(s): ' . implode(', ', $left) . PHP_EOL
             : 'No scan workers are running.' . PHP_EOL;
         break;
+    }
+
+    case 'nginx-logs': {
+        // SERV-218: nginx's access logs root's (install), or as they were (uninstall).
+        $sub = $argv[2] ?? 'apply';
+        if ($sub !== 'apply' && $sub !== 'restore') { echo "usage: serverscrub nginx-logs apply|restore" . PHP_EOL; exit(2); }
+        $lines = $sub === 'apply' ? NginxLogOwner::apply()['lines'] : NginxLogOwner::restore();
+        foreach ($lines as $l) { echo $l . PHP_EOL; }
+        $w = SiteLogs::linuxWarnings();
+        foreach ($w as $f => $why) { echo 'NOT READ: ' . $f . ' - ' . $why . PHP_EOL; }
+        exit($sub === 'apply' && $w ? 1 : 0);
     }
 
     case 'scan-reap': {
@@ -1865,12 +1930,13 @@ Usage: serverscrub <command> [args] [--json]
                                --clear-trip forgets a recorded trip.
   firewall list                List blocked IPs and custom rules
   firewall block   <ip> [why]  Block an IP (persistent)
-  firewall unblock <ip>        Remove a block
+  firewall unblock <ip>        Remove a block (an address, or a range like 198.51.100.0/24)
   firewall allow   <ip> [note] Whitelist an IP
   reputation <ip>              Look up IP reputation
   update-sigs                  Update malware signatures
   user-reports                 Rebuild the per-user reports the cPanel plugin reads
   schedule                     Show every scheduled task, when it last ran, and whether it is overdue
+  nginx-logs apply|restore     Make nginx access logs root's (or put them back)
   scan-reap                    Clear dead scan jobs and orphaned clamscan processes
   scan-stop-all                Stop every running scan and kill its clamscan processes
   install-rootkit-tools        Install rkhunter and chkrootkit (retry of the installer step)
@@ -1885,6 +1951,9 @@ Usage: serverscrub <command> [args] [--json]
   quarantine status            Show where quarantine is and how big
   quarantine sweep             Apply retention now: expire, reconcile and retire records\n  quarantine prune [days]      Delete quarantined files older than N days\n  quarantine genuine           Official files held in quarantine; restore <id> puts one back\n  quarantine missing [--all]   Official files gone from the sites, and where to get them. Reads only\n  quarantine move <dir>        Relocate quarantine to another volume\n  quarantine restore <scope>   Put quarantined files back. DRY RUN unless --apply.\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n  signatures suppress list     Signatures switched off by name, and what they hid\n  signatures suppress add <n>  Stop reporting one signature (--reason=\"...\")\n  signatures suppress rm <id>  Put a signature back in service\n                               Scope: --job=N --signature=NAME --account=USER\n                               --ext=tar,gz,zip --path=/abs/file --id=N[,N...]\n                               Also: --limit=N --batch=N --mode=0644 --keep-flagged --accept-changed
   signin-limit clear           Standalone: end the wait after failed sign-ins
+  site-inventory [--refresh|--json]  Accounts, sites and document roots (cPanel or vhosts)
+  harden-php [preview|apply]   PHP-exec rules: what they would cover (writes nothing), or apply now
+  webshell-requests            Read the Apache logs for POSTs to web shells now
   license status               Show license state
   license activate <key>       Store and verify a license key
   license refresh              Force a re-check against the server

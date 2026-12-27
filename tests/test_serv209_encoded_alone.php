@@ -71,7 +71,10 @@ t_eq(null, EncodedData::rule('SG.PHP.eval_base64'), 'eval of base64 is not an en
 t_eq(null, EncodedData::rule('SG.PHP.char_code_obf'), 'char_code_obf stays out of SERV-209: only the four the ticket names');
 
 // ── The monitor agrees, on the same bytes, through stdin ────────────────────
-$py = getenv('SG_PYTHON') ?: (DIRECTORY_SEPARATOR === '\\' ? $repo . '/python/python.exe' : 'python3');
+// t_python(), not a guessed path: a git worktree has no python/ folder, and
+// proc_open of a missing interpreter crashed this test with fwrite(null).
+$py = getenv('SG_PYTHON') ?: t_python();
+if ($py === null) { t_ok(false, 'a Python 3 to run the monitor with: none found, so the monitor side is NOT checked'); exit(1); }
 $drive = 'import importlib.util,sys,os,tempfile,json' . "\n"
        . 'os.environ["SG_ROOT"]=tempfile.mkdtemp()' . "\n"
        . 's=importlib.util.spec_from_file_location("m",sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)' . "\n"

@@ -122,7 +122,10 @@ def main(argv):
     # fails on a maintainer's laptop with someone watching. Only these gate
     # the build.
     SHIPPED = ["install.sh", "uninstall.sh", "update.sh", "upgrade.sh",
-               "get.sh", "test.sh"]
+               "get.sh", "test.sh",
+               # Runs as root from cron, dnf/apt hooks and before every
+               # nginx start (SERV-143).
+               "backend/install/nginx-waf.sh"]
 
     if argv:
         files = [a if os.path.isabs(a) else os.path.join(REPO, a) for a in argv]

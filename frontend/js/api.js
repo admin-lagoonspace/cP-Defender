@@ -276,6 +276,9 @@ async function req(method, path, data = null, opts2 = {}) {
     startScan:        (path, type, accounts) =>
                           req('POST', 'scanner/start', { path, type, accounts }),
     scanAccounts:     ()            => req('GET',    'scanner/accounts'),
+    sites:            ()            => req('GET',    'sites/list'),     // SERV-137 site inventory
+    owners:           ()            => req('GET',    'owners/list'),    // SERV-142 site-owner logins
+    ownersDo:         (act, body)   => req('POST',   `owners/${act}`, body),
     scanActive:       ()            => req('GET',    'scanner/active'),
     scanStatus:       (jobId)       => req('GET',    `scanner/status/${jobId}`),
     scanStats:        ()            => req('GET',    'scanner/stats'),
@@ -476,6 +479,15 @@ async function req(method, path, data = null, opts2 = {}) {
     msDelete:   (ids)     => req('POST', 'mailshield/delete', { ids, confirm: true }),
     msReleaseMailbox: (mailbox, exempt) => req('POST', 'mailshield/release-mailbox', { mailbox, exempt: !!exempt }),
 
+    // Planted mailboxes (SERV-194). Lock/unlock are confirmed server-side too.
+    mbwList:    (filter, q) => req('GET', 'mailboxes/list?filter=' + encodeURIComponent(filter || 'open')
+                                + '&q=' + encodeURIComponent(q || '')),
+    mbwLock:    (mailboxes) => req('POST', 'mailboxes/lock', { mailboxes, confirm: true }),
+    mbwUnlock:  (mailboxes) => req('POST', 'mailboxes/unlock', { mailboxes, confirm: true }),
+    mbwClear:   (mailboxes) => req('POST', 'mailboxes/clear', { mailboxes }),
+    mbwAccept:  (batch)     => req('POST', 'mailboxes/accept-batch', { batch }),
+    mbwReview:  ()          => req('POST', 'mailboxes/review-past', {}),
+
     mqSummary: ()      => req('GET', 'mailqueue/summary'),
     mqSearch:  (f)     => req('GET', 'mailqueue/search?'
                               + Object.keys(f).map(k =>
@@ -484,6 +496,7 @@ async function req(method, path, data = null, opts2 = {}) {
     mqLog:     (id)    => req('GET', 'mailqueue/log?id=' + encodeURIComponent(id)),
     mqDeliver: (ids)   => req('POST', 'mailqueue/deliver', { ids, confirm: true }),
     mqDelete:  (ids)   => req('POST', 'mailqueue/delete',  { ids, confirm: true }),
+    mqHold:    (ids, release) => req('POST', release ? 'mailqueue/release' : 'mailqueue/hold', { ids }),
     mgFlagAttachment: (id, filename, sha256, content_type, bytes) =>
         req('POST', 'mailguard/flag-attachment',
             { id, filename, sha256, content_type, bytes }),
@@ -517,6 +530,8 @@ async function req(method, path, data = null, opts2 = {}) {
     adminDismiss:    (id)     => req('POST', 'wpscan/admins-dismiss', { id: id }),
     wpDropins:    (path)    => req('GET',  'wpscan/dropins?path=' + encodeURIComponent(path)),
     cmsInstalls: ()   => req('GET',  'cmsguard/installs'),
+    cmsComponents: () => req('GET',  'cmsguard/components'),
+    cmsComponentsSite: (path) => req('GET', 'cmsguard/components-site?path=' + encodeURIComponent(path)),
     cmsScan:     ()   => req('POST', 'cmsguard/scan',  {}),
     cmsCheck:    (id) => req('POST', 'cmsguard/check', { id }),
 
@@ -544,6 +559,9 @@ async function req(method, path, data = null, opts2 = {}) {
     phpAccountSettings:(acct)       => req('GET',  `phphard/account-settings?account=${encodeURIComponent(acct)}`),
     phpApply:          (settings)   => req('POST', 'phphard/apply',         { settings }),
     phpApplyAccount:   (acct, sets) => req('POST', 'phphard/apply-account', { account: acct, settings: sets }),
+    fpmPools:          ()           => req('GET',  'phphard/fpm-pools'),
+    fpmApply:          (file, pool, key, value, confirm) => req('POST', 'phphard/fpm-apply', { file, pool, key, value, confirm: !!confirm }),
+    fpmRevert:         (file)       => req('POST', 'phphard/fpm-revert', { file }),
     // SERV-90: links between accounts, wp-config.php readable by other accounts (advice only)
     xacct:             ()           => req('GET',  'phphard/cross-account'),
     xacctCheck:        ()           => req('POST', 'phphard/cross-account-check', {}),

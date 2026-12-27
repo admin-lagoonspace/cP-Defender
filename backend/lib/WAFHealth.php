@@ -59,8 +59,38 @@ class WAFHealth
             $inc = WAFInstaller::includePath();
             $incBody = $inc !== null ? (string) @file_get_contents($inc) : '';
             if ($inc === null || strpos($incBody, $conf) === false) {
-                $add('not_included', 'critical', 'Apache does not include ' . $conf . ($inc !== null ? ' (no line in ' . $inc . ')' : '')
+                $add('not_included', 'critical', (WAFInstaller::server() === 'nginx' ? 'nginx' : 'Apache')
+                    . ' does not include ' . $conf . ($inc !== null ? ' (no line in ' . $inc . ')' : '')
                     . ', so none of it is in force.');
+            }
+        }
+
+        // nginx (SERV-143): the module itself, as the build script and the
+        // start guard left it. After an nginx update the WAF is OFF until the
+        // module is rebuilt, and that has to reach the panel, not a log.
+        $ngx = WAFInstaller::nginxProblem();
+        if ($ngx !== '') {
+            $add('nginx_module', 'critical', $ngx);
+        }
+        if ($ngx === '' && WAFInstaller::server() === 'nginx' && WAFInstaller::nginxModule()['json'] === 'no') {
+            $add('nginx_no_json', 'critical', 'The WAF cannot read JSON request bodies on this server: the yajl library '
+                . 'was not available when it was built, so an attack sent as JSON is not checked. Install yajl '
+                . '(yajl-devel or libyajl-dev), then run `bash '
+                . WAFInstaller::nginxScript() . ' build --force`.');
+        }
+        $jit = WAFInstaller::regexJitWarning();
+        if ($jit !== '') {
+            $add('regex_jit_off', 'warning', $jit);
+        }
+        // The boolean changed by hand since the config was written: patterns
+        // are recompiled only when the mode is applied again.
+        $cfg = (string) @file_get_contents(WAFInstaller::confDir() . '/serverscrub-waf.conf');
+        if (preg_match('/regex-jit: (blocked|available)/', $cfg, $m)) {
+            $nowBlocked = WAFInstaller::regexJit()['blocked'];
+            if (($m[1] === 'blocked') !== $nowBlocked) {
+                $add('regex_jit_stale', 'warning', $nowBlocked
+                    ? 'SELinux now denies regex JIT, but the web server was last configured with it allowed. Apply the WAF mode again.'
+                    : 'SELinux now allows regex JIT, but the web server still runs patterns compiled without it. Apply the WAF mode again to use it.');
             }
         }
 

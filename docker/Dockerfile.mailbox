@@ -1,0 +1,18 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# ServerScrub — mailbox lock target (SERV-194), plain Linux.
+#
+# The base test image plus real Dovecot and Postfix, with Postfix signing in
+# through Dovecot SASL. Proves on real daemons that Lock refuses IMAP, POP and
+# SMTP, ends an open session, keeps the mail and the hash, and that Unlock
+# gives them back. NOT cPanel: cPanel's suspend_login/suspend_outgoing cannot
+# run here, and Shakaal says so.
+#
+#   docker build -t serverscrub-mailbox -f docker/Dockerfile.mailbox docker/
+#   docker run --rm -v "$PWD:/opt/serverscrub-src:ro" serverscrub-mailbox
+# ═══════════════════════════════════════════════════════════════════════════════
+ARG BASE=serverscrub-test:php7.4
+FROM ${BASE}
+
+RUN dnf -y install dovecot postfix && dnf clean all && rm -rf /var/cache/dnf
+
+ENTRYPOINT ["bash", "/opt/serverscrub-src/docker/mailbox/lock-e2e.sh"]

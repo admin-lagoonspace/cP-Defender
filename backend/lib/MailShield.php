@@ -6,6 +6,7 @@ require_once __DIR__ . '/LearnedSignatures.php';
 require_once __DIR__ . '/SignatureFeeds.php';
 require_once __DIR__ . '/MailShieldStore.php';
 require_once __DIR__ . '/MailGuard.php';
+require_once __DIR__ . '/MailServer.php';
 
 /**
  * ServerScrub — Mail Shield (SERV-115)
@@ -112,6 +113,7 @@ class MailShield
             'store'    => '/home/serverscrub-mailquarantine',
             'backup'   => '/home/serverscrub-backup/exim',
             'inspector'=> dirname(__DIR__) . '/daemon/mailshield_inspect.py',
+            'milter'   => dirname(__DIR__) . '/daemon/sendlimit_milter.py',
         ];
         return self::$paths[$k] ?? $d[$k];
     }
@@ -127,6 +129,27 @@ class MailShield
         ][$k] ?? [];
         foreach ($c as $p) { if (is_file($p) && is_executable($p)) { return $p; } }
         return null;
+    }
+
+    /** Postfix is the MTA (SERV-144). Test seam: $mta. */
+    public static ?string $mta = null;
+    public static function postfix(): bool
+    {
+        if (self::$mta !== null) { return self::$mta === 'postfix'; }
+        return MailServer::isPostfix();
+    }
+
+    /**
+     * On Postfix: is the milter in force for every message? Same test as the
+     * sending limit (both milter lists, answering, heartbeat), because it is
+     * the same process. Not in force = "Mail Shield NOT scanning".
+     * @return array{ok:bool,reason:string}
+     */
+    public static ?array $milterProbe = null;   // tests
+    public static function milterState(): array
+    {
+        $st = self::$milterProbe ?? MailGuard::sendLimitStatus();
+        return ['ok' => !empty($st['enforced']), 'reason' => (string) ($st['reason'] ?? '')];
     }
 
     /** Tests only: point paths and binaries at a sandbox. */
@@ -193,7 +216,18 @@ class MailShield
     public static function availability(): array
     {
         $r = ['available' => false, 'reason' => '', 'exim' => self::bin('exim'), 'conf' => '',
-              'python' => null, 'clamd' => null, 'exim_user' => ''];
+              'python' => null, 'clamd' => null, 'exim_user' => '', 'mta' => 'exim'];
+        if (self::postfix()) {
+            // SERV-144: the same inspector, run by ServerScrub's Postfix milter
+            // (the sending-limit one). No Exim, no ACL, no rebuild.
+            $r['mta'] = 'postfix';
+            $r['python'] = self::python();
+            if ($r['python'] === null) { $r['reason'] = 'no Python 3.6 or newer for the milter'; return $r; }
+            if (!is_file(self::path('milter'))) { $r['reason'] = 'ServerScrub\'s Postfix milter is not installed (' . self::path('milter') . ')'; return $r; }
+            $r['clamd'] = self::clamdSocket();
+            $r['available'] = true;
+            return $r;
+        }
         if ($r['exim'] === null) { $r['reason'] = 'Exim is not installed'; return $r; }
         if (!is_dir(self::path('acls') . '/' . self::ACL_BLOCK)) {
             $r['reason'] = 'the cPanel Exim ACL directory ' . self::path('acls') . '/' . self::ACL_BLOCK . ' does not exist';
@@ -887,6 +921,7 @@ PY;
         if (!$av['available']) {
             return ['success' => false, 'error' => 'Mail Shield is not available on this server: ' . $av['reason']];
         }
+        if ($av['mta'] === 'postfix') { return self::enablePostfix($by); }
         $f = self::aclFile();
         $previous = is_file($f) ? (string) file_get_contents($f) : null;
         if ($previous !== null && trim($previous) !== '' && !self::isOurs($previous)) {
@@ -933,9 +968,37 @@ PY;
         return ['success' => true, 'steps' => $r['steps']];
     }
 
+    /**
+     * Postfix: Mail Shield is the policy file's `enabled`, which the milter
+     * re-reads per message. Nothing in main.cf or master.cf changes here; the
+     * milter is installed (and removed byte for byte) with ServerScrub itself.
+     */
+    private static function enablePostfix(string $by): array
+    {
+        if (!self::ensurePendingDir()) { return ['success' => false, 'error' => 'could not create ' . self::path('pending')]; }
+        Database::setSetting('ms_enabled', '1');
+        self::exportLearned(true);
+        if (!self::writePolicy()) {
+            Database::setSetting('ms_enabled', '0');
+            return ['success' => false, 'error' => 'could not write the policy file; Mail Shield stays off'];
+        }
+        $m = self::milterState();
+        Database::setSetting('ms_presence_at', (string) time());
+        Logger::event('mailshield', 'medium', '', 'postfix', 'Mail Shield enabled on Postfix' . ($by !== '' ? ' by ' . $by : '')
+            . ($m['ok'] ? '' : '; NOT scanning yet: ' . $m['reason']));
+        return $m['ok'] ? ['success' => true, 'steps' => ['policy written; the milter applies it to the next message']]
+                        : ['success' => true, 'warning' => 'Mail Shield is on but NOT scanning: ' . $m['reason'] . '. Mail still flows.'];
+    }
+
     /** Remove only our file, restore the backup if there is one, rebuild (req 5). */
     public static function disable(string $by = ''): array
     {
+        if (self::postfix()) {
+            Database::setSetting('ms_enabled', '0');
+            if (is_dir(self::path('etc'))) { self::writePolicy(); }
+            Logger::event('mailshield', 'medium', '', 'postfix', 'Mail Shield disabled on Postfix' . ($by !== '' ? ' by ' . $by : ''));
+            return ['success' => true, 'restored' => false, 'note' => 'the milter stops inspecting with the next message'];
+        }
         $f = self::aclFile();
         $current = is_file($f) ? (string) file_get_contents($f) : null;
         $nf = self::notSmtpFile();
@@ -991,6 +1054,14 @@ PY;
         $last = (int) Database::setting('ms_presence_at', '0');
         if (!$force && time() - $last < self::PRESENCE_EVERY - 120) { return ['checked' => false, 'reason' => 'not due']; }
         Database::setSetting('ms_presence_at', (string) time());
+
+        if (self::postfix()) {
+            self::writePolicy();
+            $m = self::milterState();
+            if ($m['ok']) { Database::setSetting('ms_presence_ok', (string) time()); return ['checked' => true, 'present' => true]; }
+            Logger::event('mailshield', 'critical', '', 'postfix', 'Mail Shield is NOT scanning: ' . $m['reason'] . '. Postfix is set to accept mail when the milter does not answer, so mail flows unscanned.');
+            return ['checked' => true, 'present' => false, 'repaired' => false, 'reason' => $m['reason']];
+        }
 
         $want = self::wantedAcl();
         $f = self::aclFile();
@@ -1145,6 +1216,23 @@ PY;
                 }
             }
             return true;
+        }
+        // Postfix's own confirmation of a milter refusal (SERV-144):
+        // "QID: milter-reject: END-OF-MESSAGE from ...: 5.7.1 Message refused by content policy; ..."
+        if (strpos($line, 'milter-reject: END-OF-MESSAGE') !== false && strpos($line, 'Message refused by content policy') !== false) {
+            if (preg_match('/:\s([0-9A-Za-z]{6,20}): milter-reject/', $line, $m) && isset(self::$pass['refuse'][$m[1]])) {
+                [$b, $dir, $rule] = self::$pass['refuse'][$m[1]];
+                self::count($b, $dir, 'refused', $rule);
+            } else {
+                self::count($bucket, 'in', 'refused', '-');
+            }
+            return true;
+        }
+        // Postfix logs a hold as "milter triggers HOLD action", without our
+        // reason (seen on testlinux): ours when our own line said quarantine.
+        if (strpos($line, 'milter-hold: END-OF-MESSAGE') !== false
+            && preg_match('/:\s([0-9A-Za-z]{6,20}): milter-hold/', $line, $m) && isset(self::$pass['freeze'][$m[1]])) {
+            return true;   // our hold, not a failing relay
         }
         // Exim's own confirmation of the refusal: only this counts as refused (req 25).
         if (strpos($line, 'rejected after DATA: ServerScrub-MailShield refused') !== false) {
@@ -1510,6 +1598,7 @@ PY;
     public static function status(): array
     {
         $av = self::availability();
+        if ($av['mta'] === 'postfix') { return self::statusPostfix($av); }
         $f = self::aclFile();
         $file = is_file($f) ? (string) @file_get_contents($f) : '';
         $live = $av['available'] ? self::isOurs((string) @file_get_contents($av['conf'])) : false;
@@ -1570,5 +1659,40 @@ PY;
         return 'Script-sent mail (PHP mail(), sendmail) is scanned; held only for confirmed malware (a ClamAV official signature or a ServerScrub fingerprint); '
              . 'any other hit is delivered with a header and alerted with the user and script.'
              . ($c['missing'] ? ' Missing on this server: ' . implode('; ', $c['missing']) . '.' : '');
+    }
+
+    /** status() on Postfix: same fields, the milter in place of the Exim block. */
+    private static function statusPostfix(array $av): array
+    {
+        $m = $av['available'] ? self::milterState() : ['ok' => false, 'reason' => $av['reason']];
+        $exportAt = (int) Database::setting('ms_export_at', '0');
+        // Measured, as on Exim (SERV-146): off, milter down or no clamd is said.
+        $scan = self::enabled() && $m['ok'];
+        $sm = ['scanned' => $scan, 'why' => self::enabled() ? (string) $m['reason'] : 'Mail Shield is off',
+               'missing' => $scan && $av['clamd'] === null
+                   ? ['virus scan (no ClamAV clamd socket), so nothing is held as confirmed malware except ServerScrub fingerprints'] : []];
+        return [
+            'available' => $av['available'], 'reason' => $av['reason'], 'enabled' => self::enabled(), 'mta' => 'postfix',
+            'installed' => $av['available'], 'live' => $m['ok'], 'live_reason' => $m['reason'],
+            'scanning' => self::enabled() && $m['ok'],
+            'foreign_block' => false,
+            'engine' => $av['clamd'] !== null ? 'clamd' : 'none', 'clamd_socket' => $av['clamd'],
+            'engine_outage_since' => (int) Database::setting('ms_engine_outage', '0') ?: null,
+            'presence_checked' => (int) Database::setting('ms_presence_at', '0') ?: null,
+            'presence_ok' => (int) Database::setting('ms_presence_ok', '0') ?: null,
+            'export_at' => $exportAt ?: null, 'export_age' => $exportAt ? time() - $exportAt : null,
+            'export_count' => (int) Database::setting('ms_export_count', '0'),
+            'backup' => '',
+            'store' => MailShieldStore::usage(),
+            // Postfix passes pickup (PHP mail(), sendmail) through the same milter.
+            'script_mail' => $scan
+                ? 'Script-sent mail (PHP mail(), sendmail) is scanned too (Postfix passes it through the same milter); held only for confirmed malware (a ClamAV official signature or a ServerScrub fingerprint); any other hit is delivered with a header and alerted.'
+                  . ($sm['missing'] ? ' Missing on this server: ' . implode('; ', $sm['missing']) . '.' : '')
+                : self::scriptMailText($sm),
+            'script_mail_scanned' => $sm['scanned'], 'script_mail_missing' => $sm['missing'],
+            'outbound_monitoring' => MailGuard::enabled(),
+            'holds' => self::enabled() ? self::activeHolds() : [],
+            'counts' => self::enabled() ? self::counts() : null,
+        ];
     }
 }

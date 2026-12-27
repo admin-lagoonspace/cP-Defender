@@ -3,6 +3,7 @@
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/MailShield.php';
+require_once __DIR__ . '/Postfix.php';
 
 /**
  * ServerScrub — Mail Shield quarantine store (SERV-115, spec E).
@@ -24,6 +25,13 @@ require_once __DIR__ . '/MailShield.php';
  * RELEASE puts the spool files back and asks Exim to deliver them, which
  * delivers to the original envelope recipients once, without the message
  * passing the DATA ACL again.
+ *
+ * ON POSTFIX (SERV-144) the milter puts the message on Postfix's hold
+ * queue and leaves the same note. The message stays there: Postfix never
+ * expires held mail, and release (`postsuper -H`) delivers it once without
+ * passing the milter again -- re-injecting it would be scanned and held
+ * again. The store keeps its headers for the panel. MailGuard's held count
+ * and MailQueue::pruneStale() skip these ids (parkedIds()).
  *
  * Under /home, never / (the root volume filled up once). Bounded: 2 GB or
  * 5,000 messages, whichever first; when full, new quarantine hits are refused
@@ -49,7 +57,39 @@ class MailShieldStore
 
     public static function isId(string $id): bool
     {
+        if (MailShield::postfix()) { return Postfix::isQueueId($id); }
         return (bool) preg_match('/^[A-Za-z0-9]{6}-[A-Za-z0-9]{6,20}-[A-Za-z0-9]{2,6}$/', $id);
+    }
+
+    /**
+     * Ids Mail Shield holds in the MTA's own queue: waiting to move (Exim),
+     * or kept there for good (Postfix). Never a failing relay, never pruned.
+     */
+    public static function parkedIds(): array
+    {
+        return array_values(array_unique(array_merge(self::pendingIds(), self::keptOnPostfix())));
+    }
+
+    /** Postfix: quarantined messages, which stay on the hold queue. Empty on Exim. */
+    public static function keptOnPostfix(): array
+    {
+        if (!MailShield::postfix()) { return []; }
+        try {
+            self::ensureSchema();
+            return array_column(Database::fetchAll("SELECT id FROM mail_quarantine WHERE state = 'held' LIMIT 10000"), 'id');
+        } catch (Throwable $e) { return []; }
+    }
+
+    /** Postfix: is this id on the hold queue? A file test, as root. */
+    public static ?string $postfixHoldDir = null;   // tests
+    public static function postfixHeld(string $id): bool
+    {
+        $d = self::$postfixHoldDir ?? (Postfix::spoolDir() . '/hold');
+        if (!Postfix::isQueueId($id)) { return false; }
+        // Asked again right after postsuper: PHP's stat cache still said
+        // "held" on testlinux and a release was reported as failed.
+        clearstatcache(true, $d . '/' . $id);
+        return is_file($d . '/' . $id);
     }
 
     /** Ids the ACL froze that the cron has not moved yet. Bounded. */
@@ -100,6 +140,7 @@ class MailShieldStore
     public static function moveFrozen(): array
     {
         self::ensureSchema();
+        if (MailShield::postfix()) { return self::recordPostfixHolds(); }
         $out = ['moved' => 0, 'waiting' => 0, 'dropped' => 0, 'failed' => 0];
         $exim = MailShield::bin('exim');
         $store = MailShield::path('store');
@@ -154,6 +195,59 @@ class MailShieldStore
         if ($out['moved'] > 0) {
             Logger::info(sprintf('Mail Shield: %d message(s) moved into the quarantine store', $out['moved']));
             MailShield::writePolicy();   // store_full may have changed
+        }
+        return $out;
+    }
+
+    /**
+     * Postfix: record what the milter held. The message stays on the hold
+     * queue; its headers are copied for the panel. A held row whose message
+     * has left the hold queue (released or removed on the queue page) is
+     * marked so, not left "held".
+     */
+    private static function recordPostfixHolds(): array
+    {
+        $out = ['moved' => 0, 'waiting' => 0, 'dropped' => 0, 'failed' => 0, 'gone' => 0];
+        $store = MailShield::path('store');
+        if (!is_dir($store) && !@mkdir($store, 0700, true)) {
+            Logger::event('mailshield', 'critical', '', $store, 'Mail Shield cannot create its quarantine store; held messages stay on Postfix\'s hold queue, unlisted');
+            return $out;
+        }
+        foreach (array_slice(self::pendingIds(), 0, self::MOVE_PER_RUN) as $id) {
+            $noteFile = MailShield::path('pending') . "/$id.json";
+            $note = json_decode((string) @file_get_contents($noteFile), true);
+            if (!is_array($note)) { $note = []; }
+            if (!self::postfixHeld($id)) {
+                if (time() - (int) ($note['ts'] ?? 0) > 3600) { @unlink($noteFile); $out['dropped']++; }
+                else { $out['waiting']++; }
+                continue;
+            }
+            $dest = "$store/$id";
+            if (!is_dir($dest) && !@mkdir($dest, 0700, true)) { $out['failed']++; continue; }
+            $h = Postfix::postcat('h', $id, 262144);
+            $H = (string) $h['out'];
+            @file_put_contents("$dest/headers.txt", $H);
+            @file_put_contents("$dest/meta.json", json_encode($note + ['mta' => 'postfix']));
+            $subject = preg_match('/^Subject:\s*(.*(?:\n[ \t].*)*)/mi', $H, $m) ? substr(trim((string) preg_replace('/\s+/', ' ', $m[1])), 0, 200) : '';
+            Database::query("INSERT OR REPLACE INTO mail_quarantine (id, ts, direction, sender, rcpts, auth, subject, reason, rule, size, atts, state, state_at)
+                             VALUES (?,?,?,?,?,?,?,?,?,?,?, 'held', ?)", [
+                $id, (int) ($note['ts'] ?? time()), ($note['dir'] ?? 'in') === 'out' ? 'out' : 'in',
+                (string) ($note['sender'] ?? ''), (string) ($note['rcpts'] ?? ''), (string) ($note['auth'] ?? ''),
+                $subject, (string) ($note['reason'] ?? ''), (string) ($note['rule'] ?? ''),
+                (int) ($note['size'] ?? 0), json_encode($note['atts'] ?? []), time()]);
+            @unlink($noteFile);
+            $out['moved']++;
+        }
+        foreach (Database::fetchAll("SELECT id FROM mail_quarantine WHERE state = 'held' LIMIT 5000") as $r) {
+            if (!self::postfixHeld((string) $r['id'])) {
+                Database::query("UPDATE mail_quarantine SET state = 'gone', state_at = ?, state_by = 'left the hold queue outside Mail Shield' WHERE id = ?", [time(), $r['id']]);
+                self::rmStore((string) $r['id']);
+                $out['gone']++;
+            }
+        }
+        if ($out['moved'] > 0) {
+            Logger::info(sprintf('Mail Shield: %d message(s) held on Postfix recorded in the quarantine', $out['moved']));
+            MailShield::writePolicy();
         }
         return $out;
     }
@@ -215,8 +309,15 @@ class MailShieldStore
         if (!self::isId($id)) { return ['success' => false, 'error' => 'not a message id']; }
         $row = Database::fetchOne("SELECT * FROM mail_quarantine WHERE id = ?", [$id]);
         if (!$row) { return ['success' => false, 'error' => 'not in the quarantine']; }
-        $H = (string) @file_get_contents(MailShield::path('store') . "/$id/$id-H", false, null, 0, 262144);
         $headers = [];
+        if (MailShield::postfix()) {
+            $H = (string) @file_get_contents(MailShield::path('store') . "/$id/headers.txt", false, null, 0, 262144);
+            foreach (preg_split('/\r?\n(?=[^ \t])/', trim($H)) as $l) { if ($l !== '') { $headers[] = rtrim($l); } }
+            $row['headers'] = $headers;
+            $row['atts'] = json_decode((string) $row['atts'], true) ?: [];
+            return ['success' => true, 'data' => $row];
+        }
+        $H = (string) @file_get_contents(MailShield::path('store') . "/$id/$id-H", false, null, 0, 262144);
         foreach (preg_split('/\n(?=\d{3,}[A-Z* ] )/', $H) as $blk) {
             if (preg_match('/^\d{3,}([A-Z* ]) ([\s\S]*)$/', $blk, $m) && $m[1] !== '*') { $headers[] = rtrim($m[2]); }
         }
@@ -241,6 +342,7 @@ class MailShieldStore
     {
         self::ensureSchema();
         if (count($ids) > self::BULK_CAP) { return ['success' => false, 'released' => 0, 'error' => 'at most ' . self::BULK_CAP . ' messages per action']; }
+        if (MailShield::postfix()) { return self::releasePostfix($ids, $by, $allowSender); }
         $exim = MailShield::bin('exim');
         if ($exim === null) { return ['success' => false, 'released' => 0, 'error' => 'exim not found']; }
         $sp = self::spool();
@@ -287,6 +389,45 @@ class MailShieldStore
                 'note' => $done ? 'handed back to Exim for delivery; the Exim log records the outcome' : ''];
     }
 
+    /** Postfix: `postsuper -H` delivers each once; the milter does not see it again. */
+    private static function releasePostfix(array $ids, string $by, bool $allowSender): array
+    {
+        $rows = self::heldRows($ids);
+        $done = []; $failed = []; $senders = [];
+        $go = [];
+        foreach ($rows as $r) {
+            if (self::postfixHeld((string) $r['id'])) { $go[] = (string) $r['id']; }
+            else { $failed[] = ['id' => $r['id'], 'error' => 'no longer on Postfix\'s hold queue']; }
+        }
+        if ($go) {
+            Postfix::postsuper('-H', $go);
+            foreach ($go as $id) {
+                if (self::postfixHeld($id)) { $failed[] = ['id' => $id, 'error' => 'postsuper did not release it']; continue; }
+                Database::query("UPDATE mail_quarantine SET state = 'released', state_at = ?, state_by = ? WHERE id = ?", [time(), $by, $id]);
+                self::rmStore($id);
+                $done[] = $id;
+            }
+        }
+        foreach ($rows as $r) { if (in_array((string) $r['id'], $done, true) && $r['sender'] !== '') { $senders[] = strtolower((string) $r['sender']); } }
+        if ($done) {
+            Logger::warn(sprintf('Mail Shield: %d message(s) released from quarantine by %s: %s', count($done), $by ?: 'an operator', implode(' ', $done)));
+            // Released mail waits for Postfix's next queue run (up to 5 minutes
+            // on testlinux); Exim's release delivers at once. Ask now, in the
+            // background: each is a live delivery.
+            foreach ($done as $id) {
+                @exec('nohup ' . (is_file('/usr/bin/timeout') ? '/usr/bin/timeout 300 ' : '') . 'postqueue -i ' . escapeshellarg($id) . ' >/dev/null 2>&1 &');
+            }
+        }
+        if ($allowSender && $senders) {
+            $l = MailShield::listSetting('ms_allow_senders');
+            Database::setSetting('ms_allow_senders', implode(',', array_unique(array_merge($l, $senders))));
+            MailShield::writePolicy();
+            Logger::info('Mail Shield: allow-listed sender(s) on release: ' . implode(', ', array_unique($senders)));
+        }
+        return ['success' => $done !== [], 'released' => count($done), 'failed' => $failed,
+                'note' => $done ? 'released from Postfix\'s hold queue; the mail log records the delivery' : ''];
+    }
+
     /** Delete held messages. Logged by id BEFORE deletion (req 21). */
     public static function delete(array $ids, string $by, string $why = 'deleted by an operator'): array
     {
@@ -299,6 +440,15 @@ class MailShieldStore
                 $r['id'], $r['direction'], $r['sender'] ?: '<>', $r['rule'], $why, $by !== '' ? ' by ' . $by : ''));
         }
         $n = 0;
+        if (MailShield::postfix()) {
+            $pf = array_values(array_filter(array_map(function ($r) { return (string) $r['id']; }, $rows), [self::class, 'postfixHeld']));
+            if ($pf) { Postfix::postsuper('-d', $pf); }
+            foreach ($pf as $id) {
+                if (self::postfixHeld($id)) {   // still there: not deleted, not marked
+                    $rows = array_values(array_filter($rows, function ($r) use ($id) { return $r['id'] !== $id; }));
+                }
+            }
+        }
         foreach ($rows as $r) {
             self::rmStore((string) $r['id']);
             Database::query("UPDATE mail_quarantine SET state = 'deleted', state_at = ?, state_by = ? WHERE id = ?", [time(), $by, $r['id']]);
@@ -324,7 +474,7 @@ class MailShieldStore
     {
         if (!self::isId($id)) { return; }
         $d = MailShield::path('store') . "/$id";
-        foreach (["$id-H", "$id-D", 'meta.json'] as $f) { @unlink("$d/$f"); }
+        foreach (["$id-H", "$id-D", 'meta.json', 'headers.txt'] as $f) { @unlink("$d/$f"); }
         @rmdir($d);
     }
 }

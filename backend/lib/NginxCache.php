@@ -18,12 +18,12 @@
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/Prevent.php';
+require_once __DIR__ . '/SiteInventory.php';
 
 class NginxCache
 {
     private const TOOL  = '/usr/local/cpanel/scripts/ea-nginx';
     private const CONF  = '/etc/nginx/ea-nginx';
-    private const USERS = '/var/cpanel/users';
     private const WAIT  = 5;           // seconds a worker waits for the rest of a burst
     private const STALE = 60;          // a marker older than this has no worker any more
 
@@ -78,7 +78,7 @@ class NginxCache
     {
         $r = self::root();
         return preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/D', $user) === 1 && @is_dir($r . self::CONF)
-            && @is_file($r . self::TOOL) && @is_file($r . self::USERS . '/' . $user);
+            && @is_file($r . self::TOOL) && @is_file(SiteInventory::cpanelUserFile($r, $user));
     }
 
     private static function php(): string { return class_exists('Scanner', false) ? Scanner::phpBinary() : PHP_BINARY; }

@@ -16,6 +16,7 @@ require_once __DIR__ . '/GenuineFiles.php';
 require_once __DIR__ . '/CronDaemon.php';
 require_once __DIR__ . '/CoreRewriter.php';
 require_once __DIR__ . '/TwoSigns.php';
+require_once __DIR__ . '/SiteInventory.php';
 // Only inside the product: it pulls in libraries that refuse to load without
 // SG_ROOT, and the monitor parity tests load Heuristics alone. Without it the
 // twin-folder rule's package question is "unknown" (rule 1.5d).
@@ -209,7 +210,7 @@ class Heuristics
      *     and not group- or other-writable;
      *   - the folder is not inside, and does not contain, any account's home
      *     (/etc/passwd, uid > 0) or any web root cPanel knows
-     *     (/var/cpanel/userdata/<user>/<domain>: documentroot).
+     *     (every site's document root, from SiteInventory).
      * Not on Windows (no owners to check). Answers are cached per folder.
      */
     public static function markedNoScan(string $dir): bool
@@ -263,12 +264,8 @@ class Heuristics
             $f = explode(':', (string) $l);
             if (count($f) >= 6 && (int) $f[2] > 0 && strlen($f[5]) > 1 && $f[5][0] === '/') { $out[] = rtrim($f[5], '/'); }
         }
-        $ud = getenv('SG_NOSCAN_USERDATA') ?: '/var/cpanel/userdata';
-        $n = 0;
-        foreach ((array) @glob($ud . '/*/*', GLOB_NOSORT) as $f) {
-            if (!is_string($f) || ++$n > 20000 || !is_file($f) || strpos(basename($f), '.') === false || @filesize($f) > 65536) { continue; }
-            if (preg_match('/^documentroot:\s*(\S+)/m', (string) @file_get_contents($f), $mm) && $mm[1][0] === '/') { $out[] = rtrim($mm[1], '/'); }
-        }
+        // Every site's document root: cPanel userdata or the vhosts (SERV-137).
+        foreach (array_keys(SiteInventory::docroots()) as $d) { $out[] = rtrim((string) $d, '/'); }
         // A home that is / would refuse everything: never a root here. Nor is
         // /root (Shakaal 1, finding 24): EL8's `operator` (uid 11) has /root as
         // its home, so /root counted as an account and evidence kept under it
@@ -1412,6 +1409,9 @@ class Heuristics
             // SERV-200: a script that starts as a picture, or behind a few bytes of something else.
             $hd = $try('php_behind_media_header', function () use ($path, $whole) { return self::headerHit($path, $whole); });
             if ($hd !== null) { $hits[] = $hd; }
+            // SERV-201: PHP where a front-end library keeps only static files.
+            $sf = $try('php_in_static_folder', function () use ($path, $content) { return self::staticFolderHit($path, $content); });
+            if ($sf !== null) { $hits[] = $sf; }
             if ($en !== null) {
                 $hits[] = $en === 'act'
                     ? ['name' => 'eval_by_variable_name', 'severity' => 'critical',
@@ -1530,7 +1530,7 @@ class Heuristics
                                     'php_in_core_twin_dir', 'vault_kit_manifest', 'vault_kit_file', 'vault_kit_payload', 'vault_kit_snapshot',
                                     'php_in_twin_dir', 'eval_layered_decode', 'one_variable_obfuscation',
                                     'entry_registry', 'entry_registry_shell', 'entry_registry_file', 'shell_stash_dir',
-                                    'cron_php_daemon', 'php_behind_media_header', 'php_behind_prefix'];
+                                    'cron_php_daemon', 'php_behind_media_header', 'php_behind_prefix', 'php_in_static_folder'];
 
     /**
      * Acted on for WHERE they are, so their bytes must never become a
@@ -1677,30 +1677,34 @@ class Heuristics
 
     private static ?string $cpUsersDir = null;
 
-    /** Tests point this at a sandbox; null is /var/cpanel/users. */
-    public static function setCpanelUsersDir(?string $dir): void { self::$cpUsersDir = $dir; }
+    /** Tests point this at a sandbox; null is cPanel's own (SiteInventory). */
+    public static function setCpanelUsersDir(?string $dir): void
+    {
+        self::$cpUsersDir = $dir;
+        SiteInventory::setCpanelUsersDir($dir);
+    }
 
     /** WordPress paths a hijacking .htaccess passes through so the owner can still sign in. */
     private const WP_EXEMPT = ['wp-admin', 'wp-login', 'wp-content', 'wp-includes', 'wp-json'];
     private const WP_EXEMPT_MIN = 3;
 
     /**
-     * The account's domains from /var/cpanel/users/<user> (DNS=, DNSn=), or
-     * null when the file cannot be read. Bounded at 256 KB and 200 names, as
-     * UserReport::domainsFor().
+     * The account's domains (SiteInventory: cPanel's DNS= lines, or the
+     * names of the vhosts it owns), or null when unknown. The account is the
+     * /home/<user>/ of the path, or the owner of the site holding it.
      * @return string[]|null
      */
     private static function accountDomains(string $path): ?array
     {
-        if (!preg_match('#^/home\d*/([a-z0-9][a-z0-9_.-]{0,31})/#', str_replace('\\', '/', $path), $m)) { return null; }
-        $f = (self::$cpUsersDir ?? '/var/cpanel/users') . '/' . $m[1];
-        if (is_link($f) || !is_file($f) || !is_readable($f) || (int) @filesize($f) > 262144) { return null; }
-        $out = [];
-        foreach (preg_split('/\r?\n/', (string) @file_get_contents($f)) ?: [] as $line) {
-            if (preg_match('/^DNS\d*=([a-z0-9][a-z0-9.-]{0,252})$/i', trim($line), $d)) { $out[strtolower($d[1])] = true; }
-            if (count($out) >= 200) { break; }
+        $p = str_replace('\\', '/', $path);
+        $user = preg_match('#^/home\d*/([a-z0-9][a-z0-9_.-]{0,31})/#', $p, $m) ? $m[1] : null;
+        if ($user === null) {
+            $site = SiteInventory::siteForPath($p);
+            if ($site === null || $site['owner'] === 'server') { return null; }
+            $user = (string) $site['owner'];
         }
-        return $out ? array_keys($out) : null;
+        $d = SiteInventory::domainsFor($user);
+        return $d ? array_slice($d, 0, 200) : null;
     }
 
     /**
@@ -1959,7 +1963,7 @@ class Heuristics
                                   'vault_kit_manifest', 'vault_kit_file', 'vault_kit_payload', 'vault_kit_snapshot',
                                   'php_in_twin_dir', 'eval_layered_decode', 'one_variable_obfuscation',
                                   'entry_registry', 'entry_registry_shell', 'entry_registry_file', 'shell_stash_dir',
-                                  'cron_php_daemon', 'php_behind_media_header', 'php_behind_prefix'];
+                                  'cron_php_daemon', 'php_behind_media_header', 'php_behind_prefix', 'php_in_static_folder'];
 
     /** Rules that only report. Kept in step with monitor.py REPORT_ONLY. */
     public const PREVENT_REPORT = ['php_in_twin_dir_review', 'php_in_twin_dir_leftover', 'product_file_changed', 'htaccess_opens_scripts', 'link_out_of_account', 'link_unclear_review', 'self_deleting_script_review', 'softaculous_signon_review', 'hidden_numeric_php', 'hex_dir_php', 'wp_root_typosquat', 'site_redirect_away', 'seo_gambling_hidden_links',
@@ -1969,7 +1973,7 @@ class Heuristics
                                    'eval_by_variable_name_review', 'php_in_core_assets_review',
                                    'entry_registry_target', 'entry_registry_log',
                                    'cron_php_daemon_review', 'cron_php_daemon_cron', 'cron_php_daemon_process',
-                                   'timed_core_rewriter', 'media_header_php_name', 'php_prefix_review'];
+                                   'timed_core_rewriter', 'media_header_php_name', 'php_prefix_review', 'php_in_static_folder_review'];
 
     /** @return string[] every rule whose findings a person must judge, whichever table it is in */
     public static function reportOnlyRules(): array
@@ -3400,6 +3404,62 @@ class Heuristics
         return null;
     }
 
+    /**
+     * SERV-219: the archive or compressed-file format a file's first bytes
+     * announce, or null. archive_magic() in monitor.py.
+     */
+    public static function archiveMagic(string $c): ?string
+    {
+        if (strncmp($c, "\x1F\x8B", 2) === 0) { return 'gzip'; }
+        if (strncmp($c, "PK\x03\x04", 4) === 0 || strncmp($c, "PK\x05\x06", 4) === 0) { return 'zip'; }
+        if (preg_match('/\ABZh[1-9]/', $c) === 1) { return 'bzip2'; }
+        if (strncmp($c, "\xFD7zXZ\x00", 6) === 0) { return 'xz'; }
+        if (strncmp($c, "7z\xBC\xAF\x27\x1C", 6) === 0) { return '7z'; }
+        if (strncmp($c, "Rar!\x1A\x07", 6) === 0) { return 'rar'; }
+        return null;
+    }
+
+    /** Central directory entries read at most, looking for the stub. */
+    public const ZIP_PHAR_ENTRIES = 4096;
+
+    /**
+     * #98: a zip-format phar as PHP writes it. The first stored entry (say
+     * src/main.php) holds "<?php" near byte 60, inside the SERV-219 window.
+     * Genuine only when the zip holds together: an end record whose central
+     * directory starts with a central header, ends before the record, and
+     * lists .phar/stub.php (PHP's own phar layout); and the tag lies in the
+     * first entry's data, past its local header. A zip header glued onto
+     * loose PHP has none of that. zip_phar() in monitor.py.
+     */
+    public static function zipPhar(string $c): bool
+    {
+        $len = strlen($c);
+        if ($len < 52 || strncmp($c, "PK\x03\x04", 4) !== 0) { return false; }
+        $h = unpack('vn/vm', substr($c, 26, 4));
+        $tag = preg_match(self::OPEN_TAG, $c, $t, PREG_OFFSET_CAPTURE) === 1 ? (int) $t[0][1] : -1;
+        if ($tag < 30 + $h['n'] + $h['m']) { return false; }
+        $tail = min($len, 65557);
+        $e = strrpos(substr($c, -$tail), "PK\x05\x06");
+        if ($e === false) { return false; }
+        $e += $len - $tail;
+        if ($e + 22 > $len) { return false; }
+        $f = unpack('vcount/Vsize/Voffset', substr($c, $e + 10, 10));
+        if ($f['count'] < 1 || $f['offset'] + $f['size'] > $e) { return false; }
+        for ($i = 0, $o = $f['offset']; $i < min($f['count'], self::ZIP_PHAR_ENTRIES); $i++) {
+            if ($o + 46 > $e || substr($c, $o, 4) !== "PK\x01\x02") { return false; }
+            $d = unpack('vn/vm/vk', substr($c, $o + 28, 6));
+            if (substr($c, $o + 46, $d['n']) === '.phar/stub.php') { return true; }
+            $o += 46 + $d['n'] + $d['m'] + $d['k'];
+        }
+        return false;
+    }
+
+    /** Does a PHP open tag start within the first PREFIX_MAX bytes? tag_within() in monitor.py. */
+    public static function tagWithin(string $c): bool
+    {
+        return preg_match(self::OPEN_TAG, substr($c, 0, self::PREFIX_MAX + 5), $m, PREG_OFFSET_CAPTURE) === 1 && $m[0][1] <= self::PREFIX_MAX;
+    }
+
     /** Decoding that is run, or variable-function calls beside decoding. obfuscated() in monitor.py. */
     public static function obfuscated(string $c): bool
     {
@@ -3436,6 +3496,17 @@ class Heuristics
                 : ['name' => 'media_header_php_name', 'severity' => 'medium', 'report_only' => true,
                    'why'  => "An image saved with a PHP name ($fmt header, no PHP in it). Left in place: find out what put it here"];
         }
+        // SERV-219: archive magic, then PHP within 64 bytes. No real archive
+        // puts an open tag there, and PHP runs it: the header is camouflage.
+        $arc = self::archiveMagic(substr($raw, 0, 16));
+        // #98: PHP's own zip phar layout is no camouflage, and its bytes before
+        // the tag are a zip header, not a prefix: no header rule judges it.
+        if ($arc === 'zip' && self::zipPhar($raw)) { return null; }
+        if ($arc !== null && self::tagWithin($raw)) {
+            return ['name' => 'php_behind_media_header', 'severity' => 'critical',
+                    'why'  => "A script PHP runs that starts with a $arc archive header and has PHP right after it: "
+                            . 'the header only makes the file look like an archive. Genuine software never ships one'];
+        }
         $kind = self::tagPrefix($raw);
         if ($kind === null) { return null; }
         if (self::obfuscated($raw)) {
@@ -3447,6 +3518,137 @@ class Heuristics
             ? ['name' => 'php_prefix_review', 'severity' => 'medium', 'report_only' => true,
                'why'  => 'A few bytes that are not text stand before the PHP tag. Nothing else in it is known to be malware, so it is left for review']
             : null;
+    }
+
+    // ── php_in_static_folder (SERV-201) ──────────────────────────────────────
+    /** Files a front-end library ships. Anything else in the folder and it is no such folder. */
+    private const STATIC_FILE = '/\.(?:m?js|css|map|scss|less|png|jpe?g|gif|svg|webp|ico|bmp|woff2?|ttf|eot|otf|md|markdown|json|txt)$|^(?:license|licence|readme|changelog|authors|contributing)(?:\.\w+)?$/i';
+    /** Parent folders a library keeps its built files in. */
+    private const STATIC_PARENT = ['dist', 'build', 'min', 'js', 'css'];
+    public const STATIC_LIST_MAX = 200;
+    public const STATIC_MIN = 3;
+    /** @var array<string,?bool> folder => only static files (null: could not be read), per run */
+    private static array $staticDirs = [];
+    private const ENCODER_MARK = '/ionCube Loader|sg_load\s*\(|SourceGuardian|Zend Encoder|@Zend;/i';
+    private const BUILT_RUN = '/(?<![\w$>:])(?:eval|assert|create_function)\s*\(\s*(?![\'"\s)])/i';
+    private const PIECE_FEED = '/(?<![\w$>:])(?:chr|ord|strrev|base64_decode|gzinflate|gzuncompress|str_rot13|hex2bin)\s*\(/i';
+    private const LONG_LITERAL = '/\'[^\'\\\\]{20000}|"[^"\\\\$]{20000}/';
+
+    /**
+     * Does this folder hold, besides $except, only static files, at least
+     * STATIC_MIN of them? One listing, at most STATIC_LIST_MAX entries; more,
+     * or unreadable: null (unknown, never a sign). Cached for the run.
+     * static_only() in monitor.py.
+     */
+    public static function staticOnly(string $dir, string $except = ''): ?bool
+    {
+        $key = $dir . "\0" . $except;
+        if (array_key_exists($key, self::$staticDirs)) { return self::$staticDirs[$key]; }
+        if (count(self::$staticDirs) > 4096) { self::$staticDirs = []; }
+        $h = @opendir($dir);
+        if ($h === false) { return self::$staticDirs[$key] = null; }
+        $n = 0; $static = 0; $ok = true;
+        while (($e = readdir($h)) !== false) {
+            if ($e === '.' || $e === '..') { continue; }
+            if (++$n > self::STATIC_LIST_MAX) { closedir($h); return self::$staticDirs[$key] = null; }
+            if ($e === $except || is_dir("$dir/$e")) { continue; }
+            if (preg_match(self::STATIC_FILE, $e) === 1) { $static++; } else { $ok = false; }
+        }
+        closedir($h);
+        return self::$staticDirs[$key] = $ok && $static >= self::STATIC_MIN;
+    }
+
+    /**
+     * The file's own folder holds only static files and it or a folder up to
+     * 2 levels above is named dist/build/min/js/css; or such a named folder
+     * itself holds only static files. A name is required: a plugin's own root
+     * (elementor/elementor.php beside readme.txt) or a module folder (one
+     * .php beside its .js and .css) also holds little but static files, and
+     * the plugin gate found 78 genuine files flagged that way.
+     * static_place() in monitor.py.
+     */
+    public static function staticPlace(string $p): bool
+    {
+        $p = str_replace('\\', '/', $p);
+        $d = dirname($p);
+        $named = false;
+        for ($a = $d, $up = 0; $up <= 2 && !$named; $up++, $a = dirname($a)) { $named = in_array(strtolower(basename($a)), self::STATIC_PARENT, true); }
+        if ($named && self::staticOnly($d, basename($p)) === true) { return true; }
+        for ($up = 1; $up <= 2; $up++) {
+            $d = dirname($d);
+            if ($d === '' || $d === '/' || $d === '.') { return false; }
+            if (in_array(strtolower(basename($d)), self::STATIC_PARENT, true) && self::staticOnly($d) === true) { return true; }
+        }
+        return false;
+    }
+
+    /** Five or more functions whose names look random. */
+    public static function junkNames(string $code): bool
+    {
+        PhpFlow::all('/\bfunction\s+([A-Za-z]{10,30})\s*\(/', $code, $m);
+        $n = 0;
+        foreach (array_slice($m[1] ?? [], 0, 200) as $name) {
+            $l = strtolower($name);
+            $v = preg_match_all('/[aeiou]/', $l);
+            if ($v / strlen($l) < 0.3 || preg_match('/[^aeiou]{5}/', $l)) { $n++; }
+        }
+        return $n >= 5;
+    }
+
+    /** Longest genuine *.asset.php in the gated corpus is 1,036 bytes (Jetpack 16.5). */
+    public const ASSET_MAX = 8192;
+    private const ASSET_LEXEME = '~\'(?:[^\'\\\\]|\\\\.)*\'|"(?:[^"\\\\]|\\\\.)*"|/\*.*?\*/|//[^\n]*~s';
+    private const ASSET_FILE = '/\A(?:\xEF\xBB\xBF)?<\?php\s+(?:if\s*\(\s*!\s*defined\s*\(\s*S\s*\)\s*\)\s*(?:\{\s*(?:exit|die)\s*(?:\(\s*\))?\s*;\s*\}|(?:exit|die)\s*(?:\(\s*\))?\s*;)\s*|defined\s*\(\s*S\s*\)\s*(?:\|\||or)\s*(?:exit|die)\s*(?:\(\s*\))?\s*;\s*)?return\s*((?:array\s*\(|\[)[^;]*)\s*;\s*(?:\?>\s*)?\z/i';
+    private const ASSET_TOKEN = '/\s+|S|array(?=\s*\()|=>|[()\[\],]|-?\d+(?:\.\d+)?|(?i:true|false|null)(?![A-Za-z0-9_])|[A-Z_][A-Z0-9_]*(?![A-Za-z0-9_]|\s*[(:\\\\])/';
+
+    /**
+     * SERV-201 follow-up: a WordPress build-asset file (*.asset.php, written
+     * by @wordpress/dependency-extraction-webpack-plugin) that holds nothing
+     * but `return` of an array of strings, numbers and constants, optionally
+     * behind the usual ABSPATH guard and comments. Elementor 4.4.2 ships 60 in
+     * assets/js/packages/ beside only .js files; WooCommerce, Jetpack, Dokan,
+     * The Events Calendar and WordPress core ship the same shape (2,887 in the
+     * gated corpus, 32 layouts, all pass). Any call, variable, interpolated
+     * string, second statement or trailing output and it is no such file.
+     * build_asset_file() in monitor.py.
+     */
+    public static function buildAssetFile(string $p, string $code): bool
+    {
+        if (preg_match('/\.asset\.php$/i', $p) !== 1 || $code === '' || strlen($code) > self::ASSET_MAX) { return false; }
+        $bad = false;
+        $t = preg_replace_callback(self::ASSET_LEXEME, function ($m) use (&$bad) {
+            $x = $m[0];
+            if ($x[0] === '"') { if (strpos($x, '$') !== false) { $bad = true; } return 'S'; }
+            if ($x[0] === "'") { return 'S'; }
+            if ($x[1] === '/' && strpos($x, '?>') !== false) { $bad = true; }
+            return ' ';
+        }, $code);
+        if ($bad || !is_string($t) || preg_match(self::ASSET_FILE, $t, $m) !== 1) { return false; }
+        return preg_replace(self::ASSET_TOKEN, '', $m[1]) === '';
+    }
+
+    /** SERV-201. static_folder_hit() in monitor.py. */
+    private static function staticFolderHit(string $path, string $code): ?array
+    {
+        $p = str_replace('\\', '/', $path);
+        if (preg_match(self::RUN_NAME, $p) !== 1 || preg_match(self::OWN_COPY, $p) === 1 || $code === '') { return null; }
+        if (self::buildAssetFile($p, $code)) { return null; }
+        // WordPress's own script and style folders: php_in_core_assets judges those, against the release list.
+        if (preg_match(self::ASSET_DIR, $p) === 1) { return null; }
+        if (self::inertGuard($code) || preg_match(self::ENCODER_MARK, $code) === 1) { return null; }
+        if (!self::staticPlace($p)) { return null; }
+        $why = [];
+        if (PhpFlow::has(self::VAR_CALL, $code) && PhpFlow::has(self::PIECE_FEED, $code)) { $why[] = 'calls functions by names it builds from pieces or decodes'; }
+        if (PhpFlow::has(self::LONG_LITERAL, $code)) { $why[] = 'carries a string of more than 20,000 characters'; }
+        if (self::junkNames($code)) { $why[] = 'declares five or more functions with random names'; }
+        if (PhpFlow::has(self::BUILT_RUN, $code)) { $why[] = 'runs code it builds'; }
+        if ($why) {
+            return ['name' => 'php_in_static_folder', 'severity' => 'critical',
+                    'why'  => 'PHP in a folder where a front-end library keeps only scripts, styles and pictures, and it ' . implode(', ', $why)
+                            . '. No such library ships PHP'];
+        }
+        return ['name' => 'php_in_static_folder_review', 'severity' => 'medium', 'report_only' => true,
+                'why'  => 'PHP in a folder of static files: a front-end library ships no PHP. Nothing else in it is known to be malware, so it is left for review'];
     }
 
     /**

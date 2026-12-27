@@ -19,6 +19,7 @@ class PearLock
     public const ROOTS = [
         '/opt/cpanel/ea-php*/root/usr/share/pear',
         '/opt/alt/php*/usr/share/pear',
+        '/opt/remi/php*/root/usr/share/pear',         // remi (SERV-140)
         '/usr/share/pear',
         '/usr/share/php',
     ];

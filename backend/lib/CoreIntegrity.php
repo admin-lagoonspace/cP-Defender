@@ -93,20 +93,33 @@ class CoreIntegrity
      *
      * @return array{body:?string,error:string}
      */
-    public static function fetch(string $url, string $budget = 'core_http', int $perDay = self::REQ_PER_DAY): array
+    /**
+     * Count one request against a daily wordpress.org budget and keep to one
+     * a second. '' when the request may go; the reason when it may not. One
+     * place, so the outdated plugin check (WPComponents, SERV-123) spends the
+     * same counter as everything else rather than keeping its own.
+     */
+    public static function spend(string $budget = 'core_http', int $perDay = self::REQ_PER_DAY): string
     {
-        // $budget names a separate daily counter, so plugin checksum lookups
-        // (OfficialChecksums) cannot spend the core check's 200 requests.
         $day = date('Y-m-d');
         $cnt = Database::setting($budget . '_day', '') === $day ? (int) Database::setting($budget . '_count', '0') : 0;
         if ($cnt >= $perDay) {
-            return ['body' => null, 'error' => 'the daily budget of ' . $perDay . ' wordpress.org requests is spent'];
+            return 'the daily budget of ' . $perDay . ' wordpress.org requests is spent';
         }
         $wait = 1.0 - (microtime(true) - self::$lastReq);
         if ($wait > 0) { usleep((int) ($wait * 1e6)); }
         self::$lastReq = microtime(true);
         Database::setSetting($budget . '_day', $day);
         Database::setSetting($budget . '_count', (string) ($cnt + 1));
+        return '';
+    }
+
+    public static function fetch(string $url, string $budget = 'core_http', int $perDay = self::REQ_PER_DAY): array
+    {
+        // $budget names a separate daily counter, so plugin checksum lookups
+        // (OfficialChecksums) cannot spend the core check's 200 requests.
+        $spent = self::spend($budget, $perDay);
+        if ($spent !== '') { return ['body' => null, 'error' => $spent]; }
 
         if (strpos($url, 'file://') === 0) {
             // Tests only: SG_WPORG_* pointing at a local fixture directory.

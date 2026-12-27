@@ -168,6 +168,15 @@ class GoodBots
         return self::$memo[$ip] = self::verifyByDns($ip);
     }
 
+    /** The crawler whose published range overlaps this one, or null (range blocks, SERV-183). */
+    public static function inRange(string $cidr): ?string
+    {
+        foreach (self::CRAWLER_RANGES as $r => $name) {
+            if (ProxyRanges::overlap($r, $cidr)) { return $name; }
+        }
+        return null;
+    }
+
     public static function isGoodBot(string $ip): bool
     {
         return self::nameFor($ip) !== null;

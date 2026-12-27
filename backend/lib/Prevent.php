@@ -22,6 +22,7 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/SiteInventory.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/AccountRead.php';
@@ -140,25 +141,12 @@ class Prevent
     /** @var array<string,bool>|null */
     private static $docroots = null;
 
-    /** Document roots from cPanel's userdata, read once per process. Bounded. */
+    /** Every site's document root (SiteInventory), read once per process. */
     public static function docroots(): array
     {
         if (self::$docroots !== null) { return self::$docroots; }
-        $out = [];
-        $base = getenv('SG_USERDATA_DIR') ?: '/var/cpanel/userdata';
-        $n = 0;
-        foreach ((array) @glob($base . '/*/*', GLOB_NOSORT) as $f) {
-            if (++$n > 20000) { break; }                       // cap: 20,000 vhost files
-            if (!is_string($f) || !is_file($f) || substr($f, -6) === '.cache' || substr($f, -5) === '.json') { continue; }
-            $h = @fopen($f, 'r');
-            if (!$h) { continue; }
-            $lines = 0;
-            while (($l = fgets($h)) !== false && ++$lines < 400) {
-                if (preg_match('/^documentroot:\s*(\S+)/', $l, $m)) { $out[rtrim($m[1], '/')] = true; break; }
-            }
-            fclose($h);
-        }
-        return self::$docroots = $out;
+        // SERV-137: one inventory (cPanel userdata or the web server's vhosts).
+        return self::$docroots = SiteInventory::docroots();
     }
 
     /** For tests: forget what docroots() read. */

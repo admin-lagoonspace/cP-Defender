@@ -1,4 +1,8 @@
 tier	kind	item	incident
+major	unit	shell_probes	SERV-217: 4,389 web-shell probes answered 301 were never counted or blocked
+major	unit	nginx_log_owner	SERV-218: nginx logs writable by every site; install makes them root's, uninstall restores
+major	unit	linux_access_logs	SERV-218: off cPanel the flood guard read no log at all
+major	docker	linux-access-logs	SERV-218: flood guard on Alma 9, Rocky 8, Ubuntu 22.04, Debian 12 default nginx and Apache logs, install, logrotate, reload, uninstall
 major	unit	walk_root_forms	SERV-203: a scan root ending in // left 133 folders of a site unwalked every night
 major	unit	gate_private_count	SERV-198: a gate run without tests/private came out GREEN and could release
 major	unit	a11y_click_targets	SERV-171: mail-queue tiles, profile choices and the geo grid answered the mouse only; 21 controls had no name
@@ -59,6 +63,7 @@ major	unit	firewall_speed
 critical	unit	firewalld_teardown	4.40.3: uninstall killed the test server's network
 critical	unit	foreign_owner	
 critical	unit	gate_plugin_fp	
+critical	unit	elementor_pro_gate	Elementor Pro was in no gate: paid code cannot be fetched, so no rule was ever proved silent on it
 major	unit	gated_rules	
 critical	unit	genuine_by_hash	Dec 2026: genuine WP Toolkit / WPForms files quarantined
 critical	unit	genuine_files_monitor	Dec 2026: genuine WP Toolkit / WPForms files re-quarantined by the monitor
@@ -278,6 +283,8 @@ critical	docker	errordoc-matrix	4.40.5/4.40.6: PHP ran after a WAF deny; Element
 critical	docker	upgrade-keeps	4.40.4: WAF mode reset on install; settings, update honesty
 critical	docker	uninstall-network	4.40.3: uninstall killed the server's network
 critical	docker	waf-plain-httpd	4.41.0 cand.: WAF include written where plain Apache never reads it
+critical	docker	waf-nginx	4.44.0: the nginx WAF missed the Apache fixes of 4.42.1; a forged cookie or padding skipped body checks
+critical	unit	waf_nginx_parity	4.44.0: every Apache WAF rule must be in the nginx config; a second copy missed #71-#86
 critical	docker	waf-elementor-saves	21 Dec 2026 prod: 30105 fired on a genuine Elementor save; Blocking would refuse it
 critical	docker	http-flood-editor	21 Dec 2026 prod: a customer editing their site was firewalled, and the server blocked its own address under cron
 critical	docker	compose-suite	the whole unit suite on Linux, PHP 7.4, sqlite 3.26
@@ -326,6 +333,9 @@ critical	unit	timed_core_rewriter_monitor	SERV-63: monitor missed the same 3 of 
 critical	unit	lock_htaccess_owner_rules	4.40.1: owner .htaccess with lock + rewrites/410/IP limit quarantined whole
 major	unit	uninstall_reads_db_without_sqlite3	4.41.2: no sqlite3 CLI, uninstall skipped quarantine origin list and said DB lists none
 major	unit	botshield_log_paths	18 Dec 2026: bot shield read no log on AlmaLinux/Rocky (/var/log/httpd), showed 0
+major	unit	site_logs_linux	Shakaal 2 P1/P2: plain Linux flood read 0 logs; bot shield missed per-site CustomLog
+major	unit	site_logs_merge	4.43.0 on 4.42.4: SiteLogs merged; cPanel list must read Apache domlogs beside nginx (SERV-185)
+major	unit	monitor_inventory_logs	SERV-138: monitor read only cPanel domlogs for PEAR write check
 major	unit	bruteforce_other_distros	18 Dec 2026: mail.log, vsftpd and proFTPD failures unread, panel looked clean
 major	unit	goto_cloaker	4.40.1 missed two goto-flattened cloaking index.php pages (8/22 KB)
 major	unit	f10_archives_inside	SERV-56 decision 18 Dec 2026: clamd reads archives; archive matches report only
@@ -344,6 +354,12 @@ major	unit	watch_limit_guard	SERV-87 AC5: a setting above the guard switched the
 critical	unit	cross_account_acl	SERV-90 f40/41: "protected by its folder" for wp-config another account read
 critical	unit	tiers_known_names	finding 43: cross_account_acl tiered "blocker" was never run by any gate
 critical	unit	kit_chain_order	kit shell missed when its php.ini was read and deleted first (XFS order)
+major	unit	site_inventory	SERV-137: plain Linux had no sites, domains or document roots for 9 per-site features
+major	unit	site_inventory_golden	SERV-137: cPanel answers unchanged after moving 9 callers onto SiteInventory
+major	unit	php_fpm_pools	SERV-140: plain Linux had no per-pool PHP settings; a bad pool line stops php-fpm
+major	unit	php_fpm_overview	SERV-140: PHP-FPM pools could not be tied to the sites they serve
+major	unit	webshell_requests	SERV-47 R8: web-shell senders came back after every clean-up; nothing read the requests
+major	unit	php_exec_hardening	SERV-47 R9: PHP ran from uploads and image folders; a bad include would take Apache down
 major	unit	preflight_private_temp	concurrent preflights overwrote one shared lib-load probe and failed working libs at random
 critical	unit	uninstall_stops_scheduler	finding 52: a scheduler.php cron started survived uninstall and made the install folder again
 critical	unit	scheduler_refuses_uninstall	finding 52: scheduler and Logger ran on, and recreated the folder, during an uninstall
@@ -423,3 +439,28 @@ cosmetic	unit	check_gate_expect_rev	Shakaal 4.42.4 #95: --expect-private N REV i
 cosmetic	unit	quarantine_pause_wording	SERV-216: after a 12-day pause the sweep said the clock moved forward
 critical	unit	serv214_monitor_loaders	SERV-214: with the policy out of reach the monitor left a loader in place
 critical	unit	serv200_library_and_header	SERV-200: a packed loader in PHPMailer/language was left; picture-header PHP not caught
+critical	unit	serv201_static_folder	SERV-201: obfuscated PHP in a JavaScript library dist folder was not detected
+critical	unit	serv219_archive_header	SERV-219: PHP behind a gzip header in a web root was only reviewed, not quarantined
+critical	unit	bug98_zip_phar	#98: a genuine zip-format phar was quarantined as PHP behind an archive header
+critical	unit	serv201_asset_files	SERV-201: genuine Elementor build-asset files were reported by the static-folder rule
+major	unit	linux_site_roots	plain Linux: site outside /home,/var/www never scanned; web-shell POSTs not read without domlogs
+major	unit	monitor_site_roots	plain Linux: site outside the scan paths never watched
+critical	unit	bf_ssh_signin_never_blocked	SERV-141: panel-failure block dropped the admin SSH address (lock-out)
+major	unit	bf_panel_lines_collect	4.43.0 on 4.42.0: HestiaCP/VestaCP failures never counted; ISPConfig name chose the address
+major	unit	panel_login_protect	SERV-141: plain Linux had nothing blocking control-panel sign-in guesses
+major	unit	postfix	SERV-139: mail monitor and queue spoke only Exim; Postfix servers unwatched
+major	unit	sendlimit_milter	SERV-139: nothing limited one account's mail on Postfix; one site could blacklist the server
+major	unit	wp_components	SERV-123: Outdated applications showed 0 while every plugin on a site was years old
+major	unit	mailshield_postfix	SERV-144: Mail Shield not available on Postfix
+major	unit	postfix_sendlimit_install	SERV-144: without clamd's group the milter scans nothing and mail goes out unscanned
+critical	unit	owner_logins	SERV-142: a site owner must reach only their own sites; passwords and links only as hashes
+critical	unit	owner_helper	SERV-142: root helper must refuse an owner session everything outside owner/
+major	unit	waf_nginx_watching_ids	SERV-143: waf-nginx Docker test read Watching-mode hits from error.log, where nginx never writes them
+major	unit	waf_nginx	SERV-143: nginx-only servers had no WAF; a bad config must never stop nginx
+major	unit	waf_nginx_audit_log	SERV-143: ModSecurity 3 audit log format was not read
+major	unit	nginx_waf_script	SERV-143: a module built for the old nginx stops the new one starting
+critical	unit	wp_login_aggregate	SERV-183: 60 wp-login tries from 30 addresses in one /24 (2-5 each) never blocked
+critical	unit	wp_login_range_safe	a /24 is blocked only when no customer, crawler, JetBackup or known service is in it (SERV-183)
+major	unit	wp_login_aggregate_merge	SERV-183 on 4.42.4: own-proxy, Cloudflare-visitor and allow-list-range protections kept in the range/site counts
+critical	docker	wpl-range	SERV-183: real firewall: /24, per-site and allow-listed-range WordPress sign-in cases
+major	unit	mailbox_watch	SERV-194: planted mailboxes reported, nothing locked unless asked

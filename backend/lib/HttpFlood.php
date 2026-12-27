@@ -53,6 +53,7 @@ declare(strict_types=1);
  * idempotent and safe across the cycles these classes form. */
 require_once __DIR__ . '/BruteForce.php';
 require_once __DIR__ . '/ProxyRanges.php';
+require_once __DIR__ . '/TrustedSoftware.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/LogTrust.php';
@@ -63,11 +64,15 @@ require_once __DIR__ . '/WAFScanBlock.php';
 require_once __DIR__ . '/SiteFront.php';
 require_once __DIR__ . '/VisitorBlock.php';
 require_once __DIR__ . '/GoodBots.php';
+require_once __DIR__ . '/ShellProbes.php';
+require_once __DIR__ . '/SiteLogs.php';
 
 class HttpFlood
 {
     /** Per-vhost logs, which is where cPanel actually records traffic. */
     private const LOG_DIRS = ['/var/log/nginx/domains', '/usr/local/apache/domlogs'];
+    /** log path => site, for logs found without cPanel (their name is not the site's). */
+    private static $logSite = [];
 
     /** Most recently written logs to look at. */
     private const MAX_LOGS = 25;
@@ -202,6 +207,31 @@ class HttpFlood
         return max(20, min(100000, (int) (Database::setting('hf_endpoint_threshold', '200') ?? 200)));
     }
 
+    /** SERV-217: distinct web-shell probe paths from one address, within probeWindow(), before a block. */
+    public static function probeThreshold(): int
+    {
+        return max(3, min(1000, (int) (Database::setting('hf_probe_paths', '10') ?? 10)));
+    }
+
+    /** The same, when none of its probes carried a user agent. */
+    public static function probeThresholdNoUa(): int
+    {
+        return max(3, min(self::probeThreshold(), (int) (Database::setting('hf_probe_paths_noua', '5') ?? 5)));
+    }
+
+    public static function probeWindow(): int
+    {
+        return max(60, min(3600, (int) (Database::setting('hf_probe_window', '600') ?? 600)));
+    }
+
+    public static function probeBlockSeconds(): int
+    {
+        return max(300, min(2592000, (int) (Database::setting('hf_probe_block_secs', '3600') ?? 3600)));
+    }
+
+    /** Distinct probe paths kept per address: enough for any threshold and the samples. */
+    private const PROBE_PATHS_MAX = 200;
+
     /** How long a block lasts. */
     public static function blockSeconds(): int
     {
@@ -246,6 +276,9 @@ class HttpFlood
         foreach (BruteForce::whitelist() as $ip => $_) { $out[$ip] = 'allow list'; }
 
         foreach (self::serverIPs() as $ip) { $out[$ip] = 'this server'; }
+
+        // JetBackup's servers, without anybody having to list them.
+        foreach (TrustedSoftware::serviceAddresses() as $ip) { $out[$ip] = 'JetBackup on this server works with it'; }
 
         // Whoever has used the panel recently. Blocking them would end the
         // session that could undo the block.
@@ -356,16 +389,79 @@ class HttpFlood
         // folders. This returned the first folder that had files, so with
         // /var/log/nginx/domains present Apache's domlogs were never read.
         $keep = [];
-        foreach (SiteLogs::all() as $f => $_m) {
+        $cpanel = false;
+        // SERV-218: and the web server's own access logs off cPanel.
+        $cp = SiteLogs::all();
+        foreach ($cp + SiteLogs::linuxLogs() as $f => $_m) {
             $base = basename($f);
             if (strpos($base, 'bytes_log') !== false) { continue; }
             if (!@is_readable($f)) { continue; }
             // Only a log Apache/nginx writes itself, never one an account can (Shakaal 64).
             if (LogTrust::file($f) !== null) { continue; }
+            if (SiteLogs::isLinuxLog($f) && SiteLogs::linuxTrust($f) !== null) { continue; }   // said in the panel
             $keep[$f] = (int) (@filemtime($f) ?: 0);
+            if (isset($cp[$f])) { $cpanel = true; }
+        }
+        // 4.43.0 merge: SERV-218's default access logs no longer stand in for
+        // SERV-138's per-site list (each site's own log, its format, its site);
+        // without cPanel domain logs both are read, each under its own checks.
+        if (!$cpanel) {
+            // No cPanel domain logs (SERV-138): every site's own log and the web
+            // servers' access logs, from SiteLogs. Before this a server without
+            // cPanel read 0 logs and showed no flood through 160 scanner requests.
+            foreach (SiteLogs::files()['watched'] as $f => $meta) {
+                if (LogTrust::file($f) !== null) { continue; }
+                if (SiteLogs::isLinuxLog($f) && SiteLogs::linuxTrust($f) !== null) { continue; }
+                $keep[$f] = (int) (@filemtime($f) ?: 0);
+                if (!empty($meta['site'])) { self::$logSite[$f] = strtolower((string) $meta['site']); }
+            }
         }
         arsort($keep);
         return array_slice(array_keys($keep), 0, max(1, $max));
+    }
+
+    /**
+     * Logs that exist but cannot be read, with why (SERV-138): "not watched:
+     * format", never "no attacks". Only where the cPanel domain logs are not
+     * the source. @return array<int,array{path:string,site:?string,reason:string}>
+     */
+    public static function notWatched(): array
+    {
+        foreach (SiteLogs::dirs() as $dir) {
+            if (@glob($dir . '/*')) { return []; }
+        }
+        return array_slice(SiteLogs::files()['not_watched'], 0, 50);
+    }
+
+    /**
+     * The window's lines of one log. When the live file was rotated inside
+     * the window -- read whole and its first line is still inside it -- the
+     * end of the rotated copy is read too, so a rotation mid-attack loses no
+     * lines. $budget is the bytes left this run and is reduced.
+     *
+     * @return string[]
+     */
+    public static function windowLines(string $file, int $cutoff, int &$budget): array
+    {
+        $size  = (int) (@filesize($file) ?: 0);
+        $bytes = (int) min(self::MAX_BYTES, max(0, $budget));
+        $lines = static::tail($file, self::MAX_LINES, $bytes);
+        $fmt   = SiteLogs::parserFor($file);
+        $budget -= min($size, $bytes);
+        if ($size > $bytes || count($lines) >= self::MAX_LINES || $budget <= 0) { return $lines; }
+        $first = null;
+        foreach ($lines as $l) {
+            if ($l === '') { continue; }
+            $r = static::parseLine($l, $fmt);
+            if ($r !== null) { $first = $r['ts']; break; }
+        }
+        if ($first !== null && $first > 0 && $first <= $cutoff) { return $lines; }
+        $old = SiteLogs::rotatedSibling($file);
+        if ($old === null) { return $lines; }
+        $more  = (int) min(self::MAX_BYTES, $budget);
+        $prev  = static::tail($old, self::MAX_LINES - count($lines), $more);
+        $budget -= (int) min((int) (@filesize($old) ?: 0), $more);
+        return array_merge($prev, $lines);
     }
 
     /** Last N lines of a file, capped in bytes. Never reads a log whole. */
@@ -400,15 +496,25 @@ class HttpFlood
      *
      * @return array{ip:string,ts:int,method:string,path:string,status:int}|null
      */
-    public static function parseLine(string $line): ?array
+    public static function parseLine(string $line, ?array $fmt = null): ?array
     {
-        if (!preg_match(
-                '/^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"(\S+)\s+(\S+)[^"]*"\s+(\d{3})/',
-                $line, $m)) {
-            return null;
+        if ($fmt !== null) {
+            // The vhost's own LogFormat / log_format (SERV-138).
+            $p = SiteLogs::parse($line, $fmt);
+            if ($p === null) { return null; }
+            $m = [1 => $p['ip'], 3 => $p['method'], 4 => $p['path'], 5 => (string) $p['status']];
+            $ts = $p['ts'];
+        } else {
+            // SERV-218: Debian's other_vhosts_access.log puts "host:port" first.
+            $line = SiteLogs::stripVhost($line);
+            if (!preg_match(
+                    '/^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"(\S+)\s+(\S+)[^"]*"\s+(\d{3})/',
+                    $line, $m)) {
+                return null;
+            }
+            $ts = strtotime(str_replace(':', ' ', substr($m[2], 0, 11)) . substr($m[2], 11));
+            if ($ts === false) { $ts = 0; }
         }
-        $ts = strtotime(str_replace(':', ' ', substr($m[2], 0, 11)) . substr($m[2], 11));
-        if ($ts === false) { $ts = 0; }
 
         // Who actually sent this request.
         //
@@ -454,6 +560,7 @@ class HttpFlood
         // and would have "passed" against a detector that did not work.
         $logs    = static::logFiles();
         $never   = static::neverBlock();
+        $budget  = SiteLogs::BYTES_PER_RUN;
 
         $seen    = [];   // ip => site => layout => counters
         $hits    = [];   // costly path => ip => site => layout => n
@@ -464,18 +571,26 @@ class HttpFlood
         // SERV-196: verified crawlers are left out before counting.
         $crawled = [];   // crawler => requests not counted
         GoodBots::newRun();
+        // SERV-217: web-shell path probes, whatever the answer was.
+        ShellProbes::newRun();
+        $probeOn  = ShellProbes::available();
+        $pCutoff  = time() - static::probeWindow();
+        $oldest   = min($cutoff, $pCutoff);
+        $probes   = [];  // ip => ['paths' => path => true, 'sites' => site => n, 'ua' => bool]
+        $live     = [];  // possible live web shells: "site|path" => details
+        $probeReq = 0;
 
         foreach ($logs as $file) {
-            [$site] = SiteLogs::siteOf($file);
+            [$site] = isset(self::$logSite[$file]) ? [self::$logSite[$file]] : SiteLogs::siteOf($file);
             $layout = SiteLogs::layout($file);
             $old    = 0;
-            // Newest first. A log is in time order, so once a run of lines is
-            // older than the window the rest are only looked at for proof of a
-            // signed-in session, and only when they can hold one.
-            foreach (array_reverse(static::tail($file, self::MAX_LINES, self::MAX_BYTES)) as $line) {
+            if ($budget <= 0) { break; }
+            $fmt = SiteLogs::parserFor($file);
+            // Newest first; a rotation inside the window adds the rotated copy's end (SERV-138).
+            foreach (array_reverse(static::windowLines($file, $cutoff, $budget)) as $line) {
                 if ($line === '') { continue; }
                 if ($old >= self::OLD_RUN && strpos($line, '/wp-admin/') === false) { continue; }
-                $r = static::parseLine($line);
+                $r = static::parseLine($line, $fmt);
                 if ($r === null) { continue; }
                 $ip = $r['ip'];
 
@@ -488,18 +603,44 @@ class HttpFlood
                 // would silently drop whole logs whose format differs
                 // slightly, and under-counting an attack is the failure that
                 // matters here.
-                if ($r['ts'] > 0 && $r['ts'] < $cutoff) { $old++; continue; }
+                if ($r['ts'] > 0 && $r['ts'] < $oldest) { $old++; continue; }
                 $old = 0;
-                $scanned++;
+                // Older than the flood window but inside the probe window:
+                // looked at for probes only.
+                $probeOnly = $r['ts'] > 0 && $r['ts'] < $cutoff;
+                $isProbe = $probeOn && ($r['ts'] <= 0 || $r['ts'] >= $pCutoff) && ShellProbes::matches($r['path']);
+                if ($probeOnly && !$isProbe) { continue; }
+                if (!$probeOnly) { $scanned++; }
 
                 // A verified crawler (published range, or a crawler name
                 // confirmed by forward-checked reverse DNS) following dead
                 // links is not an attack: not counted, and nothing logged per
                 // request. A client that only claims the name is counted.
-                if (($bot = GoodBots::verifiedCrawler($ip, (bool) preg_match(self::CLAIM_RX, self::uaOf($line)))) !== null) {
-                    $crawled[$bot] = ($crawled[$bot] ?? 0) + 1;
+                $ua = self::uaOf($line);
+                if (($bot = GoodBots::verifiedCrawler($ip, (bool) preg_match(self::CLAIM_RX, $ua))) !== null) {
+                    if (!$probeOnly) { $crawled[$bot] = ($crawled[$bot] ?? 0) + 1; }
                     continue;
                 }
+
+                if ($isProbe) {
+                    $bp = strtolower(ShellProbes::bare($r['path']));
+                    $disk = ShellProbes::onDisk($site, $r['path']);
+                    if ($disk !== null && $disk['exists']) {
+                        // The site has this file: not a probe of it. Answered
+                        // 200 and not known clean, it may be a live web shell.
+                        if ($r['status'] === 200 && !$disk['clean'] && count($live) < 50) {
+                            $live[$site . '|' . $bp] = ['site' => $site, 'path' => $bp, 'file' => $disk['file'],
+                                                        'ip' => $ip, 'flagged' => $disk['flagged']];
+                        }
+                    } else {
+                        $probeReq++;
+                        if (!isset($probes[$ip])) { $probes[$ip] = ['paths' => [], 'sites' => [], 'ua' => false]; }
+                        if (count($probes[$ip]['paths']) < self::PROBE_PATHS_MAX) { $probes[$ip]['paths'][$bp] = true; }
+                        $probes[$ip]['sites'][$site] = ($probes[$ip]['sites'][$site] ?? 0) + 1;
+                        if ($ua !== '' && $ua !== '-') { $probes[$ip]['ua'] = true; }
+                    }
+                }
+                if ($probeOnly) { continue; }
 
                 if (!isset($seen[$ip][$site][$layout])) {
                     $seen[$ip][$site][$layout] = ['total' => 0, 'misses' => 0, 'secrets' => 0, 'volume' => 0, 'dynamic' => 0];
@@ -560,9 +701,36 @@ class HttpFlood
 
         $findings = [];
 
+        // SERV-217: web-shell path probes, before the other shapes: the more
+        // specific reason. Local addresses and the never-block list (hosting
+        // software on this server, the panel's users) are never counted.
+        $probed = [];
+        $probeAddrs = 0;
+        foreach ($probes as $ip => $p) {
+            $ip = (string) $ip;
+            if (self::isLocal($ip) || self::neverWhy($never, $ip) !== null) { continue; }
+            $probeAddrs++;
+            $n = count($p['paths']);
+            $noUa = !$p['ua'];
+            if ($n < ($noUa ? self::probeThresholdNoUa() : self::probeThreshold())) { continue; }
+            $sites = count($p['sites']);
+            $c = $byIp[$ip] ?? ['total' => 0, 'misses' => 0, 'secrets' => 0, 'by_site' => []];
+            $f = self::finding($ip, 'shell_probe',
+                'web-shell path probes: ' . $n . ' distinct path(s) on ' . $sites . ' site(s) in '
+              . round(static::probeWindow() / 60) . ' minute(s)' . ($noUa ? ', no user agent' : '')
+              . ' — such as ' . implode(', ', array_slice(array_keys($p['paths']), 0, 5)),
+                $c, $sites);
+            $f['total'] = max((int) $f['total'], array_sum($p['sites']));
+            $f['probe_sites'] = $p['sites'];
+            $f['secs'] = static::probeBlockSeconds();
+            $findings[] = $f;
+            $probed[$ip] = true;
+        }
+
         // A + C: per-address shapes.
         foreach ($byIp as $ip => $c) {
             $ip = (string) $ip;
+            if (isset($probed[$ip])) { continue; }
             if (self::isLocal($ip) || self::neverWhy($never, $ip) !== null) { continue; }
 
             $vhosts = count($c['vhosts']);
@@ -619,6 +787,8 @@ class HttpFlood
             'monitor_only' => self::monitorOnly(),
             'protected' => count($never),
             'crawlers'  => $crawled,
+            'probes'    => ['on' => $probeOn, 'requests' => $probeReq, 'addresses' => $probeAddrs,
+                            'over' => count($probed), 'live' => array_values($live)],
         ];
     }
 
@@ -644,6 +814,16 @@ class HttpFlood
      */
     private static function siteProxyWhy(array &$f): string
     {
+        if (($f['kind'] ?? '') === 'shell_probe') {
+            // Probes through a site's own proxy are that site's visitors: only
+            // the probes on other sites may block it.
+            $ps = $f['probe_sites'] ?? [];
+            $s = SiteFront::split((string) $f['ip'], array_keys($ps));
+            if (!$s['own'] && !$s['unknown']) { return ''; }
+            if (!$s['other']) { return $s['why']; }
+            $f['reason'] .= '; on site(s) it is not the proxy of: ' . implode(', ', array_slice($s['other'], 0, 3));
+            return '';
+        }
         $by = $f['by_site'] ?? [];
         uasort($by, function ($a, $b) { return ($b['total'] ?? 0) <=> ($a['total'] ?? 0); });
         $s = SiteFront::split((string) $f['ip'], array_keys($by));
@@ -719,8 +899,8 @@ class HttpFlood
             }
 
             $fw  = new Firewall();
-            $out = $fw->blockIP($ip, 'HTTP ' . $f['kind'] . ': ' . $f['reason'],
-                                false, self::blockSeconds(), false, 'http_flood');
+            $out = $fw->blockIP($ip, ($f['kind'] === 'shell_probe' ? 'HTTP ' : 'HTTP ' . $f['kind'] . ': ') . $f['reason'],
+                                false, (int) ($f['secs'] ?? self::blockSeconds()), false, 'http_flood');
             if (!empty($out['queued'])) {
                 $queued[$ip] = $f;
                 Database::query('UPDATE http_flood_offenders SET block_error = ? WHERE ip_address = ?', [mb_substr((string) $out['error'], 0, 200), $ip]);
@@ -760,6 +940,7 @@ class HttpFlood
         }
 
         Database::setSetting('hf_last_run', (string) time());
+        self::probeReport($res['probes'] ?? []);
 
         return ['success' => true, 'blocked' => $blocked,
                 'findings' => count($res['findings']),
@@ -768,6 +949,34 @@ class HttpFlood
                 'monitor_only' => $monitor, 'failed' => $failed,
                 // So "N blocked" is never reported bare in CSF TESTING mode.
                 'enforcement' => $blocked > 0 ? ExternalDefence::enforcement() : null];
+    }
+
+    /**
+     * SERV-217: what the last run saw of web-shell probes, for the panel, and
+     * each possible live web shell reported critical, once a day per file.
+     * Never a block: a file the site really serves is not noise.
+     */
+    private static function probeReport(array $p): void
+    {
+        if (!$p) { return; }
+        Database::setSetting('hf_probe_last', (string) json_encode(['at' => time(), 'on' => !empty($p['on']),
+            'requests' => (int) ($p['requests'] ?? 0), 'addresses' => (int) ($p['addresses'] ?? 0), 'over' => (int) ($p['over'] ?? 0)]));
+        if (empty($p['live'])) { return; }
+        $seen = json_decode((string) (Database::setting('hf_live_shells', '') ?? ''), true);
+        $seen = is_array($seen) ? array_filter($seen, function ($t) { return is_int($t) && $t > time() - 86400; }) : [];
+        foreach ($p['live'] as $l) {
+            $k = (string) $l['file'];
+            if (isset($seen[$k])) { continue; }
+            $seen[$k] = time();
+            $msg = 'Possible live web shell: ' . $l['site'] . $l['path'] . ' answered 200 from ' . $k
+                 . ' to a web-shell probe from ' . $l['ip']
+                 . ($l['flagged'] ? ' (ServerScrub has already flagged this file)' : ' (not known clean)')
+                 . '. Not blocked as noise; look at the file';
+            Logger::warn('HttpFlood: ' . $msg);
+            Logger::event('possible_web_shell', 'critical', (string) $l['ip'], $k, $msg);
+        }
+        arsort($seen);
+        Database::setSetting('hf_live_shells', (string) json_encode(array_slice($seen, 0, 200, true)));
     }
 
     /** Newest SESSION_MAX proven sessions, written only when they changed. */
@@ -869,8 +1078,18 @@ class HttpFlood
             'rate_threshold'     => self::rateThreshold(),
             'endpoint_threshold' => self::endpointThreshold(),
             'block_secs'         => self::blockSeconds(),
+            // SERV-217: shell-path probes seen (last run) and blocked.
+            'probe_paths'        => self::probeThreshold(),
+            'probe_paths_noua'   => self::probeThresholdNoUa(),
+            'probe_window'       => self::probeWindow(),
+            'probe_block_secs'   => self::probeBlockSeconds(),
+            'probes_last'        => json_decode((string) (Database::setting('hf_probe_last', '') ?? ''), true) ?: null,
+            'probes_blocked'     => (int) (Database::fetchOne("SELECT COUNT(*) AS n FROM http_flood_offenders WHERE kind = 'shell_probe' AND blocked = 1")['n'] ?? 0),
             'last_run'           => (int) (Database::setting('hf_last_run', '0') ?? 0),
             'logs_found'         => count(self::logFiles()),
+            // SERV-218: a web server log a site could write is not read: said, not skipped.
+            'log_warnings'       => SiteLogs::linuxWarnings(),
+            'logs_not_watched'   => self::notWatched(),
             'protected'          => self::neverBlock(),
             // Qualifies "blocking enabled" and the findings' "will block".
             'enforcement'        => ExternalDefence::enforcement(),

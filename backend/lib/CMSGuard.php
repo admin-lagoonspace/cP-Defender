@@ -7,6 +7,7 @@
  * idempotent and safe across the cycles these classes form. */
 require_once __DIR__ . '/AccountRead.php';
 require_once __DIR__ . '/Database.php';
+require_once __DIR__ . '/SiteInventory.php';
 
 /**
  * ServerScrub — CMS Guard Module
@@ -38,12 +39,6 @@ class CMSGuard {
         '/var/www',
     ];
 
-    /**
-     * cPanel's own record of every document root on the box. Each domain, addon
-     * domain and subdomain has a file here naming its documentroot, which makes
-     * it authoritative — far better than guessing directory layouts.
-     */
-    private string $cpanelUserdata = '/var/cpanel/userdata';
 
     /**
      * How far below a document root to look for a CMS.
@@ -87,7 +82,7 @@ class CMSGuard {
         }
 
         if ($scanRoots !== null)      { $this->scanRoots = $scanRoots; }
-        if ($cpanelUserdata !== null) { $this->cpanelUserdata = $cpanelUserdata; }
+        if ($cpanelUserdata !== null) { SiteInventory::setUserdataDir($cpanelUserdata); }
 
         $depth = (int)(Database::setting('cms_scan_depth', '3') ?? 3);
         if ($depth >= 0 && $depth <= 6) { $this->maxDepth = $depth; }
@@ -127,18 +122,11 @@ class CMSGuard {
     public function candidateDocroots(): array {
         $dirs = [];
 
-        foreach (glob($this->cpanelUserdata . '/*/*') ?: [] as $file) {
-            // Skip cPanel's own cache/lock siblings; only the plain domain
-            // files carry a documentroot.
-            if (!is_file($file) || preg_match('/\.(cache|lock|json)$/', $file)) {
-                continue;
-            }
-            $body = @file_get_contents($file);
-            if ($body === false) { continue; }
-            if (preg_match('/^\s*documentroot:\s*(.+)$/m', $body, $m)) {
-                $dir = rtrim(trim($m[1], " \t\"'"), '/');
-                if ($dir !== '' && is_dir($dir)) { $dirs[] = $dir; }
-            }
+        // Every site's document root: cPanel's userdata, or on plain Linux
+        // the web server's vhosts (SERV-137).
+        foreach (array_keys(SiteInventory::docroots()) as $dir) {
+            $dir = rtrim((string) $dir, '/');
+            if ($dir !== '' && is_dir($dir)) { $dirs[] = $dir; }
         }
 
         foreach ($this->scanRoots as $root) {
@@ -585,18 +573,19 @@ class CMSGuard {
         if (preg_match('|^/home/([^/]+)/|', $dir, $m)) {
             return $m[1];
         }
-        return '';
+        // Plain Linux: the owner of the site holding it (SERV-137).
+        $s = SiteInventory::siteForPath($dir);
+        return $s !== null && $s['owner'] !== 'server' ? (string) $s['owner'] : '';
     }
 
     private function guessDomain(string $dir, string $cpanelUser): string {
         if ($cpanelUser === '') return '';
 
-        // Read cPanel user file for the main domain
-        $userFile = "/var/cpanel/users/$cpanelUser";
-        $content  = @file_get_contents($userFile);
-        if ($content && preg_match('/^DNS=(.+)$/m', $content, $m)) {
-            return trim($m[1]);
+        // cPanel: the account's main domain, as before. Elsewhere: the site
+        // the install is in (SERV-137).
+        if (SiteInventory::source() !== 'cpanel') {
+            return (string) (SiteInventory::siteForPath($dir)['domain'] ?? '');
         }
-        return '';
+        return (string) (SiteInventory::domainsFor($cpanelUser)[0] ?? '');
     }
 }

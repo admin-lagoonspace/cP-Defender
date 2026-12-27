@@ -623,7 +623,9 @@ def log_line(args, r):
 def write_pending(args, r, pending_dir):
     """A note for the root cron, which moves the frozen message to the store."""
     mid = args.get('id') or ''
-    if not re.match(r'^[A-Za-z0-9]{6}-[A-Za-z0-9]{6,20}-[A-Za-z0-9]{2,6}$', mid) or not pending_dir:
+    # Exim ids, or Postfix queue ids (SERV-144).
+    if not (re.match(r'^[A-Za-z0-9]{6}-[A-Za-z0-9]{6,20}-[A-Za-z0-9]{2,6}$', mid)
+            or re.match(r'^[A-Za-z0-9]{6,20}$', mid)) or not pending_dir:
         return
     note = {'id': mid, 'ts': int(time.time()), 'dir': r['dir'], 'rule': r['rule'],
             'reason': r['reason'], 'rules': r['rules'], 'sender': clean(args.get('sender'), 200),

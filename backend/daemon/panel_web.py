@@ -280,6 +280,13 @@ def _helper_request(method, target, headers, body, ip):
         if method != 'POST':
             raise HttpError(405, 'Sign in with POST')
         return {'v': 1, 'op': 'login', 'client_ip': ip, 'body': text}
+    # Site owners (SERV-142): their sign-in and set-password link are
+    # operations of their own at the helper, never an API route.
+    if route in ('owner/login', 'owner/set-password'):
+        if method != 'POST':
+            raise HttpError(405, 'Sign in with POST')
+        return {'v': 1, 'op': 'owner_login' if route == 'owner/login' else 'owner_setpw',
+                'client_ip': ip, 'body': text}
     return {'v': 1, 'op': 'api', 'client_ip': ip, 'token': token, 'method': method,
             'route': route, 'query': query, 'body': text}
 

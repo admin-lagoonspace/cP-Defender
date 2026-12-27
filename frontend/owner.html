@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>ServerScrub - your sites</title>
+<link rel="stylesheet" href="css/app.css">
+<style>
+  body { max-width: 1100px; margin: 0 auto; padding: 24px; }
+  .owner-hidden { display: none; }
+  .owner-msg { padding: 10px 14px; border-radius: 6px; margin: 10px 0; border: 1px solid var(--rule, #ccc); }
+  .owner-msg.bad { border-color: #c0392b; color: #c0392b; }
+  .owner-msg.warn { border-color: #b9770e; color: #b9770e; }
+  table.owner-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+  table.owner-table th, table.owner-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--rule, #ddd); vertical-align: top; }
+  .owner-path { font-family: monospace; word-break: break-all; }
+  .owner-form { max-width: 380px; }
+</style>
+</head>
+<body>
+<h1>ServerScrub</h1>
+<p id="owner-sub">Your sites on this server</p>
+
+<div id="owner-error" class="owner-msg bad owner-hidden" role="alert"></div>
+
+<!-- Sign in: with the login the server administrator made for you. Not your Linux password. -->
+<form id="owner-login" class="card owner-form owner-hidden" autocomplete="on">
+  <div class="card-body">
+    <div class="form-group"><label class="form-label" for="ol-user">Login</label>
+      <input class="form-input" id="ol-user" autocomplete="username" required></div>
+    <div class="form-group"><label class="form-label" for="ol-pass">Password</label>
+      <input class="form-input" id="ol-pass" type="password" autocomplete="current-password" required></div>
+    <button class="btn btn-primary btn-sm" type="submit">Sign in</button>
+    <p class="text-muted" style="font-size:.8rem">Use the login your server administrator gave you. Your server (SSH) password does not work here.</p>
+  </div>
+</form>
+
+<!-- A one-time link from the administrator: choose your password. -->
+<form id="owner-setpw" class="card owner-form owner-hidden" autocomplete="off">
+  <div class="card-body">
+    <div class="form-group"><label class="form-label" for="os-pass">Choose a password</label>
+      <input class="form-input" id="os-pass" type="password" autocomplete="new-password" required></div>
+    <div class="form-group"><label class="form-label" for="os-pass2">Repeat it</label>
+      <input class="form-input" id="os-pass2" type="password" autocomplete="new-password" required></div>
+    <button class="btn btn-primary btn-sm" type="submit">Set password and sign in</button>
+  </div>
+</form>
+
+<div id="owner-main" class="owner-hidden">
+  <p><span id="owner-who"></span> <button class="btn btn-sm" id="owner-logout" type="button">Sign out</button></p>
+  <div id="owner-warn" class="owner-msg warn owner-hidden"></div>
+
+  <div class="card mb-4"><div class="card-header"><div class="card-title">Your sites</div></div>
+    <div class="card-body" id="owner-sites"></div></div>
+
+  <div class="card mb-4"><div class="card-header"><div class="card-title">Scan</div></div>
+    <div class="card-body">
+      <p id="owner-scan-state"></p>
+      <button class="btn btn-primary btn-sm" id="owner-scan" type="button">Scan my sites now</button>
+      <button class="btn btn-sm" id="owner-cancel" type="button">Cancel scan</button>
+    </div></div>
+
+  <div class="card mb-4"><div class="card-header"><div class="card-title">Findings and quarantine</div></div>
+    <div class="card-body" id="owner-findings"></div></div>
+
+  <div class="card mb-4"><div class="card-header"><div class="card-title">Mail sent</div></div>
+    <div class="card-body" id="owner-mail"></div></div>
+
+  <div class="card mb-4"><div class="card-header"><div class="card-title">Applications</div></div>
+    <div class="card-body" id="owner-cms"></div></div>
+
+  <div class="card mb-4"><div class="card-header"><div class="card-title">Changed files</div></div>
+    <div class="card-body" id="owner-changes"></div></div>
+</div>
+
+<script src="js/owner.js"></script>
+</body>
+</html>

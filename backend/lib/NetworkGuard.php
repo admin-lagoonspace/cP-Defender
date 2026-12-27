@@ -9,6 +9,7 @@ require_once __DIR__ . '/FirewallEngine.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/BlocklistRegistry.php';
+require_once __DIR__ . '/TrustedSoftware.php';
 
 /**
  * ServerScrub — Network-layer guards
@@ -561,7 +562,8 @@ class NetworkGuard
     public static function neverBlock(): array
     {
         $out = array_keys(BruteForce::whitelist());
-        $out = array_merge($out, self::ALWAYS_SAFE, self::ownAddresses(), self::resolvers(), self::updateServerIps());
+        $out = array_merge($out, self::ALWAYS_SAFE, self::ownAddresses(), self::resolvers(), self::updateServerIps(),
+                           TrustedSoftware::serviceAddresses());
         return array_values(array_unique(array_filter($out, 'strlen')));
     }
 
@@ -677,6 +679,7 @@ class NetworkGuard
                 'local_port' => (int)hexdec(end($loc)),
                 'remote_ip'  => self::hexToIp($rem[0]),
                 'local_ip'   => self::hexToIp($loc[0]),
+                'inode'      => $p[9] ?? '',
             ];
         }
         fclose($fh);

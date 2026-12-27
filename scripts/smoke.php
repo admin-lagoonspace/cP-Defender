@@ -90,6 +90,9 @@ $routes = [
     // Mail Shield (SERV-115): status reads exim -bP and the counters.
     ['GET', 'mailshield/status'],
     ['GET', 'mailshield/holds'],
+    // Planted mailboxes (SERV-194): the list and the last run's status.
+    ['GET', 'mailboxes/list'],
+    ['GET', 'mailboxes/status'],
     // analyse() reads the web logs, which is the expensive path here.
     ['GET', 'httpflood/status'],
     ['GET', 'httpflood/analyse'],

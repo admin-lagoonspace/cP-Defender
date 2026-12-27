@@ -10,7 +10,11 @@ require_once __DIR__ . '/Logger.php';
 // Mail Shield's log lines and per-mailbox baselines ride this module's log
 // read (SERV-115): one reader of exim_mainlog, not two.
 require_once __DIR__ . '/MailShield.php';
+require_once __DIR__ . '/SiteInventory.php';
 require_once __DIR__ . '/SystemTime.php';
+// Postfix on plain Linux (SERV-139): each mail action asks which MTA first.
+require_once __DIR__ . '/MailServer.php';
+require_once __DIR__ . '/Postfix.php';
 
 /**
  * ServerScrub — Outbound mail monitoring
@@ -232,6 +236,7 @@ class MailGuard
 
     public static function logPath(): ?string
     {
+        if (MailServer::isPostfix()) return Postfix::logPath();
         foreach (self::LOGS as $p) {
             if (is_readable($p)) return $p;
         }
@@ -442,10 +447,17 @@ class MailGuard
         }
         self::ensureSchema();
 
+        // An MTA this cannot read is said by name, never read as a quiet server.
+        $na = MailServer::unsupported();
+        if ($na !== '') {
+            return ['read' => 0, 'arrivals' => 0, 'buckets' => 0, 'skipped' => 'outbound mail monitoring ' . $na];
+        }
+        $pf   = MailServer::isPostfix();
         $path = self::logPath();
         if ($path === null) {
             return ['read' => 0, 'arrivals' => 0, 'buckets' => 0,
-                    'skipped' => 'no readable exim log (' . implode(', ', self::LOGS) . ')'];
+                    'skipped' => $pf ? 'no readable Postfix log (' . implode(', ', Postfix::LOGS) . ')'
+                                     : 'no readable exim log (' . implode(', ', self::LOGS) . ')'];
         }
 
         $offset = (int)Database::setting('mg_offset', '0');
@@ -476,6 +488,7 @@ class MailGuard
         $lastBucket = $nowBucket;
         $mailboxes = [];
         MailShield::beginPass();
+        $pending = $pf ? Postfix::loadPending() : [];
 
         while (($line = fgets($fh)) !== false) {
             $read += strlen($line);
@@ -484,16 +497,18 @@ class MailGuard
             // Mail Shield's own lines, and the freezes it caused. A quarantine
             // freeze is not a relay being refused, so it must not reach the
             // frozen count below (SERV-115 req 22).
-            if (strpos($line, 'MailShield') !== false || strpos($line, 'rozen') !== false) {
-                if (MailShield::noteLine($line, self::lineBucket($line) ?? $nowBucket)) continue;
+            // Postfix's confirmations do not name Mail Shield: "milter-reject",
+            // "milter-hold" (SERV-144; on testlinux the refusal went uncounted).
+            if (strpos($line, 'MailShield') !== false || strpos($line, 'rozen') !== false || strpos($line, 'milter-') !== false) {
+                if (MailShield::noteLine($line, ($pf ? self::postfixBucket($line) : self::lineBucket($line)) ?? $nowBucket)) continue;
             }
 
-            $p = self::parseLine($line);
+            $p = $pf ? Postfix::parseLine($line, $pending) : self::parseLine($line);
             if ($p === null) continue;
 
-            $stamp = substr($line, 0, 13);          // "2026-10-20 15"
+            $stamp = substr($line, 0, $pf ? 15 : 13);   // "2026-10-20 15" / "Dec 18 10:00:01"
             if ($stamp !== $lastStamp) {
-                $b = self::lineBucket($line);
+                $b = $pf ? self::postfixBucket($line) : self::lineBucket($line);
                 if ($b === null) {
                     $undated++;
                     $b = $nowBucket;
@@ -546,6 +561,7 @@ class MailGuard
         fclose($fh);
         Database::setSetting('mg_offset', (string)$newOffset);
         Database::setSetting('mg_last_read_at', (string) time());   // mailguard/status last_read_at
+        if ($pf) { Postfix::savePending($pending); }
 
         self::flush($agg);
         self::flushDelivery($del);
@@ -563,6 +579,16 @@ class MailGuard
 
         return ['read' => $read, 'arrivals' => $arrivals, 'buckets' => count($agg),
                 'undated' => $undated];
+    }
+
+    /** The hour bucket of a Postfix line, with lineBucket()'s bounds. */
+    public static function postfixBucket(string $line): ?int
+    {
+        $ts = Postfix::lineTime($line);
+        if ($ts === null) return null;
+        $now = time();
+        if ($ts > $now + 86400 || $ts < $now - 86400 * 400) return null;
+        return (int)(floor($ts / 3600) * 3600);
     }
 
     /** Merge aggregated counts into the hour buckets. */
@@ -704,6 +730,7 @@ class MailGuard
     /** Messages waiting. -1 when exim cannot be asked. */
     public static function queueDepth(): int
     {
+        if (MailServer::isPostfix()) return Postfix::depth();
         foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $bin) {
             if (!is_executable($bin)) continue;
             $out = trim((string)@shell_exec('nice -n 19 ' . escapeshellarg($bin)
@@ -725,6 +752,9 @@ class MailGuard
      */
     public static function frozenCount(): int
     {
+        // Postfix's parked state is its hold queue.
+        // Mail Shield's quarantine stays on the hold queue (SERV-144): not a failing relay.
+        if (MailServer::isPostfix()) { $n = Postfix::depth(true); return $n < 0 ? $n : max(0, $n - count(MailShieldStore::parkedIds())); }
         foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $bin) {
             if (!is_executable($bin)) continue;
             $out = (string)@shell_exec('nice -n 19 ' . escapeshellarg($bin)
@@ -941,6 +971,20 @@ class MailGuard
         if ($perHour < 1 || $perHour > 1000000) {
             return ['success' => false, 'error' => 'Limit must be between 1 and 1000000'];
         }
+        if (MailServer::isPostfix()) {
+            // Postfix: ServerScrub's milter reads this within a minute (SERV-139).
+            Database::setSetting('mg_send_limit_' . $account, (string) $perHour);
+            $st = self::sendLimitStatus();
+            Logger::warn(sprintf('Outbound mail: %s capped at %d messages/hour (Postfix milter)', $account, $perHour));
+            return $st['enforced']
+                ? ['success' => true, 'limit' => $perHour]
+                : ['success' => false, 'limit' => $perHour,
+                   'error' => 'Limit saved but NOT enforced: ' . $st['reason']];
+        }
+        if (MailServer::detect()['flavour'] !== 'cpanel' && !is_executable(WHMAPI_BINARY)) {
+            return ['success' => false, 'error' => 'Sending limit NOT set: per-account limits on '
+                                                 . MailServer::detect()['label'] . ' are not available'];
+        }
         if (!is_executable(WHMAPI_BINARY)) {
             return ['success' => false,
                     'error' => 'whmapi1 not available — set the limit in WHM under '
@@ -1130,7 +1174,9 @@ class MailGuard
      */
     public static function isMessageId(string $id): bool
     {
-        return (bool)preg_match('/^[A-Za-z0-9]{6}-[A-Za-z0-9]{6,20}-[A-Za-z0-9]{2,6}$/', $id);
+        if (preg_match('/^[A-Za-z0-9]{6}-[A-Za-z0-9]{6,20}-[A-Za-z0-9]{2,6}$/', $id)) return true;
+        // Postfix queue ids, only where Postfix is the MTA. Alphanumeric: never shell syntax.
+        return MailServer::isPostfix() && Postfix::isQueueId($id);
     }
 
     /**
@@ -1147,6 +1193,25 @@ class MailGuard
     public static function queueList(bool $frozenOnly = false, int $limit = 200,
                                      string $search = ''): array
     {
+        if (MailServer::isPostfix()) {
+            $limit = max(1, min(1000, $limit));
+            $q = Postfix::queue();
+            if (!empty($q['error'])) {
+                return ['messages' => [], 'total' => 0, 'shown' => 0, 'truncated' => false, 'error' => $q['error']];
+            }
+            $messages = []; $total = 0;
+            foreach ($q['messages'] as $m) {
+                $m['recipients'] = array_map(function ($r) { return $r['address']; }, $m['recipients']);
+                self::pushMsg($messages, $m, $frozenOnly, $search, $limit, $total);
+            }
+            self::addSubjects($messages);
+            return ['messages' => $messages, 'total' => $total, 'shown' => count($messages),
+                    'truncated' => $total > count($messages) || $q['truncated']];
+        }
+        $na = MailServer::unsupported();
+        if ($na !== '') {
+            return ['messages' => [], 'total' => 0, 'shown' => 0, 'truncated' => false, 'error' => 'Mail queue ' . $na];
+        }
         $bin = null;
         foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $b) {
             if (is_executable($b)) { $bin = $b; break; }
@@ -1252,6 +1317,18 @@ class MailGuard
 
     private static function addSubjects(array &$messages): void
     {
+        if (MailServer::isPostfix()) {
+            // One postcat per message, so fewer than Exim's direct file reads.
+            $n = 0;
+            foreach ($messages as &$m) {
+                $m['subject'] = '';
+                if ($n++ >= 50 || !self::isMessageId((string) ($m['id'] ?? ''))) continue;
+                $h = Postfix::postcat('h', (string) $m['id'], self::MAX_HEADER_BYTES);
+                if (preg_match('/^Subject:\s*(.*)$/mi', $h['out'], $sm)) $m['subject'] = self::decodeWords(trim($sm[1]));
+            }
+            unset($m);
+            return;
+        }
         $spool = self::spoolDir();
         $n     = 0;
         foreach ($messages as &$m) {
@@ -1364,7 +1441,7 @@ class MailGuard
         if (self::isSystemAccount($name)) return false;
         static $seen = [];
         if (isset($seen[$name])) return $seen[$name];
-        $seen[$name] = is_file('/var/cpanel/users/' . $name)
+        $seen[$name] = SiteInventory::isAccount($name)
                     || is_dir('/home/' . $name);
         return $seen[$name];
     }
@@ -1410,6 +1487,16 @@ class MailGuard
             return ['success' => false, 'deleted' => 0, 'failed' => $failed,
                     'error' => 'Refusing more than 500 messages in one go — '
                              . 'delete in batches so the action stays reviewable'];
+        }
+
+        if (MailServer::isPostfix()) {
+            Logger::warn(sprintf('Deleting %d queued message(s): %s',
+                                 count($clean), implode(' ', array_slice($clean, 0, 50))));
+            try { $r = Postfix::postsuper('-d', $clean); }
+            catch (Throwable $e) { return ['success' => false, 'deleted' => 0, 'failed' => $failed, 'error' => $e->getMessage()]; }
+            Logger::event('mail_queue_delete', 'high', '', 'mail queue',
+                          sprintf('%d message(s) removed from the queue by an operator', $r['done']));
+            return ['success' => $r['done'] > 0, 'deleted' => $r['done'], 'failed' => array_merge($failed, $r['failed'])];
         }
 
         $bin = null;
@@ -1518,6 +1605,39 @@ class MailGuard
                              . 'in batches'];
         }
 
+        if (MailServer::isPostfix()) {
+            Logger::warn(sprintf('Forcing delivery of %d queued message(s): %s',
+                                 count($clean), implode(' ', array_slice($clean, 0, 50))));
+            $deadline = microtime(true) + $budgetSeconds;
+            $attempted = []; $skipped = 0;
+            foreach ($clean as $id) {
+                if (microtime(true) >= $deadline) { $skipped++; continue; }
+                try { $r = Postfix::deliverNow($id, max(5, min(30, (int) ceil($budgetSeconds / 3)))); }
+                catch (Throwable $e) { $r = ['out' => $e->getMessage(), 'rc' => 1]; }
+                $attempted[$id] = $r;
+            }
+            // postqueue -i only schedules the attempt: give it a few seconds,
+            // then success is still "left the queue", never the exit code.
+            $wait = microtime(true) + min(10, max(0, $deadline - microtime(true)));
+            do {
+                $still = Postfix::queued(array_keys($attempted));
+                if (!$still || microtime(true) >= $wait || Postfix::$run) break;
+                usleep(500000);
+            } while (true);
+            $delivered = 0; $deferred = 0;
+            foreach ($attempted as $id => $r) {
+                if (isset($still[$id])) {
+                    $deferred++;
+                    if ((int) $r['rc'] !== 0) $failed[] = ['id' => $id, 'error' => mb_substr(trim((string) $r['out']), 0, 200) ?: 'postqueue refused'];
+                } else { $delivered++; }
+            }
+            Logger::event('mail_queue_deliver', 'medium', '', 'mail queue',
+                sprintf('%d message(s) left the queue, %d still deferred, after an operator forced delivery of %d',
+                        $delivered, $deferred, count($attempted)));
+            return ['success' => $delivered > 0 || $deferred > 0, 'delivered' => $delivered, 'deferred' => $deferred,
+                    'attempted' => count($attempted), 'skipped' => $skipped, 'failed' => $failed];
+        }
+
         $bin = null;
         foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $b) {
             if (is_executable($b)) { $bin = $b; break; }
@@ -1612,6 +1732,82 @@ class MailGuard
         ];
     }
 
+    /**
+     * Hold or release queued messages (Postfix hold queue; Exim freeze/thaw).
+     * Nothing is lost either way: a held message stays until released or removed.
+     */
+    public static function holdMessages(array $ids, bool $release = false): array
+    {
+        $clean = []; $failed = [];
+        foreach ($ids as $id) {
+            $id = trim((string) $id);
+            if (self::isMessageId($id)) { $clean[] = $id; }
+            else { $failed[] = ['id' => substr($id, 0, 40), 'error' => 'not a valid message id']; }
+        }
+        if (!$clean) return ['success' => false, 'done' => 0, 'failed' => $failed, 'error' => 'No valid message ids'];
+        if (count($clean) > 500) return ['success' => false, 'done' => 0, 'failed' => $failed, 'error' => 'Refusing more than 500 messages in one go'];
+        if (MailServer::isPostfix()) {
+            try { $r = Postfix::postsuper($release ? '-H' : '-h', $clean); }
+            catch (Throwable $e) { return ['success' => false, 'done' => 0, 'failed' => $failed, 'error' => $e->getMessage()]; }
+            $done = $r['done']; $failed = array_merge($failed, $r['failed']);
+        } else {
+            $bin = null;
+            foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $b) { if (is_executable($b)) { $bin = $b; break; } }
+            if ($bin === null) return ['success' => false, 'done' => 0, 'failed' => $failed, 'error' => 'exim not found'];
+            $done = 0;
+            foreach (array_chunk($clean, 50) as $chunk) {
+                $o = []; $rc = 0;
+                @exec('nice -n 19 ' . escapeshellarg($bin) . ($release ? ' -Mt ' : ' -Mf ')
+                      . implode(' ', array_map('escapeshellarg', $chunk)) . ' 2>&1', $o, $rc);
+                if ($rc === 0) { $done += count($chunk); }
+                else { $failed[] = ['id' => $chunk[0], 'error' => trim(implode(' ', array_slice($o, 0, 2))) ?: 'exim refused']; }
+            }
+        }
+        Logger::event('mail_queue_hold', 'medium', '', 'mail queue',
+                      sprintf('%d message(s) %s by an operator', $done, $release ? 'released' : 'held'));
+        return ['success' => $done > 0, 'done' => $done, 'failed' => $failed];
+    }
+
+    /**
+     * Is the Postfix sending limit actually in force? Three things must hold:
+     * the milter is in BOTH smtpd_milters and non_smtpd_milters, it answers
+     * on its port, and it wrote its heartbeat in the last 3 minutes. Any
+     * one missing: "NOT enforced" with which one -- mail still flows then,
+     * because Postfix is told to accept when the milter does not answer.
+     *
+     * @return array{applies:bool,enforced:bool,reason:string,default:int,shared:array,held:int}
+     */
+    public static function sendLimitStatus(?string $stateFile = null, ?callable $probe = null): array
+    {
+        $out = ['applies' => MailServer::isPostfix(), 'enforced' => false, 'reason' => '',
+                'default' => self::hourlyThreshold(), 'shared' => [], 'held' => 0];
+        if (!$out['applies']) { return $out; }
+        $addr = '127.0.0.1:' . (int) (getenv('SG_SENDLIMIT_PORT') ?: 10039);
+        $stateFile = $stateFile ?? dirname(SG_DB) . '/postfix-sendlimit.json';
+        $st = json_decode((string) @file_get_contents($stateFile), true);
+        if (is_array($st)) {
+            $out['shared'] = array_keys((array) ($st['shared'] ?? []));
+            $out['held'] = count((array) ($st['held'] ?? []));
+        }
+        $conf = $probe ? $probe('conf') : Postfix::sh(Postfix::bin('postconf') ? escapeshellarg((string) Postfix::bin('postconf'))
+                                                     . ' -h smtpd_milters non_smtpd_milters' : 'false');
+        $lines = explode("\n", trim((string) ($conf['out'] ?? '')));
+        if (count($lines) < 2 || strpos($lines[0], $addr) === false || strpos($lines[1], $addr) === false) {
+            $out['reason'] = 'ServerScrub\'s milter is not in Postfix\'s ' . (strpos($lines[0] ?? '', $addr) === false ? 'smtpd_milters' : 'non_smtpd_milters')
+                           . ' (run install.sh --register-only)';
+            return $out;
+        }
+        $up = $probe ? (bool) $probe('connect')
+                     : (function () { $f = @fsockopen('127.0.0.1', (int) (getenv('SG_SENDLIMIT_PORT') ?: 10039), $e, $m, 2);
+                                      if ($f) { fclose($f); return true; } return false; })();
+        if (!$up) { $out['reason'] = 'the milter is not answering (systemctl status serverscrub-sendlimit)'; return $out; }
+        if (!is_array($st) || time() - (int) ($st['heartbeat'] ?? 0) > 180) {
+            $out['reason'] = 'the milter has not reported in the last 3 minutes'; return $out;
+        }
+        $out['enforced'] = true;
+        return $out;
+    }
+
     /** Is GNU coreutils `timeout` available to bound a delivery attempt? */
     private static function hasTimeoutBinary(): bool
     {
@@ -1634,6 +1830,7 @@ class MailGuard
     private static function queuedIdSet(array $ids): array
     {
         if ($ids === []) { return []; }
+        if (MailServer::isPostfix()) { return Postfix::queued($ids); }
 
         $bin = null;
         foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $b) {
@@ -1679,6 +1876,11 @@ class MailGuard
         if (!self::isMessageId($id)) {
             return ['success' => false, 'error' => 'Not a valid message id'];
         }
+        if (MailServer::isPostfix()) {
+            try { $out = Postfix::postcat('h', $id, 65536)['out']; }
+            catch (Throwable $e) { return ['success' => false, 'error' => $e->getMessage()]; }
+            if (trim($out) === '') return ['success' => false, 'error' => 'That message is no longer in the queue'];
+        } else {
         $bin = null;
         foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $b) {
             if (is_executable($b)) { $bin = $b; break; }
@@ -1687,6 +1889,7 @@ class MailGuard
 
         $out = (string)@shell_exec('nice -n 19 ' . escapeshellarg($bin) . ' -Mvh '
                                    . escapeshellarg($id) . ' 2>&1');
+        }
         // cPanel adds X-Source headers to locally generated mail, which name
         // the script. That is the same answer cwd= gives in the log, from the
         // other side -- and on servers where the log does not carry cwd= it is
@@ -1741,20 +1944,26 @@ class MailGuard
         foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $b) {
             if (is_executable($b)) { $bin = $b; break; }
         }
+        if (MailServer::isPostfix()) {
+            try {
+                $hdrRaw  = Postfix::postcat('h', $id, 262144)['out'];
+                $bodyRaw = trim($hdrRaw) === '' ? '' : Postfix::postcat('b', $id, self::MAX_BODY_BYTES)['out'];
+            } catch (Throwable $e) { return ['success' => false, 'error' => $e->getMessage()]; }
+        } else {
         if ($bin === null) { return ['success' => false, 'error' => 'exim not found']; }
 
         $hdrRaw = (string) @shell_exec('nice -n 19 ' . escapeshellarg($bin) . ' -Mvh '
                                      . escapeshellarg($id) . ' 2>&1');
+        // Bounded at the pipe, not after reading. `head -c` stops exim writing
+        // once we have enough, so a 50 MB message costs 2 MB of I/O.
+        $bodyRaw = trim($hdrRaw) === '' ? '' : (string) @shell_exec(
+            'nice -n 19 ' . escapeshellarg($bin) . ' -Mvb ' . escapeshellarg($id)
+            . ' 2>/dev/null | head -c ' . self::MAX_BODY_BYTES);
+        }
         if (trim($hdrRaw) === '') {
             return ['success' => false,
                     'error' => 'That message is no longer in the queue'];
         }
-
-        // Bounded at the pipe, not after reading. `head -c` stops exim writing
-        // once we have enough, so a 50 MB message costs 2 MB of I/O.
-        $bodyRaw = (string) @shell_exec(
-            'nice -n 19 ' . escapeshellarg($bin) . ' -Mvb ' . escapeshellarg($id)
-            . ' 2>/dev/null | head -c ' . self::MAX_BODY_BYTES);
 
         $headers = self::parseHeaders($hdrRaw);
         $parts   = self::mimeParts($headers, $bodyRaw);
@@ -2120,6 +2329,10 @@ class MailGuard
         $fr = self::frozenCount();
         return [
             'enabled'        => self::enabled(),
+            'mta'            => MailServer::detect(),
+            // Shown as "sending limit NOT enforced: <why>" whenever it is not.
+            'send_limit'     => self::sendLimitStatus(),
+            'unsupported'    => MailServer::unsupported(),
             'log'            => self::logPath(),
             // Panel review: whether the Exim log can be read at all, and when
             // it last was (null: never), so "0 findings" is not shown for a
@@ -2188,7 +2401,33 @@ class MailGuard
             $try = implode('.', $bits);
             if (isset($map[$try])) return $map[$try];
         }
+        // Plain Linux (SERV-139 on SERV-137): no cPanel map, so the site
+        // inventory's owner of the vhost serving this domain, or its parent.
+        if ($mapFile === null && self::inventory()) {
+            $bits = explode('.', $d);
+            while (count($bits) >= 2) {
+                $s = SiteInventory::siteForDomain(implode('.', $bits));
+                if ($s !== null && (string) ($s['owner'] ?? '') !== '') return (string) $s['owner'];
+                array_shift($bits);
+            }
+        }
         return null;
+    }
+
+    /**
+     * The site inventory (SERV-137), where it is installed and is not just
+     * cPanel's own files again. Loaded on first use; absent, the cPanel-only
+     * lookups above are all there is, as before.
+     */
+    public static function inventory(): bool
+    {
+        static $ok = null;
+        if ($ok === true) return true;
+        if (!class_exists('SiteInventory') && is_file(__DIR__ . '/SiteInventory.php')) require_once __DIR__ . '/SiteInventory.php';
+        if (!class_exists('SiteInventory')) return false;
+        try { $ok = SiteInventory::source() !== 'cpanel'; }
+        catch (Throwable $e) { $ok = false; }
+        return $ok;
     }
 
     /** cPanel account owning a filesystem path. */
@@ -2196,6 +2435,11 @@ class MailGuard
     {
         if (preg_match('#^/home\d*/([^/]+)/#', $path . '/', $m)) {
             return $m[1];
+        }
+        // A document root outside /home (/var/www/<site>): its site's owner.
+        if (self::inventory()) {
+            $s = SiteInventory::siteForPath($path);
+            if ($s !== null && (string) ($s['owner'] ?? '') !== '') return (string) $s['owner'];
         }
         return null;
     }

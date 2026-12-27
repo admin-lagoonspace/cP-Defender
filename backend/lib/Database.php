@@ -199,6 +199,14 @@ class Database {
     }
 
     private static function migrate(PDO $db): void {
+        // A new install has no installed_at yet. Read before the defaults are
+        // written, so settings that differ between a new install and an
+        // upgrade (SERV-47) can tell which this is.
+        try {
+            $fresh = $db->query("SELECT 1 FROM settings WHERE key='installed_at'")->fetchColumn() === false;
+        } catch (\Throwable $e) {
+            $fresh = true;
+        }
         $db->exec("
             CREATE TABLE IF NOT EXISTS scan_jobs (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1198,6 +1206,18 @@ class Database {
                    ('core_check_schedule', 'daily'),
                    ('core_check_time', '04:30')");
 
+        // SERV-47 (spec R8.7, R9.1): blocking the sources of web-shell POSTs
+        // and the server-level PHP-execution rules are on for new installs.
+        // On upgrade blocking only says what it would have blocked, and the
+        // Apache rules stay off, until the operator has filled in Never block
+        // and chosen to turn them on.
+        $st = $db->prepare("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)");
+        $st->execute(['webshell_block', $fresh ? 'on' : 'report']);
+        $st->execute(['harden_php_exec', $fresh ? '1' : '0']);
+        $db->exec("INSERT OR IGNORE INTO settings (key, value) VALUES
+                   ('webshell_block_ttl', '86400'),
+                   ('harden_php_exclude', '')");
+
         // One row per automatic action, done, failed or reported (R0.6).
         $db->exec("
             CREATE TABLE IF NOT EXISTS prevent_actions (
@@ -1369,6 +1389,58 @@ class Database {
                 reversed_at  INTEGER,
                 undone_at    INTEGER
             )");
+        // Outdated plugins and themes (SERV-123). One row per install x
+        // component, rewritten each run; the wordpress.org answer per slug is
+        // cached separately so 174 sites sharing Elementor cost one lookup.
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS wp_components (
+                install_path TEXT NOT NULL,
+                cpanel_user  TEXT,
+                kind         TEXT NOT NULL,
+                slug         TEXT NOT NULL,
+                name         TEXT,
+                version      TEXT,
+                latest       TEXT,
+                state        TEXT NOT NULL,
+                reason       TEXT,
+                checked_at   INTEGER,
+                PRIMARY KEY (install_path, kind, slug)
+            )");
+        $db->exec("CREATE INDEX IF NOT EXISTS idx_wpc_state ON wp_components(state)");
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS wp_component_latest (
+                kind       TEXT NOT NULL,
+                slug       TEXT NOT NULL,
+                state      TEXT NOT NULL,
+                latest     TEXT,
+                checked_at INTEGER NOT NULL DEFAULT 0,
+                reason     TEXT,
+                PRIMARY KEY (kind, slug)
+            )");
+
+        // Site-owner logins for the standalone panel (SERV-142). Made by the
+        // administrator; never a Linux password. Only hashes are kept: the
+        // password as password_hash(), a set-password link as its SHA-256.
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS owner_logins (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                username      TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+                system_user   TEXT    NOT NULL,
+                pass_hash     TEXT    NOT NULL DEFAULT '',
+                enabled       INTEGER NOT NULL DEFAULT 1,
+                session_ver   INTEGER NOT NULL DEFAULT 1,
+                link_hash     TEXT    NOT NULL DEFAULT '',
+                link_expires  INTEGER NOT NULL DEFAULT 0,
+                created_at    INTEGER NOT NULL DEFAULT 0,
+                created_by    TEXT    NOT NULL DEFAULT '',
+                last_login_at INTEGER NOT NULL DEFAULT 0
+            )");
+        // Owner sign-in as a whole: on for a new install, off on upgrade, so
+        // an existing server does not open a second way in by updating.
+        self::once($db, 'owner_signin_v1', function (PDO $db) use ($fresh) {
+            $st = $db->prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('owner_signin_enabled', ?)");
+            $st->execute([$fresh ? '1' : '0']);
+        });
     }
 
     /** Seconds between the tries of busyRetry(). Tests shorten them. @var float[] */

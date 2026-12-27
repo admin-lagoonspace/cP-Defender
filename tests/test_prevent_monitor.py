@@ -116,7 +116,11 @@ if os.path.isfile(php) or shutil.which(php):
     lf = os.path.join(tmp, 'paths.json')
     with open(lf, 'w') as fh:
         json.dump(paths, fh)
-    code = ("require '%s'; $o = [];"
+    # SG_ROOT as the product always defines it: since 4.43.0 Heuristics reaches
+    # FirewallEngine (CronDaemon -> TrustedSoftware -> NetworkGuard), which
+    # refuses to load without it, so this printed "Direct access denied".
+    code = ("if (!defined('SG_ROOT')) { define('SG_ROOT', '%s'); }" % REPO.replace('\\', '/') +
+            "require '%s'; $o = [];"
             "foreach (json_decode(file_get_contents($argv[1]), true) as $p) {"
             " $o[] = array_column(Heuristics::preventHits($p, file_get_contents($p)), 'name'); }"
             "echo json_encode($o);" % os.path.join(REPO, 'backend', 'lib', 'Heuristics.php').replace('\\', '/'))

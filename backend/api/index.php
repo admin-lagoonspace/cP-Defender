@@ -63,18 +63,21 @@ require_once __DIR__ . '/../lib/CMSGuard.php';
 require_once __DIR__ . '/../lib/WPDatabaseScanner.php';
 require_once __DIR__ . '/../lib/AdminWatch.php';
 require_once __DIR__ . '/../lib/AdminLockout.php';
+require_once __DIR__ . '/../lib/WPComponents.php';
 require_once __DIR__ . '/../lib/Updater.php';
 require_once __DIR__ . '/../lib/NetworkGuard.php';
 require_once __DIR__ . '/../lib/MailGuard.php';
 require_once __DIR__ . '/../lib/MailQueue.php';
 require_once __DIR__ . '/../lib/MailShield.php';
 require_once __DIR__ . '/../lib/MailShieldStore.php';
+require_once __DIR__ . '/../lib/MailboxWatch.php';
 require_once __DIR__ . '/../lib/HttpFlood.php';
 require_once __DIR__ . '/../lib/SiteLogs.php';
 require_once __DIR__ . '/../lib/WPLoginGuard.php';
 require_once __DIR__ . '/../lib/RootkitScanner.php';
 require_once __DIR__ . '/../lib/FileIntegrity.php';
 require_once __DIR__ . '/../lib/PHPHardening.php';
+require_once __DIR__ . '/../lib/PhpFpmPools.php';
 require_once __DIR__ . '/../lib/CrossAccount.php';
 require_once __DIR__ . '/../lib/UpdateChecker.php';
 require_once __DIR__ . '/../lib/License.php';
@@ -87,6 +90,7 @@ require_once __DIR__ . '/../lib/Prevent.php';
 require_once __DIR__ . '/../lib/HtaccessClean.php';
 require_once __DIR__ . '/../lib/CoreFiles.php';
 require_once __DIR__ . '/../lib/LogRotate.php';
+require_once __DIR__ . '/../lib/SiteInventory.php';
 
 // ── CORS & Headers ────────────────────────────────────────────────────────────
 header('Content-Type: application/json');
@@ -204,6 +208,36 @@ if (!$__db['ok'] && empty($__dbOptional[$routeKey])) {
     exit;
 }
 
+/* ── SITE OWNERS (standalone, SERV-142) ──────────────────────────────────────
+ *
+ * Their own module, their own sessions, their own gate -- before the
+ * administrator's, which they never pass: an owner session is signed with
+ * another key, so Auth::requireAuth() refuses it on every other route. What
+ * an owner may see and do is decided in OwnerApi, as root, from the system
+ * user the login maps to; nothing in the request names it. */
+if ($module === 'owner') {
+    require_once __DIR__ . '/../lib/OwnerApi.php';
+    try {
+        $response = ['success' => false, 'code' => 402, 'needs_license' => true];
+        $lic = License::status();
+        if ($lic['protection_allowed'] || in_array($action, ['login', 'set-password'], true)) {
+            $response = OwnerApi::owner($action, $method, $body);
+        } else {
+            $response['error'] = 'ServerScrub is not licensed on this server. Ask the server administrator.';
+        }
+    } catch (InvalidArgumentException $e) {
+        $response = ['success' => false, 'error' => $e->getMessage(), 'code' => 400];
+    } catch (Throwable $e) {
+        Logger::error("API error [owner/$action]: " . $e->getMessage());
+        $response = ['success' => false, 'error' => 'Internal server error', 'code' => 500];
+    }
+    $code = (int) ($response['code'] ?? 200);
+    unset($response['code']);
+    http_response_code($code);
+    echo json_encode($response);
+    exit;
+}
+
 /* Authentication and the licence check run BEFORE the dispatcher's try/catch,
  * so anything they throw used to leave the envelope behind entirely. Wrapped
  * here, with the reason in `detail` and no stack trace: the caller is an
@@ -300,6 +334,7 @@ try {
         case 'iprep':      $response = routeIPRep($action, $method, $body, $query, $user); break;
         case 'events':     $response = routeEvents($action, $method, $body, $query, $user); break;
         case 'settings':   $response = routeSettings($action, $method, $body, $user); break;
+        case 'sites':      $response = routeSites($action, $query, $user); break;
         case 'logs':       $response = routeLogs($action, $method, $query, $user); break;
         case 'monitor':    $response = routeMonitor($action, $method, $body, $query, $user); break;
         case 'storage':    $response = routeStorage($action, $method, $body, $user); break;
@@ -312,6 +347,7 @@ try {
         case 'mailguard':  $response = routeMailGuard($action, $method, $body, $query, $user); break;
         case 'mailqueue':  $response = routeMailQueue($action, $method, $body, $query, $user); break;
         case 'mailshield': $response = routeMailShield($action, $method, $body, $query, $user); break;
+        case 'mailboxes':  $response = routeMailboxes($action, $method, $body, $query, $user); break;
         case 'httpflood':  $response = routeHttpFlood($action, $method, $body, $query, $user); break;
         case 'rootkit':    $response = routeRootkit($action, $method, $body, $query, $id, $user); break;
         case 'bruteforce': $response = routeBruteForce($action, $method, $body, $query, $user); break;
@@ -326,6 +362,7 @@ try {
         case 'phphard':    $response = routePHPHard($action, $method, $body, $query, $user); break;
         case 'update':     $response = routeUpdate($action, $method, $body, $user); break;
         case 'prevent':    $response = routePrevent($action, $method, $body, $query, $user); break;
+        case 'owners':     $response = routeOwners($action, $method, $body, $user); break;
         default:
             $response = ['success' => false, 'error' => "Unknown module: $module", 'code' => 404]; break;
     }
@@ -382,6 +419,10 @@ function signInLocal(string &$user, string $password)
                 'error' => "Sign-in is busy. Try again in $wait seconds."];
     }
     if ($wait > 0) {
+        // Still a guess, refused unread: it counts toward a firewall block
+        // exactly like a wrong password, or a bot sending a try a second gets
+        // one in sixty counted and is never blocked.
+        BruteForce::recordPanelFailure($from, $user);
         header('Retry-After: ' . $wait);
         return ['success' => false, 'code' => 429, 'retry_after' => $wait,
                 'error' => "Too many failed sign-ins. Try again in $wait second" . ($wait === 1 ? '.' : 's.')];
@@ -392,6 +433,8 @@ function signInLocal(string &$user, string $password)
     }
     // For the log: one line, whatever was typed.
     $user = substr((string) preg_replace('/[^\x21-\x7e]+/', '?', $user), 0, 64);
+    // Same thresholds, ladder and firewall as an SSH or cPanel login failure.
+    BruteForce::recordPanelFailure($from, $user);
     return false;
 }
 
@@ -509,6 +552,12 @@ function routeAuth(string $action, string $method, array $body, ?array $user): a
             })() : ['success' => false, 'code' => 405];
         default: return ['success' => false, 'error' => 'Not found', 'code' => 404];
     }
+}
+
+/** Site-owner logins, for the administrator (standalone, SERV-142). */
+function routeOwners(string $action, string $method, array $body, ?array $user): array {
+    require_once __DIR__ . '/../lib/OwnerApi.php';
+    return OwnerApi::admin($action, $method, $body, (array) $user);
 }
 
 function routeLicense(string $action, string $method, array $body, ?array $user): array {
@@ -1147,9 +1196,19 @@ function routeOverview(string $action, string $method, array $q, ?array $user): 
     // review H7): "0 outdated applications" from a discovery that never ran
     // is a claim, not a reading.
     $cmsRan = (int) (Database::setting('cms_last_scan_at', '0') ?? 0) > 0;
+    $compAt = (int) (Database::setting('components_last_run', '0') ?? 0);
+    // Outdated sites (core, plugins or themes): null when neither discovery nor
+    // the component check ever ran, and null on error -- never a 0 (H3).
+    $outdated = null;
+    if ($cmsRan || $compAt > 0) {
+        try { $outdated = WPComponents::sitesOutdated(); } catch (Throwable $e) { $outdated = null; }
+    }
     $fiRan  = (int) ($count("SELECT COUNT(*) c FROM file_integrity", []) ?? 0) > 0;
     $summary = [
-        ['label' => 'Outdated applications', 'value' => $cmsRan ? $count("SELECT COUNT(*) c FROM cms_installs WHERE outdated = 1", []) : null, 'page' => 'cms', 'checked' => $cmsRan],
+        // Core alone said 0 while every plugin on a site was years old (SERV-123).
+        ['label' => 'Outdated applications (sites: core, plugins or themes)', 'value' => $outdated,
+         'page' => 'cms', 'checked' => $cmsRan || $compAt > 0,
+         'checked_at' => (int) Database::setting('components_last_run', '0')],
         ['label' => 'Applications with issues', 'value' => $cmsRan ? $count("SELECT COUNT(*) c FROM cms_installs WHERE status != 'ok'", []) : null, 'page' => 'cms', 'checked' => $cmsRan],
         ['label' => $fwEnf['enforced'] ? 'Addresses blocked' : 'Addresses saved, not enforced', 'value' => $fwEnf['enforced'] ? $blkAll : $blkSaved,
          'page' => 'firewall', 'qualifier' => $blkQual, 'checked' => true],
@@ -1262,6 +1321,14 @@ function routeWAF(string $action, string $method, array $body, array $q, ?array 
         // setting, not a protection (panel review H5).
         $e = WAFInstaller::engineState(WAFInstaller::status());
         return ['success' => true, 'data' => WAFScanBlock::settings() + ['effective' => $e['running'], 'effective_reason' => $e['reason']]];
+    }
+    // SERV-143: SELinux and regex JIT. Only an admin's click changes the
+    // boolean; who and when are logged and kept.
+    if ($action === 'regex-jit' && $method === 'POST') {
+        Auth::requireRole('admin', $user);
+        $who = 'panel:' . (string) ($user['username'] ?? $user['sub'] ?? 'admin');
+        $r = WAFInstaller::setRegexJit(!empty($body['allow']), $who);
+        return ['success' => (bool) $r['success'], 'data' => $r, 'error' => $r['error'] ?? null];
     }
     if ($action === 'engine-mode' && $method === 'POST') {
         Auth::requireRole('admin', $user);
@@ -1493,6 +1560,24 @@ function routeEvents(string $action, string $method, array $body, array $q, ?arr
     }
 }
 
+/**
+ * Sites on this server (SERV-137): from cPanel, or the web server's vhosts,
+ * with what could not be resolved and why. ?refresh=1 reads again now.
+ */
+function routeSites(string $action, array $q, ?array $user): array {
+    Auth::requireRole('admin', $user);
+    $inv = SiteInventory::get(!empty($q['refresh']));
+    $sites = array_map(function ($s) {
+        return ['owner' => $s['owner'], 'domain' => $s['domain'], 'aliases' => $s['aliases'],
+                'docroot' => $s['docroot'], 'source' => $s['source']];
+    }, array_slice($inv['sites'], 0, 2000));
+    return ['success' => true, 'data' => [
+        'source' => $inv['source'], 'sites_known' => (bool) $inv['sites_known'], 'built_at' => (int) $inv['built_at'],
+        'accounts' => count($inv['accounts']), 'total' => count($inv['sites']), 'sites' => $sites,
+        'unresolved' => array_slice($inv['unresolved'], 0, 500),
+    ]];
+}
+
 function routeSettings(string $action, string $method, array $body, ?array $user): array {
     Auth::requireRole('admin', $user);
     switch ($action) {
@@ -1572,6 +1657,9 @@ function routePrevent(string $action, string $method, array $body, array $q, ?ar
                 'prevent_report' => Database::setting('prevent_report', '1'),
                 'report_time'    => Database::setting('prevent_report_time', '07:00'),
                 'report_failed'  => Database::setting('prevent_report_failed', ''),
+                // SERV-47: the last PHP-exec run says what it did or why not.
+                'harden_php'     => json_decode((string) Database::setting('harden_php_state', ''), true) ?: null,
+                'webshell_block' => Database::setting('webshell_block', 'report'),
                 'report_sent'    => (int) Database::setting('prevent_report_last_sent', '0'),
                 'coverage'       => Prevent::coverage(),
                 'counts'         => $counts,
@@ -1996,6 +2084,10 @@ function routeCMSGuard(string $action, string $method, array $body, array $q, ?a
     switch ($action) {
         case 'stats': return ['success' => true, 'data' => $cg->getStats()];
         case 'installs': return ['success' => true, 'data' => $cg->getInstalls()];
+        // Outdated plugins and themes (SERV-123). Report only.
+        case 'components': return ['success' => true, 'data' => WPComponents::summary()];
+        case 'components-site':
+            return ['success' => true, 'data' => WPComponents::forSite((string) ($q['path'] ?? ''))];
         case 'scan':
             return $method === 'POST'
                 ? ['success' => true, 'data' => $cg->runScan()]
@@ -2225,6 +2317,7 @@ function routeHttpFlood(string $action, string $method, array $body, array $q, ?
                           'hf_enabled', 'hf_monitor_only', 'hf_window',
                           'hf_miss_threshold', 'hf_rate_threshold',
                           'hf_endpoint_threshold', 'hf_block_secs',
+                          'hf_probe_paths', 'hf_probe_paths_noua', 'hf_probe_window', 'hf_probe_block_secs',
                       ] as $k) {
                           if (array_key_exists($k, $body)) {
                               Database::setSetting($k, (string) $body[$k]);
@@ -2307,6 +2400,13 @@ function routeMailQueue(string $action, string $method, array $body, array $q, ?
                       return ['success' => true, 'data' => $r];
                   })()
                 : ['success' => false, 'code' => 405];
+        // Park or un-park (Postfix hold queue, Exim freeze/thaw). Nothing is lost (SERV-139).
+        case 'hold':
+        case 'release':
+            if ($method !== 'POST') return ['success' => false, 'code' => 405];
+            $r = MailGuard::holdMessages((array)($body['ids'] ?? []), $action === 'release');
+            MailQueue::invalidate();
+            return ['success' => true, 'data' => $r];
         default: return ['success' => false, 'error' => 'Not found', 'code' => 404];
     }
 }
@@ -2530,6 +2630,32 @@ function routeMailShield(string $action, string $method, array $body, array $q, 
     }
 }
 
+// ════════════════════════════════════════════════════════════════════════════
+// Planted mailboxes (SERV-194) — the list, and the operator's Lock / Unlock /
+// Not suspicious / Accept batch
+// ════════════════════════════════════════════════════════════════════════════
+//
+// Admin only, reads included: the list holds customers' mailbox names and the
+// addresses they sign in from. Lock and Unlock are POST and need confirm:true
+// (the panel's dialog); MailboxWatch refuses without it as well, so the rule
+// does not live in one place only. Nothing here locks by itself.
+function routeMailboxes(string $action, string $method, array $body, array $q, ?array $user): array {
+    Auth::requireRole('admin', $user);
+    $by = (string)($user['username'] ?? $user['sub'] ?? '');
+    $writes = ['mailbox-lock', 'mailbox-unlock', 'mailbox-clear', 'mailbox-accept-batch', 'mailbox-review-past'];
+    $map = ['list' => 'mailboxes', 'lock' => 'mailbox-lock', 'unlock' => 'mailbox-unlock', 'clear' => 'mailbox-clear',
+            'accept-batch' => 'mailbox-accept-batch', 'review-past' => 'mailbox-review-past'];
+    if ($action === 'status') { return ['success' => true, 'data' => MailboxWatch::status()]; }
+    if (!isset($map[$action])) { return ['success' => false, 'error' => 'Not found', 'code' => 404]; }
+    $a = $map[$action];
+    if (in_array($a, $writes, true) && $method !== 'POST') { return ['success' => false, 'code' => 405]; }
+    if (in_array($a, ['mailbox-lock', 'mailbox-unlock'], true) && empty($body['confirm'])) {
+        return ['success' => false, 'code' => 400, 'error' => 'Lock and Unlock must be confirmed: they stop or restore sign-in and sending'];
+    }
+    $r = MailboxWatch::api($a, $q, $body, $by);
+    $ok = !isset($r['ok']) || $r['ok'];
+    return ['success' => $ok, 'data' => $r] + ($ok ? [] : ['error' => (string)($r['reason'] ?? 'refused')]);
+}
 // ════════════════════════════════════════════════════════════════════════════
 // Network guards — port scans, connection floods, egress policy
 // ════════════════════════════════════════════════════════════════════════════
@@ -2811,6 +2937,22 @@ function routePHPHard(string $action, string $method, array $body, array $q, ?ar
             return CrossAccount::accept((string) ($body['path'] ?? ''))
                 ? ['success' => true, 'data' => CrossAccount::check()]
                 : ['success' => false, 'error' => 'That file is not in the last check\'s list; press Check again first.'];
+        // SERV-140: PHP-FPM pools on plain Linux, the unit cPanel calls an account.
+        case 'fpm-pools':
+            return ['success' => true, 'data' => PhpFpmPools::overview()];
+        case 'fpm-apply':
+            if ($method !== 'POST') { return ['success' => false, 'code' => 405]; }
+            Auth::requireRole('admin', $user);
+            $r = PhpFpmPools::apply((string) ($body['file'] ?? ''), (string) ($body['pool'] ?? ''), (string) ($body['key'] ?? ''),
+                                    (string) ($body['value'] ?? ''), !empty($body['confirm']));
+            return $r['success'] ? ['success' => true, 'data' => $r]
+                                 : ['success' => false, 'error' => $r['message'], 'data' => $r];
+        case 'fpm-revert':
+            if ($method !== 'POST') { return ['success' => false, 'code' => 405]; }
+            Auth::requireRole('admin', $user);
+            $r = PhpFpmPools::revert((string) ($body['file'] ?? ''));
+            return $r['success'] ? ['success' => true, 'data' => $r]
+                                 : ['success' => false, 'error' => $r['message'], 'data' => $r];
         case 'apply-account':
             return $method === 'POST'
                 ? (function() use ($ph, $body) {

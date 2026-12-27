@@ -47,11 +47,22 @@ $bp  = $ref->getProperty('backend');
 // deprecates it, so it is called only where it does something.
 if (PHP_VERSION_ID < 80100) { $bp->setAccessible(true); }
 $bp->setValue(null, 'iptables');
-FirewallEngine::setRunner(function ($cmd) use (&$fwCalls) {
+// It keeps what it was told (SERV-141): brute force now reads the deny list
+// back after every block, and a firewall that says yes and lists nothing is
+// exactly the firewall that read-back exists to catch.
+$fwDeny = [];
+FirewallEngine::setRunner(function ($cmd) use (&$fwCalls, &$fwDeny) {
     $fwCalls[] = $cmd;
     // 'iptables -C' asks whether a rule is already there; answering yes would
     // short-circuit the block as 'already'. Answer no.
     if (strpos($cmd, '-C ') !== false) { return ['out' => '', 'code' => 1]; }
+    if (preg_match('/-I \S+ 1 -s ["\x27]?([0-9a-fA-F:.]+)["\x27]? -j DROP/', $cmd, $m)) { $fwDeny[$m[1]] = true; }
+    if (preg_match('/-D \S+ -s ["\x27]?([0-9a-fA-F:.]+)["\x27]? -j DROP/', $cmd, $m)) { unset($fwDeny[$m[1]]); }
+    if (strpos($cmd, 'iptables -S') !== false) {
+        $o = '';
+        foreach (array_keys($fwDeny) as $ip) { $o .= "-A SG -s $ip/32 -j DROP\n"; }
+        return ['out' => $o, 'code' => 0];
+    }
     return ['out' => '', 'code' => 0];
 });
 

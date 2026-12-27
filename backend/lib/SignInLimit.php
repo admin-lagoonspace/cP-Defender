@@ -145,6 +145,23 @@ class SignInLimit
         }
     }
 
+    /**
+     * A site owner signed in (SERV-142): the count for the address starts
+     * again, as after the administrator's sign-in, but the address is NOT
+     * recorded as one somebody signed in from. That record loosens the
+     * network count and, with SERV-141, keeps an address off the firewall;
+     * both are for the administrator's addresses, not every customer's.
+     */
+    public static function forgive(string $ip): void
+    {
+        $addr = self::address($ip);
+        try {
+            Database::query('DELETE FROM signin_limits WHERE who IN (?, ?)', ['address:' . $addr, 'net:' . self::network($addr)]);
+        } catch (Throwable $e) {
+            Logger::warn('The sign-in limit could not be reset: ' . $e->getMessage());
+        }
+    }
+
     public static function succeeded(string $ip, string $user): void
     {
         $addr = self::address($ip);
@@ -154,6 +171,22 @@ class SignInLimit
         } catch (Throwable $e) {
             Logger::warn('The sign-in limit could not be reset: ' . $e->getMessage());
         }
+    }
+
+    /**
+     * When somebody last signed in from this address (IPv6: its /64), within
+     * KNOWN; otherwise null. Brute force reads it so that an address the owner
+     * uses is never blocked at the firewall, whoever else shares it.
+     */
+    public static function knownSince(string $ip): ?int
+    {
+        try {
+            $r = Database::fetchOne('SELECT last FROM signin_limits WHERE who=? AND last >= ?',
+                                    ['known:' . self::address($ip), self::now() - self::KNOWN]);
+        } catch (Throwable $e) {
+            return null;   // no table yet: nobody has signed in through this panel
+        }
+        return $r === null ? null : (int) $r['last'];
     }
 
     /** Addresses and names that are slowed at this moment. */

@@ -15,6 +15,17 @@ The helper does exactly three things, and nothing else is accepted:
   login    sign-in, with a user name and a password  (no session needed)
   api      one API route, for a valid signed session
 
+and, for site owners (SERV-142), the same three in their own shape:
+
+  owner_login  a site owner's sign-in                (no session needed)
+  owner_setpw  a one-time set-password link, used    (no session needed)
+  api          with an OWNER session: owner/<action> and nothing else
+
+An owner session is signed with its own key (database/owner-session.key).
+It is checked here against that key, and an owner session asking for any
+route outside owner/ is refused before PHP runs. An administrator's session
+cannot reach owner/ either: the module is not in MODULES.
+
 Every field of a request is checked here before anything runs: the
 operation, the address, the method, the module (a fixed list), the action,
 the query, the body (JSON, at most 1 MB), and every absolute path in them.
@@ -70,20 +81,33 @@ MODULES = frozenset((
     'cmsguard', 'wpscan', 'exclusions', 'verdicts', 'netguard', 'mailguard',
     'mailqueue', 'mailshield', 'httpflood', 'rootkit', 'bruteforce', 'overview',
     'integrity', 'phphard', 'update', 'prevent',
+    # SERV-137: the site list on Settings (admin only, read-only).
+    'sites',
+    # SERV-142: the administrator's list of site-owner logins.
+    'owners',
+    # SERV-194: the planted-mailbox report (admin only, as routed).
+    'mailboxes',
 ))
+# The site-owner module (SERV-142): reached only with an owner session.
+OWNER_MODULE = 'owner'
+# Its two routes that need no session come as their own operations.
+OWNER_PUBLIC = frozenset(('login', 'set-password'))
 # cPanel single sign-on trusts a header that cPanel's own web server sets.
 # There is no such server in standalone mode, so the route does not exist.
 CLOSED_ROUTES = frozenset(('auth/auto-login',))
 METHODS = frozenset(('GET', 'POST', 'PUT', 'DELETE'))
-OPS = frozenset(('status', 'login', 'api'))
+OPS = frozenset(('status', 'login', 'api', 'owner_login', 'owner_setpw'))
 # Optional: both ends of the visitor's connection, for the sign-in limit.
 CONN = ('client_port', 'server_ip', 'server_port')
 FIELDS = {
     'status': frozenset(('v', 'op', 'client_ip') + CONN),
     'login': frozenset(('v', 'op', 'client_ip', 'body') + CONN),
     'api': frozenset(('v', 'op', 'client_ip', 'token', 'method', 'route', 'query', 'body') + CONN),
+    'owner_login': frozenset(('v', 'op', 'client_ip', 'body') + CONN),
+    'owner_setpw': frozenset(('v', 'op', 'client_ip', 'body') + CONN),
 }
 LOGIN_KEYS = frozenset(('username', 'password'))
+SETPW_KEYS = frozenset(('token', 'password'))
 
 ACTION_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,63}$')
 ID_RE = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$')
@@ -392,6 +416,39 @@ def session_key(root=None):
     return k if re.match(rb'^[0-9a-f]{64}$', k) else None
 
 
+def owner_session_key(root=None):
+    """The key owner sessions are signed with (OwnerLogins::key). Never the admin key."""
+    f = os.path.join(root or SG_ROOT, 'database', 'owner-session.key')
+    try:
+        with open(f, 'rb') as fh:
+            k = fh.read(65)
+    except OSError:
+        return None
+    return k if re.match(rb'^[0-9a-f]{64}$', k) else None
+
+
+def _check_owner_route(route):
+    """owner/<action>, nothing else: no id, no other module, not the sign-in routes."""
+    if not isinstance(route, str) or not 0 < len(route) <= 256:
+        raise Refused('route: missing')
+    parts = route.split('/')
+    if len(parts) != 2 or parts[0] != OWNER_MODULE:
+        raise Refused('route: a site owner may use owner/ routes only', 403)
+    if not ACTION_RE.match(parts[1]) or parts[1] in OWNER_PUBLIC:
+        raise Refused('route: bad action')
+    return route
+
+
+def _check_pair(body, keys, what):
+    """A login-shaped body: exactly these string fields, each 1..512 long."""
+    body = _check_body(body)
+    val = json.loads(body) if body else None
+    if not isinstance(val, dict) or set(val) != keys \
+            or not all(isinstance(val.get(k), str) and 0 < len(val[k]) <= 512 for k in keys):
+        raise Refused('%s: %s, nothing else' % (what, ' and '.join(sorted(keys))))
+    return body
+
+
 def verify_token(token, key, now=None):
     """Auth::verifyToken, in Python, so no PHP runs for a request without a session."""
     if not isinstance(token, str) or not TOKEN_RE.match(token) or key is None:
@@ -411,7 +468,7 @@ def verify_token(token, key, now=None):
     return data
 
 
-def validate(req, key=None, now=None, guard=None):
+def validate(req, key=None, now=None, guard=None, owner_key=None):
     """One request in, one checked request out -- or Refused.
 
     The result is all PHP ever sees: method, route, query, body, token and
@@ -444,14 +501,26 @@ def validate(req, key=None, now=None, guard=None):
         return dict({'method': 'POST', 'route': 'auth/login', 'query': {}, 'body': body,
                      'token': '', 'client_ip': ip}, **conn)
 
+    if op in ('owner_login', 'owner_setpw'):
+        if op == 'owner_login':
+            body = _check_pair(req.get('body'), LOGIN_KEYS, 'owner login')
+        else:
+            body = _check_pair(req.get('body'), SETPW_KEYS, 'owner set-password')
+        return dict({'method': 'POST', 'route': 'owner/' + ('login' if op == 'owner_login' else 'set-password'),
+                     'query': {}, 'body': body, 'token': '', 'client_ip': ip}, **conn)
+
     # op == 'api': a signed, unexpired session first, before anything is looked at.
     token = req.get('token')
+    owner = False
     if verify_token(token, key if key is not None else session_key(), now) is None:
-        raise Refused('sign in first', 401)
+        od = verify_token(token, owner_key if owner_key is not None else owner_session_key(), now)
+        if od is None or od.get('kind') != 'owner':
+            raise Refused('sign in first', 401)
+        owner = True
     method = req.get('method')
     if method not in METHODS:
         raise Refused('method not allowed', 405)
-    route = _check_route(req.get('route'))
+    route = _check_owner_route(req.get('route')) if owner else _check_route(req.get('route'))
     if route in ('auth/login', 'auth/status'):
         raise Refused('route: use the login or status operation')
     found = []

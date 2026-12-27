@@ -92,7 +92,11 @@ if [[ -s "$WORK/units" ]]; then
   trap '_cleanup; trap - EXIT; echo "RESULT: INTERRUPTED (no verdict, no stamp)"; exit 143' TERM
   if ! tier_images >/dev/null 2>&1; then echo "cannot build the docker test images"; exit 2; fi
   echo "units: $(wc -l < "$WORK/units") file(s) on Linux (PHP 7.4) in $TIER_IMG_TEST ..."
-  cut -f2 "$WORK/units" | docker run --rm -i "${TIER_NOPHONE[@]}" -v "$TIER_REPO_H:/src:ro" -v "$TIER_TMP_H:/t" --entrypoint bash "$TIER_IMG_TEST" -c "$TIER_SRC_COPY"'
+  # Genuine paid plugin trees (Elementor Pro), read in place and never copied
+  # into the repo. Not mounted when absent: elementor_pro_gate then FAILS.
+  FIX_H=${SG_PRO_FIXTURES:-C:/tmp/genuine-fixtures}; FIX_MOUNT=()
+  [[ -d $FIX_H ]] && FIX_MOUNT=(-v "$(tier_hostpath "$FIX_H"):/fix:ro")
+  cut -f2 "$WORK/units" | docker run --rm -i "${TIER_NOPHONE[@]}" ${FIX_MOUNT[@]+"${FIX_MOUNT[@]}"} -v "$TIER_REPO_H:/src:ro" -v "$TIER_TMP_H:/t" --entrypoint bash "$TIER_IMG_TEST" -c "$TIER_SRC_COPY"'
       cd /w && mkdir -p logs && v=$(tr -d "\r" < VERSION); mkdir -p /tmp/pkg && { bash scripts/make-release.sh --out /tmp/pkg </dev/null >/tmp/pkg.log 2>&1 || tail -5 /tmp/pkg.log >&2; } && export SG_PACKAGE_ZIP=/tmp/pkg/serverscrub-$v.zip; bash tests/tiers/units-inner.sh' > "$WORK/units.out" 2>&1
   while IFS=$'\t' read -r t i; do
     l=$(awk -v k="$i" '$1=="U" && $2==k' "$WORK/units.out" | head -1)

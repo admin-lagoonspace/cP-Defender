@@ -58,6 +58,7 @@ require_once __DIR__ . '/TwoSigns.php';
 require_once __DIR__ . '/HtaccessClean.php';
 require_once __DIR__ . '/TrustedSoftware.php';
 require_once __DIR__ . '/NginxCache.php';
+require_once __DIR__ . '/SiteInventory.php';
 
 class Scanner {
 
@@ -1229,17 +1230,22 @@ class Scanner {
      */
     private static ?string $cpUsersDir = null;
 
-    public static function setCpanelUsersDir(?string $dir): void { self::$cpUsersDir = $dir; }
+    public static function setCpanelUsersDir(?string $dir): void
+    {
+        self::$cpUsersDir = $dir;
+        SiteInventory::setCpanelUsersDir($dir);
+    }
 
+    /** Where cPanel's account files are; the inventory owns the answer (SERV-137). */
     public static function cpanelUsersDir(): string
     {
-        return self::$cpUsersDir ?? '/var/cpanel/users';
+        return SiteInventory::cpanelUsersDir();
     }
 
     /**
      * The accounts on this server.
      *
-     * cPanel keeps one file per account in /var/cpanel/users, which is the
+     * cPanel keeps one file per account (read by SiteInventory), which is the
      * authoritative list. Without cPanel -- a plain Linux box, or a container
      * -- fall back to home directories that look like user accounts. Either
      * way the result is what an operator recognises as "an account", which is
@@ -1249,12 +1255,14 @@ class Scanner {
     {
         $out = [];
 
-        $cpUsers = self::cpanelUsersDir();
-        if (is_dir($cpUsers)) {
-            foreach ((array) @scandir($cpUsers) as $f) {
-                if ($f === '.' || $f === '..' || $f === 'root') { continue; }
-                if (!is_file($cpUsers . '/' . $f)) { continue; }
-                $home = self::homeFor($f);
+        // SERV-137: cPanel's account list, or on plain Linux the owners of
+        // the web server's sites, from the one inventory.
+        if (SiteInventory::source() !== 'homes') {
+            foreach (array_keys(SiteInventory::get()['accounts']) as $f) {
+                $f = (string) $f;
+                // cPanel: a home under the scan roots, exactly as before. Plain
+                // Linux: a site owner's home may live elsewhere (passwd).
+                $home = self::homeFor($f) ?? (SiteInventory::source() === 'vhosts' ? (SiteInventory::accounts()[$f] ?? null) : null);
                 if ($home !== null) { $out[$f] = $home; }
             }
         }
@@ -1278,6 +1286,11 @@ class Scanner {
         $rows = [];
         foreach ($out as $user => $home) {
             $docroot = $home . '/public_html';
+            if (!is_dir($docroot)) {
+                // Plain Linux: the account's first site, wherever it lives.
+                $s = SiteInventory::sitesOf((string) $user)[0]['docroot'] ?? null;
+                $docroot = $s !== null ? (string) $s : $docroot;
+            }
             $rows[] = [
                 'user'    => (string) $user,
                 'home'    => $home,
@@ -1377,15 +1390,30 @@ class Scanner {
                     }
                     $out = array_values(array_unique($out));
                     $nh  = count(array_intersect($out, $homes));
+                    // Every configured root given (the scheduler): sites
+                    // outside them are part of the server too (plain Linux).
+                    if (!array_diff(self::scanRoots(), $given)) {
+                        $extra = SiteInventory::extraRoots($out);
+                        if ($extra) {
+                            return ['paths' => array_merge($out, $extra),
+                                    'note'  => $nh . ' home dir(s), ' . count($extra) . ' site root(s) outside the scan paths'];
+                        }
+                    }
                     return ['paths' => $out,
                             'note'  => $nh === count($out) ? $nh . ' home dir(s)'
                                                            : count($out) . ' path(s)'];
                 }
 
                 if ($homes) {
-                    return ['paths' => $homes, 'note' => count($homes) . ' home dir(s)'];
+                    // Plain Linux: every site root outside the homes too (/var/www/site, /srv/site).
+                    $extra = SiteInventory::extraRoots($homes);
+                    return ['paths' => array_merge($homes, $extra),
+                            'note'  => count($homes) . ' home dir(s)' . ($extra ? ', ' . count($extra) . ' site root(s)' : '')];
                 }
                 $fall = $given ?: self::scanRoots();
+                if (!$given || !array_diff(self::scanRoots(), $given)) {
+                    $fall = array_merge($fall, SiteInventory::extraRoots($fall));
+                }
                 return ['paths' => $fall,
                         'note'  => 'no accounts found, scanning in full'];
             }
@@ -1404,6 +1432,16 @@ class Scanner {
             case 'full':
             default: {
                 $fall = $given ?: self::scanRoots();
+                // A whole-server scan (nothing given, or every configured
+                // root given -- the scheduler and the panel pass them) also
+                // walks the sites outside those roots on plain Linux. A scan
+                // of one chosen folder stays that folder.
+                if (!$given || !array_diff(self::scanRoots(), $given)) {
+                    $extra = SiteInventory::extraRoots($fall);
+                    if ($extra) {
+                        return ['paths' => array_merge($fall, $extra), 'note' => 'full, ' . count($extra) . ' site root(s) outside the scan paths'];
+                    }
+                }
                 return ['paths' => $fall, 'note' => 'full'];
             }
         }
@@ -2325,6 +2363,12 @@ class Scanner {
             '/usr/bin/php',
             '/usr/local/bin/php',
         ]);
+        // SERV-140: plain Linux names PHP by version (Debian /usr/bin/php8.2)
+        // or under remi; newest first. Bounded by the glob of one directory.
+        $ver = array_filter(array_merge(glob('/usr/bin/php[0-9]*') ?: [], glob('/opt/remi/php*/root/usr/bin/php') ?: []),
+                            function ($p) { return !preg_match('/(?:cgi|fpm)$/', $p); });
+        rsort($ver);
+        $candidates = array_merge($candidates, array_slice($ver, 0, 20));
 
         foreach ($candidates as $cand) {
             if ($cand !== '' && is_executable($cand) && self::isCliBinary($cand)) {
@@ -2641,6 +2685,7 @@ class Scanner {
     public static function setUserdataDir(?string $dir): void
     {
         self::$userdataDir = $dir;
+        SiteInventory::setUserdataDir($dir);
         self::$docrootSet  = null;
         self::$docrootAbove = null;
     }
@@ -2971,26 +3016,16 @@ class Scanner {
     }
 
     /**
-     * Every domain's document root, from cPanel's userdata. Read once per
-     * process and only when a cut is being placed, which is rare.
+     * Every site's document root, from the inventory (cPanel's userdata, or
+     * the web server's vhosts: SERV-137). Read once per process and only
+     * when a cut is being placed, which is rare.
      *
      * @return array<string,true>
      */
     private static function docroots(): array
     {
         if (self::$docrootSet !== null) { return self::$docrootSet; }
-        $dir = self::$userdataDir ?? '/var/cpanel/userdata';
-        $out = [];
-        foreach ((array) @glob($dir . '/*/*') as $file) {
-            if (!is_string($file) || !is_file($file) || preg_match('/\.(?:cache|lock|json|db)$/', $file)) { continue; }
-            if ((int) @filesize($file) > 262144) { continue; }
-            $body = @file_get_contents($file);
-            if ($body !== false && preg_match('/^\s*documentroot:\s*(.+)$/m', $body, $m)) {
-                $d = rtrim(trim($m[1], " \t\r\"'"), '/');
-                if ($d !== '') { $out[$d] = true; }
-            }
-        }
-        return self::$docrootSet = $out;
+        return self::$docrootSet = SiteInventory::docroots();
     }
 
     /**
@@ -3053,7 +3088,10 @@ class Scanner {
                            . " reached, {$left} account(s) not scanned");
                 break;
             }
-            if (!is_dir($one) || !is_readable($one)) {
+            // 'files' (SERV-47): single files, each judged by the same engines
+            // and policy as a scan. Everything else walks folders only.
+            $isFile = $type === 'files' && is_file($one) && !is_link($one);
+            if ((!is_dir($one) && !$isFile) || !is_readable($one)) {
                 Logger::warn("Scan job {$jobId} skipping missing or unreadable path {$one}");
                 if ($bounded) { $short[] = $acct . ': home directory missing or unreadable'; }
                 continue;
@@ -3063,7 +3101,7 @@ class Scanner {
             $this->walkRoot    = rtrim(str_replace(DIRECTORY_SEPARATOR, '/', $one), '/');
             $this->walkDepth   = $bounded ? (int) $b['depth'] : self::FULL_MAX_DEPTH;
             // Every type but custom walks one account's home per path.
-            $this->walkRootIsHome = $type !== 'custom';
+            $this->walkRootIsHome = $type !== 'custom' && $type !== 'files';
             $this->anomalyCuts = [];
             $this->walkBound = $bounded ? [
                 'root'            => rtrim(str_replace(DIRECTORY_SEPARATOR, '/', $one), '/'),

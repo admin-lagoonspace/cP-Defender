@@ -221,6 +221,22 @@ def docker_gate():
     return r.returncode, (r.stdout or b"").decode("utf-8", "replace")
 
 
+def pro_fixtures():
+    """Where the genuine paid plugin trees live on this machine (never in the repo)."""
+    return os.environ.get("SG_PRO_FIXTURES") or ("C:/tmp/genuine-fixtures" if os.name == "nt" else "/tmp/genuine-fixtures")
+
+
+def docker_pro_gate(fix):
+    """scripts/elementor_pro_gate.sh in the test image, fixtures read-only at /fix. (rc, output)."""
+    for d in ("python", "php", "logs"):   # compose.yml masks these: the mount points must exist
+        os.makedirs(os.path.join(REPO, d), exist_ok=True)
+    r = subprocess.run(["docker", "compose", "-f", os.path.join(REPO, "docker", "compose.yml"),
+                        "run", "--rm", "--no-deps", "-T", "-v", fix.replace("\\", "/") + ":/fix:ro",
+                        "--entrypoint", "bash", "test", "/opt/serverscrub-src/scripts/elementor_pro_gate.sh"],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return r.returncode, (r.stdout or b"").decode("utf-8", "replace")
+
+
 def waf_plain_probe(script="waf-plain-httpd.sh"):
     """docker/waf-plain-httpd.sh in the systemd test image: on plain Apache
     with no cPanel, the WAF the installer reports is the WAF Apache loads.
@@ -627,6 +643,31 @@ def main():
                 warn("plugin gate on this machine not run: the Docker gate counts "
                      "(SG_HOST_GATE=1 runs both; python scripts/plugin_gate.py runs it here by hand)")
 
+    # 2c-pro. Elementor Pro, which plugin_gate.py cannot fetch (paid code).
+    # scripts/elementor_pro_gate.sh runs both engines over genuine trees read
+    # in place from the fixture folder (C:\tmp\genuine-fixtures, or
+    # SG_PRO_FIXTURES), mounted read-only at /fix. Fails closed: no folder, no
+    # Docker or a finding is a failure, never a skip. Paid code never enters
+    # the repo; only the path does.
+    step("Elementor Pro gate (Docker)")
+    fix = pro_fixtures()
+    if not os.path.isdir(fix):
+        fail("Elementor Pro gate: fixture folder %s is missing -- Pro was not checked" % fix)
+        problems += 1
+    elif shutil.which("docker") is None or os.environ.get("SG_SKIP_DOCKER") == "1":
+        fail("Elementor Pro gate: no Docker -- Pro was not checked")
+        problems += 1
+    else:
+        pro_rc, pro_out = docker_pro_gate(fix)
+        if pro_rc == 0 and "ELEMENTOR PRO GATE PASSED" in pro_out:
+            ok("Elementor Pro gate: both engines silent on genuine Elementor + Elementor Pro")
+        else:
+            fail("Elementor Pro gate failed (exit %d):" % pro_rc)
+            for line in pro_out.strip().splitlines()[-12:]:
+                if line.strip():
+                    print("        " + line.strip()[:200])
+            problems += 1
+
     # 2d. every read-only route actually executes
     if php:
         r = subprocess.run([php, os.path.join(REPO, "scripts", "smoke.php")],
@@ -819,9 +860,11 @@ def main():
         step("docker cPanel environment")
         for d in ("python", "php", "logs"):   # compose.yml masks these: the mount points must exist
             os.makedirs(os.path.join(REPO, d), exist_ok=True)
+        # The fixtures too: tests/test_elementor_pro_gate.php fails without them.
+        fixm = ["-v", pro_fixtures().replace("\\", "/") + ":/fix:ro"] if os.path.isdir(pro_fixtures()) else []
         r = subprocess.run(["docker", "compose", "-f",
                             os.path.join(REPO, "docker", "compose.yml"),
-                            "run", "--rm", "test"],
+                            "run", "--rm"] + fixm + ["test"],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         out = (r.stdout or b"").decode("utf-8", "replace")
         if r.returncode == 0:

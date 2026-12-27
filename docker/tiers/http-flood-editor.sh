@@ -19,18 +19,22 @@ SQL="define(\"SG_ROOT\",\"$I\"); require \"$I/backend/config/config.php\"; requi
 
 phase() {   # name, log folder
   local n=$1 d=$2 k=$3 r fw
-  local E=198.51.100.$((k+1)) F=198.51.100.$((k+2)) A=198.51.100.$((k+3))
+  local E=198.51.100.$((k+1)) F=198.51.100.$((k+2)) A=198.51.100.$((k+3)) PR=198.51.100.$((k+4)) S=198.51.100.$((k+5))
   tier_exec "$srv" "mkdir -p $d; rm -f /usr/local/apache/domlogs/{,*/}*_log /var/log/nginx/domains/{,*/}*_log; g=/w/docker/tiers/inner/flood-logs.php
     php \$g editor $E > $d/shop.example-ssl_log; php \$g flood $F > $d/blog.example-ssl_log
     php \$g admin302 $A > $d/news.example-ssl_log; php \$g own $OWN > $d/self.example-ssl_log
+    php \$g probes $PR > $d/probed.example-ssl_log; php \$g shopper $S >> $d/shop.example-ssl_log
     [ -d /var/cpanel/users ] && { mkdir -p $d/acct; rm -f $d/acct/*; ln $d/shop.example-ssl_log $d/acct/; }
     cd / && env -i PATH=/usr/bin:/bin SHELL=/bin/sh HOME=/root \$(command -v php) $I/backend/cron/scheduler.php --force httpflood" > "$TIER_TMP/run.txt" 2>&1
-  r=$(tier_exec "$srv" "php -r '$SQL foreach (Database::fetchAll(\"SELECT ip_address, blocked, block_error FROM http_flood_offenders\") as \$x) echo \$x[\"ip_address\"], \"=\", \$x[\"blocked\"], \" \", \$x[\"block_error\"], \"\\n\";'" 2>&1)
+  r=$(tier_exec "$srv" "php -r '$SQL foreach (Database::fetchAll(\"SELECT ip_address, blocked, block_error, kind FROM http_flood_offenders\") as \$x) echo \$x[\"ip_address\"], \"=\", \$x[\"blocked\"], \" \", \$x[\"block_error\"], \" kind:\", \$x[\"kind\"], \"\\n\";'" 2>&1)
   fw=$(tier_exec "$srv" "nft list ruleset 2>/dev/null; iptables-save 2>/dev/null; ipset save 2>/dev/null; firewall-cmd --list-all 2>/dev/null; for s in \$(firewall-cmd --get-ipsets 2>/dev/null); do firewall-cmd --ipset=\$s --get-entries; done")
   echo "   $n: $(echo $r | cut -c1-200) | $(grep -m1 'http flood:' "$TIER_TMP/run.txt")"
   [[ "$r" == *"$F=1"* && "$fw" == *"$F"* ]] && ok "$n: a real flood is in the firewall" || bad "$n: FLOOD NOT BLOCKED: $(tail -3 "$TIER_TMP/run.txt" | tr '\n' ' ' | cut -c1-250)"
   [[ "$r" == *"$A=1"* && "$fw" == *"$A"* ]] && ok "$n: so is a flood of wp-admin without a session" || bad "$n: wp-admin flood without a session not blocked"
   [[ "$r" != *"$E="* && "$fw" != *"$E"* ]] && ok "$n: the editor at work is not" || bad "$n: EDITOR FIREWALLED"
+  # SERV-217: web-shell probes answered 301, no user agent; a WooCommerce shopper beside them.
+  [[ "$r" =~ $PR=1[^$'\n']*kind:shell_probe && "$fw" == *"$PR"* ]] && ok "$n: web-shell path probes answered 301 are in the firewall" || bad "$n: SHELL PROBER NOT BLOCKED: $(echo "$r" | grep "$PR" | cut -c1-200)"
+  [[ "$r" != *"$S="* && "$fw" != *"$S"* ]] && ok "$n: a WooCommerce shopper is not counted" || bad "$n: SHOPPER COUNTED"
   # the address is on lo, so only a rule naming it would show it here
   [[ "$r" != *"$OWN="* && "$fw" != *"$OWN"* ]] && ok "$n: nor is this server's own address" || bad "$n: THE SERVER BLOCKED ITSELF"
 }

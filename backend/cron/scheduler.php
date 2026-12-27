@@ -58,6 +58,9 @@ require_once SG_ROOT . '/backend/lib/License.php';
 // which nothing would have reported until a panel stayed empty for a week.
 require_once SG_ROOT . '/backend/lib/CMSGuard.php';
 require_once SG_ROOT . '/backend/lib/WPDatabaseScanner.php';
+// Outdated plugins and themes, run after CMS discovery (SERV-123).
+require_once SG_ROOT . '/backend/lib/CoreIntegrity.php';
+require_once SG_ROOT . '/backend/lib/WPComponents.php';
 require_once SG_ROOT . '/backend/lib/BotShield.php';
 require_once SG_ROOT . '/backend/lib/LogRotate.php';
 require_once SG_ROOT . '/backend/lib/ProxyRanges.php';
@@ -101,10 +104,13 @@ require_once SG_ROOT . '/backend/lib/Prevent.php';
 require_once SG_ROOT . '/backend/lib/CoreIntegrity.php';
 require_once SG_ROOT . '/backend/lib/WpConfigRepair.php';
 require_once SG_ROOT . '/backend/lib/PreventReport.php';
+require_once SG_ROOT . '/backend/lib/SiteInventory.php';
 // Links between accounts and readable wp-config.php, daily advice (SERV-90).
 require_once SG_ROOT . '/backend/lib/CrossAccount.php';
 require_once SG_ROOT . '/backend/lib/TrustedSoftware.php';
 require_once SG_ROOT . '/backend/lib/ExternalDefence.php';
+require_once SG_ROOT . '/backend/lib/WebShellRequests.php';
+require_once SG_ROOT . '/backend/lib/PhpExecHardening.php';
 
 $force  = null;
 $dryRun = false;
@@ -363,6 +369,17 @@ $tasks = [
         'run'      => function () {
             $found = (new CMSGuard())->scanInstalls();
             slog('  CMS discovery found ' . count($found) . ' install(s)');
+            // Plugins and themes of those installs against wordpress.org. Its own
+            // failure is said and does not undo the discovery above.
+            try {
+                $c = WPComponents::run();
+                slog(sprintf('  plugins/themes: %d of %d installs read, %d components, %d wordpress.org request(s), %d waiting, %.1fs',
+                             $c['read'], $c['found'], $c['components'], $c['requests'], $c['waiting'], $c['seconds']));
+                if ($c['error']) slog('  ! ' . $c['error']);
+                if ($c['net_error']) slog('  ! ' . $c['net_error']);
+            } catch (Throwable $e) {
+                slog('  ! plugins/themes check failed: ' . $e->getMessage());
+            }
         },
     ],
 
@@ -576,7 +593,10 @@ $tasks = [
         'time'     => setting('botshield_time', '00:00'),
         'day'      => (int)setting('botshield_day', '0'),
         'run'      => function () {
-            $r = (new BotShield())->runAnalysis();
+            // Only what was written since the last run, every line once
+            // (SERV-138): a tail of 50,000 lines an hour skipped the rest of a
+            // busy hour.
+            $r = (new BotShield())->runAnalysis(true);
             if (isset($r['error'])) { slog('  bot analysis: nothing checked. ' . $r['error']); return; }
             slog('  bot analysis: ' . (int)$r['newly_blocked'] . ' blocked, '
                  . (int)$r['already_blocked'] . ' already blocked, '
@@ -1074,6 +1094,57 @@ $tasks = [
                  . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($cli) . ' core-check > /dev/null 2>&1 &';
             exec($cmd);
             slog('  core check started in the background');
+        },
+    ],
+
+    // SERV-137: accounts, sites and document roots. get() rebuilds only when
+    // the cache is 10 minutes old or a file it read has changed; the monitor
+    // reads the file this keeps current.
+    'siteinventory' => [
+        'schedule' => 'every',
+        'time'     => '00:00',
+        'day'      => 0,
+        'run'      => function () {
+            $i = SiteInventory::get();
+            if (time() - (int) $i['built_at'] < 5) {
+                slog('  site inventory: ' . $i['source'] . ', ' . count($i['accounts']) . ' account(s), '
+                     . count($i['sites']) . ' site(s), ' . count($i['unresolved']) . ' unresolved');
+            }
+        },
+    ],
+
+    // SERV-47 R8: POSTs to web shells, from the Apache logs. At most every
+    // 15 minutes; the class bounds each run (2 MB a log, 64 MB, 200 files, 120 s).
+    'webshellrequests' => [
+        'schedule' => 'every',
+        'time'     => '00:00',
+        'day'      => 0,
+        'run'      => function () {
+            if (WebShellRequests::mode() === 'off') { return; }
+            if (time() - (int) setting('webshell_last_run', '0') < 900) { return; }
+            Database::setSetting('webshell_last_run', (string) time());
+            $r = WebShellRequests::run();
+            if ($r['error'] !== '') { slog('  ' . $r['error']); return; }
+            if ($r['malicious'] || $r['stale_skipped'] || $r['stopped'] !== '') {
+                slog(sprintf('  web-shell requests: %d malicious target(s), %d blocked, %d not blocked, %d line(s) older than 24 h skipped%s',
+                             count($r['malicious']), count($r['blocked']), count($r['not_blocked']), $r['stale_skipped'],
+                             $r['stopped'] !== '' ? ', stopped at the ' . $r['stopped'] . ' limit' : ''));
+            }
+        },
+    ],
+
+    // SERV-47 R9: PHP-execution rules. Checked every run so turning the
+    // setting off removes them promptly; regenerated once a day, after the
+    // 04:00 CMSGuard discovery.
+    'hardenphp' => [
+        'schedule' => 'every',
+        'time'     => '00:00',
+        'day'      => 0,
+        'run'      => function () {
+            $on = PhpExecHardening::enabled();
+            if ($on && (int) date('G') < 5 && (int) setting('harden_php_last_run', '0') > 0) { return; }
+            $r = PhpExecHardening::apply();
+            if (!in_array($r['state'], ['off', 'waiting'], true)) { slog('  ' . $r['message']); }
         },
     ],
 

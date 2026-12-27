@@ -1602,6 +1602,8 @@ MAILTO=""
 * * * * * root ${SG_PHP} ${INSTALL_DIR}/backend/cron/admin-watch.php >> ${LOG_DIR}/cron.log 2>&1
 # WordPress sign-in brute force, per address over every site: new log bytes only.
 * * * * * root ${SG_PHP} ${INSTALL_DIR}/backend/cron/wp-login-guard.php >> ${LOG_DIR}/cron.log 2>&1
+# Planted mailboxes (SERV-194): mailbox lists, folder dates, new sign-in lines. 30 s cap.
+*/5 * * * * root ${SG_PHP} ${INSTALL_DIR}/backend/cron/mailbox-watch.php >> ${LOG_DIR}/cron.log 2>&1
 #
 # There is deliberately NO separate update-check entry here any more. There used
 # to be one at 08:00 that only cached a notice, while the scheduler's
@@ -1622,7 +1624,7 @@ chmod 644 "${CRON_FILE}"
 # installed" on its way past. The write is the easy part; whether the line is
 # there afterwards is the part worth checking.
 _cron_missing=""
-for _need in scheduler.php user-scans.php admin-watch.php wp-login-guard.php; do
+for _need in scheduler.php user-scans.php admin-watch.php wp-login-guard.php mailbox-watch.php; do
   grep -q "cron/${_need}" "${CRON_FILE}" 2>/dev/null || _cron_missing="${_cron_missing} ${_need}"
 done
 if [[ -n "$_cron_missing" ]]; then
@@ -1687,7 +1689,34 @@ if [[ -f "${CRON_FILE}" ]] && ! grep -q 'cron/wp-login-guard\.php' "${CRON_FILE}
   chmod +x "${INSTALL_DIR}/backend/cron/wp-login-guard.php" 2>/dev/null || true
   ok "WordPress sign-in guard scheduled in ${CRON_FILE}"
 fi
+# Sending limit on Postfix (SERV-139): plain Linux with Postfix only. Here,
+# outside the install-only span, so an update adds it too.
+if ! $_SG_CPANEL_HOST && command -v postconf >/dev/null 2>&1 \
+   && [[ -f "${INSTALL_DIR}/backend/install/postfix-sendlimit.sh" ]]; then
+  bash "${INSTALL_DIR}/backend/install/postfix-sendlimit.sh" install "${INSTALL_DIR}" "${LOG_DIR}" \
+    || warn "Postfix sending limit not installed: mail flows, but per-user limits are NOT enforced"
+fi
 
+# The planted-mailbox watch (SERV-194). Outside the install-only span for the
+# same reason as the two above: update.sh runs the old copy of itself.
+if [[ -f "${CRON_FILE}" ]] && ! grep -q 'cron/mailbox-watch\.php' "${CRON_FILE}" 2>/dev/null; then
+  _sg_php_mbw="$(grep -m1 -o '^[^#]*root [^ ]*php[^ ]*' "${CRON_FILE}" 2>/dev/null | awk '{print $NF}' || true)"
+  _sg_php_mbw="${_sg_php_mbw:-${SG_PHP:-/usr/bin/php}}"
+  {
+    echo "# Planted mailboxes (SERV-194): mailbox lists, folder dates, new sign-in lines. 30 s cap."
+    echo "*/5 * * * * root ${_sg_php_mbw} ${INSTALL_DIR}/backend/cron/mailbox-watch.php >> ${INSTALL_DIR}/logs/cron.log 2>&1"
+  } >> "${CRON_FILE}"
+  chmod +x "${INSTALL_DIR}/backend/cron/mailbox-watch.php" 2>/dev/null || true
+  ok "Planted-mailbox watch scheduled in ${CRON_FILE}"
+fi
+
+# Mailbox Lock on plain Linux (SERV-194): Dovecot must consult ServerScrub's
+# deny list before its real passdb. Does nothing on cPanel (cPanel has its own
+# suspend). The script keeps the change only if Dovecot accepts it.
+if [[ -f "${INSTALL_DIR}/backend/install/mailbox-lock-setup.sh" ]]; then
+  bash "${INSTALL_DIR}/backend/install/mailbox-lock-setup.sh" "${INSTALL_DIR}" \
+    || warn "Mailbox Lock setup did not finish; Lock will say \"not available\""
+fi
 # An update reaches servers installed before the label existed (see above).
 $REGISTER_ONLY && [[ -d "$LOG_DIR" ]] && _sg_selinux_logs
 # And the firewall restore unit written before 4.41: After= and Before= the
@@ -1743,6 +1772,21 @@ else
   # is the difference between a panel that tells the truth after an upgrade and
   # one that does not.
   info "  Skipping the in-progress scan reconcile (no database or no CLI yet)"
+fi
+
+# SERV-218: off cPanel, nginx's access logs are written where the web server
+# user (and so every site) can write them, and the flood guard and WP login
+# guard refuse to believe them. Here, not in update.sh, so an upgrade does it
+# in the same release. Originals kept; uninstall.sh puts them back. Bounded:
+# one folder, one level deep, at most 200 logs. Never fatal.
+if [[ -n "${SG_PHP:-}" && -f "${INSTALL_DIR}/backend/cli/serverscrub.php" && -d /var/log/nginx ]]; then
+  if _SG_NGL_OUT="$("$SG_PHP" "${INSTALL_DIR}/backend/cli/serverscrub.php" nginx-logs apply 2>&1)"; then
+    printf '%s\n' "$_SG_NGL_OUT" | sed 's/^/    /'
+    ok "  nginx access logs are root's and read by the flood guard"
+  else
+    printf '%s\n' "$_SG_NGL_OUT" | sed 's/^/    /'
+    warn "  Some nginx access logs are still writable by websites and are NOT read (shown in the panel)"
+  fi
 fi
 
 
@@ -2773,6 +2817,27 @@ if ! $REGISTER_ONLY && ! $SKIP_DEPS && ! $SKIP_WAF_PKG; then
 
   if [[ -n "$_MS_SO" ]]; then
     ok "  ModSecurity already present: ${_MS_SO}"
+  elif ! ss_apache_present && [[ -x /usr/sbin/nginx || -x /usr/local/sbin/nginx ]]; then
+    # nginx without Apache (SERV-143): ModSecurity 3 and the nginx connector,
+    # packaged where the distribution has them (Debian, Ubuntu), built for the
+    # exact nginx installed where it does not (AlmaLinux, Rocky), and rebuilt
+    # whenever nginx is updated. Bounded: 15 minutes, nice 19. A failure leaves
+    # nginx exactly as it was and is reported in the panel with its reason.
+    _NGX_WAF="${INSTALL_DIR}/backend/install/nginx-waf.sh"
+    chmod 755 "$_NGX_WAF" 2>/dev/null || true
+    info "  nginx without Apache: building the ModSecurity module for this nginx (up to 15 minutes)…"
+    if bash "$_NGX_WAF" build; then
+      ok "  ModSecurity module loaded into nginx $(bash "$_NGX_WAF" version 2>/dev/null || true)"
+      info "  Rules are NOT active yet. Enable them from the WAF page; it starts"
+      info "  in detection-only so you can review before anything is blocked."
+      echo "MODSEC_NGINX=1" >> "${MANIFEST}"
+    else
+      warn "  The ModSecurity module for nginx could not be set up: $(sed -n 's/.*"reason":"\([^"]*\)".*/\1/p' /etc/serverscrub/waf/nginx/state.json 2>/dev/null | head -1 || true)"
+      warn "  nginx was left as it was. The WAF page shows the reason; retry with: ${_NGX_WAF} build"
+    fi
+    # The start guard, the package hook and the hourly check, whether or not
+    # this build worked: a later nginx update must not find them missing.
+    bash "$_NGX_WAF" hooks || warn "  Could not install the nginx WAF rebuild hooks"
   elif ! ss_apache_present; then
     # The package depends on Apache: installing it put a web server on a
     # machine whose owner was told we never install one.
@@ -2818,6 +2883,16 @@ if ! $REGISTER_ONLY && ! $SKIP_DEPS && ! $SKIP_WAF_PKG; then
       warn "  Could not install ${_MS_PKG} — the WAF page can retry later"
     fi
   fi
+fi
+
+# nginx WAF hooks on every run, updates included (an update runs this with
+# --register-only): the drop-in copies nginx.service's own ExecStartPre lines,
+# so it is rewritten whenever ServerScrub is, and the hooks name this copy of
+# the script. A module build is never started from here on an update; the
+# hourly check does that if nginx changed.
+if [[ -f /etc/serverscrub/waf/nginx/state.json && -f "${INSTALL_DIR}/backend/install/nginx-waf.sh" ]]; then
+  bash "${INSTALL_DIR}/backend/install/nginx-waf.sh" hooks >/dev/null 2>&1 \
+    || warn "Could not refresh the nginx WAF rebuild hooks"
 fi
 
 # ── CSF ───────────────────────────────────────────────────────────────────────

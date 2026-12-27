@@ -32,9 +32,27 @@ require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/ExternalDefence.php';
 require_once __DIR__ . '/Firewall.php';
 require_once __DIR__ . '/LogTrust.php';
+require_once __DIR__ . '/Firewall.php';
+require_once __DIR__ . '/FirewallEngine.php';
+require_once __DIR__ . '/HttpFlood.php';
+require_once __DIR__ . '/SignInLimit.php';
 
 class BruteForce
 {
+    /** Prefix of block_error for an address that is protected, not failed. */
+    const NEVER_PREFIX  = 'Never blocked: ';
+    /** Prefix of block_error for an address held back by the hourly cap. */
+    const REPORT_PREFIX = 'Report only: ';
+
+    /** @var string test seam: a directory standing in for / when looking for panels */
+    public static $panelRoot = '';
+    /** @var string[]|null test seam: this server's own addresses */
+    public static $serverIps = null;
+    /** @var bool|null test seam: standalone install (our own panel sign-in) */
+    public static $standalone = null;
+    /** @var string[]|null test seam: read only these sources (a test box has real logs) */
+    public static $onlySources = null;
+
     /**
      * Where authentication failures are logged, and how to recognise one.
      *
@@ -129,6 +147,110 @@ class BruteForce
                         . '| \(Login failed\): (?:Incorrect password\.?|Invalid shell: \'[^\']*\'|User in \S+ denied by \S+(?: \S+)?))\s*$/i',
                 ],
             ],
+        ] + self::panelSources();
+    }
+
+    /**
+     * Control panels other than cPanel, read when they are installed.
+     *
+     * On a plain-Linux server nothing watched panel sign-ins at all: cPanel
+     * has cPHulk and login_log, and the same server without cPanel had our own
+     * panel slowing guesses down and nothing ever blocking them, and Webmin on
+     * port 10000 taking guesses for ever.
+     *
+     * Each pattern is taken from the panel's own source, not guessed:
+     *   Webmin   miniserv-lib.pl -- a failed session login re-serves the form
+     *            and logs the original "POST /session_login.cgi" with 401;
+     *            merely opening the form is a GET, so it is not counted. After
+     *            five failures Webmin holds the host for 60 s itself and every
+     *            further POST is a 403 -- still a guess, and on a test server
+     *            26 of 30 guesses were those, so they count too.
+     *   Hestia / Vesta  bin/v-log-user-login, v-check-user-password:
+     *            "$date $time $user $ip failed to login".
+     *   ISPConfig 3.1+  /var/log/ispconfig/auth.log:
+     *            "Failed login for user 'x' from IP at ...".
+     *   phpMyAdmin  AuthLog to syslog: "user denied: x (mysql-denied) from IP".
+     *
+     * 'shape' is what any line of that log looks like, attempt or not. A log
+     * that keeps growing and stops matching it has changed format, and that is
+     * reported as "not watched" -- never as "no attacks".
+     *
+     * 'unsupported' panels are listed when found, with the reason, and never
+     * read: a guessed pattern that matches nothing looks exactly like safety.
+     */
+    public static function panelSources(): array
+    {
+        $r   = self::$panelRoot;
+        $wm  = self::webminConf();
+        $log = (string) ($wm['logfile'] ?? '');
+        $syslog = '/^(?:[A-Z][a-z]{2}\s+\d+\s+\d\d:\d\d:\d\d|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\s/';
+        return [
+            'webmin' => [
+                'label'    => 'Webmin / Virtualmin',
+                'panel'    => true,
+                'detect'   => [$r . '/etc/webmin/miniserv.conf'],
+                'paths'    => array_values(array_unique(array_filter([
+                    $log !== '' ? $r . $log : '', $r . '/var/webmin/miniserv.log']))),
+                'patterns' => [
+                    '/^(?P<ip>[0-9a-fA-F:.]+) \S+ (?P<user>\S+) \[[^\]]*\] "POST \/session_login\.cgi[^"]*" 40[13] /',
+                ],
+                'shape'    => '/^\S+ \S+ \S+ \[[^\]]+\] "/',
+            ],
+            'hestia' => [
+                'label'    => 'HestiaCP',
+                'panel'    => true,
+                'detect'   => [$r . '/usr/local/hestia/bin'],
+                'paths'    => [$r . '/usr/local/hestia/log/auth.log', $r . '/var/log/hestia/auth.log'],
+                'patterns' => ['/^\S+ \S+ (?P<user>\S+) (?P<ip>[0-9a-fA-F:.]+) failed to login/'],
+                'shape'    => '/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \S+ \S+ /',
+            ],
+            'vesta' => [
+                'label'    => 'VestaCP',
+                'panel'    => true,
+                'detect'   => [$r . '/usr/local/vesta/bin'],
+                'paths'    => [$r . '/usr/local/vesta/log/auth.log'],
+                'patterns' => ['/^\S+ \S+ (?P<user>\S+) (?P<ip>[0-9a-fA-F:.]+) failed to login/'],
+                'shape'    => '/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \S+ \S+ /',
+            ],
+            'ispconfig' => [
+                'label'    => 'ISPConfig',
+                'panel'    => true,
+                'detect'   => [$r . '/usr/local/ispconfig/interface'],
+                'paths'    => [$r . '/var/log/ispconfig/auth.log'],
+                // Failed login for user 'NAME' from IP at DATE -- the name is the
+                // client's, so the address is the fixed tail after it.
+                'patterns' => ["/^Failed login for user '(?P<user>.*)' from (?P<ip>[0-9a-fA-F:.]+) at \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d\\s*$/i"],
+                'shape'    => '/ for user .* from \S+/i',
+            ],
+            'phpmyadmin' => [
+                'label'    => 'phpMyAdmin',
+                'panel'    => true,
+                'detect'   => [$r . '/usr/share/phpmyadmin', $r . '/usr/share/phpMyAdmin',
+                               $r . '/etc/phpmyadmin', $r . '/var/www/html/phpmyadmin'],
+                'paths'    => [$r . '/var/log/secure', $r . '/var/log/auth.log'],
+                // syslog date, host, phpMyAdmin[pid]: user denied: NAME (x-denied) from IP --
+                // the name is the client's, so the address is the line's fixed tail.
+                'patterns' => ['/^(?:[A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d|\d{4}-\d\d-\d\dT\S+) \S+ phpMyAdmin(?:\[\d+\])?: user denied: (?P<user>.*) \((?:mysql|empty|root|allow)-denied\) from (?P<ip>[0-9a-fA-F:.]+)\s*$/i'],
+                'shape'    => $syslog,
+            ],
+            'aapanel' => [
+                'label'       => 'aaPanel',
+                'panel'       => true,
+                'detect'      => [$r . '/www/server/panel/BT-Panel', $r . '/www/server/panel/class'],
+                'paths'       => [],
+                'patterns'    => [],
+                'unsupported' => 'aaPanel keeps failed sign-ins only in its own database, '
+                               . 'not in a log; use its own login limits',
+            ],
+            'cyberpanel' => [
+                'label'       => 'CyberPanel',
+                'panel'       => true,
+                'detect'      => [$r . '/usr/local/CyberCP'],
+                'paths'       => [],
+                'patterns'    => [],
+                'unsupported' => 'CyberPanel does not log failed sign-ins in a form that can '
+                               . 'be told apart from successful ones',
+            ],
         ];
     }
 
@@ -144,10 +266,219 @@ class BruteForce
         . '|[A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d \d{4} '
         . '|\[\d+\] )/';
 
+    /**
+     * Webmin's miniserv.conf, which says where its log is and whether it logs.
+     * Bounded: the file is a few hundred bytes, and anything past 64 KB is not
+     * a Webmin config.
+     */
+    public static function webminConf(): array
+    {
+        $f = self::$panelRoot . '/etc/webmin/miniserv.conf';
+        if (!@is_file($f)) { return []; }
+        $raw = (string) @file_get_contents($f, false, null, 0, 65536);
+        $out = [];
+        foreach (preg_split('/\r?\n/', $raw) as $line) {
+            if (preg_match('/^([a-z_]+)=(.*)$/', trim($line), $m)) { $out[$m[1]] = trim($m[2]); }
+        }
+        return $out;
+    }
+
+    /** Is this panel on the server? Metadata only: a marker path exists. */
+    public static function panelInstalled(string $key): bool
+    {
+        $src = self::sources()[$key] ?? null;
+        if ($src === null || empty($src['panel'])) { return false; }
+        foreach ($src['detect'] as $p) {
+            if (@file_exists($p)) { return true; }
+        }
+        return false;
+    }
+
+    /** Our own panel's sign-in is ours to watch only on a standalone install. */
+    public static function standalone(): bool
+    {
+        if (self::$standalone !== null) { return self::$standalone; }
+        return defined('INSTALL_MODE') && INSTALL_MODE === 'standalone';
+    }
+
+    /**
+     * A failed sign-in on our own panel, fed to the same engine as SSH and
+     * cPanel logins: same threshold, same ladder, same firewall, same list.
+     *
+     * Before this the standalone panel slowed a guesser down (SignInLimit) and
+     * never blocked it, so a bot could keep guessing for as long as it liked
+     * at one try a minute. A connection through the SSH tunnel ('uid:N') is an
+     * account on this machine, not an address, and is never recorded.
+     */
+    public static function recordPanelFailure(string $ip, string $user): void
+    {
+        if (filter_var($ip, FILTER_VALIDATE_IP) === false) { return; }
+        try {
+            self::ensureSchema();
+            Database::query(
+                'INSERT INTO brute_force_attempts (ip_address, service, username, attempted_at)
+                 VALUES (?,?,?,?)',
+                [$ip, 'serverscrub', mb_substr($user, 0, 64), time()]);
+        } catch (Throwable $e) {
+            // Never let recording an attack stop the owner signing in.
+            Logger::warn('Failed sign-in could not be recorded for brute force: ' . $e->getMessage());
+        }
+    }
+
+    /** Labels of every panel this can watch, for "which panels are supported". */
+    public static function supportedPanels(): array
+    {
+        $out = ['ServerScrub (this panel)', 'cPanel / WHM'];
+        foreach (self::panelSources() as $src) {
+            if (empty($src['unsupported'])) { $out[] = $src['label']; }
+        }
+        return $out;
+    }
+
+    /**
+     * Every panel found on this server, and whether its sign-ins are watched.
+     *
+     * "Not watched" always carries the reason. A missing log, a log that has
+     * changed format, logging switched off: each of those is a panel nobody is
+     * defending, and the one thing this list must never do is let that read as
+     * "no attacks".
+     *
+     * @return list<array{key:string,label:string,watched:bool,reason:string,log_path:?string,attempts_24h:int}>
+     */
+    public static function panels(): array
+    {
+        self::ensureSchema();
+        $day = time() - 86400;
+        $n24 = function (string $key) use ($day): int {
+            return (int) (Database::fetchOne(
+                'SELECT COUNT(*) c FROM brute_force_attempts WHERE service=? AND attempted_at >= ?',
+                [$key, $day])['c'] ?? 0);
+        };
+        $off = !self::enabled() ? 'brute-force protection is switched off' : '';
+        $out = [];
+
+        if (self::standalone()) {
+            $out[] = ['key' => 'serverscrub', 'label' => 'ServerScrub (this panel)',
+                      'watched' => $off === '', 'reason' => $off, 'log_path' => null,
+                      'attempts_24h' => $n24('serverscrub')];
+        }
+
+        foreach (self::panelSources() as $key => $src) {
+            if (!self::panelInstalled($key)) { continue; }
+            $path   = !empty($src['unsupported']) ? null : self::sourcePath($key);
+            $reason = $off;
+            if (!empty($src['unsupported'])) {
+                $reason = (string) $src['unsupported'];
+            } elseif ($path === null) {
+                $reason = 'no readable log at ' . implode(' or ', $src['paths']);
+            } elseif ($key === 'webmin' && (self::webminConf()['log'] ?? '1') === '0') {
+                $reason = 'Webmin request logging is off (log=0 in miniserv.conf)';
+            } elseif ($key === 'webmin' && (self::webminConf()['session'] ?? '1') === '0') {
+                $reason = 'Webmin uses browser (basic) authentication, whose failures '
+                        . 'cannot be told apart in its log';
+            } else {
+                $fmt = json_decode((string) (Database::setting('bf_shape_' . $key, '') ?? ''), true);
+                if (is_array($fmt) && (int) ($fmt['lines'] ?? 0) >= 10
+                    && (int) ($fmt['shaped'] ?? 0) * 10 < (int) $fmt['lines']) {
+                    $reason = 'the log format is not recognised (' . (int) $fmt['shaped'] . ' of '
+                            . (int) $fmt['lines'] . ' new lines looked like ' . $src['label'] . ' log lines)';
+                }
+            }
+            $out[] = ['key' => $key, 'label' => $src['label'], 'watched' => $reason === '',
+                      'reason' => $reason, 'log_path' => $path, 'attempts_24h' => $n24($key)];
+        }
+        return $out;
+    }
+
+    /**
+     * Why this address must never be blocked, or null.
+     *
+     * Loopback, private ranges and the allow list are checked by the caller
+     * as they always were. These are the rest: this server's own addresses,
+     * anybody who used the panel in the last day, and any address the owner
+     * has signed in from in the last 30 days. The last is the shared-address
+     * case -- an office or a mobile carrier puts the owner and a bot behind
+     * one address, and blocking the bot there blocks the owner from his own
+     * server. The attack is still recorded and listed; only the block is held.
+     */
+    public static function protectedReason(string $ip): ?string
+    {
+        $own = self::$serverIps ?? HttpFlood::serverIPs();
+        if (in_array($ip, $own, true)) { return $ip . ' is this server\'s own address'; }
+
+        $admin = HttpFlood::recentAdminIPs();
+        if (isset($admin[$ip])) { return 'someone used this panel from ' . $ip . ' in the last day'; }
+
+        $ssh = self::sshSignedInSince($ip);
+        if ($ssh !== null) {
+            return 'someone signed in over SSH from ' . $ip . ' on ' . gmdate('Y-m-d', $ssh)
+                 . '; blocking it would lock the administrator out of SSH';
+        }
+
+        $known = SignInLimit::knownSince($ip);
+        if ($known !== null) {
+            return 'the owner signed in from ' . $ip . ' on ' . gmdate('Y-m-d', $known)
+                 . '; a shared address is not blocked';
+        }
+        return null;
+    }
+
+    /** Keep successful SSH sign-ins this long, and at most this many addresses. */
+    public const SSH_SIGNIN_DAYS = 30;
+    public const SSH_SIGNIN_ROWS = 1000;
+
+    /** When somebody last signed in over SSH from this address, within SSH_SIGNIN_DAYS; else null. */
+    public static function sshSignedInSince(string $ip): ?int
+    {
+        try {
+            $r = Database::fetchOne('SELECT last FROM ssh_signins WHERE ip_address = ? AND last >= ?',
+                                    [$ip, time() - self::SSH_SIGNIN_DAYS * 86400]);
+        } catch (Throwable $e) {
+            return null;
+        }
+        return $r === null ? null : (int) $r['last'];
+    }
+
+    /** @param array<string,int> $seen address => when */
+    private static function rememberSshSignins(array $seen): void
+    {
+        if ($seen === []) { return; }
+        foreach ($seen as $ip => $at) {
+            // Two statements, not an upsert: SQLite before 3.24 has no ON CONFLICT DO UPDATE.
+            Database::query('INSERT OR IGNORE INTO ssh_signins (ip_address, last) VALUES (?, ?)', [$ip, $at]);
+            Database::query('UPDATE ssh_signins SET last = ? WHERE ip_address = ? AND last < ?', [$at, $ip, $at]);
+        }
+        Database::query('DELETE FROM ssh_signins WHERE last < ?', [time() - self::SSH_SIGNIN_DAYS * 86400]);
+        Database::query('DELETE FROM ssh_signins WHERE ip_address IN (SELECT ip_address FROM ssh_signins
+                         ORDER BY last DESC LIMIT -1 OFFSET ?)', [self::SSH_SIGNIN_ROWS]);
+    }
+
+    /**
+     * Is the address really in the firewall's deny list now?
+     *
+     * The firewall tool's exit code is what it says it did; the deny list is
+     * what it did. Read once per block, which the hourly cap bounds.
+     */
+    public static function confirmBlocked(string $ip): bool
+    {
+        foreach (FirewallEngine::listBlocked() as $b) {
+            if (strcasecmp(preg_replace('#/(32|128)$#', '', trim((string) $b)), $ip) === 0) { return true; }
+        }
+        return false;
+    }
+
     /** Create the tables this needs. Called from the scan path, idempotent. */
     public static function ensureSchema(): void
     {
         Database::get()->exec("
+            -- Addresses somebody signed in from over SSH (4.44.0). Never
+            -- blocked: an administrator who mistypes the panel password from
+            -- the address he administers the server from must not lose SSH.
+            CREATE TABLE IF NOT EXISTS ssh_signins (
+                ip_address TEXT PRIMARY KEY,
+                last       INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS brute_force_attempts (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
                 ip_address  TEXT NOT NULL,
@@ -531,7 +862,6 @@ class BruteForce
         return null;
     }
 
-    /** One line: the first pattern that matches, as [ip, user], or null. */
     /** Dovecot field lists that could not be read for certain this run: counted, never blocked. */
     public static int $unparsable = 0;
 
@@ -565,9 +895,29 @@ class BruteForce
         return filter_var($ip, FILTER_VALIDATE_IP) !== false ? $ip : null;
     }
 
-    private static function match(array $patterns, string $line): ?array
+
+    /**
+     * The address of a successful SSH sign-in, or null. Anchored at the start
+     * of sshd's message, like the failure patterns: a file line has its
+     * writer's lead taken off first ($file), a journal MESSAGE has none.
+     */
+    public static function acceptedFrom(string $line, bool $file): ?string
     {
-        $msg = (string) preg_replace(self::LINE_PREFIX, '', $line, 1);
+        $msg = $file ? (string) preg_replace(self::LINE_PREFIX, '', $line, 1) : $line;
+        if (strncmp($msg, 'Accepted ', 9) !== 0) { return null; }
+        if (!preg_match('/^Accepted [\w@.-]+ for \S+ from (?P<ip>[0-9a-fA-F:.]+) port \d+ ssh2\b/', $msg, $m)) { return null; }
+        return filter_var($m['ip'], FILTER_VALIDATE_IP) !== false ? $m['ip'] : null;
+    }
+
+    /**
+     * One line: the first pattern that matches, as [ip, user], or null.
+     * $strip: take the writer's lead off first (daemon logs and the journal).
+     * A panel's own log is matched whole: its patterns are anchored on the
+     * panel's line, date included, and LINE_PREFIX would eat Hestia's date.
+     */
+    private static function match(array $patterns, string $line, bool $strip = true): ?array
+    {
+        $msg = $strip ? (string) preg_replace(self::LINE_PREFIX, '', $line, 1) : $line;
         foreach ($patterns as $re) {
             if (!preg_match($re, $msg, $m)) { continue; }
             if (isset($m['dovecot']) && $m['dovecot'] !== '') {
@@ -597,15 +947,23 @@ class BruteForce
         $es = LogTrust::journal($match, 'bf_cursor_' . $key, time() - self::window());
         if ($es === null) { return null; }
         $rows = [];
+        $accepted = [];
         foreach ($es as $e) {
             if (isset($j['uid']) && ($e['_UID'] ?? '') !== $j['uid']) { continue; }
             if (isset($j['units']) && !in_array($e['_SYSTEMD_UNIT'] ?? '', $j['units'], true)) { continue; }
             // A daemon's unit, but never a line sent as a hosting account or the web user.
             if (LogTrust::untrustedUid((int) ($e['_UID'] ?? -1)) !== null || !isset($e['_UID'])) { continue; }
             if (isset($j['match']) && !in_array('_COMM=' . ($e['_COMM'] ?? ''), $j['match'], true)) { continue; }
+            if ($key === 'ssh' && ($aip = self::acceptedFrom((string) ($e['MESSAGE'] ?? ''), false)) !== null) {
+                $accepted[$aip] = time();
+            }
             $hit = self::match($src['patterns'], (string) ($e['MESSAGE'] ?? ''));
             if ($hit !== null) { $rows[] = [$hit[0], $key, $hit[1]]; }
             if (count($rows) >= 5000) { break; }
+        }
+        if ($accepted !== []) {
+            try { self::rememberSshSignins($accepted); }
+            catch (Throwable $e) { Logger::warn('SSH sign-ins could not be recorded: ' . $e->getMessage()); }
         }
         return $rows;
     }
@@ -615,12 +973,52 @@ class BruteForce
      *
      * Returns the number of failures recorded.
      */
+    /**
+     * Log bytes read per run, across every source together. 50 MB by default:
+     * an auth log on a server under attack grows quickly, and a first read of
+     * a year of it must not be the load spike. What is left is read next run.
+     */
+    public static function byteBudget(): int
+    {
+        return max(1048576, min(1073741824,
+            (int) (Database::setting('bf_max_bytes_per_run', '52428800') ?? 52428800)));
+    }
+
+    /** Blocks per hour before the detector only reports. */
+    public static function maxBlocksPerHour(): int
+    {
+        return max(1, min(10000, (int) (Database::setting('bf_max_blocks_per_hour', '100') ?? 100)));
+    }
+
     public static function collect(): int
     {
         self::ensureSchema();
-        $total = 0;
+        $total  = 0;
+        $budget = self::byteBudget();
 
-        foreach (array_keys(self::sources()) as $key) {
+        // Panels first. Their logs are small and they are the reason a
+        // plain-Linux server has this at all; a busy /var/log/secure must not
+        // spend the whole budget before a Webmin attack is read.
+        $all  = self::sources();
+        $keys = array_keys($all);
+        usort($keys, function ($a, $b) use ($all) {
+            $pa = !empty($all[$a]['panel']);
+            $pb = !empty($all[$b]['panel']);
+            return $pa === $pb ? 0 : ($pa ? -1 : 1);
+        });
+
+        foreach ($keys as $key) {
+            if ($budget <= 0) {
+                Logger::info('Brute force: read budget of ' . self::byteBudget()
+                    . ' bytes spent; the rest is read next run');
+                break;
+            }
+            $src = $all[$key];
+            if (self::$onlySources !== null && !in_array($key, self::$onlySources, true)) { continue; }
+            if (!empty($src['panel'])
+                && (!empty($src['unsupported']) || !self::panelInstalled($key))) {
+                continue;
+            }
             // The journal first: sshd, Dovecot, Postfix and pure-ftpd write only
             // to syslog, and syslog files are not read (Shakaal 64).
             $jrows = self::journalFailures($key) ?? [];
@@ -634,7 +1032,29 @@ class BruteForce
                 $total += count($jrows);
             }
             $path = self::sourcePath($key);
-            if ($path === null) { continue; }
+            if ($path === null) {
+                // Installed, no log yet: Webmin writes miniserv.log on its
+                // first request. When it appears everything in it is new, so
+                // it is read from the top rather than skipped as history --
+                // which is what the first version did, on a real Webmin, to
+                // the very attack this was written for.
+                if (!empty($src['panel'])
+                    && Database::setting('bf_offset_' . $key, null) === null) {
+                    Database::setSetting('bf_offset_' . $key, '0');
+                }
+                continue;
+            }
+
+            // A panel log is new to this product, and what is already in it
+            // happened before anybody was watching. Reading it from the top
+            // would stamp months of history as failures from the last minute
+            // and block on them. New bytes only, from the first sight on.
+            if (!empty($src['panel'])
+                && Database::setting('bf_offset_' . $key, null) === null) {
+                clearstatcache(true, $path);
+                Database::setSetting('bf_offset_' . $key, (string) (int) @filesize($path));
+                continue;
+            }
 
             /* The stat cache is PHP-process-wide and is NOT invalidated by
              * another process appending to the file, nor by this one. A
@@ -656,18 +1076,42 @@ class BruteForce
             if ($fh === false) { continue; }
             if ($offset > 0) { @fseek($fh, $offset); }
 
-            $patterns = self::sources()[$key]['patterns'];
+            $patterns = $src['patterns'];
+            $shape    = (string) ($src['shape'] ?? '');
             $rows     = [];
+            $lines    = 0;
+            $shaped   = 0;
 
+            $accepted = [];
             while (($line = fgets($fh)) !== false) {
-                $hit = self::match($patterns, $line);
+                $budget -= strlen($line);
+                $lines++;
+                // A successful SSH sign-in: the address is the administrator's.
+                if ($key === 'ssh' && ($aip = self::acceptedFrom($line, true)) !== null) {
+                    $accepted[$aip] = time();
+                }
+                if ($shape !== '' && preg_match($shape, $line)) { $shaped++; }
+                $hit = self::match($patterns, $line, empty($src['panel']));
                 if ($hit !== null) { $rows[] = [$hit[0], $key, $hit[1]]; }
                 // A single pass must not be able to eat all the memory on a
                 // server that has been under attack for hours.
                 if (count($rows) >= 5000) { break; }
+                if ($budget <= 0) { break; }
             }
             $newOffset = ftell($fh);
             fclose($fh);
+            if ($accepted !== []) {
+                try { self::rememberSshSignins($accepted); }
+                catch (Throwable $e) { Logger::warn('SSH sign-ins could not be recorded: ' . $e->getMessage()); }
+            }
+
+            // What the new lines looked like, for "not watched: format
+            // changed". Only a run that read something overwrites it, so a
+            // quiet log keeps its last verdict instead of losing it.
+            if ($shape !== '' && $lines > 0) {
+                Database::setSetting('bf_shape_' . $key,
+                    json_encode(['lines' => $lines, 'shaped' => $shaped, 'at' => time()]));
+            }
 
             if ($rows) {
                 $now = time();
@@ -842,6 +1286,36 @@ class BruteForce
             // show it as one. Left unrecorded it looked identical to a block
             // that failed and to an address still below its next rung: all
             // three rendered as "Watching".
+            // Protected addresses are listed with the reason and never blocked.
+            $never = empty($existing['blocked']) ? self::protectedReason($ip) : null;
+            if ($never !== null) {
+                Database::query(
+                    'UPDATE brute_force_offenders SET block_error = ?, block_tried_at = ?
+                      WHERE ip_address = ?',
+                    [mb_substr(self::NEVER_PREFIX . $never, 0, 200), time(), $ip]);
+                $acted--;
+                $skipped++;
+                continue;
+            }
+
+            // At most so many blocks an hour, then report only. A runaway --
+            // a misread log, a proxy logging every visitor as one address --
+            // must not be able to fill the firewall.
+            if (self::autoBlock() && empty($existing['blocked'])) {
+                $lastHour = (int) (Database::fetchOne(
+                    'SELECT COUNT(*) c FROM brute_force_offenders
+                      WHERE blocked_at >= CAST(? AS INTEGER)', [time() - 3600])['c'] ?? 0);
+                if ($lastHour >= self::maxBlocksPerHour()) {
+                    Database::query(
+                        'UPDATE brute_force_offenders SET block_error = ?, block_tried_at = ?
+                          WHERE ip_address = ?',
+                        [self::REPORT_PREFIX . $lastHour . ' blocks in the last hour (limit '
+                            . self::maxBlocksPerHour() . '); not blocked until the hour passes',
+                         time(), $ip]);
+                    continue;
+                }
+            }
+
             if (!self::autoBlock() && empty($existing['blocked'])) {
                 Database::query(
                     'UPDATE brute_force_offenders
@@ -864,6 +1338,17 @@ class BruteForce
                     $perm,
                     $perm ? 86400 : $ttl
                 );
+                // Read back. The tool's exit code says what it meant to do;
+                // the deny list says what it did. A block that is not there is
+                // reported as NOT blocked, and the row blockIP() wrote is taken
+                // back so the Firewall page does not claim it either.
+                if (!empty($res['success']) && !self::confirmBlocked($ip)) {
+                    Database::query('DELETE FROM blocked_ips WHERE ip_address = ?', [$ip]);
+                    $res = ['success' => false, 'readback' => true,
+                            'error' => 'NOT blocked: ' . FirewallEngine::detect()
+                                     . ' accepted the block but ' . $ip
+                                     . ' is not in its deny list on read-back'];
+                }
                 if (!empty($res['success'])) {
                     Database::query(
                         'UPDATE brute_force_offenders
@@ -896,9 +1381,13 @@ class BruteForce
                     // usually already in csf.deny from before this guard
                     // existed, so CSF would answer "already in csf.deny" and
                     // bury the only reason the operator can act on.
+                    // Nor when the firewall said yes and the read-back said no:
+                    // that reason is the one to show, not what CSF thinks now.
                     if (empty($res['proxy'])) {
-                        $csfWhy = ExternalDefence::explainRefusal($ip);
-                        if ($csfWhy !== '') { $why = $csfWhy; }
+                        if (empty($res['readback'])) {
+                            $csfWhy = ExternalDefence::explainRefusal($ip);
+                            if ($csfWhy !== '') { $why = $csfWhy; }
+                        }
                     }
                     Database::query(
                         'UPDATE brute_force_offenders
@@ -1032,6 +1521,9 @@ class BruteForce
 
         $sources = [];
         foreach (self::sources() as $key => $src) {
+            // Panels are listed in 'panels', and only when installed: six
+            // red crosses for panels this server does not run is noise.
+            if (!empty($src['panel'])) { continue; }
             $path = self::sourcePath($key);
             // FTP's journal is that of the FTP server found; with none, it is not watched (SERV-122).
             $jr   = isset($src['journal']) && ($key !== 'ftp' || self::ftpServer() !== null) && LogTrust::hasJournal()
@@ -1100,6 +1592,9 @@ class BruteForce
             'blocked'        => (int) (Database::fetchOne(
                 'SELECT COUNT(*) c FROM brute_force_offenders WHERE blocked=1')['c'] ?? 0),
             'sources'        => $sources,
+            'panels'         => self::panels(),
+            'panels_supported' => self::supportedPanels(),
+            'max_blocks_per_hour' => self::maxBlocksPerHour(),
         ];
     }
 
@@ -1194,6 +1689,12 @@ class BruteForce
                 $r['state_reason'] = $ext['note'];
             } elseif (self::allowedBy((string) $r['ip_address']) !== null) {
                 $r['state'] = 'allowlisted';
+            } elseif (strpos($err, self::NEVER_PREFIX) === 0) {
+                // Protected: this server, the owner's address, a live panel
+                // session. Not a fault, and must not raise the red banner.
+                $r['state'] = 'protected';
+            } elseif (strpos($err, self::REPORT_PREFIX) === 0) {
+                $r['state'] = 'report_only';
             } elseif ($err !== '') {
                 $r['state'] = (stripos($err, 'switched off') !== false)
                     ? 'monitor_only'

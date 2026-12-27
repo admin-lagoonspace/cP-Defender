@@ -23,6 +23,8 @@ $ctx  = require __DIR__ . '/bootstrap.php';
 $repo = $ctx['repo'];
 require_once $repo . '/backend/lib/ProtectionSummary.php';
 require_once $repo . '/backend/lib/Auth.php';
+// routeOverview() counts outdated sites through WPComponents (SERV-123, 4.43.0); api/index.php requires it at the top.
+require_once $repo . '/backend/lib/WPComponents.php';
 $now = 1766160000;
 
 $good = [
@@ -146,13 +148,15 @@ t_contains($js, "na: 'Does not apply'", 'and the row says it does not apply');
 $db->exec("DELETE FROM settings WHERE key IN ('cms_last_scan_at','mg_last_read_at')");
 $db->exec('DELETE FROM file_integrity');
 $r = routeOverview('stats', 'GET', ['days' => 30], ['role' => 'admin', 'username' => 'admin']);
+// The row was renamed by SERV-123 (4.43.0): it counts sites with outdated core, plugins or themes.
+$OA = 'Outdated applications (sites: core, plugins or themes)';
 $rows = array_column($r['data']['summary'], null, 'label');
-t_ok($rows['Outdated applications']['checked'] === false && $rows['Outdated applications']['value'] === null, 'application discovery never ran: not checked, no 0');
+t_ok($rows[$OA]['checked'] === false && $rows[$OA]['value'] === null, 'application discovery never ran: not checked, no 0');
 t_ok($rows['Changed system files']['checked'] === false && $rows['Changed system files']['value'] === null, 'no integrity baseline: not checked, no 0');
 t_ok($rows['Files in quarantine']['checked'] === true && $rows['Files in quarantine']['value'] === 3, 'quarantine is always a reading');
 Database::setSetting('cms_last_scan_at', (string) time());
 $r = routeOverview('stats', 'GET', ['days' => 30], ['role' => 'admin', 'username' => 'admin']);
-t_ok(array_column($r['data']['summary'], null, 'label')['Outdated applications']['checked'] === true, 'once discovery ran, it is a reading');
+t_ok(array_column($r['data']['summary'], null, 'label')[$OA]['checked'] === true, 'once discovery ran, it is a reading');
 require_once $repo . '/backend/lib/Updater.php';
 $db->exec("DELETE FROM settings WHERE key LIKE 'update_%'");
 $u = Updater::status();

@@ -314,6 +314,7 @@ function openPage(name) {
     events:     ['Loading events…',    () => loadEvents()],
     bruteforce: ['Loading brute force…', () => loadBruteForce()],
     settings:   ['Loading settings…',  () => Promise.all([loadSettings(),
+                                                          loadOwnerLogins(),
                                                           loadUpdateSettings(),
                                                           loadStorageStats()])],
     botshield:  ['Loading bot shield…', () => Promise.all([loadBotShield(),
@@ -3033,7 +3034,7 @@ async function loadFirewallStages() {
     recentEl.innerHTML = blocked.data.slice(0, 8).map(b => `
       <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border)">
         <span style="min-width:0">
-          <span class="mono" style="font-size:.72rem">${esc(b.ip_address)}</span>
+          <span class="mono" style="font-size:.72rem">${esc(b.ip_address)}</span>${rangeTag(b.ip_address)}
           <span class="dim" style="display:block;font-size:.66rem;white-space:normal">${esc(b.reason || b.source || '')}${
             Number(b.permanent) ? ' · permanent' : (Number(b.expires_at) > 0 ? ' · until ' + esc(new Date(Number(b.expires_at) * 1000).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'})) : '')}</span>
         </span>
@@ -3088,10 +3089,24 @@ async function allowIP() {
   else toast('Failed', 'error');
 }
 
+// "Range, 256 addresses" beside a blocked range; nothing beside one address.
+function rangeTag(ip) {
+  const m = String(ip || '').match(/^[\d.]+\/(\d{1,2})$/);
+  if (!m || Number(m[1]) > 31) return '';
+  return ' <span class="badge badge-amber">Range, ' + fmtNum(2 ** (32 - Number(m[1]))) + ' addresses</span>';
+}
+
 async function unblockIP(ip) {
   const res = Demo.active ? { success: true } : await API.fwUnblockIP(ip);
   if (res?.success) { toast(`${ip} unblocked`, 'success'); loadFirewall(); }
-  else toast('Unblock failed', 'error');
+  else toast(res?.error || 'Unblock failed', 'error');
+  return !!res?.success;
+}
+
+// The same undo from the WordPress sign-in card, which then shows the result.
+async function wplUnblock(ip) {
+  await unblockIP(ip);
+  loadWpLogin();
 }
 
 async function toggleRule(id, enabled) {
@@ -4077,7 +4092,8 @@ async function loadOverview() {
                   padding:13px 18px;border:0;border-bottom:1px solid var(--line);background:none;
                   color:inherit;font:inherit;text-align:left;cursor:pointer;font-size:.84rem">
         <span>${esc(r.label)}${r.qualifier
-          ? `<div style="font-size:.68rem;color:var(--amber);margin-top:2px">${esc(r.qualifier)}</div>` : ''}</span>
+          ? `<div style="font-size:.68rem;color:var(--amber);margin-top:2px">${esc(r.qualifier)}</div>` : ''}${r.checked_at
+          ? '<div style="font-size:.7rem;color:var(--txt3)">checked ' + esc(reltime(r.checked_at)) + '</div>' : ''}</span>
         ${unknown
           ? `<span class="dim" style="font-size:.78rem">${r.checked === false ? 'Not checked yet' : 'Could not be counted'}</span>`
           : `<span style="font-weight:800;font-size:1.05rem;
@@ -4279,7 +4295,7 @@ async function loadBruteForce() {
           <span style="min-width:150px">${esc(v.label)}</span>
           <span class="mono dim" style="flex:1">${esc(v.log_path || v.not_watched || 'not watched: no readable log found')}</span>
           <span class="dim">${v.log_found ? fmtNum(v.attempts_24h || 0) + ' in 24h' : '\u2014'}</span>
-        </div>`).join('');
+        </div>`).join('') + bfPanelsHtml(d);
       // Finding 37: a source that is not watched has no count. "0 in 24h"
       // beside "not watched" read as a source checked and quiet.
     }
@@ -4429,6 +4445,14 @@ function bfStatusBadge(r) {
          + `auto-block is switched off in Brute Force settings.">Would block</span>`
          + dim(` &middot; auto-block is off${nth}`);
   }
+  if (r.state === 'protected') {
+    return `<span class="badge badge-blue" title="${why}">Never blocked</span>`
+         + dim(` &middot; ${why}${nth}`);
+  }
+  if (r.state === 'report_only') {
+    return `<span class="badge badge-amber" title="${why}">Not blocked</span>`
+         + dim(` &middot; hourly block limit reached${nth}`);
+  }
   if (r.state === 'allowlisted') {
     return `<span class="badge badge-blue" title="On your allow list — never blocked, `
          + `however it behaves.">Allow-listed</span>` + dim(nth);
@@ -4442,6 +4466,26 @@ function bfStatusBadge(r) {
   const next = r.next_term ? ` &middot; next: ${esc(String(r.next_term))}` : '';
   return `<span class="badge badge-amber" title="Below the auto-block threshold.">`
        + `Watching</span>` + dim(`${gate}${next}${nth}`);
+}
+
+// Control panels found on this server, each watched or not, and why not.
+// "Not watched" must never read as "no attacks", so the reason is always shown.
+function bfPanelsHtml(d) {
+  const rows = (d.panels || []).map(p => `
+    <div style="display:flex;gap:10px;align-items:center;font-size:.78rem">
+      <span style="width:16px;color:${p.watched ? 'var(--ok)' : 'var(--amber)'}">
+        ${p.watched ? '\u2713' : '\u2717'}</span>
+      <span style="min-width:150px">${esc(String(p.label || ''))}</span>
+      <span class="mono dim" style="flex:1">${p.watched
+        ? esc(String(p.log_path || 'sign-in failures recorded directly'))
+        : 'not watched: ' + esc(String(p.reason || 'unknown'))}</span>
+      <span class="dim">${fmtNum(Number(p.attempts_24h) || 0)} in 24h</span>
+    </div>`).join('');
+  const sup = (d.panels_supported || []).map(x => esc(String(x))).join(', ');
+  return `<div style="margin-top:8px;font-weight:600;font-size:.78rem">Control panels</div>`
+       + (rows || `<div class="dim" style="font-size:.78rem">No other control panel found.</div>`)
+       + (sup ? `<div class="dim" style="font-size:.74rem;margin-top:4px">Supported: ${sup}. `
+              + `Other panels are not guessed at.</div>` : '');
 }
 
 // One message when the firewall is refusing blocks.
@@ -4848,9 +4892,18 @@ async function loadHttpFlood() {
       : (d.monitor_only ? '— monitor only, nothing is blocked'
                         : '— blocking enabled' + (q ? ' (' + q + ')' : ''))
         + (d.logs_found ? ' · ' + d.logs_found + ' log(s)' : ' · no web logs found')
-        + (d.last_run ? ' · last scan ' + reltime(d.last_run) : ' · never scanned');
+        + notWatchedText(d.logs_not_watched)
+        + (d.last_run ? ' · last scan ' + reltime(d.last_run) : ' · never scanned')
+        + (d.probes_last ? ' · shell-path probes seen ' + (+d.probes_last.requests || 0) + ' / blocked ' + (+d.probes_blocked || 0) : '');
+    // SERV-138: a site whose log cannot be read is "not watched", never quiet.
+    st.title = notWatchedTitle(d.logs_not_watched);
     st.style.color = !d.enabled ? 'var(--txt3)'
-      : (d.monitor_only || !d.logs_found || q) ? 'var(--amber)' : 'var(--ok)';
+      : (d.monitor_only || !d.logs_found || q || (d.logs_not_watched || []).length) ? 'var(--amber)' : 'var(--ok)';
+  }
+  if (st) {
+    let lw = g('hf-logwarn');
+    if (!lw) { lw = document.createElement('div'); lw.id = 'hf-logwarn'; st.after(lw); }
+    lw.innerHTML = logTrustWarn(d.log_warnings);
   }
 
   // State who can never be blocked. An automatic blocker that locks the
@@ -5222,6 +5275,7 @@ function mqSelected() {
 }
 
 function mqUpdateBar() {
+  mqHoldButtons();
   const ids = mqSelected();
   // BY CLASS, so a bulk action added later works without anyone editing this.
   document.querySelectorAll('.mq-action').forEach(b => { b.disabled = ids.length === 0; });
@@ -5237,7 +5291,7 @@ async function mqDeliver() {
   const ok = await uiConfirm({
     title: 'Deliver ' + ids.length + ' message(s) now?',
     ok: 'Deliver now',
-    body: '<p style="margin:0 0 10px">Exim attempts delivery <strong>immediately</strong>, '
+    body: '<p style="margin:0 0 10px">The mail server attempts delivery <strong>immediately</strong>, '
         + 'ignoring the retry schedule.</p>'
         + (frozen ? '<p style="margin:0 0 10px;color:var(--amber)"><strong>' + frozen
             + ' of these are frozen.</strong> Delivering a frozen message also '
@@ -5261,6 +5315,31 @@ async function mqDeliver() {
   if (d.skipped)   bits.push(fmtNum(d.skipped) + ' not attempted (time budget)');
   toast(bits.join(', ') || 'Nothing changed',
         d.delivered ? 'success' : 'warning', 10000);
+  await loadMailQueue();
+}
+
+// Hold / release beside Delete (SERV-139). Added here so the page markup is unchanged.
+function mqHoldButtons() {
+  if (document.getElementById('mq-hold-btn')) return;
+  const del = document.querySelector('button.mq-action[onclick="mqDelete()"]');
+  if (!del) return;
+  [['mq-hold-btn', 'Hold selected', false], ['mq-release-btn', 'Release selected', true]].forEach(([id, label, release]) => {
+    const b = document.createElement('button');
+    b.id = id; b.className = 'btn btn-sm btn-ghost mq-action'; b.disabled = true;
+    b.textContent = label; b.addEventListener('click', () => mqHold(release));
+    del.parentNode.insertBefore(b, del);
+  });
+}
+
+async function mqHold(release) {
+  const ids = mqSelected();
+  if (!ids.length) { toast('Select some messages first', 'info'); return; }
+  const r = await API.mqHold(ids, !!release);
+  const d = (r && r.data) || {};
+  if (!r || r.success === false || d.error) { toast((r && r.error) || d.error || 'Refused', 'error', 9000); return; }
+  const failed = (d.failed || []).length;
+  toast((release ? 'Released ' : 'Held ') + fmtNum(d.done || 0) + ' message(s)'
+      + (failed ? '; ' + failed + ' could not be changed' : ''), failed ? 'warning' : 'success', 8000);
   await loadMailQueue();
 }
 
@@ -5563,6 +5642,8 @@ const WPL_STATE = {
   unconfirmed: ['badge badge-amber', 'Not confirmed'],
   not_blocked: ['badge badge-amber', 'NOT blocked'],
   skipped:     ['badge badge-gray',  'Protected, not blocked'],
+  released:    ['badge badge-gray',  'Unblocked by you'],
+  expired:     ['badge badge-gray',  'Block ended'],
 };
 
 function wplCard() {
@@ -5580,6 +5661,15 @@ function wplCard() {
   return c;
 }
 
+// SERV-218: web server logs a site could write are not read; said in the panel.
+function logTrustWarn(w) {
+  const k = Object.keys(w || {});
+  if (!k.length) return '';
+  return '<div style="color:var(--red);margin-top:4px"><b>Not read (' + Number(k.length) + ' log(s) a website could write):</b> '
+    + k.slice(0, 5).map(f => esc(f) + ' \u2014 ' + esc(w[f])).join('; ') + (k.length > 5 ? ' \u2026' : '')
+    + '. Re-run the installer to make them root\'s, or fix their owner by hand.</div>';
+}
+
 async function loadWpLogin() {
   if (Demo.active || !wplCard()) return;
   const body = document.getElementById('wpl-body');
@@ -5595,11 +5685,14 @@ async function loadWpLogin() {
   let h = '<div style="padding:12px 16px;border-bottom:1px solid var(--rule);color:var(--txt2)">';
   if (!d.enabled) h += '<b style="color:var(--amber)">Switched off.</b> ';
   h += 'Over ' + Number(d.tries) + ' tries to wp-login.php or xmlrpc.php in ' + Number(d.minutes) + ' minutes from one address, over all sites: '
-    + (d.auto_block ? 'blocked for ' + Number(d.block_minutes) + ' minutes.' : 'reported only (automatic blocking is off).');
+    + (d.auto_block ? 'blocked for ' + Number(d.block_minutes) + ' minutes.' : 'reported only (automatic blocking is off).')
+    + ' Attacks spread over many addresses: over ' + Number(d.range_tries) + ' failed tries from one /24 range, the range is '
+    + (d.auto_block ? 'blocked for ' + Number(d.range_block_minutes) + ' minutes, unless a customer, visitor, crawler or known service is in it.' : 'reported only.');
   h += d.last_run ? ' Last run ' + esc(reltime(d.last_run)) + ': ' + Number(last.logs || 0) + ' log(s) read.' : ' Not run yet.';
   const nw = d.not_watched || [];
   if (nw.length) h += '<div style="color:var(--red);margin-top:4px"><b>Not watched (' + Number(nw.length) + ' log(s) unreadable):</b> '
     + nw.slice(0, 10).map(x => esc(x)).join(', ') + (nw.length > 10 ? ' \u2026' : '') + '</div>';
+  h += logTrustWarn(d.log_warnings);
   h += '</div>';
   if (!blocks.length) {
     h += '<div style="padding:18px;text-align:center;color:var(--txt3)">' + (nw.length ? 'No address over the limit in the logs that could be read.' : 'No address over the limit.') + '</div>';
@@ -5607,10 +5700,12 @@ async function loadWpLogin() {
     h += '<table class="table"><thead><tr><th>Address</th><th>Tries</th><th>HTTP / HTTPS</th><th>Sites</th><th>Result</th><th>When</th></tr></thead><tbody>'
       + blocks.map(b => {
           const [cls, label] = WPL_STATE[b.status] || WPL_STATE.not_blocked;
-          return '<tr><td class="mono">' + esc(b.ip) + '</td><td>' + Number(b.tries || 0) + '</td><td>' + Number(b.http || 0) + ' / ' + Number(b.https || 0)
+          return '<tr><td><span class="mono">' + esc(b.ip) + '</span>' + rangeTag(b.ip) + '</td><td>' + Number(b.tries || 0) + '</td><td>' + Number(b.http || 0) + ' / ' + Number(b.https || 0)
             + '</td><td class="mono" style="font-size:.72rem;max-width:220px;overflow:hidden;text-overflow:ellipsis" title="' + esc(b.sites || '') + '">' + esc(b.sites || '')
             + '</td><td><span class="' + cls + '">' + esc(label) + '</span>' + (b.reason ? '<div class="dim" style="font-size:.72rem">' + esc(b.reason) + '</div>' : '')
-            + '</td><td>' + esc(reltime(b.at)) + '</td></tr>';
+            + '</td><td>' + esc(reltime(b.at))
+            + (b.status === 'blocked' || b.status === 'unconfirmed' && Number(b.until) * 1000 > Date.now()
+               ? ' <button class="btn btn-ghost btn-xs" onclick="wplUnblock(' + jsArg(b.ip) + ')">Unblock</button>' : '') + '</td></tr>';
         }).join('') + '</tbody></table>';
   }
   body.innerHTML = h;
@@ -5901,6 +5996,31 @@ function selectPollInterval(seconds) {
   });
 }
 
+/* SERV-137: the sites every per-site check uses, and what could not be read. */
+async function loadSiteInventory() {
+  const box = document.getElementById('site-inventory');
+  if (!box) return;
+  if (Demo.active) { box.textContent = 'Demo mode'; return; }
+  const res = await API.sites();
+  if (!res?.success) { box.textContent = 'Could not read the site list: ' + (res?.error || 'no answer'); return; }
+  const d = res.data;
+  const from = { cpanel: 'cPanel', vhosts: 'the web server configuration', homes: 'home directories only' }[d.source] || d.source;
+  let html = '<div>' + esc(String(d.total)) + ' site(s), ' + esc(String(d.accounts)) + ' account(s), from ' + esc(from)
+    + (d.sites_known ? '' : '. <strong style="color:var(--warn)">Sites unknown</strong>: no web server configuration was found') + '</div>';
+  if (d.sites.length) {
+    html += '<table class="table" style="margin-top:6px"><thead><tr><th>Owner</th><th>Domain</th><th>Document root</th><th>Source</th></tr></thead><tbody>'
+      + d.sites.slice(0, 200).map(s => '<tr><td>' + esc(s.owner) + '</td><td>' + esc(s.domain)
+        + (s.aliases && s.aliases.length ? ' <span class="dim">+' + esc(String(s.aliases.length)) + '</span>' : '')
+        + '</td><td class="mono">' + esc(s.docroot) + '</td><td>' + esc(s.source) + '</td></tr>').join('')
+      + '</tbody></table>' + (d.sites.length > 200 ? '<div>... and ' + esc(String(d.sites.length - 200)) + ' more</div>' : '');
+  }
+  if (d.unresolved.length) {
+    html += '<div style="margin-top:6px;color:var(--warn)">Unresolved (' + esc(String(d.unresolved.length)) + ')</div>'
+      + d.unresolved.slice(0, 50).map(u => '<div class="mono">unresolved: ' + esc(u.file) + ': ' + esc(u.reason) + '</div>').join('');
+  }
+  box.innerHTML = html;
+}
+
 async function loadSettings() {
   loadLicense();   // license card lives on this page
 
@@ -5981,7 +6101,13 @@ async function loadSettings() {
   // Stop reinfection automatically: on unless explicitly '0' (SERV-45).
   chk('set-auto-prevent',   (d.auto_prevent ?? '1'));
   chk('set-prevent-report', (d.prevent_report ?? '1'));
+  // SERV-47: web-shell request blocking and PHP-execution rules.
+  set('set-webshell-block', d.webshell_block || 'report');
+  set('set-webshell-ttl', String(Math.round((Number(d.webshell_block_ttl) || 86400) / 3600)));
+  chk('set-harden-php', d.harden_php_exec);
+  set('set-harden-exclude', d.harden_php_exclude || '');
   loadPreventPanel();
+  loadSiteInventory();
 
   // The scanner page used to state "auto-quarantine enabled" as static text,
   // which was wrong the moment the setting was off -- and it now ships off.
@@ -6072,8 +6198,10 @@ async function loadPreventPanel(page) {
   if (!res?.success) { cov.textContent = 'Could not read the automatic-action log: ' + (res?.error || 'no answer'); cov.style.color = 'var(--danger)'; return; }
   const d = res.data;
   cov.textContent = 'Coverage: ' + d.coverage.line
-    + (d.report_failed ? '  Last morning report NOT sent: ' + d.report_failed : '');
-  cov.style.color = (d.coverage.amber || d.report_failed) ? 'var(--warn)' : 'var(--txt3)';
+    + (d.report_failed ? '  Last morning report NOT sent: ' + d.report_failed : '')
+    + (d.harden_php && d.harden_php.message ? '  PHP-exec rules: ' + d.harden_php.message : '');
+  const hpBad = !!(d.harden_php && ['error', 'unsupported'].indexOf(d.harden_php.state) >= 0);
+  cov.style.color = (d.coverage.amber || d.report_failed || hpBad) ? 'var(--warn)' : 'var(--txt3)';
   const rows = (d.actions || []).map(a => {
     const when = new Date((+a.at) * 1000).toLocaleString();
     const st = a.reverted_at ? 'undone' : a.status;
@@ -6237,6 +6365,7 @@ async function undoPrevent(id) {
   if (res?.success) toast('Undone', 'success');
   else toast(res?.error || 'Could not undo', 'error');
   loadPreventPanel();
+  loadSiteInventory();
 }
 
 async function saveSettings() {
@@ -6260,6 +6389,10 @@ async function saveSettings() {
     auto_quarantine:    g('set-auto-quar')?.checked ? '1' : '0',
     auto_prevent:       g('set-auto-prevent')?.checked ? '1' : '0',
     prevent_report:     g('set-prevent-report')?.checked ? '1' : '0',
+    webshell_block:     g('set-webshell-block')?.value || 'report',
+    webshell_block_ttl: String(Math.min(168, Math.max(1, parseInt(g('set-webshell-ttl')?.value, 10) || 24)) * 3600),
+    harden_php_exec:    g('set-harden-php')?.checked ? '1' : '0',
+    harden_php_exclude: g('set-harden-exclude')?.value || '',
     email_alerts:       g('set-email-alerts')?.checked ? '1' : '0',
     alert_email:        g('set-alert-email')?.value,
     php_disable_funcs:  g('set-php-disable')?.value,
@@ -6298,6 +6431,10 @@ async function saveScannerSettings() {
     auto_quarantine:     g('set-auto-quar')?.checked ? '1' : '0',
     auto_prevent:       g('set-auto-prevent')?.checked ? '1' : '0',
     prevent_report:     g('set-prevent-report')?.checked ? '1' : '0',
+    webshell_block:     g('set-webshell-block')?.value || 'report',
+    webshell_block_ttl: String(Math.min(168, Math.max(1, parseInt(g('set-webshell-ttl')?.value, 10) || 24)) * 3600),
+    harden_php_exec:    g('set-harden-php')?.checked ? '1' : '0',
+    harden_php_exclude: g('set-harden-exclude')?.value || '',
     rootkit_schedule:    g('set-rootkit-schedule')?.value,
     rootkit_time:        g('set-rootkit-time')?.value,
     rootkit_day:         g('set-rootkit-day')?.value,
@@ -6555,7 +6692,9 @@ async function loadMonitorStats() {
   // "Watching ..." with nothing after it was the placeholder showing through.
   if (rtPaths) {
     const paths = (d.watch_paths || []).filter(Boolean);
-    rtPaths.textContent = paths.length ? paths.join(', ') : 'no paths configured';
+    const sites = (d.watch_site_roots || []).length;
+    rtPaths.textContent = (paths.length ? paths.join(', ') : 'no paths configured')
+      + (sites ? ', and ' + sites + ' site folder(s) outside them' : '');
   }
   const rtEngine = document.getElementById('rt-engine');
   if (rtEngine) rtEngine.textContent = d.engine || 'polling';
@@ -6640,6 +6779,12 @@ async function loadMonitor() {
       '<span style="color:var(--txt1)">' + esc(p) + '</span>' +
       '<button class="btn btn-ghost btn-sm" style="padding:2px 8px;font-size:.7rem" ' +
       'onclick="removeWatchPath(' + jsArg(p) + ')">✕ Remove</button></div>'
+    ).join('') + (d.watch_site_roots || []).map(p =>
+      // Plain Linux: a site outside the scan paths, from the site list.
+      // Watched and scanned because it is a site; not removable here.
+      '<div style="padding:6px 10px;background:var(--bg1);border-radius:6px;margin-bottom:6px;' +
+      'font-size:.78rem;font-family:monospace"><span style="color:var(--txt1)">' + esc(p) + '</span>' +
+      ' <span style="color:var(--txt3)">site folder (from the site list)</span></div>'
     ).join('') || '<div style="color:var(--txt3);font-size:.8rem">No paths configured</div>';
   }
 
@@ -7640,6 +7785,15 @@ async function changeAdminPassword() {
 }
 
 // ── Bot Shield ────────────────────────────────────────────────────────────────
+// SERV-138: logs that exist but cannot be read ("not watched: format").
+function notWatchedText(list) {
+  const n = (list || []).length;
+  return n ? ' · ' + n + ' log(s) not watched' : '';
+}
+function notWatchedTitle(list) {
+  return (list || []).slice(0, 20).map(x => 'not watched: ' + x.reason + ' (' + (x.site || x.path) + ')').join('\n');
+}
+
 async function loadBotShield() {
   // The two paged tables fetch their own page, so a page change does not
   // re-request the stats and the whitelist along with it.
@@ -7662,11 +7816,14 @@ async function loadBotShield() {
     an.textContent = d?.log_missing ? 'No log' : neverRead ? '—' : fmtNum(d?.requests_analyzed);
     const sub = an.parentElement?.querySelector('.stat-sub');
     if (sub) {
+      const nw = (d?.logs_not_watched || []).length;
       sub.textContent = d?.log_missing ? 'No access log readable: bots are not watched'
                       : d?.log_empty   ? 'No log entries read: ' + (d.log_file || 'the log') + ' is empty'
                       : neverRead      ? 'Not checked yet: no access log has been read'
-                      : 'Log entries scanned';
-      sub.style.color = d?.log_missing ? 'var(--red)' : d?.log_empty ? 'var(--amber)' : neverRead ? 'var(--amber)' : 'var(--green)';
+                      : (d?.incremental ? 'New log entries scanned in ' : 'Log entries scanned in ')
+                        + fmtNum(d?.log_count || 1) + ' log(s)' + notWatchedText(d?.logs_not_watched);
+      sub.title = notWatchedTitle(d?.logs_not_watched);
+      sub.style.color = d?.log_missing ? 'var(--red)' : d?.log_empty ? 'var(--amber)' : neverRead || nw ? 'var(--amber)' : 'var(--green)';
     }
   }
   if (statsRes?.success && statsRes.data?.enabled === false) {
@@ -7758,6 +7915,9 @@ async function loadCMSGuard() {
     document.getElementById('cms-stat-wp').textContent       = cnt(d?.wordpress);
   }
 
+  // Its own failure must not blank the installs table below.
+  try { await loadComponents(); } catch (e) { /* shown in its own card */ }
+
   const installs = installsRes?.data || [];
   const badge = document.getElementById('cms-count-badge');
   if (badge) badge.textContent = installs.length + ' found';
@@ -7818,6 +7978,96 @@ async function loadCMSGuard() {
       '<td><button class="btn btn-ghost btn-xs" onclick="recheckCMS(' + (Number(c.id) || 0) + ')">Recheck</button></td>' +
       '</tr>';
   }).join('');
+}
+
+// ── Outdated plugins and themes (SERV-123) ──────────────────────────────────
+// Report only. A site whose plugins could not be read is an error here, never
+// "all current": "Read 0 of 0 installs" in green is how a sweep that scanned
+// nothing passed for a clean server.
+let _comp = { sites: [] };
+
+const COMP_STATE = {
+  outdated:    ['badge badge-amber', 'Outdated'],
+  closed:      ['badge badge-red',   'Closed on wordpress.org'],
+  current:     ['badge badge-green', 'Current'],
+  not_listed:  ['badge badge-gray',  'Not on wordpress.org: cannot be checked'],
+  unknown:     ['badge badge-gray',  'Unknown'],
+  not_checked: ['badge badge-gray',  'Not checked'],
+};
+
+function compCard() {
+  let c = document.getElementById('comp-card');
+  if (c) return c;
+  const page = document.getElementById('page-cms');
+  if (!page) return null;
+  c = document.createElement('div');
+  c.className = 'card';
+  c.id = 'comp-card';
+  c.style.marginBottom = '16px';
+  c.innerHTML = '<div class="card-header"><div class="card-title">Outdated plugins and themes</div>'
+    + '<div class="badge badge-gray" id="comp-badge">—</div></div><div class="card-body" id="comp-body" style="padding:0"></div>';
+  const cards = page.querySelectorAll('.card');
+  const last = cards.length ? cards[cards.length - 1] : null;
+  if (last) last.parentNode.insertBefore(c, last); else page.appendChild(c);
+  return c;
+}
+
+async function loadComponents() {
+  if (Demo.active || !compCard()) return;
+  const body = document.getElementById('comp-body');
+  const r = await API.cmsComponents();
+  if (!r || r.success === false) {
+    body.innerHTML = '<div style="padding:16px;color:var(--red)">Could not read the plugin/theme check: '
+      + esc((r && r.error) || 'no answer') + '</div>';
+    return;
+  }
+  const d = r.data || {}, last = d.last || {}, n = d.counts || {};
+  _comp.sites = d.sites || [];
+  const badge = document.getElementById('comp-badge');
+  if (badge) badge.textContent = _comp.sites.length + ' site(s)';
+  let h = '<div style="padding:12px 16px;border-bottom:1px solid var(--rule);color:var(--txt2)">';
+  if (!d.last_run) {
+    h += 'Not checked yet: it runs once a day after CMS discovery.';
+  } else {
+    h += 'Last checked ' + esc(reltime(d.last_run)) + ': ' + Number(last.read || 0) + ' of ' + Number(last.found || 0)
+      + ' WordPress installs read, ' + Number(last.requests || 0) + ' wordpress.org request(s).';
+    if (last.waiting) h += ' ' + Number(last.waiting) + ' plugin(s)/theme(s) wait for the next run.';
+    const nc = (n.unknown || 0) + (n.not_listed || 0) + (n.not_checked || 0);
+    if (nc) h += ' ' + Number(nc) + ' component(s) could not be checked.';
+  }
+  if (last.error) h += '<div style="color:var(--red);margin-top:4px"><b>' + esc(last.error) + '</b></div>';
+  if (last.net_error) h += '<div style="color:var(--amber);margin-top:4px">' + esc(last.net_error) + '; earlier results are shown with their date.</div>';
+  h += '</div>';
+  if (!_comp.sites.length) {
+    h += '<div style="padding:18px;text-align:center;color:var(--txt3)">'
+      + (d.last_run && !last.error ? 'No site has an outdated or closed plugin or theme that could be checked.' : 'Nothing to show.')
+      + '</div>';
+  } else {
+    h += '<table class="table"><thead><tr><th>Site</th><th>Outdated</th><th>Closed</th><th>Checked</th><th></th></tr></thead><tbody>'
+      + _comp.sites.map((s, i) => '<tr><td>' + esc(s.cpanel_user || '') + '<br><span class="mono dim" style="font-size:.72rem">'
+        + esc(s.install_path) + '</span></td><td>' + Number(s.outdated || 0) + '</td><td>'
+        + (Number(s.closed || 0) ? '<span class="badge badge-red">' + Number(s.closed) + '</span>' : '0') + '</td><td>'
+        + (s.checked_at ? esc(reltime(s.checked_at)) : '—') + '</td><td><button class="btn btn-ghost btn-xs" onclick="showComponents('
+        + Number(i) + ')">Show</button></td></tr><tr id="comp-site-' + Number(i) + '" class="hidden"><td colspan="5"></td></tr>').join('')
+      + '</tbody></table>';
+  }
+  body.innerHTML = h;
+}
+
+async function showComponents(i) {
+  const s = _comp.sites[i];
+  const row = document.getElementById('comp-site-' + i);
+  if (!s || !row) return;
+  if (!row.classList.contains('hidden')) { row.classList.add('hidden'); return; }
+  const r = await API.cmsComponentsSite(s.install_path);
+  const list = (r && r.data) || [];
+  row.firstChild.innerHTML = '<table class="table"><tbody>' + list.map(c => {
+    const [cls, label] = COMP_STATE[c.state] || COMP_STATE.unknown;
+    return '<tr><td>' + esc(c.kind) + '</td><td class="mono">' + esc(c.slug) + '</td><td class="mono">' + esc(c.version || '—')
+      + (c.latest && c.state === 'outdated' ? ' → ' + esc(c.latest) : '') + '</td><td><span class="' + cls + '">' + esc(label)
+      + '</span></td><td class="dim">' + esc(c.reason || '') + '</td></tr>';
+  }).join('') + '</tbody></table>';
+  row.classList.remove('hidden');
 }
 
 function cmsRiskBadge(risk, outdated) {
@@ -8117,6 +8367,92 @@ async function loadPHPHardening() {
       : '<tr><td colspan="4" style="text-align:center;color:var(--txt3);padding:20px">No accounts found</td></tr>';
   }
   loadCrossAccount();
+  loadFpmPools();
+}
+
+// ── SERV-140: PHP-FPM pools on plain Linux ──────────────────────────────────
+// The pool is what cPanel calls an account here. Same advice; every change is
+// tested by php-fpm -t before a reload, and a shared pool asks first.
+let _fpm = { pools: [] };
+function fpmCard() {
+  const page = document.getElementById('page-php');
+  if (!page) return null;
+  let el = document.getElementById('php-fpm-card');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'php-fpm-card'; el.className = 'card mb-5';
+    el.innerHTML = '<div class="card-header"><div class="card-title">PHP-FPM pools</div></div><div class="card-body" style="padding:0" id="php-fpm-body"></div>';
+    const first = page.querySelector('.card');
+    if (first) page.insertBefore(el, first); else page.appendChild(el);
+  }
+  return document.getElementById('php-fpm-body');
+}
+function renderFpmPools(d) {
+  _fpm = d || { pools: [] };
+  const old = document.getElementById('php-fpm-card');
+  if (!d || !d.applies || (!(d.pools || []).length && !Object.keys(d.unreadable || {}).length)) { if (old) old.remove(); return; }
+  const el = fpmCard();
+  if (!el) return;
+  const sevClass = { critical:'badge-red', high:'badge-amber', medium:'badge-blue', low:'badge-gray' };
+  let h = '';
+  if (d.inventory) h += '<div style="padding:8px 16px;font-size:.75rem;color:var(--amber)">' + esc(d.inventory) + '</div>';
+  if (d.cut) h += '<div style="padding:8px 16px;font-size:.75rem;color:var(--amber)">More than 500 pool files: the rest were not read and are not known to be safe.</div>';
+  (d.pools || []).forEach((p, i) => {
+    h += '<div style="padding:12px 16px;border-bottom:1px solid var(--border)">' +
+      '<div style="font-weight:700;font-size:.85rem"><span class="mono">[' + esc(p.pool) + ']</span> PHP ' + esc(p.version) +
+      ' &middot; runs as <span class="mono">' + esc(p.user || '(not set)') + '</span>' +
+      (p.shared ? ' <span class="badge badge-amber">' + esc(p.label) + '</span>' : '') + '</div>' +
+      '<div style="font-size:.72rem;color:var(--txt3)">' + esc(p.file) + ' &middot; listen ' + esc(p.listen || '(not set)') +
+      (p.ini_read ? '' : ' &middot; php.ini not read (' + esc(p.ini || 'none') + ')') + '</div>' +
+      '<div style="font-size:.75rem;color:var(--txt2);margin-top:4px">Sites: ' +
+      ((p.sites || []).length ? (p.sites || []).map(s => esc(s.domain) + ' (' + esc(s.owner) + (s.how === 'handler' ? '' : ', by ' + esc(s.how)) + ')').join(', ') : 'none found') + '</div>';
+    const recs = p.recommendations || [];
+    if (!recs.length) h += '<div style="font-size:.75rem;color:var(--green);margin-top:6px">No issues found in this pool.</div>';
+    recs.forEach((r, j) => {
+      const src = ((p.settings || {})[r.setting] || {}).source || '';
+      h += '<div style="display:flex;gap:10px;align-items:flex-start;margin-top:6px">' +
+        '<span class="badge ' + (sevClass[r.severity] || 'badge-gray') + '" style="font-size:.65rem">' + esc(String(r.severity || '').toUpperCase()) + '</span>' +
+        '<div style="flex:1;font-size:.75rem"><b class="mono">' + esc(r.setting) + '</b> ' + esc(r.description) +
+        '<div style="color:var(--txt3)">Now: <code>' + esc(r.current_value || '(empty)') + '</code> (' + esc(src) + ') &rarr; <code>' + esc(r.recommended_value) + '</code></div></div>' +
+        (r.can_apply ? '<button class="btn btn-primary btn-xs" onclick="fpmApply(' + Number(i) + ',' + Number(j) + ')">Apply</button>' : '') +
+        '</div>';
+    });
+    if (p.backup) h += '<div style="margin-top:6px"><button class="btn btn-ghost btn-xs" onclick="fpmRevert(' + Number(i) + ')">Undo last change</button></div>';
+    h += '</div>';
+  });
+  const un = d.unmapped || [];
+  if (un.length) h += '<div style="padding:10px 16px;font-size:.75rem;color:var(--txt2)"><b>Sites not tied to a pool: ' + un.length + '</b><br>' +
+    un.slice(0, 20).map(u => esc(u.domain) + ' (' + esc(u.owner) + '): ' + esc(u.why)).join('<br>') + (un.length > 20 ? '<br>and ' + (un.length - 20) + ' more' : '') + '</div>';
+  const bad = Object.entries(d.unreadable || {});
+  if (bad.length) h += '<div style="padding:10px 16px;font-size:.75rem;color:var(--amber)"><b>Pool files not read, never changed:</b><br>' +
+    bad.map(([f, why]) => esc(f) + ': ' + esc(why)).join('<br>') + '</div>';
+  el.innerHTML = h;
+}
+async function loadFpmPools() {
+  if (Demo.active || State.installMode === 'cpanel') { renderFpmPools(null); return; }
+  const r = await API.fpmPools();
+  renderFpmPools(r?.success ? r.data : null);
+}
+async function fpmApply(i, j) {
+  const p = (_fpm.pools || [])[i]; const r = p && (p.recommendations || [])[j];
+  if (!r) return;
+  let confirmShared = false;
+  if (p.shared) {
+    if (!confirm('Pool [' + p.pool + '] is ' + p.label + ' (runs as ' + (p.user || 'an unnamed user') + '). Set ' + r.setting + ' = ' + r.recommended_value + ' for every site on it?')) return;
+    confirmShared = true;
+  }
+  const res = await API.fpmApply(p.file, p.pool, r.setting, r.recommended_value, confirmShared);
+  if (res?.success) toast(r.setting + ': ' + (res.data?.message || 'applied'), 'success');
+  else toast(res?.error || 'Not applied', 'error');
+  loadFpmPools();
+}
+async function fpmRevert(i) {
+  const p = (_fpm.pools || [])[i];
+  if (!p || !confirm('Put back ' + p.file + ' as it was before the last change, and reload ' + p.service + '?')) return;
+  const res = await API.fpmRevert(p.file);
+  if (res?.success) toast('Put back: ' + (res.data?.message || ''), 'success');
+  else toast(res?.error || 'Could not put it back', 'error');
+  loadFpmPools();
 }
 
 // ── SERV-90: can one site read another customer's database password? ────────
@@ -8847,11 +9183,14 @@ async function loadWafEngine() {
   // printed on stdout -- which is how the words "package
   // ea-apache24-mod_security2 is not installed" came to be displayed as a
   // version.
-  set('waf-ms-val',  d.modsecurity_installed
+  // Which engine, as the server reported it (SERV-143): on an nginx server
+  // this is ModSecurity 3 as an nginx module, not Apache's ModSecurity 2.
+  set('waf-ms-val',  (d.modsecurity_installed
                        ? (d.modsecurity_version
                             ? 'installed ' + d.modsecurity_version
                             : 'installed, version unknown')
-                       : 'not installed');
+                       : 'not installed')
+                     + (d.server === 'nginx' ? ' (nginx module)' : ''));
   set('waf-crs-val', !d.crs_tree_present
                        ? 'not installed'
                        : (d.rules_loaded
@@ -8900,12 +9239,62 @@ async function loadWafEngine() {
     if (CAP[d.mode]) { head.value = CAP[d.mode]; }
   }
 
+  renderRegexJit(d.regex_jit);
+
   // No Apache, or the distribution's own rule set: the claim already says why,
   // and nothing is offered (ServerScrub never installs a web server).
   if (!ready && !d.can_install && !d.not_available) {
     summary.textContent += ' (No supported package manager was found, so this '
                         +  'server cannot be provisioned automatically.)';
   }
+}
+
+// SERV-143: SELinux denying regex JIT. Shown only where it applies; the
+// switch is the operator's, so it is a button with a confirm, never automatic.
+function renderRegexJit(j) {
+  const summary = document.getElementById('waf-engine-summary');
+  if (!summary) return;
+  let row = document.getElementById('waf-jit-row');
+  if (!j || !j.applies) { if (row) row.remove(); return; }
+  if (!row) {
+    row = document.createElement('div');
+    row.id = 'waf-jit-row';
+    row.style.marginTop = '8px';
+    summary.insertAdjacentElement('afterend', row);
+  }
+  row.textContent = '';
+  const p = document.createElement('p');
+  p.textContent = j.blocked
+    ? j.message
+    : 'WAF regex acceleration allowed: SELinux lets the web server use executable memory (httpd_execmem on).';
+  row.appendChild(p);
+  if (j.last_change && j.last_change.who) {
+    const w = document.createElement('p');
+    w.style.opacity = '0.7';
+    w.textContent = (j.last_change.allow ? 'Allowed' : 'Undone') + ' by ' + j.last_change.who
+                  + ' on ' + new Date(j.last_change.at * 1000).toLocaleString();
+    row.appendChild(w);
+  }
+  const b = document.createElement('button');
+  b.className = 'btn btn-sm ' + (j.blocked ? 'btn-primary' : 'btn-ghost');
+  b.textContent = j.blocked ? 'Allow (relaxes SELinux for the web server)' : 'Undo (turn httpd_execmem off)';
+  b.addEventListener('click', () => setRegexJit(!!j.blocked));
+  row.appendChild(b);
+}
+
+async function setRegexJit(allow) {
+  if (allow && !confirm('Allow regex JIT?\n\nThis sets the SELinux boolean httpd_execmem on: every web server '
+      + 'process, PHP included, may then map executable memory. The WAF then checks requests '
+      + 'faster; what it checks does not change. You can undo it here.')) return;
+  const res = Demo.active ? { success: false, error: 'Not available in the demo' }
+                          : await API.post('waf/regex-jit', { allow: allow ? 1 : 0 });
+  if (res && res.success) {
+    toast(allow ? 'Regex JIT allowed; WAF config reapplied' : 'Regex JIT undone; WAF config reapplied', 'success');
+    if (res.data && res.data.note) toast(res.data.note, 'error');
+  } else {
+    toast((res && res.error) || 'Could not change the setting', 'error');
+  }
+  loadWafEngine();
 }
 
 async function installWafEngine() {
@@ -9886,7 +10275,32 @@ function mgSev(sev) {
   return '<span class="badge ' + cls + '">' + esc(sev || 'low') + '</span>';
 }
 
+// Postfix sending limit (SERV-139): enforced, or NOT enforced and why; shared
+// PHP pools named, because their users cannot be told apart.
+function mgSendLimitNote(d) {
+  const sl = d.send_limit || {};
+  const page = document.getElementById('page-mailguard');
+  let el = document.getElementById('mg-sendlimit-note');
+  if (!sl.applies || !page) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'mg-sendlimit-note'; el.className = 'card';
+    el.style.cssText = 'padding:12px 16px;margin-bottom:16px';
+    page.insertBefore(el, page.querySelector('.card'));
+  }
+  let h = sl.enforced
+    ? '<b style="color:var(--green)">Sending limit enforced</b> on ' + esc((d.mta && d.mta.label) || 'Postfix') + ': '
+      + fmtNum(sl.default) + ' messages per hour per sender by default; over it, mail is held and released as the hour allows.'
+    : '<b style="color:var(--red)">Sending limit NOT enforced:</b> ' + esc(sl.reason || 'unknown') + '. Mail still flows.';
+  if (sl.held) h += ' ' + fmtNum(sl.held) + ' message(s) held now.';
+  if ((sl.shared || []).length) h += '<div style="color:var(--amber);margin-top:4px">Shared PHP pool: users cannot be told apart ('
+    + sl.shared.map(x => esc(String(x).replace(/^user:/, ''))).join(', ') + '). One pool per user lets each be limited on its own.</div>';
+  el.innerHTML = h;
+}
+
 async function loadMailGuard() {
+  mbwEnsureTab();
+  if (MgTab === 'mailboxes') { loadMailboxWatch(); }
   const r = await API.mgStatus();
   const d = (r && r.data) || {};
 
@@ -9898,10 +10312,11 @@ async function loadMailGuard() {
     setText('mg-stat-queue-sub', 'threshold ' + fmtNum(d.queue_threshold));
   } else {
     setText('mg-stat-queue', 'unknown');
-    setText('mg-stat-queue-sub', 'could not read exim');
+    setText('mg-stat-queue-sub', 'could not read ' + ((d.mta && d.mta.label) || 'exim'));
   }
   setText('mg-stat-frozen', (d.frozen >= 0) ? fmtNum(d.frozen) : 'unknown');
   setText('mg-stat-limit', fmtNum(d.hourly_threshold) + '/hr');
+  mgSendLimitNote(d);
 
   const f = d.findings || [];
   // Findings come from reading the exim log. With monitoring off, or no log
@@ -10550,7 +10965,7 @@ async function loadMailShield() {
   let state, cls;
   if (!d.available)           { state = 'not available'; cls = 'badge-gray'; }
   else if (d.enabled && d.live) { state = 'on'; cls = 'badge-green'; }
-  else if (d.enabled)         { state = 'ON BUT NOT IN EXIM'; cls = 'badge-red'; }
+  else if (d.enabled)         { state = d.mta === 'postfix' ? 'ON BUT NOT SCANNING' : 'ON BUT NOT IN EXIM'; cls = 'badge-red'; }
   else                        { state = 'off'; cls = 'badge-gray'; }
   if (badge) { badge.className = 'badge ' + cls; badge.textContent = state; }
   if (btn) {
@@ -10562,7 +10977,18 @@ async function loadMailShield() {
   const lines = [];
   if (!d.available) {
     lines.push('<strong>Not available on this server:</strong> ' + esc(d.reason || 'unknown') + '. Nothing has been written.');
-  } else {
+  } else if (d.mta === 'postfix') {
+    // SERV-144: the ServerScrub milter, not an Exim block. SERV-207: off is an
+    // expected state, not a problem.
+    if (!d.enabled && !d.live) {
+      lines.push('Mail Shield is off: the ServerScrub milter is not in Postfix.');
+    } else {
+      lines.push(d.live
+        ? 'Postfix milter: in smtpd_milters and non_smtpd_milters, answering'
+        : '<strong style="color:var(--bad)">Mail Shield NOT scanning:</strong> ' + esc(d.live_reason || 'the milter is not in force') + '. Postfix accepts mail when the milter does not answer, so mail flows unscanned.');
+    }
+  }
+  if (d.available && d.mta !== 'postfix') {
     // SERV-207: off is an expected state. Only a Mail Shield that is on and
     // missing from Exim is shown as a problem.
     if (!d.enabled && !d.live) {
@@ -10577,6 +11003,8 @@ async function loadMailShield() {
         + '. Turning Mail Shield on backs it up first and restores it when turned off.');
     }
     if (d.backup) { lines.push('Previous hand-written block backed up at <code>' + esc(d.backup) + '</code>'); }
+  }
+  if (d.available) {
     lines.push('Malware engine: ' + (d.engine === 'clamd'
       ? 'ClamAV (' + esc(d.clamd_socket || '') + ')'
       : '<strong>none</strong> &mdash; attachment rules still run; malware and signature checks show "no engine", never "clean"'));
@@ -10927,4 +11355,274 @@ function msShowHeld(i) {
   const mb = g('ms-f-mailbox'); if (mb) mb.value = x.mailbox;
   const dir = g('ms-f-direction'); if (dir) dir.value = 'out';
   msQPage(0, true);
+}
+
+// ── Site owner logins (standalone, SERV-142) ─────────────────────────────────
+// The administrator makes a login for each site owner, mapped to one system
+// user. Linux passwords are never used. Built with DOM calls and textContent
+// only: every value here came from the server and some from a site owner.
+function ownerEl(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined && text !== null) e.textContent = String(text);
+  if (cls) e.className = cls;
+  return e;
+}
+
+function ownerLink(token) {
+  return location.origin + '/owner.html#set=' + token;
+}
+
+async function ownerAct(act, body, done) {
+  const res = await API.ownersDo(act, body);
+  if (!res || !res.success) { toast((res && res.error) || 'Not done', 'error', 6000); return null; }
+  if (res.link) {
+    window.prompt('One-time link for the site owner (works once, for 48 hours). Copy it now: it is not shown again.',
+                  ownerLink(res.link));
+  }
+  if (done) toast(done, 'success');
+  loadOwnerLogins();
+  return res;
+}
+
+async function loadOwnerLogins() {
+  if (State.installMode !== 'standalone') return;
+  let card = document.getElementById('card-owner-logins');
+  if (!card) {
+    const anchor = document.getElementById('card-change-password');
+    if (!anchor || !anchor.parentNode) return;
+    card = ownerEl('div', null, 'card mb-4');
+    card.id = 'card-owner-logins';
+    anchor.parentNode.insertBefore(card, anchor.nextSibling);
+  }
+  const res = await API.owners();
+  card.textContent = '';
+  const head = ownerEl('div', null, 'card-header');
+  head.appendChild(ownerEl('div', 'Site owner logins', 'card-title'));
+  card.appendChild(head);
+  const body = ownerEl('div', null, 'card-body');
+  card.appendChild(body);
+  if (!res || !res.success) {
+    body.appendChild(ownerEl('p', 'The logins could not be read: ' + ((res && res.error) || 'no answer'), 'text-danger'));
+    return;
+  }
+  const d = res.data;
+
+  const sw = ownerEl('label');
+  const box = ownerEl('input');
+  box.type = 'checkbox';
+  box.checked = !!d.enabled;
+  box.addEventListener('change', () => ownerAct('settings', { enabled: box.checked },
+    box.checked ? 'Site owners can sign in' : 'Site owner sign-in is off'));
+  sw.appendChild(box);
+  sw.appendChild(document.createTextNode(' Site owners may sign in at ' + location.origin + '/owner.html'));
+  body.appendChild(sw);
+  body.appendChild(ownerEl('p', 'Each login sees only the sites and home of its system user. Server passwords are never used.', 'text-muted'));
+
+  if (d.candidates === null) {
+    body.appendChild(ownerEl('p', 'Site owners could not be listed: ' + d.candidates_error, 'text-warning'));
+  }
+
+  const t = ownerEl('table', null, 'table');
+  const hr = ownerEl('tr');
+  ['Login', 'System user', 'State', 'Last sign-in', ''].forEach(h => hr.appendChild(ownerEl('th', h)));
+  t.appendChild(hr);
+  (d.logins || []).forEach(l => {
+    const tr = ownerEl('tr');
+    tr.appendChild(ownerEl('td', l.username));
+    tr.appendChild(ownerEl('td', l.system_user));
+    tr.appendChild(ownerEl('td', !l.enabled ? 'disabled' : l.has_password ? 'active' : (l.link_pending ? 'link sent' : 'no password')));
+    tr.appendChild(ownerEl('td', l.last_login_at ? new Date(l.last_login_at * 1000).toLocaleString() : 'never'));
+    const td = ownerEl('td');
+    const id = Number(l.id);
+    const btn = (label, fn) => { const b = ownerEl('button', label, 'btn btn-sm'); b.type = 'button'; b.addEventListener('click', fn); td.appendChild(b); };
+    btn(l.enabled ? 'Disable' : 'Enable', () => ownerAct(l.enabled ? 'disable' : 'enable', { id }, 'Saved'));
+    btn('New link', () => ownerAct('link', { id }));
+    btn('Set password', () => {
+      const p = window.prompt('New password for ' + l.username + ' (at least ' + d.min_password + ' characters):');
+      if (p) ownerAct('password', { id, password: p }, 'Password set');
+    });
+    btn('Delete', () => {
+      if (window.confirm('Delete the login ' + l.username + '? Their files, findings and quarantine are kept.')) {
+        ownerAct('delete', { id }, 'Login deleted');
+      }
+    });
+    tr.appendChild(td);
+    t.appendChild(tr);
+  });
+  body.appendChild(t);
+
+  const form = ownerEl('div', null, 'form-group');
+  const name = ownerEl('input', null, 'form-input'); name.placeholder = 'login name';
+  let sys;
+  if (Array.isArray(d.candidates) && d.candidates.length) {
+    sys = ownerEl('select', null, 'form-input');
+    d.candidates.forEach(c => { const o = ownerEl('option', c.user + ' (' + c.sites + ' site' + (c.sites === 1 ? ')' : 's)')); o.value = c.user; sys.appendChild(o); });
+  } else {
+    sys = ownerEl('input', null, 'form-input'); sys.placeholder = 'system user';
+  }
+  const pass = ownerEl('input', null, 'form-input'); pass.type = 'password'; pass.placeholder = 'password (empty: make a one-time link)';
+  const add = ownerEl('button', 'Create login', 'btn btn-primary btn-sm'); add.type = 'button';
+  add.addEventListener('click', () => ownerAct('create', { username: name.value, system_user: sys.value, password: pass.value }, 'Login created'));
+  [name, sys, pass, add].forEach(x => form.appendChild(x));
+  body.appendChild(form);
+}
+
+// ── Planted mailboxes (SERV-194) ────────────────────────────────────────────
+//
+// A tab on Spam Monitor, built here rather than in index.html. Lists what the
+// mailbox watch reported: many mailboxes created together, and new random-
+// named mailboxes signing in from an address nobody else on the account
+// uses. ServerScrub never locks by itself; Lock and Unlock are this page's,
+// behind a confirmation, and the server reads the state back before calling
+// a mailbox locked.
+let MbwRows = [];
+let MbwStatus = {};
+
+function mbwEnsureTab() {
+  if (g('mbw-card')) return;
+  const tabs = document.querySelector('#page-mailguard .mg-tabs');
+  const last = document.querySelectorAll('#page-mailguard [data-mgtab]');
+  if (!tabs || !last.length) return;
+  const b = document.createElement('button');
+  b.className = 'mg-tab'; b.setAttribute('role', 'tab'); b.dataset.tab = 'mailboxes';
+  b.textContent = 'Mailboxes';
+  b.addEventListener('click', () => { mgTab('mailboxes'); loadMailboxWatch(); });
+  tabs.appendChild(b);
+  const c = document.createElement('div');
+  c.className = 'card'; c.id = 'mbw-card'; c.dataset.mgtab = 'mailboxes'; c.style.display = 'none';
+  c.innerHTML =
+      '<div class="card-header" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">'
+    + '<div><div class="card-title">Planted mailboxes</div>'
+    + '<div class="dim" style="font-size:.8rem">Mailboxes created in bulk, and new random-named ones signing in from an address nobody else on the account uses. Nothing is locked unless you lock it.</div></div>'
+    + '<div style="display:flex;gap:6px;flex-wrap:wrap">'
+    + '<select id="mbw-filter" class="input input-sm" aria-label="Show"><option value="open">Open</option><option value="all">All</option><option value="locked">Locked</option></select>'
+    + '<input id="mbw-q" class="input input-sm" placeholder="Mailbox or account" aria-label="Search mailboxes">'
+    + '<button class="btn btn-ghost btn-sm" id="mbw-lock-btn">Lock</button>'
+    + '<button class="btn btn-ghost btn-sm" id="mbw-unlock-btn">Unlock</button>'
+    + '<button class="btn btn-ghost btn-sm" id="mbw-clear-btn">Not suspicious</button>'
+    + '<button class="btn btn-ghost btn-sm" id="mbw-review-btn">Review past bursts</button>'
+    + '</div></div>'
+    + '<div id="mbw-status" style="font-size:.8rem;margin:8px 0"></div>'
+    + '<div id="mbw-batches" style="margin:8px 0"></div>'
+    + '<div class="table-wrap"><table class="table"><thead><tr>'
+    + '<th><input type="checkbox" id="mbw-all" aria-label="Select all"></th><th>Mailbox</th><th>Account</th><th>Created</th>'
+    + '<th>Last sign-in</th><th>Address</th><th>Sent</th><th>Why it is listed</th></tr></thead>'
+    + '<tbody id="mbw-body"><tr><td colspan="8" class="dim">Loading…</td></tr></tbody></table></div>';
+  last[last.length - 1].after(c);
+  g('mbw-filter').addEventListener('change', loadMailboxWatch);
+  g('mbw-q').addEventListener('keydown', ev => { if (ev.key === 'Enter') loadMailboxWatch(); });
+  g('mbw-lock-btn').addEventListener('click', () => mbwAct('lock'));
+  g('mbw-unlock-btn').addEventListener('click', () => mbwAct('unlock'));
+  g('mbw-clear-btn').addEventListener('click', () => mbwAct('clear'));
+  g('mbw-review-btn').addEventListener('click', mbwReviewPast);
+  g('mbw-all').addEventListener('change', ev => {
+    document.querySelectorAll('.mbw-sel').forEach(x => { x.checked = ev.target.checked; });
+  });
+}
+
+function mbwWhen(ts) {
+  ts = Number(ts) || 0;
+  return ts ? esc(new Date(ts * 1000).toLocaleString()) : 'unknown';
+}
+
+async function loadMailboxWatch() {
+  mbwEnsureTab();
+  const body = g('mbw-body');
+  if (!body) return;
+  const r = await API.mbwList(g('mbw-filter').value, g('mbw-q').value.trim());
+  if (!r || r.success === false) {
+    body.innerHTML = '<tr><td colspan="8" class="dim">Not checked: ' + esc((r && r.error) || 'the list could not be read') + '</td></tr>';
+    return;
+  }
+  const d = r.data || {};
+  MbwRows = d.rows || [];
+  MbwStatus = d.status || {};
+  // What could not be read is said, never shown as "nothing found".
+  const notes = (MbwStatus.unchecked || []).slice();
+  (MbwStatus.sources || []).forEach(s => { if (s.reason) notes.push(s.name + ': ' + s.reason); });
+  if (MbwStatus.learning) notes.push(MbwStatus.learning);
+  g('mbw-status').innerHTML =
+      (MbwStatus.ts ? 'Last run ' + mbwWhen(MbwStatus.ts) + ' (' + esc(MbwStatus.platform || '') + ', '
+        + fmtNum(MbwStatus.mailboxes || 0) + ' mailboxes on ' + fmtNum(MbwStatus.accounts_checked || 0) + ' accounts).'
+        : 'The mailbox watch has not run yet.')
+    + notes.map(n => '<div style="color:var(--amber)">' + esc(n) + '</div>').join('');
+  const batches = {};
+  MbwRows.forEach(x => { if (x.burst && x.verdict === '') batches[x.burst] = (batches[x.burst] || 0) + 1; });
+  g('mbw-batches').innerHTML = Object.keys(batches).map(id =>
+      '<span class="badge badge-amber" style="margin-right:6px">Many mailboxes created: batch #' + Number(id) + ', '
+    + Number(batches[id]) + ' listed</span>'
+    + '<button class="btn btn-ghost btn-sm" onclick="mbwAcceptBatch(' + Number(id) + ')">Accept batch #' + Number(id) + ' (this was us)</button> ').join('');
+  if (!MbwRows.length) {
+    body.innerHTML = '<tr><td colspan="8" class="dim" style="text-align:center;padding:16px">Nothing listed.</td></tr>';
+    return;
+  }
+  body.innerHTML = MbwRows.map((x, i) => '<tr>'
+    + '<td><input type="checkbox" class="mbw-sel" data-i="' + i + '" aria-label="Select"></td>'
+    + '<td>' + esc(x.mailbox) + (x.locked ? ' <span class="badge badge-red">locked</span>' : '')
+    + (x.gone ? ' <span class="badge">removed</span>' : '') + '</td>'
+    + '<td>' + esc(x.account) + '</td>'
+    + '<td style="white-space:nowrap">' + mbwWhen(x.created) + '<div class="dim" style="font-size:.72rem">' + esc(x.created_how || '') + '</div></td>'
+    + '<td style="white-space:nowrap">' + (x.last_signin ? mbwWhen(x.last_signin) + ' <span class="dim">' + esc(x.via || '') + '</span>' : 'never') + '</td>'
+    + '<td>' + esc(x.address || '') + '</td>'
+    + '<td>' + fmtNum(x.sent || 0) + '</td>'
+    + '<td style="max-width:420px;font-size:.8rem">' + (x.why || []).map(w => esc(w)).join('<br>') + '</td>'
+    + '</tr>').join('');
+}
+
+function mbwSelected() {
+  const out = [];
+  document.querySelectorAll('.mbw-sel').forEach(c => {
+    const m = MbwRows[Number(c.dataset.i)];
+    if (c.checked && m) out.push(m.mailbox);
+  });
+  return out;
+}
+
+async function mbwAct(what) {
+  const sel = mbwSelected();
+  if (!sel.length) { toast('Select mailboxes first', 'warning'); return; }
+  if (what !== 'clear') {
+    const ok = await uiConfirm({
+      title: (what === 'lock' ? 'Lock ' : 'Unlock ') + sel.length + ' mailbox(es)?',
+      body: what === 'lock'
+        ? '<p>Sign-in (webmail, IMAP, POP, SMTP) and sending stop, and open sessions are ended. Mail and the password are kept. Unlock restores exactly what was there.</p>'
+        : '<p>Sign-in and sending are restored to what they were before the lock.</p>',
+      pre: sel.join('\n'),
+      ok: what === 'lock' ? 'Lock' : 'Unlock',
+      danger: what === 'lock'
+    });
+    if (!ok) return;
+  }
+  const r = what === 'lock' ? await API.mbwLock(sel) : what === 'unlock' ? await API.mbwUnlock(sel) : await API.mbwClear(sel);
+  const res = (r && r.data && r.data.results) || {};
+  const bad = Object.keys(res).filter(k => !res[k].ok);
+  if (!r || r.success === false) { toast((r && r.error) || 'Nothing was changed', 'error', 8000); }
+  else if (bad.length) {
+    await uiConfirm({ title: bad.length + ' of ' + sel.length + ' not done', body: '<p>Read back from the mail server:</p>',
+                      pre: bad.map(k => k + ': ' + res[k].reason).join('\n'), ok: 'Close', cancel: null });
+  } else { toast(sel.length + ' mailbox(es): ' + (what === 'clear' ? 'marked not suspicious' : what + 'ed, read back'), 'success', 6000); }
+  await loadMailboxWatch();
+}
+
+async function mbwAcceptBatch(id) {
+  const ok = await uiConfirm({ title: 'Accept batch #' + Number(id) + '?',
+    body: '<p>Every mailbox in this batch leaves the list and raises nothing further. Use this for your own migration, restore or reseller import.</p>',
+    ok: 'Accept batch' });
+  if (!ok) return;
+  const r = await API.mbwAccept(Number(id));
+  toast((r && r.data && r.data.reason) || (r && r.error) || 'done', r && r.success !== false ? 'success' : 'error', 6000);
+  await loadMailboxWatch();
+}
+
+async function mbwReviewPast() {
+  const ok = await uiConfirm({ title: 'Review past bursts?',
+    body: '<p>Looks once at the mailboxes that existed before ServerScrub watched, by folder date. A folder date means the mailbox existed no later than that; a mailbox with no folder shows as unknown. Raises no alerts.</p>',
+    ok: 'Review' });
+  if (!ok) return;
+  const r = await API.mbwReview();
+  const d = (r && r.data) || {};
+  await uiConfirm({ title: 'Past bursts', body: '<p>' + esc(d.note || '') + '</p>',
+    pre: ((d.text || []).join('\n\n') || 'No past bursts found.') + '\n\n' + fmtNum(d.unknown || 0) + ' mailbox(es) with no folder: creation time unknown.',
+    ok: 'Close', cancel: null });
+  await loadMailboxWatch();
 }

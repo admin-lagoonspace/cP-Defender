@@ -133,6 +133,10 @@ t_eq([$home . '/alice', $home . '/bob', $home . '/carol'], $qc['paths'],
 
 // ── Shape 2: no cPanel. The fallback walks the scan roots.
 Scanner::setCpanelUsersDir($ctx['sandbox'] . '/no-cpanel-here');
+// SERV-137: and no web server configuration either. Without this the test
+// reads the host's real /etc/httpd or /etc/nginx, whose sites are accounts
+// on a plain Linux server (a test host with vhosts found three).
+SiteInventory::setRoot($ctx['sandbox'] . '/no-webserver-here');
 $accts = $listAccounts();
 
 t_ok(isset($accts['alice']) && isset($accts['bob']) && isset($accts['carol']),

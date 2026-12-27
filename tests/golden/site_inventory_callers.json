@@ -1,0 +1,52 @@
+{
+    "scanner_accounts": [
+        {
+            "user": "alice",
+            "home": "@/home/alice",
+            "docroot": "@/home/alice/public_html",
+            "has_web": true
+        },
+        {
+            "user": "bob",
+            "home": "@/home/bob",
+            "docroot": "@/home/bob/public_html",
+            "has_web": true
+        }
+    ],
+    "scanner_docroots": [
+        "@/home/alice/addon",
+        "@/home/alice/public_html",
+        "@/home/bob/public_html",
+        "@/srv/sub"
+    ],
+    "prevent_docroots": [
+        "@/home/alice/addon",
+        "@/home/alice/public_html",
+        "@/home/bob/public_html",
+        "@/srv/sub"
+    ],
+    "noscan_roots": [
+        "/nowhere",
+        "@/home/alice",
+        "@/home/alice/addon",
+        "@/home/alice/public_html",
+        "@/home/bob",
+        "@/home/bob/public_html",
+        "@/srv/sub"
+    ],
+    "cms_docroots": [
+        "@/home/alice/addon",
+        "@/home/alice/public_html",
+        "@/home/bob/public_html",
+        "@/srv/sub"
+    ],
+    "domains_alice": [
+        "alice.example",
+        "addon.example",
+        "sub.alice.example"
+    ],
+    "domains_bob": [
+        "bob.example"
+    ],
+    "domains_none": null
+}

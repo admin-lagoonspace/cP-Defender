@@ -2605,6 +2605,9 @@ def heuristic(path, data):
     hd = header_hit(path, whole)
     if hd is not None:
         hits.append(hd)
+    sf = static_folder_hit(path, data)
+    if sf is not None:
+        hits.append(sf)
     if fm is not None:
         hits.append(('standalone_file_manager', 'critical') if fm == 'act' else ('standalone_file_manager_review', 'medium'))
     if data is not whole and hides_code(path, whole):
@@ -2752,6 +2755,18 @@ _RFLAG = re.compile(r'(?:^|,)\s*R(?:=30[1278])?\s*(?:,|$)', re.I)
 def account_domains(path):
     """Heuristics::accountDomains(): DNS= lines of the account's cPanel file, or None."""
     m = re.match(r'^/home\d*/([a-z0-9][a-z0-9_.-]{0,31})/', path.replace('\\', '/'))
+    user = m.group(1) if m else None
+    if not CPUSERS_DIR:
+        # SERV-137: the inventory's domains for the account, or for the owner
+        # of the site holding the path on plain Linux.
+        if user is None:
+            s = inventory_site_for_path(path)
+            if not s or s.get('owner') == 'server':
+                return None
+            user = str(s.get('owner'))
+        a = site_inventory().get('accounts', {}).get(user) or {}
+        d = [str(x).lower() for x in (a.get('domains') or [])][:200]
+        return d or None
     if not m:
         return None
     f = CPUSERS_DIR + '/' + m.group(1)
@@ -2930,7 +2945,7 @@ PREVENT_RULES = {'alfa_web_shell', 'file_manager_shell', 'fake_plugin_dropper',
                  'vault_kit_manifest', 'vault_kit_file', 'vault_kit_payload', 'vault_kit_snapshot',
                  'php_in_twin_dir', 'eval_layered_decode', 'one_variable_obfuscation',
                  'entry_registry', 'entry_registry_shell', 'entry_registry_file', 'shell_stash_dir',
-                 'cron_php_daemon', 'php_behind_media_header', 'php_behind_prefix'}
+                 'cron_php_daemon', 'php_behind_media_header', 'php_behind_prefix', 'php_in_static_folder'}
 # TwoSigns::RULES (SERV-86): handed to apply-policy, which decides.
 TWO_SIGN_RULES = {'request_to_exec_oneliner', 'php_in_uploads', 'eval_in_repeated_dir', 'eval_in_twin_dir',
                   'remote_code_loader', 'packed_code_review', 'eval_decoded_payload',
@@ -2940,7 +2955,7 @@ PREVENT_REPORT = {'entry_registry_target', 'entry_registry_log', 'timed_core_rew
                   'packed_code_review', 'packed_loader_review', 'foreign_owner_php', 'open_upload_page_review',
                   'php_disguised_review', 'attack_toolkit_dir', 'standalone_file_manager_review',
                   'hidden_code_in_data', 'eval_by_variable_name_review', 'php_in_core_assets_review', 'login_password_stealer_review',
-                  'media_header_php_name', 'php_prefix_review'}
+                  'media_header_php_name', 'php_prefix_review', 'php_in_static_folder_review'}
 # Every rule that reports and never acts: the SEO content rules and the
 # SERV-45 name-or-folder-only rules.
 REPORT_RULES = REPORT_ONLY | REVIEW_ONLY | PREVENT_REPORT
@@ -4746,6 +4761,58 @@ def tag_prefix(c):
     return 'binary' if re.search(rb'[\x00-\x08\x0e-\x1f\x7f-\xff]', pre) else None
 
 
+def archive_magic(c):
+    """Heuristics::archiveMagic(): SERV-219."""
+    if c[:2] == b'\x1f\x8b':
+        return 'gzip'
+    if c[:4] in (b'PK\x03\x04', b'PK\x05\x06'):
+        return 'zip'
+    if c[:3] == b'BZh' and c[3:4] in b'123456789' and len(c) > 3:
+        return 'bzip2'
+    if c[:6] == b'\xfd7zXZ\x00':
+        return 'xz'
+    if c[:6] == b'7z\xbc\xaf\x27\x1c':
+        return '7z'
+    if c[:6] == b'Rar!\x1a\x07':
+        return 'rar'
+    return None
+
+
+ZIP_PHAR_ENTRIES = 4096   # Heuristics::ZIP_PHAR_ENTRIES
+
+
+def zip_phar(c):
+    """Heuristics::zipPhar(): #98, a zip-format phar as PHP writes it."""
+    n = len(c)
+    if n < 52 or c[:4] != b'PK\x03\x04':
+        return False
+    hn, hm = struct.unpack('<HH', c[26:30])
+    t = _HDR_TAG.search(c)
+    if not t or t.start() < 30 + hn + hm:
+        return False
+    e = c.rfind(b'PK\x05\x06', n - min(n, 65557))
+    if e < 0 or e + 22 > n:
+        return False
+    count, size, off = struct.unpack('<HII', c[e + 10:e + 20])
+    if count < 1 or off + size > e:
+        return False
+    o = off
+    for _ in range(min(count, ZIP_PHAR_ENTRIES)):
+        if o + 46 > e or c[o:o + 4] != b'PK\x01\x02':
+            return False
+        dn, dm, dk = struct.unpack('<HHH', c[o + 28:o + 34])
+        if c[o + 46:o + 46 + dn] == b'.phar/stub.php':
+            return True
+        o += 46 + dn + dm + dk
+    return False
+
+
+def tag_within(c):
+    """Heuristics::tagWithin()."""
+    m = _HDR_TAG.search(c[:PREFIX_MAX + 5])
+    return bool(m) and m.start() <= PREFIX_MAX
+
+
 def header_hit(path, raw):
     """Heuristics::headerHit(): SERV-200 requirements 7 and 8."""
     p = path.replace('\\', '/')
@@ -4753,12 +4820,135 @@ def header_hit(path, raw):
         return None
     if media_magic(raw[:16]) is not None:
         return ('php_behind_media_header', 'critical') if _HDR_TAG.search(raw) else ('media_header_php_name', 'medium')
+    arc = archive_magic(raw[:16])
+    if arc == 'zip' and zip_phar(raw):   # #98: PHP's own zip phar layout
+        return None
+    if arc is not None and tag_within(raw):   # SERV-219
+        return ('php_behind_media_header', 'critical')
     kind = tag_prefix(raw)
     if kind is None:
         return None
     if obfuscated(raw):
         return ('php_behind_prefix', 'critical')
     return ('php_prefix_review', 'medium') if kind == 'binary' else None
+
+
+# SERV-201, Heuristics::staticFolderHit() and its helpers, step for step.
+_STATIC_FILE = re.compile(r'\.(?:m?js|css|map|scss|less|png|jpe?g|gif|svg|webp|ico|bmp|woff2?|ttf|eot|otf|md|markdown|json|txt)\Z'
+                          r'|\A(?:license|licence|readme|changelog|authors|contributing)(?:\.\w+)?\Z', re.I)
+_STATIC_PARENT = {'dist', 'build', 'min', 'js', 'css'}
+STATIC_LIST_MAX = 200
+STATIC_MIN = 3
+STATIC_TTL = 300
+_static_dirs = {}
+_ENCODER_MARK = re.compile(rb'ionCube Loader|sg_load\s*\(|SourceGuardian|Zend Encoder|@Zend;', re.I)
+_BUILT_RUN = re.compile(rb'(?<![\w$>:])(?:eval|assert|create_function)\s*\(\s*(?![\'"\s)])', re.I)
+_PIECE_FEED = re.compile(rb'(?<![\w$>:])(?:chr|ord|strrev|base64_decode|gzinflate|gzuncompress|str_rot13|hex2bin)\s*\(', re.I)
+_LONG_LITERAL = re.compile(rb"'[^'\\]{20000}|\"[^\"\\$]{20000}")
+_JUNK_FN = re.compile(rb'\bfunction\s+([A-Za-z]{10,30})\s*\(')
+ASSET_MAX = 8192   # Heuristics::ASSET_MAX
+_ASSET_LEXEME = re.compile(rb"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|/\*.*?\*/|//[^\n]*""", re.S)
+_ASSET_FILE = re.compile(rb'\A(?:\xEF\xBB\xBF)?<\?php\s+(?:if\s*\(\s*!\s*defined\s*\(\s*S\s*\)\s*\)\s*(?:\{\s*(?:exit|die)\s*(?:\(\s*\))?\s*;\s*\}|(?:exit|die)\s*(?:\(\s*\))?\s*;)\s*|defined\s*\(\s*S\s*\)\s*(?:\|\||or)\s*(?:exit|die)\s*(?:\(\s*\))?\s*;\s*)?return\s*((?:array\s*\(|\[)[^;]*)\s*;\s*(?:\?>\s*)?\Z', re.I)
+_ASSET_TOKEN = re.compile(rb'\s+|S|array(?=\s*\()|=>|[()\[\],]|-?\d+(?:\.\d+)?|(?i:true|false|null)(?![A-Za-z0-9_])|[A-Z_][A-Z0-9_]*(?![A-Za-z0-9_]|\s*[(:\\])')
+
+
+def build_asset_file(p, code):
+    """Heuristics::buildAssetFile(): a genuine WordPress *.asset.php, nothing but `return` of a literal array."""
+    if not p.lower().endswith('.asset.php') or not code or len(code) > ASSET_MAX:
+        return False
+    bad = []
+
+    def lex(m):
+        x = m.group(0)
+        if x[:1] == b'"':
+            if b'$' in x:
+                bad.append(1)
+            return b'S'
+        if x[:1] == b"'":
+            return b'S'
+        if x[1:2] == b'/' and b'?>' in x:
+            bad.append(1)
+        return b' '
+    t = _ASSET_LEXEME.sub(lex, code)
+    m = None if bad else _ASSET_FILE.match(t)
+    return bool(m) and _ASSET_TOKEN.sub(b'', m.group(1)) == b''
+
+
+def static_only(d, except_=''):
+    """Heuristics::staticOnly(): only static files besides except_, at least STATIC_MIN; None if unknown."""
+    key = (d, except_)
+    now = time.time()
+    hit = _static_dirs.get(key)
+    if hit is not None and now - hit[1] < STATIC_TTL:
+        return hit[0]
+    if len(_static_dirs) > 4096:
+        _static_dirs.clear()
+    res = None
+    try:
+        n = static = 0
+        ok = True
+        with os.scandir(d) as it:
+            for e in it:
+                n += 1
+                if n > STATIC_LIST_MAX:
+                    raise StopIteration
+                if e.name == except_ or e.is_dir(follow_symlinks=False):
+                    continue
+                if _STATIC_FILE.search(e.name):
+                    static += 1
+                else:
+                    ok = False
+        res = ok and static >= STATIC_MIN
+    except (OSError, StopIteration):
+        res = None
+    _static_dirs[key] = (res, now)
+    return res
+
+
+def static_place(p):
+    """Heuristics::staticPlace()."""
+    p = p.replace('\\', '/')
+    d, b = p.rsplit('/', 1) if '/' in p else ('.', p)
+    parts = d.split('/')
+    if any(x.lower() in _STATIC_PARENT for x in parts[-3:]) and static_only(d, b) is True:
+        return True
+    for _ in range(2):
+        d = d.rsplit('/', 1)[0] if '/' in d else ''
+        if d in ('', '/', '.'):
+            return False
+        if d.rsplit('/', 1)[-1].lower() in _STATIC_PARENT and static_only(d) is True:
+            return True
+    return False
+
+
+def junk_names(code):
+    """Heuristics::junkNames()."""
+    n = 0
+    for m in islice(_JUNK_FN.finditer(code), 200):
+        l = m.group(1).decode('ascii').lower()
+        v = sum(1 for ch in l if ch in 'aeiou')
+        if v / len(l) < 0.3 or re.search(r'[^aeiou]{5}', l):
+            n += 1
+    return n >= 5
+
+
+def static_folder_hit(path, code):
+    """Heuristics::staticFolderHit(): SERV-201."""
+    p = path.replace('\\', '/')
+    if not _RUN_NAME.search(p) or _OWN_COPY.search(p) or not code:
+        return None
+    if build_asset_file(p, code):
+        return None
+    if _ASSET_DIR.match(p):   # WordPress's own folders: core_asset_php() judges those
+        return None
+    if inert_guard(code) or _ENCODER_MARK.search(code):
+        return None
+    if not static_place(p):
+        return None
+    if ((_VAR_CALL.search(code) and _PIECE_FEED.search(code)) or _LONG_LITERAL.search(code)
+            or junk_names(code) or _BUILT_RUN.search(code)):
+        return ('php_in_static_folder', 'critical')
+    return ('php_in_static_folder_review', 'medium')
 
 
 # SERV-200: Heuristics::LIBRARY_NAMES, with the same evidence (PHPMailer releases
@@ -6431,8 +6621,71 @@ def _core_official(root, rel, data):
     want = (sums or {}).get(rel)
     return ('core ' + v) if want and hashlib.md5(data).hexdigest() == want else None
 
+# -- Site inventory (SERV-137): the PHP SiteInventory's cache, read here --
+# Accounts, sites, domains and document roots come from one place: cPanel's
+# files or, on plain Linux, the web server's vhosts. PHP builds it into
+# database/site-inventory.json (scheduler, every 10 minutes); this reads that
+# file and asks the CLI to rebuild it when it is missing or old. Tests set
+# SG_CPUSERS_DIR / SG_USERDATA_DIR to read fixture directories directly.
+SITE_INVENTORY = os.environ.get('SG_SITE_INVENTORY', os.path.join(SG_ROOT, 'database', 'site-inventory.json'))
+CPUSERS_DIR = os.environ.get('SG_CPUSERS_DIR', '')
+INVENTORY_MAX_AGE = 1200
+_inv = {'at': 0.0, 'data': None, 'asked': 0.0}
+
+
+def site_inventory():
+    """The inventory dict ({'accounts':{}, 'sites':[]}), re-read at most once a minute."""
+    now = time.time()
+    if _inv['data'] is not None and now - _inv['at'] < 60:
+        return _inv['data']
+    data = {'accounts': {}, 'sites': []}
+    try:
+        if os.path.getsize(SITE_INVENTORY) <= 64 * 1048576:
+            with open(SITE_INVENTORY, 'r') as fh:
+                j = json.load(fh)
+            if isinstance(j, dict) and isinstance(j.get('accounts'), dict) and isinstance(j.get('sites'), list):
+                data = j
+    except (OSError, ValueError):
+        pass
+    _inv.update(at=now, data=data)
+    return data
+
+
+def inventory_tick(now, php, cli):
+    """From the main loop: ask PHP to rebuild the inventory when its file is
+    missing or older than INVENTORY_MAX_AGE (the scheduler normally keeps it
+    current). At most every 10 minutes, 60 s each."""
+    if now - _inv['asked'] < 600:
+        return
+    try:
+        age = now - os.path.getmtime(SITE_INVENTORY)
+    except OSError:
+        age = None
+    if age is not None and age <= INVENTORY_MAX_AGE:
+        return
+    _inv['asked'] = now
+    if php and os.path.isfile(cli):
+        try:
+            subprocess.run([php, cli, 'site-inventory', '--refresh', '--quiet'],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=60)
+            _inv['at'] = 0.0
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def inventory_site_for_path(path):
+    """SiteInventory::siteForPath(): the site whose document root holds path, deepest first."""
+    p = path.replace('\\', '/').rstrip('/') + '/'
+    best = None
+    for s in site_inventory().get('sites', []):
+        d = str(s.get('docroot') or '').rstrip('/') + '/'
+        if d != '/' and p.startswith(d) and (best is None or len(d) > len(str(best['docroot']).rstrip('/') + '/')):
+            best = s
+    return best
+
+
 # -- PHP owned by another customer account (SERV-69): Scanner::foreignOwner() --
-CPUSERS_DIR = os.environ.get('SG_CPUSERS_DIR', '/var/cpanel/users')
 HOME_ROOTS = ('/home', '/home2', '/home3')
 FOREIGN_MAX = 25            # findings per pair of accounts per day
 _foreign = {'at': 0.0, 'homes': {}, 'seen': {}}
@@ -6444,11 +6697,14 @@ def _home_uids():
     if now - _foreign['at'] < 600 and _foreign['at']:
         return _foreign['homes']
     names = []
-    try:
-        names = [n for n in os.listdir(CPUSERS_DIR)
-                 if n != 'root' and os.path.isfile(CPUSERS_DIR + '/' + n)]
-    except OSError:
-        pass
+    if CPUSERS_DIR:
+        try:
+            names = [n for n in os.listdir(CPUSERS_DIR)
+                     if n != 'root' and os.path.isfile(CPUSERS_DIR + '/' + n)]
+        except OSError:
+            pass
+    else:
+        names = [n for n in site_inventory().get('accounts', {}) if n != 'root']
     homes = {}
     for root in HOME_ROOTS:
         try:
@@ -6500,6 +6756,38 @@ def foreign_owner(path):
 # 386 production sites log only there, and this check was blind on them.
 # Same line format (nginx's cp_combined starts like Apache's combined).
 DOMLOG_DIRS = [d for d in os.environ.get('SG_DOMLOG_DIRS', '/usr/local/apache/domlogs:/etc/apache2/logs/domlogs:/var/log/nginx/domains').split(':') if d]
+
+
+# The site inventory (SiteInventory.php, SERV-137) as the PHP side caches it:
+# each site's own access log, for servers without cPanel's domain logs
+# (SERV-138). Read again only when the file changes; at most 8 MB.
+SITE_INVENTORY = os.environ.get('SG_SITE_INVENTORY', os.path.join(SG_ROOT, 'database', 'site-inventory.json'))
+_inv_cache = {'mtime': None, 'logs': {}}
+
+
+def inventory_logs(user):
+    """Absolute access-log paths of the sites this account owns, from the inventory cache; [] when unknown."""
+    try:
+        st = os.stat(SITE_INVENTORY)
+    except OSError:
+        return []
+    if _inv_cache['mtime'] != st.st_mtime:
+        logs = {}
+        try:
+            if st.st_size <= 8 * 1048576:
+                with open(SITE_INVENTORY, 'r', encoding='utf-8') as fh:
+                    inv = json.load(fh)
+                for s in inv.get('sites', []) if isinstance(inv, dict) else []:
+                    lg, owner = s.get('log'), s.get('owner')
+                    if isinstance(lg, str) and lg.startswith('/') and isinstance(owner, str):
+                        logs.setdefault(owner, [])
+                        if lg not in logs[owner]:
+                            logs[owner].append(lg)
+        except (OSError, ValueError, AttributeError, TypeError):
+            logs = {}
+        _inv_cache['mtime'], _inv_cache['logs'] = st.st_mtime, logs
+    return list(_inv_cache['logs'].get(user, []))
+
 _PEAR_RECENT = 60
 _PEAR_WINDOW = (-1, 5)
 _PEAR_TAIL = 262144
@@ -6535,6 +6823,10 @@ def pear_written(path, mtime=None):
             for f in (base + '/' + d, base + '/' + d + '-ssl_log', base + '/' + user + '/' + d, base + '/' + user + '/' + d + '-ssl_log'):
                 if f not in logs and os.path.isfile(f) and not os.path.islink(f):
                     logs.append(f)
+    # Without cPanel's domain logs, the account's sites' own logs (SERV-138).
+    for f in inventory_logs(user)[:20]:
+        if f not in logs and os.path.isfile(f) and not os.path.islink(f):
+            logs.append(f)
     for f in logs:
         try:
             with open(f, 'rb') as fh:
@@ -7106,9 +7398,16 @@ def _php_binary():
     not safe to rely on. cPanel's own build is checked first because it is the
     one the rest of the product runs under.
     """
-    for p in ('/usr/local/cpanel/3rdparty/bin/php', '/usr/bin/php',
+    import glob
+    # SERV-140: plain Linux names its PHP by version (Debian /usr/bin/php8.2)
+    # or under remi (/opt/remi/php83/root/usr/bin/php); newest first.
+    extra = sorted(glob.glob('/usr/bin/php[0-9]*'), reverse=True) \
+        + sorted(glob.glob('/opt/remi/php*/root/usr/bin/php'), reverse=True)
+    for p in ['/usr/local/cpanel/3rdparty/bin/php', '/usr/bin/php',
               '/usr/local/bin/php', '/opt/cpanel/ea-php82/root/usr/bin/php',
-              '/opt/cpanel/ea-php81/root/usr/bin/php'):
+              '/opt/cpanel/ea-php81/root/usr/bin/php'] + extra:
+        if re.search(r'(?:cgi|fpm)$', p):
+            continue
         if os.path.isfile(p) and os.access(p, os.X_OK):
             return p
     return None
@@ -7784,6 +8083,7 @@ def prevent_tick(conn, now=None):
     cli = os.path.join(SG_ROOT, 'backend', 'cli', 'serverscrub.php')
     toolkit_tick(now, php, cli)
     link_tick(now, php, cli)
+    inventory_tick(now, php, cli)
     for p, t in list(_wpcfg_q.items()):
         if now - t < WPCFG_DELAY:
             continue
@@ -8199,7 +8499,7 @@ def license_ok(conn):
 ANOMALY_MIN_DIRS = 10000
 ANOMALY_MIN_FILES_PER = 100
 ANOMALY_KEEP_FILES = 10
-USERDATA_DIR = os.environ.get('SG_USERDATA_DIR', '/var/cpanel/userdata')
+USERDATA_DIR = os.environ.get('SG_USERDATA_DIR', '')     # tests only; else the inventory (SERV-137)
 _HOME_DIR = re.compile(r'^/(?:usr/)?home\d*/[^/]+$')
 _docroots = None
 _anomaly_logged = set()
@@ -8211,6 +8511,13 @@ def _docroot_set():
     if _docroots is not None:
         return _docroots
     out = set()
+    if not USERDATA_DIR:
+        for s in site_inventory().get('sites', []):
+            d = str(s.get('docroot') or '').rstrip('/')
+            if d:
+                out.add(d)
+        _docroots = out
+        return out
     try:
         users = os.listdir(USERDATA_DIR)
     except OSError:
@@ -8481,9 +8788,41 @@ def drop_watches_under(ino, wds, top):
             del wds[wd]
 
 
+EXTRA_ROOTS_MAX = 500
+
+
+def inventory_extra_roots(paths):
+    """Site document roots outside `paths`, to be watched as well. Plain
+    Linux only (inventory source 'vhosts'): a site at /srv/site was in no
+    watch root, so nothing written there was seen. Same rule as PHP's
+    SiteInventory::extraRoots(): no top-level folder, nothing under /proc,
+    /sys, /dev or /run, a root inside another once, at most 500."""
+    inv = site_inventory()
+    if inv.get('source') != 'vhosts':
+        return []
+    base = [p.rstrip('/') for p in paths if p]
+    docs = sorted(set(str(x.get('docroot') or '') for x in (inv.get('sites') or []) if isinstance(x, dict)))
+    out = []
+    for d in docs:
+        d = d.rstrip('/')
+        if not d.startswith('/') or d.count('/') < 2:
+            continue
+        if d.startswith(('/proc/', '/sys/', '/dev/', '/run/')):
+            continue
+        if any(d == b or d.startswith(b + '/') for b in base + out):
+            continue
+        if not os.path.isdir(d):
+            continue
+        out.append(d)
+        if len(out) >= EXTRA_ROOTS_MAX:
+            break
+    return out
+
+
 def watch_paths(conn):
     raw = db_get(conn,'scan_paths','/home')
-    return [p.strip() for p in raw.split(',') if p.strip() and os.path.isdir(p.strip())]
+    paths = [p.strip() for p in raw.split(',') if p.strip() and os.path.isdir(p.strip())]
+    return paths + inventory_extra_roots(paths)
 
 SKIP = {'node_modules','.git','__pycache__','.svn'}
 
@@ -9228,6 +9567,7 @@ def run_inotify(conn, paths, limits):
 
     tick = 0
     last_reload = time.time()
+    last_roots = time.time()
     queue = EventQueue()
     quiet = collections.OrderedDict()   # path -> first event
     rescan = Rescan()
@@ -9364,6 +9704,14 @@ def run_inotify(conn, paths, limits):
             nd = rescan.new_dirs.pop()
             if add_watch_tree(conn, ino, wds, nd, fl, limits, limiter, debouncer, enqueue=queue.add):
                 watches_changed = True
+        # A site added since start, outside the watch roots (plain Linux).
+        if time.time() - last_roots >= 60:
+            last_roots = time.time()
+            for nd in inventory_extra_roots(paths):
+                log.info('inotify: watching a site root outside the scan paths: %s', nd)
+                paths.append(nd)
+                if add_watch_tree(conn, ino, wds, nd, fl, limits, limiter, debouncer, enqueue=queue.add):
+                    watches_changed = True
         if rescan_done:
             log.info('inotify: rescan finished, %d changed file(s) of %d folders queued',
                      rescan.queued, rescan.total)
@@ -9503,6 +9851,7 @@ def run_polling(conn, paths, limits):
         system_sweep(conn)
         toolkit_tick(time.time(), _php_binary(), os.path.join(SG_ROOT, 'backend', 'cli', 'serverscrub.php'))
         link_tick(time.time(), _php_binary(), os.path.join(SG_ROOT, 'backend', 'cli', 'serverscrub.php'))
+        inventory_tick(time.time(), _php_binary(), os.path.join(SG_ROOT, 'backend', 'cli', 'serverscrub.php'))
 
 def main():
     global _SCAN_SLEEP

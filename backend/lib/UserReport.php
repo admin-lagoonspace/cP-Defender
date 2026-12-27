@@ -18,6 +18,7 @@
  */
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
+require_once __DIR__ . '/SiteInventory.php';
 require_once __DIR__ . '/UserScanRequest.php';
 require_once __DIR__ . '/AccountFiles.php';
 require_once __DIR__ . '/ToolkitFolder.php';
@@ -73,11 +74,9 @@ class UserReport
     public static function listUsers(): array
     {
         $users = [];
-        foreach (glob('/var/cpanel/users/*') ?: [] as $f) {
-            if (!is_file($f)) {
-                continue;
-            }
-            $name = basename($f);
+        // SERV-137: cPanel's accounts, or the owners of the vhosts' sites.
+        foreach (array_keys(SiteInventory::get()['accounts']) as $name) {
+            $name = (string) $name;
             if (self::validUsername($name)) {
                 $users[] = $name;
             }
@@ -144,16 +143,9 @@ class UserReport
     public static function domainsFor(string $user): array
     {
         if (!self::validUsername($user)) { return []; }
-        $path = '/var/cpanel/users/' . $user;
-        if (is_link($path) || !is_file($path) || !is_readable($path)) { return []; }
-        if ((int) @filesize($path) > 262144) { return []; }
-
         $out = [];
-        foreach (preg_split('/
-?
-/', (string) @file_get_contents($path)) ?: [] as $line) {
-            if (!preg_match('/^DNS\d*=(.+)$/', trim($line), $m)) { continue; }
-            $d = strtolower(trim($m[1]));
+        foreach (SiteInventory::domainsFor($user) ?? [] as $d) {
+            $d = strtolower(trim((string) $d));
             // A hostname, and nothing that could be a wildcard or a pattern.
             if ($d === '' || strlen($d) > 253) { continue; }
             if (!preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/', $d)) { continue; }
