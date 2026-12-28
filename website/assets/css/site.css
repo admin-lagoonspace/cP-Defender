@@ -403,3 +403,25 @@ li.row::before { margin-bottom: 0; }
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
 ul.rows { list-style: none; margin: 0; padding: 0; }
+
+/* ── App screenshots (index) ────────────────────────────────────────────────── */
+.shots { display: grid; gap: var(--s6); grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 760px) { .shots { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.shots figure { margin: 0; }
+.shots img {
+  display: block; width: 100%; height: auto;
+  border: 1px solid var(--rule); border-radius: var(--r-md);
+  box-shadow: 0 10px 30px rgba(22, 16, 63, .14);
+}
+.shots figcaption { margin-top: var(--s3); font-size: var(--t-sm); color: var(--ink-2); }
+.shots figcaption strong { display: block; margin-bottom: 2px; color: var(--ink); }
+
+/* ── Comparison table (compare) ─────────────────────────────────────────────── */
+.cmp-wrap { overflow-x: auto; }
+.cmp-wrap:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+.cmp { width: 100%; border-collapse: collapse; font-size: var(--t-sm); }
+.cmp th, .cmp td { padding: var(--s2) var(--s3); border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
+.cmp thead th { white-space: nowrap; border-bottom: 2px solid var(--ink); }
+.cmp tbody th { font-weight: 600; min-width: 12ch; }
+.cmp .us { font-weight: 600; color: var(--ink); background: var(--plate); }
+.cmp tbody th, .cmp thead th:first-child { position: sticky; left: 0; background: var(--alu); }

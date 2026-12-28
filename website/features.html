@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Features — ServerScrub</title>
-<meta name="description" content="Every ServerScrub module: malware and rootkit scanning, file integrity, CMS and WordPress database checks, firewall, brute force, bot shield, WAF, mail and hardening.">
+<meta name="description" content="ServerScrub modules: malware and rootkit scans, CMS Guard, WordPress admin watch, firewall, brute force, web-shell blocking, WAF, Mail Shield and mailbox watch.">
 <link rel="canonical" href="https://www.serverscrub.com/features.html">
 <link rel="icon" href="/assets/img/favicon.svg?v=10314ba8" type="image/svg+xml">
 <link rel="icon" href="/assets/img/favicon.png?v=3f7d35d7" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/assets/img/icon-180.png?v=82c970e7">
-<link rel="stylesheet" href="/assets/css/site.css?v=781072c2">
+<link rel="stylesheet" href="/assets/css/site.css?v=d2627043">
 <meta property="og:title" content="Features — ServerScrub">
-<meta property="og:description" content="Every ServerScrub module: malware and rootkit scanning, file integrity, CMS and WordPress database checks, firewall, brute force, bot shield, WAF, mail and hardening.">
+<meta property="og:description" content="ServerScrub modules: malware and rootkit scans, CMS Guard, WordPress admin watch, firewall, brute force, web-shell blocking, WAF, Mail Shield and mailbox watch.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://www.serverscrub.com/features.html">
 </head>
@@ -25,6 +25,7 @@
       <a href="/features.html" aria-current="page">Features</a>
       <a href="/pricing.html">Pricing</a>
       <a href="/install.html">Install</a>
+      <a href="/compare.html">Compare</a>
       <a class="btn btn-signal" href="https://clientarea.lagoonspace.net/cart.php?a=add&amp;pid=29">Order now</a>
     </nav>
   </div>
@@ -36,107 +37,91 @@
   <div class="wrap">
     <h1>Everything it does</h1>
     <p class="lede">
-      ServerScrub is not a malware scanner with extras bolted on. Each module below
-      covers a different way a shared server actually gets compromised, and they
-      share one database, one schedule and one set of settings, under one licence.
-    </p>
-    <p class="lede">
-      Every module below runs on a cPanel server. Most also run on a Linux server
-      without cPanel; the table at the end says which do not, and what changes.
+      Most modules run on cPanel and on plain Linux. A few run on only one; the last section says
+      which.
     </p>
   </div>
 </div>
+
+<section class="section" id="defaults">
+  <div class="wrap sheet">
+    <div class="sheet-head">
+      <h2>On by default since 4.43.0</h2>
+      <p>Three new automatic behaviours. Know them before you install.</p>
+    </div>
+    <div class="rows">
+      <div class="row">
+        <h3>Web-shell senders blocked</h3>
+        <p>Addresses that post to a malicious PHP file are blocked for 24 hours. Upgrades start report-only.</p>
+      </div>
+      <div class="row">
+        <h3>No PHP in uploads</h3>
+        <p>On Apache: one include, then a graceful restart. No <code>.htaccess</code> is changed. Upgrades start with it off.</p>
+      </div>
+      <div class="row">
+        <h3>Planted-mailbox watch</h3>
+        <p>Reports bursts of new mailboxes and odd sign-ins to new ones. It never locks a mailbox itself.</p>
+      </div>
+    </div>
+  </div>
+</section>
 
 <section class="section">
   <div class="wrap sheet">
     <div class="sheet-head">
       <h2>Detection</h2>
-      <p>What is already on the server: in its files, its binaries and its databases.</p>
+      <p>What is already on the server: files, binaries, databases.</p>
     </div>
     <div class="rows">
       <div class="row">
         <h3>Malware scanner</h3>
-        <p>Scans the accounts under the paths you choose, <code>/home</code> by default, on a
-           schedule you set or on demand. Accounts elsewhere, such as under
-           <code>/home2</code>, are scanned once you add that path.</p>
+        <p>A daily scan, plus scans on demand. ClamAV where it is installed, plus our own rules.</p>
         <ul>
-          <li>ClamAV where it is installed, plus our own signature and heuristic rules</li>
-          <li>The Quarantine button moves a file aside rather than deleting it. Restore a false
-              positive before the daily clean-up removes it. When that happens depends on your
-              settings, not on the file's age, and afterwards ServerScrub may be unable to
-              restore a file even if it is still on disk</li>
-          <li>Mark a finding as <em>not malware</em>: the verdict is tied to the file's exact
-              contents, so the same file is cleared but a changed one is reported again</li>
-          <li>A verdict can be withdrawn one at a time or in bulk: tick the ones to undo, or tick
-              all, up to 500 at once. Those files are reported again if they still match</li>
-          <li>Scans are bounded</li>
-          <li>Quick scan reads the whole account home, <code>public_html</code> first and mail
-              last. From mail it reads only messages with an attachment that can run code. A
-              finished scan lists what it did not read</li>
-          <li>An incomplete scan says how many files were not checked, and why, per account</li>
-          <li>Finds pages that show search engines a different page from visitors, and small
-              pages that download code and run it, by what they do rather than by name</li>
-          <li>Finds a hidden PHP daemon restarted by cron. Under a hidden hex name, or when cron
-              runs it, the file is quarantined with a copy while "Stop reinfection automatically"
-              or auto-quarantine is on; otherwise it is reported. The crontab line and the running
-              process are reported, never edited or stopped. Note: on Debian and Ubuntu user
-              crontabs are not read yet</li>
-          <li>A file with two independent signs, one of them about what its code does, can be
-              quarantined with a copy. One sign alone is only reported, and the finding lists
-              its signs. Note: moved only while auto-quarantine is on (off by default) or, for
-              some of these files, while "Stop reinfection automatically" is on</li>
+          <li><strong>Where:</strong> <code>/home</code> by default; add <code>/home2</code> and other paths yourself</li>
+          <li><strong>Without cPanel:</strong> <code>/home</code>, <code>/var/www</code> and every site folder it finds</li>
+          <li><strong>Quarantine button:</strong> moves a file aside; a daily clean-up deletes it once its time is up</li>
+          <li><strong>Not malware:</strong> a verdict tied to the file's exact contents; a changed file is reported again</li>
+          <li><strong>Undo verdicts</strong> one at a time or up to 500 at once</li>
+          <li><strong>Finds by behaviour:</strong> cloaked pages, small loaders, PHP hidden behind an archive header or in a JavaScript folder</li>
+          <li><strong>Cron daemons:</strong> a hidden PHP daemon restarted by cron. Note: Debian and Ubuntu user crontabs are not read yet.</li>
+          <li><strong>Two signs:</strong> one sign is reported; two can mean quarantine, with a copy. Note: only while auto-quarantine or "Stop reinfection automatically" is on.</li>
+          <li><strong>Honest results:</strong> an incomplete scan says how many files it skipped, and why</li>
+          <li><strong>Bounded:</strong> starts at half of one CPU core; the panel shows how that is enforced</li>
         </ul>
       </div>
       <div class="row">
         <h3>Rootkit scan</h3>
-        <p>Looks for the things a scanner that only reads web directories will never see:
-           altered system binaries, suspicious kernel modules, and processes and ports that
-           do not match what the system reports about itself.</p>
+        <p>Altered system binaries, suspicious kernel modules and hidden processes.</p>
       </div>
       <div class="row">
         <h3>File integrity monitoring</h3>
-        <p>Takes a fingerprint of the files that matter and tells you when one changes.
-           A modified <code>index.php</code> at three in the morning is the earliest
-           warning most compromises give you.</p>
+        <p>Fingerprints the files that matter and tells you when one changes.</p>
       </div>
       <div class="row">
-        <h3>CMS guard</h3>
-        <p>Finds every WordPress, Joomla and Drupal installation on the server and
-           compares each against the current release. Outdated software is how most
-           shared servers are broken into, and this is the list that lets you warn the
-           customer before it happens rather than clean up afterwards.</p>
+        <h3>CMS Guard</h3>
+        <p>Checks the WordPress, Joomla and Drupal sites it knows, and flags the outdated ones.</p>
+        <ul>
+          <li><strong>Plugins and themes:</strong> WordPress plugins and themes checked against wordpress.org each night, oldest-checked first</li>
+          <li><strong>Clear status:</strong> current, outdated, closed, or "cannot be checked" for premium ones</li>
+          <li><strong>Report only:</strong> nothing is updated or disabled</li>
+        </ul>
       </div>
       <div class="row">
         <h3>WordPress database scanner</h3>
-        <p>Infections do not only live in files. This reads the WordPress database for
-           injected options, rogue administrator accounts and malicious scheduled tasks,
-           the parts a file scan walks straight past.</p>
-        <p>Every sweep re-checks open findings and clears the ones no longer true, with
-           the reason. A bare MD5 password on an administrator is advised as lock, not
-           delete: it is often the owner's own account.</p>
+        <p>Injected options, rogue administrators and malicious scheduled tasks, where a file scan cannot look.</p>
       </div>
       <div class="row">
         <h3>WordPress administrator watch</h3>
-        <p>Compares every site's administrators with the last check, every 10 minutes,
-           one database connection at a time. A round that runs out of time goes on where
-           it stopped in the next one.</p>
+        <p>Compares every site's administrators with the last check, every 10 minutes.</p>
         <ul>
-          <li>Critical: a bare MD5 password, the same password hash on several sites (high
-              for a copy of one site in the same account), or email and password changed
-              within a day</li>
-          <li>High: a changed email, a new administrator, or rights given</li>
-          <li>Critical: a file manager plugin installed within an hour of a login from a new
-              address, or of another critical alert on that site</li>
-          <li>Critical and high alerts are emailed to the server's report address</li>
-          <li>A site it cannot read shows "administrators not checked", never "no changes"</li>
-          <li>The password hash is never stored, only a keyed fingerprint</li>
+          <li><strong>Critical:</strong> a bare MD5 password, one password hash on several sites, email and password changed within a day</li>
+          <li><strong>Critical:</strong> a file manager plugin installed within an hour of a login from a new address</li>
+          <li><strong>High:</strong> a changed email, a new administrator, or rights given</li>
+          <li><strong>Emailed:</strong> critical and high alerts go to the server's report address</li>
+          <li><strong>Lock-out is a button,</strong> never automatic, with a backup first and Undo beside it</li>
+          <li><strong>No hashes kept:</strong> only a keyed fingerprint of each password hash</li>
         </ul>
-        <p>Lock-out is a button, never automatic. After a backup it sets a random password,
-           ends sessions and application passwords, cancels resets, restores the last known
-           email, removes rights and deactivates the file manager; each part is optional.
-           Undo is beside it. "Give access back" makes a fresh password reset link, shown
-           once to the administrator of the panel and stored nowhere.</p>
-        <p>Email needs a mail server on the server. Note: not yet tested without cPanel</p>
+        <p>Note: not yet tested without cPanel.</p>
       </div>
     </div>
   </div>
@@ -151,68 +136,63 @@
     <div class="rows">
       <div class="row">
         <h3>Firewall</h3>
-        <p>Integrates with the firewall you already run instead of competing with it.</p>
+        <p>Works with the firewall you already run.</p>
         <ul>
-          <li>Uses CSF where it is installed, so your existing rules and allow lists stand</li>
-          <li>On a cPanel server without CSF, the installer adds cPanel's maintained
-              <code>cpanel-csf</code>, left in CSF's TESTING mode, where blocks are not
-              enforced, until you review it and switch it live; with <code>--no-csf</code>,
-              ServerScrub manages nftables, firewalld or iptables itself</li>
-          <li>Without cPanel, CSF is used if it is already there and is never installed.
-              Otherwise ServerScrub uses firewalld if it is running, then nftables, then
-              iptables, and installs nftables only if there is no packet filter at all.
-              With firewalld its blocks are an ipset of its own and one rule that drops it</li>
-          <li>Temporary blocks carry a deadline and are lifted on a scheduled run after it, while
-              brute force protection is on (the default); permanent blocks have no deadline</li>
-          <li>Refuses to block a CDN edge or a verified search engine crawler, and says why</li>
+          <li><strong>CSF:</strong> used where installed; its blocks are <code>csf.deny</code> entries marked "ServerScrub"</li>
+          <li><strong>cPanel without CSF:</strong> adds <code>cpanel-csf</code> in TESTING mode, not enforcing, until you switch it live</li>
+          <li><strong>Otherwise:</strong> firewalld, nftables or iptables, in an ipset, table or chain of its own</li>
+          <li><strong>Without cPanel:</strong> CSF is used if present, never installed</li>
+          <li><strong>Checked:</strong> every block is read back; a failed one shows "NOT blocked" and why</li>
+          <li><strong>Never blocked:</strong> CDN edges, verified search crawlers, this server, your allow list, your own recent sign-in addresses</li>
+          <li><strong>JetBackup:</strong> its servers are found automatically and never blocked automatically</li>
         </ul>
       </div>
       <div class="row">
         <h3>Brute force protection</h3>
-        <p>Reads the authentication logs for SSH, FTP, mail and the control panel, and
-           blocks addresses that keep failing. Repeat offenders escalate: a longer block
-           each time, and a permanent one in the end.</p>
-        <p>It checks offending addresses against the individual addresses listed in
-           <code>csf.deny</code> and <code>csf.allow</code>; it does not read temporary lfd
-           bans or match address ranges. It also shows whether cPHulk is switched on.</p>
+        <p>Blocks addresses that keep failing to log in. Each repeat gets a longer block, then a permanent one.</p>
+        <ul>
+          <li><strong>Watches:</strong> SSH, FTP, mail, and the control panel</li>
+          <li><strong>Without cPanel:</strong> its own panel, Webmin, Virtualmin, HestiaCP, VestaCP, ISPConfig and phpMyAdmin</li>
+          <li><strong>Spread-out attacks:</strong> WordPress sign-in attacks from many addresses are blocked by range or by site</li>
+          <li><strong>Ranges with care:</strong> a whole range only when no customer, crawler or needed service is in it</li>
+          <li><strong>Bounded:</strong> at most 100 blocks an hour, then report only</li>
+          <li><strong>CSF lists:</strong> matches single addresses in <code>csf.deny</code> and <code>csf.allow</code>, not ranges or lfd bans</li>
+        </ul>
       </div>
       <div class="row">
-        <h3>Bot shield</h3>
-        <p>Reads the web logs and separates the three kinds of automated traffic that
-           matter: vulnerability scanners probing for known holes, content scrapers
-           taking bandwidth, and exploit attempts against WordPress login and XML-RPC.
-           Each blocked address says which it was and which tool it used.</p>
+        <h3>Web-shell sender blocking</h3>
+        <p>Every 15 minutes it reads the web logs for requests posted to PHP files.</p>
+        <ul>
+          <li><strong>Verdict first:</strong> each file gets the scanner's own verdict</li>
+          <li><strong>Then the sender:</strong> blocked for 24 hours (1 hour to 7 days), never permanently</li>
+          <li><strong>Upgrades start report-only,</strong> listing who would have been blocked; new installs block</li>
+        </ul>
+      </div>
+      <div class="row">
+        <h3>Bot Shield</h3>
+        <p>Vulnerability scanners, content scrapers, and WordPress login and XML-RPC attacks, named per address.</p>
       </div>
       <div class="row">
         <h3>Flood and scanner detection</h3>
-        <p>Catches the pattern that quietly takes a server down: one address collecting
-           thousands of not-founds across every site looking for secrets, or hammering a
-           single expensive endpoint like <code>xmlrpc.php</code>. On a WordPress host
-           every one of those is a full PHP boot, and a few thousand of them is a load
-           average you cannot explain.</p>
+        <p>One address sweeping for secrets, or hammering <code>xmlrpc.php</code>. Read from each site's own log.</p>
       </div>
       <div class="row">
         <h3>Web application firewall</h3>
-        <p>ModSecurity with the OWASP Core Rule Set. The installer tries to add ModSecurity
-           if it is missing, but ServerScrub turns on no OWASP rules until you enable them
-           from the WAF page. They start in detection only, and switching to blocking is
-           your decision. Events are collected into the same panel as everything else. You
-           see what it matched, and whether it is blocking or only detecting, without
-           reading raw logs.</p>
-        <p>The WAF needs Apache. ServerScrub never installs a web server: on a server
-           without Apache the WAF is not offered, and ModSecurity is only added where
-           Apache already is. On Debian and Ubuntu with the distribution's
-           <code>modsecurity-crs</code> package installed, the WAF is not enabled yet: Apache
-           refuses two copies of the same rule set, so ServerScrub leaves Apache as it
-           was and says so. Without that package it works.</p>
+        <p>ModSecurity with the OWASP Core Rule Set, in the same panel as everything else.</p>
+        <ul>
+          <li><strong>Off until you enable it,</strong> then "Watching only": the OWASP rules log and do not block; blocking is your switch</li>
+          <li><strong>Our critical rules</strong> (a few, such as the PEAR installer) block in every mode but Off</li>
+          <li><strong>Apache or nginx:</strong> for nginx, the installer builds the module for your exact version</li>
+          <li><strong>nginx limit:</strong> in blocking mode, form bodies over 10 MB are refused</li>
+          <li><strong>nginx updates:</strong> if the module no longer fits, the WAF turns off and nginx still starts; the panel says so</li>
+          <li><strong>Never installs a web server.</strong> No Apache or nginx means no WAF</li>
+          <li>Note: on Debian and Ubuntu with the <code>modsecurity-crs</code> package, the Apache WAF is not enabled yet.</li>
+        </ul>
       </div>
       <div class="row">
         <h3>IP reputation</h3>
-        <p>Checks addresses against public blocklists before they become a problem, and
-           checks your own server's addresses too, so you find out that your IP has been
-           listed from your dashboard, not from a customer whose mail stopped arriving.</p>
-        <p>An address's country comes from a database on the server (DB-IP, CC BY 4.0),
-           updated monthly over HTTPS.</p>
+        <p>Checks attackers, and your own server's addresses, against public blocklists.</p>
+        <p>Countries come from a database on the server (DB-IP, CC BY 4.0), updated about monthly.</p>
       </div>
     </div>
   </div>
@@ -222,47 +202,45 @@
   <div class="wrap sheet">
     <div class="sheet-head">
       <h2>Mail</h2>
-      <p>The queue, and the account behind an outbound spam run.</p>
+      <p>The queue, the senders, and the mailboxes.</p>
     </div>
     <div class="rows">
       <div class="row">
         <h3>Mail queue</h3>
-        <p>A full view of the exim queue: who is sending, to whom, what the subject is,
-           and why a message is frozen. Search it, read a message, deliver what is stuck
-           and remove what should never have been accepted.</p>
-        <p>Deleting stuck queued mail is off on a new install. Mail &gt; Settings has the
-           switch and the age, from 24 hours to a year. A server that already had it on
-           keeps it on.</p>
+        <p>Exim or Postfix. Search, read, deliver, hold and remove messages.</p>
+        <p>Deleting stuck mail is off on a new install. Mail &gt; Settings has the switch.</p>
       </div>
       <div class="row">
         <h3>Spam monitor</h3>
-        <p>Watches outbound mail for the shape of a compromised account, such as a sudden
-           volume from one user or attachments that should not be there, and shows you
-           the account behind it. Finding that before your server's address is listed is
-           the difference between an afternoon and a fortnight.</p>
+        <p>Sending per account and hour. An alert when one source reaches 500 messages, by default.</p>
+      </div>
+      <div class="row">
+        <h3>Sending limits</h3>
+        <ul>
+          <li><strong>cPanel:</strong> you choose an hourly limit and ServerScrub sets it in WHM</li>
+          <li><strong>Postfix:</strong> mail over the hourly limit is held, never bounced or deleted</li>
+        </ul>
       </div>
       <div class="row">
         <h3>Mail Shield</h3>
-        <p>Checks mail attachments in Exim, with ClamAV. Off until you turn it on.</p>
+        <p>Checks attachments with ClamAV. Off until you turn it on.</p>
         <ul>
-          <li>Malware is refused. Phishing is flagged and delivered</li>
-          <li>Executables, scripts and shortcuts, including double names such as
-              <code>invoice.pdf.exe</code> and inside zips, are quarantined, for 30 days by default</li>
-          <li>Macro documents, password-protected archives, HTML attachments that build a
-              download, and ISO and other disk images are flagged and delivered, with a header
-              and a subject prefix</li>
-          <li>Each rule has its own action. An allow list exempts senders, domains or a file
-              hash from the rules, never from malware</li>
-          <li>Outbound: a mailbox that sends malware, phishing or a burst of bulk mail is
-              alerted and its further mail held until you release it. Mail sent by scripts
-              (PHP <code>mail()</code>) is held only for confirmed malware</li>
-          <li>If ClamAV is down or slow, mail is delivered unscanned and counted as such,
-              with one alert. Every Exim change is tested before it is used and rolled back if
-              it fails</li>
-          <li>Uninstall takes it out of Exim and keeps quarantined mail</li>
+          <li><strong>Malware</strong> is refused; phishing is flagged and delivered</li>
+          <li><strong>Executables and scripts,</strong> including <code>invoice.pdf.exe</code> and inside zips, are quarantined</li>
+          <li><strong>Macros, encrypted archives, disk images</strong> are flagged and delivered</li>
+          <li><strong>Outbound:</strong> a mailbox sending malware, phishing or a burst is held until you release it</li>
+          <li><strong>Fails open:</strong> if ClamAV is down, mail is delivered unscanned, with one alert</li>
         </ul>
-        <p>Note: Exim on cPanel only. On plain Linux, or with another mail server, it stays
-           off and the page says why</p>
+        <p>Note: on cPanel, with Exim.</p>
+      </div>
+      <div class="row">
+        <h3>Planted mailboxes</h3>
+        <p>Checks every 5 minutes which mailboxes exist and who signs in to new ones.</p>
+        <ul>
+          <li><strong>Critical:</strong> 10 or more mailboxes created on 5 or more accounts within 10 minutes</li>
+          <li><strong>High:</strong> a random-named new mailbox signing in from a new address</li>
+          <li><strong>Lock is yours:</strong> nothing is locked automatically; mail and password are kept</li>
+        </ul>
       </div>
     </div>
   </div>
@@ -277,36 +255,31 @@
     <div class="rows">
       <div class="row">
         <h3>PHP hardening</h3>
-        <p>Reviews the PHP configuration for the settings that turn a small bug into a
-           compromised server, such as dangerous functions left enabled or directory
-           traversal left open, and tells you what to change, with the reason for each.</p>
-        <p>It also says whether one site can read another's database password: whether
-           Apache follows links between accounts, and which <code>wp-config.php</code> files
-           another account can read. Advice only: nothing is changed. Checked daily, at most
-           5,000 sites and 60 seconds a check, the rest counted.</p>
-        <p>Note: without cPanel only the <code>wp-config.php</code> list applies. The link check
-           reads cPanel's Apache setting only, and no file mode is advised.</p>
+        <p>Flags risky PHP settings and says why each matters.</p>
+        <ul>
+          <li><strong>No PHP in uploads:</strong> one Apache include stops PHP in WordPress uploads and in folders with no PHP today</li>
+          <li><strong>Tested first:</strong> Apache's config test runs before use; a graceful restart, at most once a day automatically</li>
+          <li><strong>Preview:</strong> <code>serverscrub harden-php preview</code> shows what would be covered and writes nothing</li>
+          <li><strong>PHP-FPM pools:</strong> without cPanel, change a setting in one pool, tested first, with Undo</li>
+          <li><strong>Cross-account check:</strong> which sites can read another site's <code>wp-config.php</code>. Advice only</li>
+        </ul>
+      </div>
+      <div class="row">
+        <h3>Stop reinfection automatically</h3>
+        <p>On by default. Can quarantine certain web shells, repair WordPress core files and strip attacker locks from <code>.htaccess</code>.</p>
+        <ul>
+          <li><strong>Backup first:</strong> each change keeps a copy; an <code>.htaccess</code> clean can be undone</li>
+          <li><strong>Knows when to stop:</strong> after three repairs in a short time, a file is left alone and reported</li>
+          <li><strong>Never stops a process</strong> by itself</li>
+        </ul>
       </div>
       <div class="row">
         <h3>Real-time monitoring</h3>
-        <p>A lightweight daemon watching for files appearing and changing where they
-           should not, between scheduled scans. It pauses while a JetBackup or rsync job is
-           running.</p>
-      </div>
-      <div class="row">
-        <h3>Reinfection</h3>
-        <p>When an attacker's PHP lock is added to a site's own <code>.htaccess</code>, only the
-           lock is removed and every other line stays. The site is checked before and after,
-           and the file is put back if it answers worse. The cleaning can be undone.</p>
-        <p>An <code>.htaccess</code> cleaned three times in 30 days, or a WordPress core file repaired
-           three times in 24 hours, is left alone after that, with one critical alert. No process
-           is stopped automatically.</p>
-        <p>Note: only while "Stop reinfection automatically" is on</p>
+        <p>Watches for files appearing or changing between scans. Pauses while JetBackup or rsync runs.</p>
       </div>
       <div class="row">
         <h3>Log analyser</h3>
-        <p>Turns the logs you never read into the handful of facts worth knowing: what is
-           being attacked, from where, how often, and whether it is getting worse.</p>
+        <p>What is being attacked, from where, how often, and whether it is getting worse.</p>
       </div>
     </div>
   </div>
@@ -316,38 +289,38 @@
   <div class="wrap">
     <div class="plate sheet">
       <div>
-        <h2>A page for every cPanel user</h2>
-        <p>Appears in the Security section of cPanel for every account on the server.
-           cPanel servers only.</p>
+        <h2>A page for every customer</h2>
+        <p>In cPanel's Security section, or a site-owner login on a plain Linux server.</p>
       </div>
       <ul class="included">
-        <li><span class="led"></span>Each customer sees the findings for their account and nothing else, enforced by file ownership rather than a filter someone has to remember</li>
-        <li><span class="led"></span>They can scan their own account, with limits you control, so they stop emailing you to ask</li>
-        <li><span class="led"></span>The page reaches no server-wide data at all. It cannot.</li>
+        <li><span class="led"></span>Each customer sees their own findings and nothing else</li>
+        <li><span class="led"></span>They can scan their own account, rate-limited</li>
+        <li><span class="led"></span>On cPanel, enforced by file ownership, not a filter</li>
+        <li><span class="led"></span>Without cPanel, you create each owner's login in Settings</li>
       </ul>
     </div>
   </div>
 </section>
 
-<section class="section">
+<section class="section" id="without-cpanel">
   <div class="wrap sheet">
     <div class="sheet-head">
       <h2>Without cPanel</h2>
-      <p>What runs on a plain Linux server, and what does not.</p>
-      <p>Supported Linux OS: AlmaLinux 8 and 9, Rocky Linux 8 and 9, Debian 12 and 13, Ubuntu 22.04 and 24.04.</p>
+      <p>What runs on a plain Linux server.</p>
+      <p>AlmaLinux 8 and 9, Rocky Linux 8 and 9, Debian 12 and 13, Ubuntu 22.04 and 24.04.</p>
     </div>
     <div class="rows two">
       <div class="row">
-        <h3>Malware scan, Quarantine button, real-time monitor</h3>
-        <p>Yes. /home and /var/www on a new install</p>
+        <h3>Malware scan, quarantine, real-time monitor</h3>
+        <p>Yes. <code>/home</code>, <code>/var/www</code> and every site folder found</p>
       </div>
       <div class="row">
         <h3>Rootkit scan, file integrity</h3>
         <p>Yes</p>
       </div>
       <div class="row">
-        <h3>CMS guard (WordPress, Joomla and Drupal core versions), WordPress checks</h3>
-        <p>Yes, for sites in /home/*/public_html, /var/www/html and /var/www/*/html</p>
+        <h3>CMS Guard, WordPress checks</h3>
+        <p>Yes, for sites found in the Apache or nginx configuration</p>
       </div>
       <div class="row">
         <h3>Firewall</h3>
@@ -355,35 +328,39 @@
       </div>
       <div class="row">
         <h3>Brute force protection</h3>
-        <p>SSH, mail (Dovecot, Postfix, Exim) and FTP (pure-ftpd, vsftpd, proFTPD), from their log files or, where there is none, from the systemd journal. A source with neither is shown as not watched, and nothing is blocked from it</p>
+        <p>SSH, mail, FTP, its own panel, Webmin, Virtualmin, HestiaCP, VestaCP, ISPConfig and phpMyAdmin. aaPanel and CyberPanel: listed as "not watched"</p>
+      </div>
+      <div class="row">
+        <h3>Bot Shield, flood detection, web-shell senders</h3>
+        <p>Yes, from each site's own log: up to 2,000 logs and 50 MB a run. A log a website can write is not read</p>
       </div>
       <div class="row">
         <h3>Web application firewall</h3>
-        <p>Needs Apache (see above)</p>
+        <p>Yes, with Apache or nginx</p>
       </div>
       <div class="row">
-        <h3>Bot shield</h3>
-        <p>Reads Apache's log in /var/log/httpd or /var/log/apache2, or Nginx's in /var/log/nginx. With no readable log the panel shows "No log" and says bots are not watched</p>
+        <h3>Mail queue, spam monitor, planted mailboxes</h3>
+        <p>Yes, with Exim or Postfix; mailboxes with Dovecot and Postfix</p>
       </div>
       <div class="row">
-        <h3>Mail queue, spam monitor</h3>
-        <p>Needs Exim</p>
+        <h3>Sending limits</h3>
+        <p>Yes, on Postfix</p>
       </div>
       <div class="row">
-        <h3>WHM plugin, page for each cPanel user</h3>
-        <p>No: cPanel only</p>
+        <h3>PHP settings</h3>
+        <p>Yes, per PHP-FPM pool</p>
       </div>
       <div class="row">
-        <h3>Flood and scanner detection from per-site logs</h3>
-        <p>No: cPanel only</p>
+        <h3>A page for each site owner</h3>
+        <p>Yes, a site-owner login. On for new installs, off after an update</p>
       </div>
       <div class="row">
-        <h3>Sending limit per account, PHP settings per account</h3>
-        <p>No: cPanel only</p>
+        <h3>WordPress administrator watch</h3>
+        <p>Not yet tested without cPanel</p>
       </div>
       <div class="row">
-        <h3>Control panel login protection</h3>
-        <p>No: there is no cPanel or WHM login to protect</p>
+        <h3>WHM plugin</h3>
+        <p>No: its own panel instead</p>
       </div>
     </div>
   </div>
@@ -407,19 +384,23 @@
       <div class="foot-brand">
         <img src="/assets/img/logo.svg?v=f397e2a1" alt="ServerScrub" width="228" height="40">
         <p>Server security for cPanel and plain Linux. One agent, one licence per server.</p>
+        <p>Support by email, in English, on Eastern (Canada) time.</p>
+        <p>2454 Sutton Drive, Burlington, ON L7L 7A9, Canada</p>
       </div>
       <nav aria-label="Product">
         <p class="foot-h">Product</p>
         <a href="/features.html">Features</a>
         <a href="/pricing.html">Pricing</a>
-        <a href="/install.html">Installation</a>
+        <a href="/install.html">Install</a>
         <a href="/replacing-cxs-and-osm.html">Replacing cxs and OSM</a>
+        <a href="/compare.html">Compare</a>
         <a href="/status.html">Release status</a>
       </nav>
       <nav aria-label="Account">
         <p class="foot-h">Get started</p>
         <a href="https://clientarea.lagoonspace.net/cart.php?a=add&amp;pid=29">Order now</a>
         <a href="https://clientarea.lagoonspace.net/">Client area</a>
+        <a href="mailto:sales@serverscrub.com">sales@serverscrub.com</a>
       </nav>
     </div>
     <p class="foot-bot">&copy; 2026 ServerScrub. All rights reserved.</p>

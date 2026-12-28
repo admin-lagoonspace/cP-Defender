@@ -61,7 +61,7 @@ HT_KEEP_BACKUPS=5
 # and a status page that is not live is worse than none at all.
 # website/check-site.py parses these two arrays and fails when a page
 # references a local file that is not listed, so the two cannot drift.
-PAGES=(index.html features.html pricing.html install.html status.html replacing-cxs-and-osm.html)
+PAGES=(index.html features.html pricing.html install.html status.html replacing-cxs-and-osm.html compare.html)
 # One per line, and that formatting is load-bearing. This used to be a
 # single line with an escaped newline sequence in the middle, which bash
 # does NOT treat as a line break inside an array literal: it became a
@@ -82,6 +82,18 @@ ASSETS=(
   assets/img/favicon.png
   assets/img/icon-180.png
   assets/img/mark-64.png
+  assets/img/how-it-works.svg
+  assets/img/works-on.svg
+  assets/img/one-licence.svg
+  assets/img/cxs-osm-map.svg
+  assets/img/app/01-dashboard.png
+  assets/img/app/02-scanner.png
+  assets/img/app/03-quarantine.png
+  assets/img/app/04-firewall.png
+  assets/img/app/05-waf-events.png
+  assets/img/app/06-bot-shield.png
+  assets/img/app/07-spam-monitor.png
+  assets/img/app/08-security-events.png
   favicon.ico
   robots.txt
   sitemap.xml
@@ -327,7 +339,7 @@ ok "Staged $(( ${#PAGES[@]} + ${#ASSETS[@]} + ${#STAGE_ONLY[@]} )) file(s), all 
 
 # ── Publish ───────────────────────────────────────────────────────────────────
 info "Publishing to ${DOCROOT}…"
-mkdir -p "${DOCROOT}/assets/css" "${DOCROOT}/assets/img" "${CODE_DIR}"
+mkdir -p "${DOCROOT}/assets/css" "${DOCROOT}/assets/img" "${DOCROOT}/assets/img/app" "${CODE_DIR}"
 
 for f in "${PAGES[@]}" "${ASSETS[@]}"; do
   install -m 644 -o "$CP_USER" -g "$CP_USER" "${STAGE}/${f}" "${DOCROOT}/${f}"
@@ -341,7 +353,7 @@ done
 for f in "${PAGES[@]}" "${ASSETS[@]}"; do
   chown "${CP_USER}:${CP_USER}" "${DOCROOT}/${f}"
 done
-chown "${CP_USER}:${CP_USER}" "${DOCROOT}/assets" "${DOCROOT}/assets/css" "${DOCROOT}/assets/img"
+chown "${CP_USER}:${CP_USER}" "${DOCROOT}/assets" "${DOCROOT}/assets/css" "${DOCROOT}/assets/img" "${DOCROOT}/assets/img/app"
 find "${DOCROOT}/assets" -type d -exec chmod 755 {} + 2>/dev/null || true
 ok "Site published"
 

@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ServerScrub — Server security for cPanel and plain Linux</title>
-<meta name="description" content="Malware scanning, firewall and WAF for cPanel servers and for plain AlmaLinux, Rocky, Debian and Ubuntu servers. $10 CAD per server a month.">
+<meta name="description" content="Malware scanning, firewall, WAF, brute force and bot protection for cPanel and plain Linux servers. One licence per server, $10 CAD a month.">
 <link rel="canonical" href="https://www.serverscrub.com/">
 <link rel="icon" href="/assets/img/favicon.svg?v=10314ba8" type="image/svg+xml">
 <link rel="icon" href="/assets/img/favicon.png?v=3f7d35d7" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/assets/img/icon-180.png?v=82c970e7">
-<link rel="stylesheet" href="/assets/css/site.css?v=781072c2">
+<link rel="stylesheet" href="/assets/css/site.css?v=d2627043">
 <meta property="og:title" content="ServerScrub — Server security for cPanel and plain Linux">
-<meta property="og:description" content="Malware scanning, firewall and WAF for cPanel servers and for plain AlmaLinux, Rocky, Debian and Ubuntu servers. $10 CAD per server a month.">
+<meta property="og:description" content="Malware scanning, firewall, WAF, brute force and bot protection for cPanel and plain Linux servers. One licence per server, $10 CAD a month.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://www.serverscrub.com/">
 </head>
@@ -25,6 +25,7 @@
       <a href="/features.html">Features</a>
       <a href="/pricing.html">Pricing</a>
       <a href="/install.html">Install</a>
+      <a href="/compare.html">Compare</a>
       <a class="btn btn-signal" href="https://clientarea.lagoonspace.net/cart.php?a=add&amp;pid=29">Order now</a>
     </nav>
   </div>
@@ -39,28 +40,25 @@
       <div>
         <h1>Security for the whole server, not one site at a time.</h1>
         <p class="lede">
-          ServerScrub scans the server's files for malware, blocks the addresses
-          attacking it, and tells you which sites run a WordPress, Joomla or Drupal
-          core older than the minimum you set.
-          On a cPanel server it lives in WHM, with a view for each cPanel user. On a
-          Linux server without cPanel it has its own panel, reached over SSH.
+          Finds malware, blocks the addresses attacking the server, and flags outdated
+          WordPress, Joomla and Drupal sites. On cPanel it lives in WHM. Without cPanel,
+          in its own panel.
         </p>
         <div class="cta-row">
           <a class="btn btn-signal btn-lg" href="https://clientarea.lagoonspace.net/cart.php?a=add&amp;pid=29">Order now, $10 CAD a month</a>
           <a class="btn btn-line btn-lg" href="/features.html">See everything it does</a>
         </div>
-        <p class="fine">Try it before you order: a first install runs for 14 days without a licence
-          key. Priced per server, not per account.</p>
+        <p class="fine">14-day trial on a first install, no licence key needed. Priced per
+          server, not per account.</p>
       </div>
       <div>
       <div class="vent" aria-label="The four paths it watches">
         <div class="chan"><span class="led"></span><span>Files<small>malware, rootkits, integrity</small></span></div>
-        <div class="chan"><span class="led"></span><span>Logins<small>SSH, FTP, mail, panel</small></span></div>
-        <div class="chan"><span class="led"></span><span>Requests<small>WAF, bots, floods</small></span></div>
-        <div class="chan"><span class="led"></span><span>Mail<small>queue, outbound spam</small></span></div>
+        <div class="chan"><span class="led"></span><span>Logins<small>SSH, FTP, mail, panels</small></span></div>
+        <div class="chan"><span class="led"></span><span>Requests<small>WAF, bots, floods, web shells</small></span></div>
+        <div class="chan"><span class="led"></span><span>Mail<small>queue, outbound spam, mailboxes</small></span></div>
       </div>
-      <p class="fine">Runs on cPanel &amp; WHM, and without cPanel on AlmaLinux 8
-        and 9, Rocky Linux 8 and 9, Debian 12 and 13, and Ubuntu 22.04 and 24.04.</p>
+      <p class="fine">cPanel &amp; WHM, or plain AlmaLinux, Rocky Linux, Debian and Ubuntu.</p>
       </div>
       <div class="label-strip">
         <span>Install, as root</span>
@@ -73,56 +71,127 @@
 <section class="section">
   <div class="wrap sheet">
     <div class="sheet-head">
+      <h2>How it works</h2>
+      <p>Four steps, on a schedule and in real time.</p>
+    </div>
+    <div>
+      <img src="/assets/img/how-it-works.svg?v=2c0b0250" alt="Scan, then quarantine, then block, then report" width="1040" height="236">
+      <p class="fine">By default it quarantines only certain web shells and attack files on
+        its own. Other findings wait for you, unless you turn auto-quarantine on.
+        <a href="/features.html#defaults">Three more defaults arrived in 4.43.0</a>.</p>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap sheet">
+    <div class="sheet-head">
       <h2>One agent. Every layer.</h2>
-      <p>Most hosts run a malware scanner and hope. ServerScrub covers the paths an
-         attacker actually uses, which are files, logins, requests and mail. It
-         blocks attacking addresses. By default it also quarantines certain web shells and
-         other suspicious files on its own; auto-quarantine for all other detections is off
-         until you switch it on.</p>
+      <p>Files, logins, requests and mail, under one licence.</p>
       <p><a href="/features.html">Every module, in detail</a></p>
     </div>
     <div class="rows two">
       <div class="row">
         <h3>Malware scanning</h3>
-        <p>ClamAV where it is installed, plus signature and heuristic detection. Without
-           cPanel on AlmaLinux and Rocky, ClamAV comes from EPEL, so with <code>--no-epel</code>
-           the built-in engines work alone. On cPanel it covers the
-           accounts under /home by default. A new install without cPanel scans /home and
-           /var/www, whichever exist. A Quarantine button moves a file aside.</p>
+        <p>ClamAV plus our own signature and heuristic rules. A daily scan and a real-time monitor.</p>
       </div>
       <div class="row">
         <h3>A firewall that integrates</h3>
-        <p>Works with the CSF you already run rather than fighting it. On a cPanel server
-           without CSF, the installer adds cPanel's <code>cpanel-csf</code> in TESTING
-           mode, where blocks are not enforced, for you to review and switch live. With
-           <code>--no-csf</code> it manages nftables, firewalld or iptables itself.
-           Without cPanel it uses CSF if you already run it, and never installs it;
-           otherwise firewalld, nftables or iptables. With nftables and iptables its
-           rules sit in a table or chain named for ServerScrub; with firewalld, in an
-           ipset of its own.</p>
+        <p>Uses the CSF you already run. Otherwise firewalld, nftables or iptables.</p>
       </div>
       <div class="row">
         <h3>Brute force and bots</h3>
-        <p>Watches authentication and web logs, blocks repeat offenders on an
-           escalating ladder, and never blocks a verified search engine crawler.</p>
+        <p>Repeat offenders get longer blocks. Verified search engine crawlers are never blocked.</p>
+      </div>
+      <div class="row">
+        <h3>Web-shell senders blocked</h3>
+        <p>Addresses that post to a planted web shell are blocked for 24 hours. On for new installs.</p>
       </div>
       <div class="row">
         <h3>Mail and spam control</h3>
-        <p>Reads the exim queue, shows who is sending what, and surfaces the account
-           behind an outbound spam run before your IP gets listed. Mail Shield checks
-           attachments with ClamAV and holds a mailbox that sends malware. Note: Exim on
-           cPanel only.</p>
+        <p>Exim or Postfix queue, outbound spam per account, and alerts on planted mailboxes.</p>
       </div>
       <div class="row">
-        <h3>Outdated CMS detection</h3>
-        <p>Finds every WordPress, Joomla and Drupal install on the server and tells you
-           which versions are behind, the warning that prevents the next infection.</p>
+        <h3>Outdated software</h3>
+        <p>Old WordPress, Joomla and Drupal cores, plus WordPress plugins and themes. Report only.</p>
       </div>
       <div class="row">
-        <h3>A page for every customer (cPanel)</h3>
-        <p>Each cPanel user gets their own findings in cPanel's Security section, and can
-           scan their own account without seeing anything that belongs to anyone else.</p>
+        <h3>Web application firewall</h3>
+        <p>ModSecurity with the OWASP rules, on Apache or nginx. Starts in "Watching only": the OWASP rules log, and a few of our critical rules block.</p>
       </div>
+      <div class="row">
+        <h3>A page for every customer</h3>
+        <p>Each cPanel user sees only their own findings. Without cPanel, so does each site owner you give a login.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="screenshots">
+  <div class="wrap sheet">
+    <div class="sheet-head">
+      <h2>What the panel looks like</h2>
+      <p>The same panel in WHM and on plain Linux.</p>
+      <p><a href="/features.html">Every module, in detail</a></p>
+    </div>
+    <div>
+      <div class="shots">
+        <figure>
+          <img src="/assets/img/app/01-dashboard.png?v=090dbc72" width="1440" height="828" loading="lazy"
+               alt="Security dashboard: six protection layers, all OK; files scanned, open threats, firewall blocks and WAF events">
+          <figcaption><strong>Dashboard</strong>One page checks six layers: monitor, WAF, firewall, definitions, scan, mail.</figcaption>
+        </figure>
+        <figure>
+          <img src="/assets/img/app/02-scanner.png?v=09ea03bb" width="1440" height="900" loading="lazy"
+               alt="Malware scanner: a list of detections with file path, account, signature name and status">
+          <figcaption><strong>Malware scanner</strong>ClamAV plus our own rules. Daily scan of /home by default.</figcaption>
+        </figure>
+        <figure>
+          <img src="/assets/img/app/03-quarantine.png?v=4e204ef4" width="1440" height="900" loading="lazy"
+               alt="Scanner filtered to quarantined files, each with the date it was moved">
+          <figcaption><strong>Quarantine</strong>Quarantine moves a file aside. Auto-quarantine is off by default; certain web shells can be quarantined automatically.</figcaption>
+        </figure>
+        <figure>
+          <img src="/assets/img/app/04-firewall.png?v=85ec33cf" width="1440" height="900" loading="lazy"
+               alt="Firewall page: rules, blocked addresses with the reason for each block">
+          <figcaption><strong>Firewall</strong>If you run CSF, blocks go through it, as csf.deny entries.</figcaption>
+        </figure>
+        <figure>
+          <img src="/assets/img/app/05-waf-events.png?v=25eeb048" width="1440" height="900" loading="lazy"
+               alt="WAF events: rule ID, message, address, URI and action for each request, beside the OWASP CRS rule categories">
+          <figcaption><strong>Web application firewall</strong>ModSecurity with OWASP CRS. Starts in Watching only; blocking is your switch.</figcaption>
+        </figure>
+        <figure>
+          <img src="/assets/img/app/06-bot-shield.png?v=d185b374" width="1440" height="900" loading="lazy"
+               alt="Bot Shield: flood and scanner detection settings and a list of blocked scanners">
+          <figcaption><strong>Bot Shield</strong>Reads each site's log for scanners, floods and secret-file hunting.</figcaption>
+        </figure>
+        <figure>
+          <img src="/assets/img/app/07-spam-monitor.png?v=1acfca24" width="1440" height="900" loading="lazy"
+               alt="Spam monitor: queue, frozen messages, findings and the hourly rate limit">
+          <figcaption><strong>Spam monitor</strong>Exim log, per account. Alerts at 500 messages an hour by default.</figcaption>
+        </figure>
+        <figure>
+          <img src="/assets/img/app/08-security-events.png?v=8760c3d3" width="1396" height="900" loading="lazy"
+               alt="Security events: one log of blocks and findings from every module">
+          <figcaption><strong>Security events</strong>Every module's findings and blocks in one event log.</figcaption>
+        </figure>
+      </div>
+      <p class="fine">Demo server, test data. Screenshots from a test server running 4.43.0 with made-up accounts and
+        documentation-range addresses. The "malware" is the EICAR test file and a test signature.</p>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap sheet">
+    <div class="sheet-head">
+      <h2>Runs on cPanel and plain Linux</h2>
+      <p>Same price, trial and licence on both.</p>
+      <p><a href="/features.html#without-cpanel">What changes without cPanel</a></p>
+    </div>
+    <div>
+      <img src="/assets/img/works-on.svg?v=b77ba338" alt="cPanel and WHM on AlmaLinux, Rocky Linux or CloudLinux; plain Linux on AlmaLinux 8 and 9, Rocky Linux 8 and 9, Debian 12 and 13, Ubuntu 22.04 and 24.04" width="1040" height="330">
     </div>
   </div>
 </section>
@@ -130,16 +199,15 @@
 <section class="section band">
   <div class="wrap sheet">
     <div class="sheet-head">
-      <h2>One command to install, on either kind of server</h2>
-      <p>Run it as root. On a cPanel server it registers itself in WHM and in every
-         cPanel account. Without cPanel it installs its own panel, which answers on
-         the server only and is reached through an SSH tunnel.</p>
+      <h2>One command to install</h2>
+      <p>The same command on either kind of server. Run it as root.</p>
     </div>
     <div class="cmd-wrap">
 <pre class="cmd"><code><span class="c"># as root, on a cPanel or plain Linux server</span>
 bash &lt;(curl -fsSL https://serverscrub.com/releases/get.sh)</code></pre>
-      <p class="fine">Updates in place with <code>update.sh</code>. Your database, settings and
-        quarantine are preserved across every upgrade. <a href="/install.html">Installation guide</a></p>
+      <p class="fine">On cPanel it registers in WHM and every cPanel account. Without cPanel
+        it installs its own panel, reached through an SSH tunnel. Updates keep your
+        database, settings and quarantine. <a href="/install.html">Installation guide</a></p>
     </div>
   </div>
 </section>
@@ -162,19 +230,23 @@ bash &lt;(curl -fsSL https://serverscrub.com/releases/get.sh)</code></pre>
       <div class="foot-brand">
         <img src="/assets/img/logo.svg?v=f397e2a1" alt="ServerScrub" width="228" height="40">
         <p>Server security for cPanel and plain Linux. One agent, one licence per server.</p>
+        <p>Support by email, in English, on Eastern (Canada) time.</p>
+        <p>2454 Sutton Drive, Burlington, ON L7L 7A9, Canada</p>
       </div>
       <nav aria-label="Product">
         <p class="foot-h">Product</p>
         <a href="/features.html">Features</a>
         <a href="/pricing.html">Pricing</a>
-        <a href="/install.html">Installation</a>
+        <a href="/install.html">Install</a>
         <a href="/replacing-cxs-and-osm.html">Replacing cxs and OSM</a>
+        <a href="/compare.html">Compare</a>
         <a href="/status.html">Release status</a>
       </nav>
       <nav aria-label="Account">
         <p class="foot-h">Get started</p>
         <a href="https://clientarea.lagoonspace.net/cart.php?a=add&amp;pid=29">Order now</a>
         <a href="https://clientarea.lagoonspace.net/">Client area</a>
+        <a href="mailto:sales@serverscrub.com">sales@serverscrub.com</a>
       </nav>
     </div>
     <p class="foot-bot">&copy; 2026 ServerScrub. All rights reserved.</p>

@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 330" width="1040" height="330" role="img" aria-labelledby="t d">
+<title id="t">What replaces what after ConfigServer</title>
+<desc id="d">cxs, account malware scanning, is replaced by the ServerScrub malware scan and real-time monitor. OSM, outgoing mail watching, is replaced by the ServerScrub spam monitor and Mail Shield. CSF stays: cPanel maintains it and ServerScrub uses it.</desc>
+<g font-family="system-ui, 'Segoe UI', Roboto, Arial, sans-serif">
+  <g font-family="Bahnschrift, 'DIN Alternate', 'Roboto Condensed', 'Arial Narrow', sans-serif" font-size="18" font-weight="600" fill="#4c4673" letter-spacing=".5">
+    <text x="0" y="20">UNDER CONFIGSERVER</text>
+    <text x="520" y="20">NOW</text>
+  </g>
+  <!-- row 1 -->
+  <rect x="0" y="36" width="420" height="80" rx="8" fill="#e4e1fa"/>
+  <rect x="0" y="36" width="6" height="80" rx="3" fill="#16103f"/>
+  <text x="26" y="70" font-family="Bahnschrift, 'DIN Alternate', 'Roboto Condensed', 'Arial Narrow', sans-serif" font-size="26" font-weight="600" fill="#16103f">cxs</text>
+  <text x="26" y="98" font-size="16" fill="#4c4673">Malware in account files</text>
+  <path d="M436 76h56m-12-12 12 12-12 12" fill="none" stroke="#3a1fd1" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="520" y="36" width="520" height="80" rx="10" fill="#16103f"/>
+  <circle cx="546" cy="64" r="6" fill="#b9adff"/>
+  <text x="564" y="72" font-family="Bahnschrift, 'DIN Alternate', 'Roboto Condensed', 'Arial Narrow', sans-serif" font-size="24" font-weight="600" fill="#f2f1ff">Malware scan + real-time monitor</text>
+  <text x="564" y="98" font-size="16" fill="#b9b3dd">Daily scan, Quarantine button, customer reports</text>
+  <!-- row 2 -->
+  <rect x="0" y="136" width="420" height="80" rx="8" fill="#e4e1fa"/>
+  <rect x="0" y="136" width="6" height="80" rx="3" fill="#16103f"/>
+  <text x="26" y="170" font-family="Bahnschrift, 'DIN Alternate', 'Roboto Condensed', 'Arial Narrow', sans-serif" font-size="26" font-weight="600" fill="#16103f">OSM</text>
+  <text x="26" y="198" font-size="16" fill="#4c4673">Outgoing mail and spam</text>
+  <path d="M436 176h56m-12-12 12 12-12 12" fill="none" stroke="#3a1fd1" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="520" y="136" width="520" height="80" rx="10" fill="#16103f"/>
+  <circle cx="546" cy="164" r="6" fill="#b9adff"/>
+  <text x="564" y="172" font-family="Bahnschrift, 'DIN Alternate', 'Roboto Condensed', 'Arial Narrow', sans-serif" font-size="24" font-weight="600" fill="#f2f1ff">Spam monitor + Mail Shield</text>
+  <text x="564" y="198" font-size="16" fill="#b9b3dd">Sending per account, attachment checks</text>
+  <!-- row 3 -->
+  <rect x="0" y="236" width="420" height="80" rx="8" fill="#e4e1fa"/>
+  <rect x="0" y="236" width="6" height="80" rx="3" fill="#16103f"/>
+  <text x="26" y="270" font-family="Bahnschrift, 'DIN Alternate', 'Roboto Condensed', 'Arial Narrow', sans-serif" font-size="26" font-weight="600" fill="#16103f">CSF</text>
+  <text x="26" y="298" font-size="16" fill="#4c4673">Firewall and login failure daemon</text>
+  <path d="M436 276h56m-12-12 12 12-12 12" fill="none" stroke="#3a1fd1" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="520" y="236" width="520" height="80" rx="10" fill="#16103f"/>
+  <circle cx="546" cy="264" r="6" fill="#b9adff"/>
+  <text x="564" y="272" font-family="Bahnschrift, 'DIN Alternate', 'Roboto Condensed', 'Arial Narrow', sans-serif" font-size="24" font-weight="600" fill="#f2f1ff">Keep it</text>
+  <text x="564" y="298" font-size="16" fill="#b9b3dd">cPanel maintains it. ServerScrub uses it.</text>
+</g>
+</svg>

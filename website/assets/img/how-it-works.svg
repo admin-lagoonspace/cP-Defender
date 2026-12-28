@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 236" width="1040" height="236" role="img" aria-labelledby="t d">
+<title id="t">How ServerScrub works</title>
+<desc id="d">Four steps: scan files, logins, web requests and mail; quarantine a suspect file by moving it aside; block attacking addresses through your firewall; report in the panel, the customer page and a daily email.</desc>
+<defs>
+  <pattern id="vent" width="11" height="11" patternUnits="userSpaceOnUse">
+    <circle cx="5.5" cy="5.5" r="2.2" fill="#2c2463"/>
+  </pattern>
+</defs>
+<g font-family="Bahnschrift, 'DIN Alternate', 'Roboto Condensed', 'Arial Narrow', sans-serif">
+  <!-- card 1 -->
+  <g transform="translate(0 0)">
+    <rect width="236" height="236" rx="14" fill="#16103f"/>
+    <circle cx="14" cy="14" r="4" fill="#3d3480"/><circle cx="222" cy="14" r="4" fill="#3d3480"/>
+    <circle cx="30" cy="46" r="6" fill="#b9adff"/>
+    <text x="46" y="52" font-size="16" fill="#b9adff" letter-spacing="1">01</text>
+    <text x="24" y="104" font-size="34" font-weight="600" fill="#f2f1ff">Scan</text>
+    <text font-family="system-ui, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" fill="#b9b3dd"><tspan x="24" y="138">Files, logins,</tspan><tspan x="24" y="160">web requests, mail</tspan></text>
+    <rect x="16" y="196" width="204" height="22" rx="4" fill="url(#vent)"/>
+  </g>
+  <!-- arrow -->
+  <path d="M244 118h24m-9-10 10 10-10 10" fill="none" stroke="#3a1fd1" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- card 2 -->
+  <g transform="translate(268 0)">
+    <rect width="236" height="236" rx="14" fill="#16103f"/>
+    <circle cx="14" cy="14" r="4" fill="#3d3480"/><circle cx="222" cy="14" r="4" fill="#3d3480"/>
+    <circle cx="30" cy="46" r="6" fill="#b9adff"/>
+    <text x="46" y="52" font-size="16" fill="#b9adff" letter-spacing="1">02</text>
+    <text x="24" y="104" font-size="34" font-weight="600" fill="#f2f1ff">Quarantine</text>
+    <text font-family="system-ui, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" fill="#b9b3dd"><tspan x="24" y="138">Moves a suspect file</tspan><tspan x="24" y="160">aside, out of the site</tspan></text>
+    <rect x="16" y="196" width="204" height="22" rx="4" fill="url(#vent)"/>
+  </g>
+  <path d="M512 118h24m-9-10 10 10-10 10" fill="none" stroke="#3a1fd1" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- card 3 -->
+  <g transform="translate(536 0)">
+    <rect width="236" height="236" rx="14" fill="#16103f"/>
+    <circle cx="14" cy="14" r="4" fill="#3d3480"/><circle cx="222" cy="14" r="4" fill="#3d3480"/>
+    <circle cx="30" cy="46" r="6" fill="#b9adff"/>
+    <text x="46" y="52" font-size="16" fill="#b9adff" letter-spacing="1">03</text>
+    <text x="24" y="104" font-size="34" font-weight="600" fill="#f2f1ff">Block</text>
+    <text font-family="system-ui, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" fill="#b9b3dd"><tspan x="24" y="138">Attacking addresses,</tspan><tspan x="24" y="160">through your firewall</tspan></text>
+    <rect x="16" y="196" width="204" height="22" rx="4" fill="url(#vent)"/>
+  </g>
+  <path d="M780 118h24m-9-10 10 10-10 10" fill="none" stroke="#3a1fd1" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- card 4 -->
+  <g transform="translate(804 0)">
+    <rect width="236" height="236" rx="14" fill="#16103f"/>
+    <circle cx="14" cy="14" r="4" fill="#3d3480"/><circle cx="222" cy="14" r="4" fill="#3d3480"/>
+    <circle cx="30" cy="46" r="6" fill="#b9adff"/>
+    <text x="46" y="52" font-size="16" fill="#b9adff" letter-spacing="1">04</text>
+    <text x="24" y="104" font-size="34" font-weight="600" fill="#f2f1ff">Report</text>
+    <text font-family="system-ui, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" fill="#b9b3dd"><tspan x="24" y="138">Panel, customer page,</tspan><tspan x="24" y="160">daily email</tspan></text>
+    <rect x="16" y="196" width="204" height="22" rx="4" fill="url(#vent)"/>
+  </g>
+</g>
+</svg>
