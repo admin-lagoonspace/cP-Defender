@@ -425,3 +425,4 @@ ul.rows { list-style: none; margin: 0; padding: 0; }
 .cmp tbody th { font-weight: 600; min-width: 12ch; }
 .cmp .us { font-weight: 600; color: var(--ink); background: var(--plate); }
 .cmp tbody th, .cmp thead th:first-child { position: sticky; left: 0; background: var(--alu); }
+.shots + .fine { margin-top: var(--s6); }
