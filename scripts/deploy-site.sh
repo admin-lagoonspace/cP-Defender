@@ -86,6 +86,8 @@ ASSETS=(
   assets/img/works-on.svg
   assets/img/one-licence.svg
   assets/img/cxs-osm-map.svg
+  assets/img/cxs-osm-map-narrow.svg
+  assets/img/one-licence-narrow.svg
   assets/img/app/01-dashboard.png
   assets/img/app/02-scanner.png
   assets/img/app/03-quarantine.png

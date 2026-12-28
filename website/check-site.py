@@ -83,6 +83,15 @@ class Checker(HTMLParser):
                 self.srcs.append(v)
                 if re.match(r"^(https?:)?//", v, re.I):
                     self.external.append("<%s> %s" % (tag, v))
+        # <picture><source srcset> carries files too (the narrow diagrams);
+        # they need the same version, manifest and same-host checks.
+        if tag in ("img", "source") and d.get("srcset"):
+            for part in d["srcset"].split(","):
+                v = part.strip().split(" ")[0]
+                if v:
+                    self.srcs.append(v)
+                    if re.match(r"^(https?:)?//", v, re.I):
+                        self.external.append("<%s> %s" % (tag, v))
         if tag == "meta" and d.get("property") == "og:url":
             self.og_url = d.get("content")
         if tag == "a" and d.get("href"):

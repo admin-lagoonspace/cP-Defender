@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 830" width="360" height="830" role="img" aria-labelledby="t d">
+<title id="t">What replaces what after ConfigServer</title>
+<desc id="d">cxs, account malware scanning, is replaced by the ServerScrub malware scan and real-time monitor. OSM, outgoing mail watching, is replaced by the ServerScrub spam monitor and Mail Shield. CSF stays: cPanel maintains it and ServerScrub uses it.</desc>
+<g font-family="system-ui, 'Segoe UI', Roboto, Arial, sans-serif">
+  <!-- legend -->
+  <rect x="0" y="7" width="14" height="14" rx="3" fill="#e4e1fa" stroke="#16103f" stroke-width="1.5"/>
+  <rect x="222" y="7" width="14" height="14" rx="3" fill="#16103f"/>
+  <g font-family="Bahnschrift, 'DIN Alternate', 'Roboto Condensed', 'Arial Narrow', sans-serif" font-size="16" font-weight="600" fill="#4c4673" letter-spacing=".5">
+    <text x="22" y="20">UNDER CONFIGSERVER</text>
+    <text x="244" y="20">NOW</text>
+  </g>
+  <g font-family="Bahnschrift, 'DIN Alternate', 'Roboto Condensed', 'Arial Narrow', sans-serif" font-weight="600">
+  <!-- row 1 -->
+  <rect x="0" y="40" width="360" height="76" rx="8" fill="#e4e1fa"/>
+  <rect x="0" y="40" width="6" height="76" rx="3" fill="#16103f"/>
+  <text x="22" y="72" font-size="24" fill="#16103f">cxs</text>
+  <text x="22" y="100" font-family="system-ui, 'Segoe UI', Roboto, Arial, sans-serif" font-weight="400" font-size="16" fill="#4c4673">Malware in account files</text>
+  <path d="M180 126v30m-12-12 12 12 12-12" fill="none" stroke="#3a1fd1" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="0" y="166" width="360" height="126" rx="10" fill="#16103f"/>
+  <circle cx="24" cy="192" r="6" fill="#b9adff"/>
+  <text x="42" y="200" font-size="22" fill="#f2f1ff">Malware scan +</text>
+  <text x="42" y="226" font-size="22" fill="#f2f1ff">real-time monitor</text>
+  <text x="42" y="254" font-family="system-ui, 'Segoe UI', Roboto, Arial, sans-serif" font-weight="400" font-size="16" fill="#b9b3dd">Daily scan, Quarantine button,</text>
+  <text x="42" y="276" font-family="system-ui, 'Segoe UI', Roboto, Arial, sans-serif" font-weight="400" font-size="16" fill="#b9b3dd">customer reports</text>
+  <!-- row 2 -->
+  <rect x="0" y="320" width="360" height="76" rx="8" fill="#e4e1fa"/>
+  <rect x="0" y="320" width="6" height="76" rx="3" fill="#16103f"/>
+  <text x="22" y="352" font-size="24" fill="#16103f">OSM</text>
+  <text x="22" y="380" font-family="system-ui, 'Segoe UI', Roboto, Arial, sans-serif" font-weight="400" font-size="16" fill="#4c4673">Outgoing mail and spam</text>
+  <path d="M180 406v30m-12-12 12 12 12-12" fill="none" stroke="#3a1fd1" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="0" y="446" width="360" height="126" rx="10" fill="#16103f"/>
+  <circle cx="24" cy="472" r="6" fill="#b9adff"/>
+  <text x="42" y="480" font-size="22" fill="#f2f1ff">Spam monitor +</text>
+  <text x="42" y="506" font-size="22" fill="#f2f1ff">Mail Shield</text>
+  <text x="42" y="534" font-family="system-ui, 'Segoe UI', Roboto, Arial, sans-serif" font-weight="400" font-size="16" fill="#b9b3dd">Sending per account,</text>
+  <text x="42" y="556" font-family="system-ui, 'Segoe UI', Roboto, Arial, sans-serif" font-weight="400" font-size="16" fill="#b9b3dd">attachment checks</text>
+  <!-- row 3 -->
+  <rect x="0" y="600" width="360" height="76" rx="8" fill="#e4e1fa"/>
+  <rect x="0" y="600" width="6" height="76" rx="3" fill="#16103f"/>
+  <text x="22" y="632" font-size="24" fill="#16103f">CSF</text>
+  <text x="22" y="660" font-family="system-ui, 'Segoe UI', Roboto, Arial, sans-serif" font-weight="400" font-size="16" fill="#4c4673">Firewall and login failure daemon</text>
+  <path d="M180 686v30m-12-12 12 12 12-12" fill="none" stroke="#3a1fd1" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="0" y="726" width="360" height="104" rx="10" fill="#16103f"/>
+  <circle cx="24" cy="752" r="6" fill="#b9adff"/>
+  <text x="42" y="760" font-size="22" fill="#f2f1ff">Keep it</text>
+  <text x="42" y="790" font-family="system-ui, 'Segoe UI', Roboto, Arial, sans-serif" font-weight="400" font-size="16" fill="#b9b3dd">cPanel maintains it.</text>
+  <text x="42" y="812" font-family="system-ui, 'Segoe UI', Roboto, Arial, sans-serif" font-weight="400" font-size="16" fill="#b9b3dd">ServerScrub uses it.</text>
+  </g>
+</g>
+</svg>
