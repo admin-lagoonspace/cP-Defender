@@ -583,8 +583,9 @@ class OwnClamd
         @file_put_contents(self::logFile(), '');
 
         $cmd = self::unitCommand($exe, $pct);
-        $out = []; $rc = 0;
-        exec($cmd . ' 2>&1', $out, $rc);
+        $r   = BoundedRun::shell($cmd . ' 2>&1', 60);              // SERV-243: systemd-run returns once the unit starts
+        $out = BoundedRun::lines($r['out']);
+        $rc  = $r['rc'];
         if ($rc !== 0) { return 'systemd would not start it: ' . substr(trim(implode(' ', $out)), 0, 160); }
 
         $noDirSince = null;

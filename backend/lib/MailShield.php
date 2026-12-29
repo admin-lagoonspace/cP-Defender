@@ -883,17 +883,35 @@ PY;
         // on disk is what a local `sendmail` reads, so it is restored at once.
         self::putAcl($previous);
         if ($previousNs !== false) { self::putNotSmtp($previousNs); }
+        // Said only when read back: "restored" is a claim about the file.
+        $f = self::aclFile();
+        $back = $previous === null ? !is_file($f) : @file_get_contents($f) === $previous;
         [$brc, , $bto] = self::run([$build], '', self::limit('build'));
-        $steps[] = 'rolled back, buildeximconf exit ' . $brc;
-        $again = $bto ? self::timedOut('buildeximconf (rollback)', [$build], self::limit('build')) : self::validate(false);
+        $steps[] = 'rolled back' . ($back ? ' (the previous block restored byte for byte)' : ' (the previous block could NOT be restored)')
+                 . ', buildeximconf exit ' . $brc;
+        // SERV-243: when the test message is what timed out, sending it again
+        // through the restored config costs another N seconds and will almost
+        // certainly time out the same way (enable took 2N+13 = 193 s). The
+        // restored config is the one Exim already runs; it gets -bV only.
+        $smokeHung = strpos($err, self::TIMED_OUT) === 0 && strpos($err, 'test message did not finish') !== false;
+        $again = $bto ? self::timedOut('buildeximconf (rollback)', [$build], self::limit('build')) : self::validate(false, !$smokeHung);
+        if ($again === '') {
+            $note = $smokeHung ? ' The restored config passed exim -bV; its test message was not re-sent, because the test message is what timed out.' : '';
+        } elseif (strpos($again, self::TIMED_OUT) === 0) {
+            $note = ' The restored config could not be re-verified: ' . substr($again, strlen(self::TIMED_OUT)) . '.';
+        } else {
+            $note = ' ROLLBACK ALSO FAILS VALIDATION: ' . $again;
+        }
+        $steps[] = trim($note) !== '' ? trim($note) : 'the restored config passed validation';
         Logger::event('mailshield', 'critical', '', 'exim',
-            'Mail Shield config change failed validation and was rolled back; Exim was not restarted. ' . $err
-            . ($again !== '' ? ' ROLLBACK ALSO FAILS VALIDATION: ' . $again : ''));
-        return ['ok' => false, 'error' => $err, 'steps' => $steps];
+            'Mail Shield config change failed validation and was rolled back'
+            . ($back ? ' (the previous block restored byte for byte)' : ' (the previous block could NOT be restored)')
+            . '; Exim was not restarted. ' . $err . $note);
+        return ['ok' => false, 'error' => $err . $note . ($back ? '' : ' The previous block could NOT be restored.'), 'steps' => $steps];
     }
 
     /** '' when the live config parses, carries (or lacks) the marker as expected, and accepts a test message. */
-    public static function validate(bool $expectMarker): string
+    public static function validate(bool $expectMarker, bool $sendTestMessage = true): string
     {
         $exim = (string) self::bin('exim');
         $conf = self::eximOption('configure_file') ?: '/etc/exim.conf';
@@ -903,6 +921,7 @@ PY;
         if ($rc !== 0) { return 'exim -bV failed: ' . self::tail($o); }
         $text = (string) @file_get_contents($conf);
         if ($expectMarker && !self::isOurs($text)) { return 'the rebuilt config does not contain the Mail Shield block'; }
+        if (!$sendTestMessage) { return ''; }
         $err = self::smoke($exim, $conf);
         if ($err === '' && self::notSmtpLive($text)) { $err = self::smokeNotSmtp($exim); }
         return $err;

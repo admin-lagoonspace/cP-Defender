@@ -215,11 +215,8 @@ class Scanner {
 
         $sr = self::which('systemd-run');
         if ($sr !== null) {
-            $rc = 1;
-            $out = [];
-            @exec(escapeshellarg($sr) . ' --scope --quiet --collect'
-                . ' -p CPUQuota=50% -p CPUWeight=10 -- /bin/true 2>/dev/null',
-                  $out, $rc);
+            $rc = BoundedRun::shell(escapeshellarg($sr) . ' --scope --quiet --collect'
+                . ' -p CPUQuota=50% -p CPUWeight=10 -- /bin/true 2>/dev/null', 20)['rc'];
             if ($rc === 0) { return 'systemd-run'; }
         }
 
@@ -229,8 +226,7 @@ class Scanner {
         // scanned and clean (SERV-62).
         $cl = self::which('cpulimit');
         if ($cl !== null) {
-            $rc = 1;
-            @exec(escapeshellarg($cl) . ' -l 50 -i -- /bin/true >/dev/null 2>&1', $out, $rc);
+            $rc = BoundedRun::shell(escapeshellarg($cl) . ' -l 50 -i -- /bin/true >/dev/null 2>&1', 20)['rc'];
             if ($rc === 0) { return 'cpulimit-i'; }
         }
 
@@ -2387,8 +2383,7 @@ class Scanner {
      */
     private static function isCliBinary(string $bin): bool
     {
-        $out = [];
-        @exec(escapeshellarg($bin) . ' -r "echo PHP_SAPI;" 2>/dev/null', $out);
+        $out = BoundedRun::lines(BoundedRun::shell(escapeshellarg($bin) . ' -r "echo PHP_SAPI;" 2>/dev/null', 15)['out']);
         return trim($out[0] ?? '') === 'cli';
     }
 
@@ -4609,8 +4604,9 @@ class Scanner {
             escapeshellarg($path)
         );
 
-        $output = [];
-        exec($cmd, $output, $exitCode);
+        $r = BoundedRun::shell($cmd, 6 * 3600, '', 64 * 1048576);     // SERV-243: was unbounded
+        $output = BoundedRun::lines($r['out']);
+        $exitCode = $r['rc'];
 
         $threats = [];
         foreach ($output as $line) {
@@ -7512,8 +7508,7 @@ class Scanner {
         if (!is_writable($dir)) {
             $bits[] = 'the containing directory ' . $dir . ' is not writable';
         }
-        $out = [];
-        @exec('lsattr -d ' . escapeshellarg($path) . ' 2>/dev/null', $out);
+        $out = BoundedRun::lines(BoundedRun::shell('lsattr -d ' . escapeshellarg($path) . ' 2>/dev/null', 10)['out']);
         if (!empty($out[0])) {
             $flags = explode(' ', trim($out[0]))[0];
             if (strpos($flags, 'i') !== false) {
@@ -8253,7 +8248,9 @@ class Scanner {
         // Update ClamAV signatures
         $clamResult = '';
         if (file_exists(FRESHCLAM_BIN)) {
-            exec(FRESHCLAM_BIN . ' 2>&1', $out, $code);
+            $r = BoundedRun::shell(FRESHCLAM_BIN . ' 2>&1', 900);     // SERV-243: a stuck mirror held the request
+            $out = BoundedRun::lines($r['out']);
+            $code = $r['rc'];
             $clamResult = implode("\n", $out);
         }
 

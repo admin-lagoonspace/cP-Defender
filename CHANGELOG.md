@@ -20,6 +20,28 @@ heading or touch VERSION mid-week._
 ## [4.43.1] - 2026-12-28
 
 ### Fixed
+- **27 more commands could still hang the panel (SERV-243).** After 4.43.1,
+  MailGuard, MailQueue, Firewall, OwnClamd and Scanner still ran 27
+  commands with a plain exec(). That covered the queue view, the message
+  view, holds and deletes, sending limits, firewall rules, CSF reloads,
+  freshclam and the clamd unit start. Several ran inside a panel request,
+  against the same Exim that ignored SIGTERM on production. All of them now
+  go through the bounded runner, each with its own limit: 20 s for a queue
+  count or a message, 60 s for a full queue listing, 10 s for one firewall
+  rule, 120 s for a reload, 900 s for freshclam. A queue listing cut short
+  is no longer read as "these messages are gone". A new critical test fails
+  on any new command call outside the bounded runner.
+- **A hung Exim test message made enable wait twice as long, and the alert
+  said the wrong thing (SERV-243).** After the test message timed out, the
+  rollback sent it again through the restored config. That doubled the time
+  (193 s at the 90 s limit) and raised "ROLLBACK ALSO FAILS VALIDATION" over
+  the operator's own block, restored byte for byte. Now the restored config
+  gets `exim -bV` only. The alert and the panel say the block was restored,
+  checked by reading it back, and that the test message was not re-sent.
+- **The Mail Shield panel blamed "another change" for a missed status read
+  (SERV-243).** One failed poll (a network blip or a 5xx) was reported as
+  "Another Mail Shield change replaced this one". It now keeps polling and
+  says when the status could not be read.
 - **Turning Mail Shield on or off hung the WHM panel (SERV-231, critical).**
   Every command Mail Shield ran was wrapped in `timeout N` without a kill,
   and its output was read until the pipe closed. An Exim that ignored SIGTERM

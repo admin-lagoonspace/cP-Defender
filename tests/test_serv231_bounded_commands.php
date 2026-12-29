@@ -190,6 +190,14 @@ t_eq($hand, (string) @file_get_contents($acl), 'the hand-written block is restor
 t_ok(!is_file("$ms/restarts"), 'and Exim was never restarted');
 t_eq('0', Database::setting('ms_enabled', '0'), 'Mail Shield is recorded as off');
 t_eq(1, $crit('did not finish within ' . $N . ' s and was killed: exim -C'), 'ONE critical alert names the step and the command');
+// SERV-243 (#2): the rollback does not send the test message that just hung
+// a second time. 4.43.1 took 2N+13 s (193 s at N=90); now one N.
+t_ok($took < $N + 10, sprintf('SERV-243: enable on a hanging test message fails within N+10 s, not 2N+13 (took %.1f s)', $took));
+// (#3): the restored block is the operator's own; the alert says it was
+// restored and why it was not re-sent, not that the rollback is broken.
+t_eq(0, $crit('ROLLBACK ALSO FAILS VALIDATION'), 'SERV-243: a hung test message does not raise "ROLLBACK ALSO FAILS VALIDATION" over a byte-identical restore');
+t_eq(1, $crit('restored byte for byte'), 'the alert says the previous block was restored byte for byte (read back, not assumed)');
+t_contains((string) ($en['error'] ?? ''), 'not re-sent', 'and the panel result says the test message was not re-sent, and why');
 t_eq(0, $sleepers(), 'no child of the timed-out test message is left, including one in a group of its own');
 foreach (array_filter(array_map('intval', file("$ms/hang.pgids", FILE_IGNORE_NEW_LINES) ?: [])) as $g) {
     t_eq([], $alive($g), 'no process of the timed-out test message (group ' . $g . ') is left running');

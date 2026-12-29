@@ -11211,14 +11211,21 @@ async function msRunJob(started, btn) {
   const s = await started;
   if (!s || s.success === false || !s.queued) return s;
   const t0 = Date.now();
+  let unread = 0;   // polls in a row that got no job status (network, 5xx, signed out)
   while (Date.now() - t0 < MS_JOB_POLL_MAX) {
     await new Promise(res => setTimeout(res, 2000));
-    const j = await API.msJob();
-    const d = (j && j.data) || {};
+    let j = null;
+    try { j = await API.msJob(); } catch (e) { j = null; }
+    const d = (j && j.success !== false && j.data) || null;
+    // SERV-243: a poll that could not be read is not "replaced by another
+    // change". Keep asking; only a status naming a DIFFERENT job means that.
+    if (!d || !d.id) { unread++; if (btn) btn.textContent = 'Working\u2026 (status not read, retrying)'; continue; }
+    unread = 0;
     if (d.id !== (s.job && s.job.id)) return { success: false, error: 'Another Mail Shield change replaced this one; see Events' };
     if (d.state === 'done' || d.state === 'failed') return d.result || { success: d.state === 'done' };
     if (btn) btn.textContent = 'Working\u2026 ' + Math.round((Date.now() - t0) / 1000) + ' s';
   }
+  if (unread > 0) return { success: false, error: 'The server\'s job status could not be read for the last ' + unread + ' tries; the change may still be running or finished. See Events for the result.' };
   return { success: false, error: 'Still running on the server after ' + Math.round(MS_JOB_POLL_MAX / 60000) + ' minutes; this page stopped waiting. See Events for the result.' };
 }
 

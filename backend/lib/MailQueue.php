@@ -146,7 +146,7 @@ class MailQueue
                     'truncated' => false, 'error' => $na !== '' ? 'Mail queue ' . $na : 'exim not found'];
         }
 
-        $out = (string) @shell_exec('nice -n 19 ' . escapeshellarg($bin) . ' -bp 2>/dev/null');
+        $out = BoundedRun::shell('nice -n 19 ' . escapeshellarg($bin) . ' -bp 2>/dev/null', MailGuard::RUN_LIST, '', MailGuard::LIST_BYTES)['out'];
         $snap = self::parseQueue($out);
         }
         $snap['built_at'] = time();
@@ -477,7 +477,7 @@ class MailQueue
         if (MailServer::isPostfix()) { return max(0, Postfix::depth()); }
         $bin = self::eximBin();
         if ($bin === null) { return 0; }
-        $o = (string) @shell_exec('nice -n 19 ' . escapeshellarg($bin) . ' -bpc 2>/dev/null');
+        $o = BoundedRun::shell('nice -n 19 ' . escapeshellarg($bin) . ' -bpc 2>/dev/null', MailGuard::RUN_COUNT)['out'];
         return (int) trim($o);
     }
 

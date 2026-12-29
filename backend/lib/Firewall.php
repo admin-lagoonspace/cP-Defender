@@ -22,6 +22,10 @@ require_once __DIR__ . '/BruteForce.php';
 
 class Firewall {
 
+    /** Seconds before TERM (SERV-243): one iptables rule; a CSF or iptables reload. */
+    public const RUN_RULE   = 10;
+    public const RUN_RELOAD = 120;
+
     /* ── Where CSF is, with an override for tests ─────────────────────────
      *
      * CSF_BIN and CSF_CONF are unguarded define()s in config.php, so a test
@@ -465,12 +469,12 @@ class Firewall {
     private function applyRule(array $rule): void {
         if (!$rule['enabled']) return;
         $cmd = $this->buildIptablesCmd($rule, '-A');
-        if ($cmd) exec($cmd . ' 2>/dev/null');
+        if ($cmd) BoundedRun::shell($cmd . ' 2>/dev/null', self::RUN_RULE);
     }
 
     private function removeRule(array $rule): void {
         $cmd = $this->buildIptablesCmd($rule, '-D');
-        if ($cmd) exec($cmd . ' 2>/dev/null');
+        if ($cmd) BoundedRun::shell($cmd . ' 2>/dev/null', self::RUN_RULE);
     }
 
     private function buildIptablesCmd(array $rule, string $op): ?string {
@@ -513,7 +517,7 @@ class Firewall {
             // XMAS packets
             IPTABLES_BIN . " -A INPUT -p tcp --tcp-flags ALL ALL -j DROP",
         ];
-        foreach ($rules as $cmd) exec($cmd . ' 2>/dev/null');
+        foreach ($rules as $cmd) BoundedRun::shell($cmd . ' 2>/dev/null', self::RUN_RULE);
         return ['success' => true];
     }
 
@@ -579,10 +583,12 @@ class Firewall {
 
     public function reloadFirewall(): array {
         if ($this->isCSFInstalled()) {
-            exec(CSF_BIN . ' -r 2>&1', $out, $code);
+            $r = BoundedRun::shell(CSF_BIN . ' -r 2>&1', self::RUN_RELOAD);
         } else {
-            exec('service iptables restart 2>&1', $out, $code);
+            $r = BoundedRun::shell('service iptables restart 2>&1', self::RUN_RELOAD);
         }
+        $out  = BoundedRun::lines($r['out']);
+        $code = $r['rc'];
         return ['success' => $code === 0, 'output' => implode("\n", $out)];
     }
 
@@ -891,7 +897,9 @@ class Firewall {
 
         $out = [];
         $rc  = 0;
-        exec(escapeshellarg(self::csfBin()) . ' -r 2>&1', $out, $rc);
+        $r   = BoundedRun::shell(escapeshellarg(self::csfBin()) . ' -r 2>&1', self::RUN_RELOAD);
+        $out = BoundedRun::lines($r['out']);
+        $rc  = $r['rc'];
         if ($rc !== 0) {
             return ['success' => false, 'countries' => $codes, 'enforced' => false,
                     'error' => 'CC_DENY written but CSF would not reload (exit '
