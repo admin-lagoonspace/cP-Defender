@@ -38,6 +38,8 @@ require_once SG_ROOT . '/backend/lib/Scanner.php';
 require_once SG_ROOT . '/backend/lib/Firewall.php';
 require_once SG_ROOT . '/backend/lib/UserReport.php';
 require_once SG_ROOT . '/backend/lib/UserScanRequest.php';
+// SERV-246: no scan is started while an update installs.
+require_once SG_ROOT . '/backend/lib/UpdateHold.php';
 
 /**
  * --watch: stay resident and look every few seconds.
@@ -93,6 +95,9 @@ $sg_pass = function (): void {
     // immediately on an unlicensed box and systemd restarted it every five
     // seconds, forever.
     if (!License::protectionAllowed()) { return; }
+    // SERV-246: requests wait (they stay queued) while an update installs;
+    // the installer would stop a scan started now, half way.
+    if (UpdateHold::check()['held']) { return; }
 
     $r = UserScanRequest::process();
 

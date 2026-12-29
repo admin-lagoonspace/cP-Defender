@@ -467,3 +467,5 @@ major	unit	mailbox_watch	SERV-194: planted mailboxes reported, nothing locked un
 critical	unit	serv231_bounded_commands	SERV-231: Mail Shield enable hung the WHM panel 5.7 h; exim ignored TERM under timeout without -k
 critical	unit	serv243_no_unbounded_exec	SERV-243: 27 raw exec calls outside BoundedRun after 4.43.1; any new unbounded command call fails
 critical	unit	serv243_timeout_not_empty	SERV-243: a timed-out queue read showed "queue empty, success"; a timeout must read as failed or unknown
+major	unit	serv245_db_index_repair	SERV-245: nightly check found index damage and only logged it; now red banner, backed-up REINDEX, page damage left alone
+major	unit	serv246_update_holds_scheduler	SERV-246: a scheduled scan started mid-install and died; scheduler holds until the install finishes, max 30 min

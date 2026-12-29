@@ -96,6 +96,25 @@ else
   SG_VERSION="unknown"
 fi
 
+# ── Hold the scheduler until this install finishes (SERV-246) ─────────────────
+# A scheduled scan started mid-install on a live server and died: this script
+# stops every scan before replacing the code, and the cron started a new one
+# after the stop. The scheduler and the minute cron stand aside while this
+# file names a live pid and is under 30 minutes old (backend/lib/UpdateHold.php).
+# Removed on every exit, success or failure -- but only if it is ours: when
+# update.sh runs us, its own progress file keeps holding until it finishes.
+SG_HOLD_FILE="/var/lib/serverscrub/scheduler-hold"
+_sg_hold_pid="$(awk '{print $2}' "$SG_HOLD_FILE" 2>/dev/null || true)"
+# A hold left by a killed install (pid gone) is replaced, not respected.
+if [[ $EUID -eq 0 ]] && { [[ -z "$_sg_hold_pid" ]] || [[ ! -d "/proc/$_sg_hold_pid" ]]; } && mkdir -p /var/lib/serverscrub 2>/dev/null \
+   && echo "$(date +%s) $$" > "$SG_HOLD_FILE" 2>/dev/null; then
+  sg_hold_release() {
+    [[ "$(awk '{print $2}' "$SG_HOLD_FILE" 2>/dev/null)" == "$$" ]] && rm -f "$SG_HOLD_FILE"
+    return 0
+  }
+  trap sg_hold_release EXIT
+fi
+
 # ── Banner ─────────────────────────────────────────────────────────────────────
 clear
 echo ""

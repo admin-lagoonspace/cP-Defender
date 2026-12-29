@@ -1221,6 +1221,8 @@ async function refreshDashboard() {
     return;
   }
 
+  renderDbHealth(data.db_health);
+
   // Server info
   const s = data.server;
   document.getElementById('dash-server-info').textContent =
@@ -11654,4 +11656,48 @@ async function mbwReviewPast() {
     pre: ((d.text || []).join('\n\n') || 'No past bursts found.') + '\n\n' + fmtNum(d.unknown || 0) + ' mailbox(es) with no folder: creation time unknown.',
     ok: 'Close', cancel: null });
   await loadMailboxWatch();
+}
+
+// ── Database health (SERV-245) ──────────────────────────────────────────────
+//
+// The nightly SQLite check found damaged indexes on a live server and said so
+// only in a log. A red banner while the last check failed; a repair button
+// only when the damage is confined to indexes (anything else needs a human).
+function renderDbHealth(h) {
+  let el = document.getElementById('dash-db-health');
+  if (!el) {
+    const anchor = document.getElementById('dash-mirror-lag');
+    if (!anchor || !anchor.parentNode) return;
+    el = document.createElement('div');
+    el.id = 'dash-db-health';
+    el.setAttribute('role', 'alert');
+    el.style.cssText = 'display:none;margin-bottom:18px;padding:12px 16px;background:var(--bad-bg);'
+                     + 'border:1px solid var(--bad);border-radius:10px;font-size:.82rem;color:var(--txt2)';
+    anchor.parentNode.insertBefore(el, anchor);
+  }
+  if (!h || !h.checked || h.ok) { el.style.display = 'none'; el.innerHTML = ''; return; }
+  const when = h.at ? new Date(h.at * 1000).toLocaleString() : 'unknown';
+  const rep  = h.repair && !h.repair.ok && h.repair.error
+    ? '<div style="margin-top:6px"><b>Last repair attempt failed:</b> ' + esc(h.repair.error) + '</div>' : '';
+  el.innerHTML = '<b style="color:var(--bad)">The ServerScrub database is damaged</b> (check of ' + esc(when) + '). '
+    + esc(h.advice || '')
+    + '<div style="margin-top:6px;font-family:monospace;font-size:.76rem">'
+    + (h.problems || []).slice(0, 5).map(p => esc(p)).join('<br>') + '</div>'
+    + rep
+    + (h.repairable ? '<div style="margin-top:8px"><button class="btn btn-sm btn-danger" onclick="dbRepair(this)">'
+                    + 'Back up and rebuild the damaged indexes</button></div>' : '');
+  el.style.display = 'block';
+}
+
+async function dbRepair(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Backing up and rebuilding…'; }
+  let r = null;
+  try { r = await API.dbRepair(); } catch (_) { r = null; }
+  if (r && r.success) {
+    toast('Indexes rebuilt; the integrity check passes. Backup: ' + (r.data?.backup || ''), 'success', 8000);
+  } else {
+    toast('Not repaired: ' + ((r && (r.error || r.data?.error)) || 'the request failed'), 'error', 10000);
+  }
+  renderDbHealth(r?.db_health);
+  if (btn) { btn.disabled = false; btn.textContent = 'Back up and rebuild the damaged indexes'; }
 }

@@ -43,6 +43,8 @@ require_once SG_ROOT . '/backend/lib/Logger.php';
 require_once SG_ROOT . '/backend/lib/Heuristics.php';
 require_once SG_ROOT . '/backend/lib/UpdateChecker.php';
 require_once SG_ROOT . '/backend/lib/Updater.php';
+// SERV-246: stand aside while an update installs.
+require_once SG_ROOT . '/backend/lib/UpdateHold.php';
 require_once SG_ROOT . '/backend/lib/PanelAccess.php';
 require_once SG_ROOT . '/backend/lib/Scanner.php';
 require_once SG_ROOT . '/backend/lib/Quarantine.php';
@@ -95,6 +97,8 @@ require_once SG_ROOT . '/backend/lib/MailQueue.php';
 // "is the Exim block still there" check and the learned-fingerprint export.
 require_once SG_ROOT . '/backend/lib/MailShield.php';
 require_once SG_ROOT . '/backend/lib/MailShieldStore.php';
+// SERV-245: the nightly dbcheck keeps its result and rebuilds damaged indexes.
+require_once SG_ROOT . '/backend/lib/DbRepair.php';
 // The fwprobe task measures iptables and CSF off the request path.
 require_once SG_ROOT . '/backend/lib/Firewall.php';
 // Stop reinfection automatically (SERV-45): the daily core check, the queued
@@ -183,6 +187,24 @@ if (!$status && !$dryRun) {
         @ftruncate($schedLock, 0);
         @fwrite($schedLock, (string) getmypid());
         @fflush($schedLock);
+    }
+}
+
+// ── Not while an update installs (SERV-246) ─────────────────────────────────
+//
+// A scheduled scan job started at 06:52 on a production server in the middle
+// of an install and died: the installer had already stopped every scan and
+// was replacing the code beneath it. The whole tick waits -- scans, the
+// customer-scan fallback, migrations-by-side-effect -- until the install is
+// done. A hold whose owner died, or older than 30 minutes, is ignored (see
+// UpdateHold), so a killed update cannot switch protection off. --force is
+// an operator's explicit request and is not held.
+if (!$status && !$dryRun && $force === null) {
+    $hold = UpdateHold::check();
+    if ($hold['ignored'] !== '') { slog('update hold: ' . $hold['ignored']); }
+    if ($hold['held']) {
+        slog('held: ' . $hold['why'] . ' -- nothing started until it finishes');
+        exit(0);
     }
 }
 
@@ -991,7 +1013,9 @@ $tasks = [
         'day'      => 0,
         'run'      => function () {
             $r = Database::integrityCheck(50);
-            if (!empty($r['ok'])) { return true; }
+            // SERV-245: every result is kept for the dashboard's red banner,
+            // and damage confined to indexes is rebuilt after a backup.
+            if (!empty($r['ok'])) { DbRepair::record($r); return true; }
 
             $what = implode('; ', array_slice($r['problems'], 0, 5));
             slog('  DATABASE INTEGRITY CHECK FAILED: ' . $what);
@@ -1015,6 +1039,13 @@ $tasks = [
                 // log line above is the fallback, and it is deliberately
                 // emitted first.
                 slog('  (could not record the event: ' . $e->getMessage() . ')');
+            }
+            $h = DbRepair::nightly($r);
+            if (isset($h['repair_result'])) {
+                slog('  index repair: ' . ($h['repair_result']['ok'] ? 'rebuilt, check passes; backup ' . $h['repair_result']['backup']
+                                                                    : $h['repair_result']['error']));
+            } else {
+                slog('  not repaired automatically (' . ($h['kind'] ?? '?') . ')');
             }
             return true;
         },

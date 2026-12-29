@@ -39,6 +39,7 @@ register_shutdown_function(function () {
 define('SG_API', true);
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../lib/Database.php';
+require_once __DIR__ . '/../lib/DbRepair.php';
 require_once __DIR__ . '/../lib/Auth.php';
 require_once __DIR__ . '/../lib/SignInLimit.php';
 require_once __DIR__ . '/../lib/ProtectionSummary.php';
@@ -652,6 +653,8 @@ function routeDashboard(string $action, string $method, array $q, ?array $user):
                     'events_unresolved' => (int) Database::fetchOne(
                         "SELECT COUNT(*) as c FROM security_events WHERE resolved = 0")['c'],
                     'timeline'  => $timeline,
+                    // SERV-245: the last nightly integrity check, for the red banner.
+                    'db_health' => DbRepair::status(),
                     'server'    => [
                         'hostname'   => gethostname(),
                         'php_version'=> PHP_VERSION,
@@ -660,6 +663,14 @@ function routeDashboard(string $action, string $method, array $q, ?array $user):
                     ],
                 ];
             })();
+        // SERV-245: one-click rebuild of damaged indexes. Refused unless the
+        // recorded damage is confined to indexes and the backup fits on disk.
+        case 'db-repair': {
+            if ($method !== 'POST') { return ['success' => false, 'code' => 405]; }
+            $r = DbRepair::repairIndexes('the operator (panel)');
+            return ['success' => $r['ok'], 'data' => $r, 'db_health' => DbRepair::status(),
+                    'error' => $r['ok'] ? '' : $r['error']];
+        }
         default: return ['success' => false, 'error' => 'Not found', 'code' => 404];
     }
 }

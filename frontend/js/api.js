@@ -271,6 +271,7 @@ async function req(method, path, data = null, opts2 = {}) {
 
     // Dashboard
     dashStats: ()  => req('GET', 'dashboard/stats'),
+    dbRepair:  ()  => req('POST', 'dashboard/db-repair', {}),
 
     // Scanner
     startScan:        (path, type, accounts) =>

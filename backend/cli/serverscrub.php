@@ -18,7 +18,7 @@
    serverscrub waf mode                 (show the rule engine mode)
    serverscrub waf mode <on|detectiononly|off>
    serverscrub waf triage [days]        (what arming the engine would do)
-   serverscrub db-check                 (SQLite integrity check)
+   serverscrub db-check [--repair]      (SQLite integrity check; --repair rebuilds damaged indexes after a backup)
    serverscrub mail-shield status|enable|disable|check|move   (SERV-115)
    serverscrub mailboxes status|run|list|review-past|lock|unlock|not-suspicious|accept-batch   (SERV-194)
  *   serverscrub reputation <ip>
@@ -33,6 +33,7 @@ $BASE = dirname(__DIR__);                       // .../backend
 require_once $BASE . '/config/config.php';
 require_once $BASE . '/lib/Database.php';
 require_once $BASE . '/lib/Logger.php';
+require_once $BASE . '/lib/DbRepair.php';
 require_once $BASE . '/lib/Heuristics.php';
 require_once $BASE . '/lib/Scanner.php';
 require_once $BASE . '/lib/Firewall.php';
@@ -606,7 +607,18 @@ try {
 
     case 'db-check': {
         $r = Database::integrityCheck(50);
+        $h = DbRepair::record($r);       // SERV-245: the dashboard banner follows this
+        if (in_array('--repair', $rest, true)) {
+            $rep = DbRepair::repairIndexes('the operator (CLI)');
+            out($rep);
+            exit($rep['ok'] ? 0 : 1);
+        }
         out($r);
+        if (!empty($h['repairable'])) {
+            echo PHP_EOL . 'Only indexes are damaged. `serverscrub db-check --repair` backs the '
+               . 'database up and rebuilds them (REINDEX).' . PHP_EOL;
+            exit(1);
+        }
         if (empty($r['ok'])) {
             echo PHP_EOL . 'The database is damaged. Stop the writers, back it '
                . 'up, and rebuild:' . PHP_EOL;

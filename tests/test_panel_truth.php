@@ -18,7 +18,7 @@
 require_once __DIR__ . '/assert.php';
 $ctx  = require __DIR__ . '/bootstrap.php';
 $repo = $ctx['repo'];
-foreach (['Auth', 'WAF', 'WAFInstaller', 'Scanner', 'Firewall', 'BruteForce', 'BotShield', 'HttpFlood', 'PHPHardening'] as $c) {
+foreach (['Auth', 'WAF', 'WAFInstaller', 'Scanner', 'Firewall', 'BruteForce', 'BotShield', 'HttpFlood', 'PHPHardening', 'DbRepair'] as $c) {
     require_once $repo . "/backend/lib/$c.php";
 }
 $api = (string) file_get_contents($repo . '/backend/api/index.php');

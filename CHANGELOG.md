@@ -18,6 +18,23 @@ Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
 ### Fixed
+- **Damaged database indexes were found every night and left alone
+  (SERV-245).** The nightly integrity check reported a wrong entry count in
+  the blocked-IP index on production. It wrote a log line and one event,
+  nothing on the dashboard said so, and lookups through that index can
+  miss rows. Now every check's result is kept, and the dashboard shows a red
+  banner while it fails. Damage confined to indexes is rebuilt with REINDEX,
+  automatically at night (setting `db_auto_reindex`, on by default) or with
+  one click, after a verified backup in `database/backups` (3 kept). With no
+  room for the backup nothing is changed and the banner says why. Page or
+  tree damage is never touched: the banner gives the manual steps.
+  `serverscrub db-check --repair` does the same from the shell.
+- **A scheduled scan started in the middle of an update and died
+  (SERV-246).** The installer stops every scan before replacing the code;
+  the cron did not know an update was running and started a new one after
+  that stop. The scheduler and the minute customer-scan cron now start
+  nothing while an update or install runs. A failed update clears the hold;
+  a hold whose process is gone, or older than 30 minutes, is ignored.
 - **A queue read that timed out showed "queue empty" (SERV-243).** Once
   every command was bounded, several callers took the empty output of a
   killed command as an answer. The Mail Queue page showed an empty queue,
