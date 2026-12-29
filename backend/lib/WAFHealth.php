@@ -161,6 +161,25 @@ class WAFHealth
     }
 
     /** One line for the scheduler log. */
+    /**
+     * Run the check and store it where the panel reads it (setting waf_health).
+     * Used by the hourly task and after every applied mode change (SERV-248).
+     * A check that throws is stored as a problem, never left as the old
+     * answer: a stale "fine" or a stale "only watching" is the defect.
+     */
+    public static function refresh(): array
+    {
+        try {
+            $h = self::check();
+        } catch (Throwable $e) {
+            $h = ['ok' => false, 'mode' => 'unknown', 'self_test' => 'not_run', 'checked_at' => time(),
+                  'problems' => [['code' => 'check_failed', 'severity' => 'warning',
+                                  'text' => 'The WAF health check could not run after the change: ' . $e->getMessage()]]];
+        }
+        Database::setSetting('waf_health', (string) json_encode($h));
+        return $h;
+    }
+
     public static function summary(array $r): string
     {
         if (!$r['problems']) { return 'WAF health: ok (mode ' . $r['mode'] . ', self-test ' . $r['self_test'] . ')'; }

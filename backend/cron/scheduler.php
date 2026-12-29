@@ -741,8 +741,7 @@ $tasks = [
                 slog('  WAF health: the WAF is not set up by ServerScrub on this server - nothing to check');
                 return;
             }
-            $h = WAFHealth::check();
-            Database::setSetting('waf_health', (string) json_encode($h));
+            $h = WAFHealth::refresh();
             slog('  ' . WAFHealth::summary($h));
         },
     ],

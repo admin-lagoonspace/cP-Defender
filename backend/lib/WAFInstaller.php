@@ -2004,7 +2004,13 @@ CONF;
         } else {
             Logger::info('WAF config re-applied; mode kept: ' . $m);
         }
-        return ['success' => true, 'mode' => strtolower($mode)];
+        // SERV-248: the WAF page's banner reads the stored health check. After
+        // a switch to Blocking on production the card said "Blocking" while
+        // the banner still said "only watching", from the hourly check run
+        // before the switch. Re-check now, so both describe the engine as it is.
+        require_once __DIR__ . '/WAFHealth.php';
+        $health = WAFHealth::refresh();
+        return ['success' => true, 'mode' => strtolower($mode), 'health' => $health];
     }
 
     /**

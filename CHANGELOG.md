@@ -18,6 +18,14 @@ Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
 ### Fixed
+- **The WAF page said Blocking and "only watching" at the same time
+  (SERV-248).** After Apply Mode switched the WAF to Blocking on production,
+  the engine card said Blocking. The amber banner above it kept "The WAF is
+  only watching, not blocking", because it showed the hourly health check
+  from before the switch. Every applied mode change now re-runs the check,
+  from the panel, the header, the CLI or a re-apply. The page shows the new
+  result at once. A change that fails leaves the check alone, and a check
+  that cannot run says so instead of showing the old answer.
 - **Damaged database indexes were found every night and left alone
   (SERV-245).** The nightly integrity check reported a wrong entry count in
   the blocked-IP index on production. It wrote a log line and one event,

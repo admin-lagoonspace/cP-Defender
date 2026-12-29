@@ -9342,6 +9342,12 @@ async function setWafEngineMode(mode) {
              : ((res && res.error) || 'Could not change mode'),
         okay ? 'success' : 'error');
 
+  // SERV-248: the banner showed "only watching" under a card that said
+  // Blocking, from the hourly check made before the switch. The server
+  // re-runs the check on every applied change and returns it; show it now,
+  // and loadWAF() below re-reads it with everything else.
+  if (okay && res.data && res.data.health) { renderWafHealth(res.data.health); }
+
   // Both views of the mode are re-read from the server, not assumed. The old
   // code refreshed the card only, so the header selector and the Mode tile
   // kept showing whatever they had been showing -- which is how a failed
