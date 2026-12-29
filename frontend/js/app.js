@@ -10972,6 +10972,11 @@ async function loadMailShield() {
   const btn = g('ms-toggle-btn');
   let state, cls;
   if (!d.available)           { state = 'not available'; cls = 'badge-gray'; }
+  // SERV-251: in Exim is not the same as scanning. Production logged scan=none
+  // for every message while this badge was green: the inspector, run as Exim's
+  // user, could not read its policy. Green only after a probe as that user.
+  else if (d.enabled && d.live && d.mta !== 'postfix' && d.probe && !d.probe.ok) { state = 'ON BUT NOT SCANNING'; cls = 'badge-red'; }
+  else if (d.enabled && d.live && d.mta !== 'postfix' && !d.probe) { state = 'on, scanning not yet checked'; cls = 'badge-amber'; }
   else if (d.enabled && d.live) { state = 'on'; cls = 'badge-green'; }
   else if (d.enabled)         { state = d.mta === 'postfix' ? 'ON BUT NOT SCANNING' : 'ON BUT NOT IN EXIM'; cls = 'badge-red'; }
   else                        { state = 'off'; cls = 'badge-gray'; }
@@ -11005,6 +11010,12 @@ async function loadMailShield() {
       lines.push('Exim block: ' + (d.installed ? 'installed' : 'not installed')
         + ' &middot; live config: ' + (d.live ? 'contains it' : (d.enabled ? '<strong style="color:var(--bad)">does not contain it</strong>' : 'does not contain it'))
         + (d.presence_checked ? ' &middot; last checked ' + esc(reltime(d.presence_checked)) : ''));
+    }
+    if (d.enabled && d.probe) {
+      lines.push(d.probe.ok
+        ? 'Inspector checked as ' + esc(d.probe.as) + ' ' + esc(reltime(d.probe.at)) + ': scan=' + esc(d.probe.scan)
+        : '<strong style="color:var(--bad)">Mail Shield is NOT scanning mail:</strong> ' + esc(d.probe.why)
+          + ' (checked ' + esc(reltime(d.probe.at)) + '). Mail is delivered unscanned.');
     }
     if (d.foreign_block) {
       lines.push('A hand-written Exim block is in place' + (d.foreign_av ? '; it calls ClamAV itself' : '')

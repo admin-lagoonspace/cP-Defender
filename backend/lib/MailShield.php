@@ -522,6 +522,11 @@ class MailShield
         if (!is_dir($dir) && !@mkdir($dir, 0750, true)) { return false; }
         @chmod($dir, 0750);
         self::chgrpExim($dir);
+        // SERV-251: files written by an older version carry the wrong group;
+        // every rewrite puts the group right on all of them, not only the new one.
+        foreach (['policy.json', 'learned-sha256.txt'] as $f) {
+            if (is_file($dir . '/' . $f)) { @chmod($dir . '/' . $f, 0640); self::chgrpExim($dir . '/' . $f); }
+        }
         return true;
     }
 
@@ -543,13 +548,56 @@ class MailShield
         return $ok;
     }
 
+    /**
+     * SERV-251: the user AND group Exim runs ${run} as. Exim switches to
+     * exim_user:exim_group (mailnull:mail on cPanel), not to the user's
+     * primary group. The files were chgrp'd to mailnull's own group, so the
+     * inspector could not read policy.json, ran with no clamd socket, and
+     * logged scan=none for every message on production. The group comes from
+     * `exim -bP exim_group` (Debian-exim, exim, mail ... on plain Linux), with
+     * 'mail' as the fallback. Names or numbers, as Exim prints them.
+     * @var ?array{user:string,group:string} tests
+     */
+    public static ?array $eximIds = null;
+    public static function eximIds(): array
+    {
+        if (self::$eximIds !== null) { return self::$eximIds; }
+        if (self::$eximIdsCache !== null) { return self::$eximIdsCache; }   // two exim -bP per process, not per file
+        $u = self::eximOption('exim_user') ?: 'mailnull';
+        $g = self::eximOption('exim_group') ?: 'mail';
+        return self::$eximIdsCache = ['user' => $u, 'group' => $g];
+    }
+    private static ?array $eximIdsCache = null;
+
+    /**
+     * SERV-251: exim_group's gid plus every group whose member list names
+     * exim_user, comma-separated; '' when none can be read. Bounded: one
+     * `getent group`.
+     */
+    private static function eximGroupList(array $ids): string
+    {
+        $r = BoundedRun::argv(['getent', 'group'], 10);
+        $gids = [];
+        foreach (preg_split('/\R/', (string) $r['out']) as $line) {
+            $f = explode(':', trim($line));
+            if (count($f) < 4) { continue; }
+            if ($f[0] === $ids['group'] || $f[2] === $ids['group']) { $gids[$f[2]] = true; continue; }
+            if (in_array($ids['user'], array_map('trim', explode(',', $f[3])), true)) { $gids[$f[2]] = true; }
+        }
+        if (ctype_digit($ids['group'])) { $gids[$ids['group']] = true; }
+        return implode(',', array_keys($gids));
+    }
+
+    /** chgrp/chown take a name or a number; Exim may print either. */
+    private static function idArg(string $v)
+    {
+        return ctype_digit($v) ? (int) $v : $v;
+    }
+
     private static function chgrpExim(string $path): void
     {
-        $u = self::eximOption('exim_user') ?: 'mailnull';
-        if (function_exists('posix_getpwnam')) {
-            $pw = @posix_getpwnam($u);
-            if ($pw) { @chgrp($path, (int) $pw['gid']); }
-        }
+        $g = self::eximIds()['group'];
+        if (!@chgrp($path, self::idArg($g)) && $g !== 'mail') { @chgrp($path, 'mail'); }
     }
 
     // ── The ACL ─────────────────────────────────────────────────────────────
@@ -800,11 +848,10 @@ PY;
         $scan = self::scanDir();
         if (!is_dir($scan)) { @mkdir($scan, 01733); }
         @chmod($scan, 01733);
-        $u = self::eximOption('exim_user') ?: 'mailnull';
-        if (function_exists('posix_getpwnam') && ($pw = @posix_getpwnam($u))) {
-            @chown($d, (int) $pw['uid']);
-            @chgrp($d, (int) $pw['gid']);
-        }
+        // SERV-251: owner exim_user, group exim_group, the identity ${run} has.
+        $ids = self::eximIds();
+        @chown($d, self::idArg($ids['user']));
+        self::chgrpExim($d);
         return true;
     }
 
@@ -1050,7 +1097,11 @@ PY;
         }
         Database::setSetting('ms_presence_at', (string) time());
         Logger::event('mailshield', 'medium', '', 'exim', 'Mail Shield enabled' . ($by !== '' ? ' by ' . $by : ''));
-        return ['success' => true, 'steps' => $r['steps']] + (isset($r['warning']) ? ['warning' => $r['warning']] : []);
+        // SERV-251: prove it scans, as Exim's user. On; but not claimed healthy.
+        $probe = self::inspectorProbe();
+        $warn = $r['warning'] ?? '';
+        if (!$probe['ok']) { $warn = trim($warn . ' Mail Shield is on but NOT scanning: ' . $probe['why'] . '.'); }
+        return ['success' => true, 'steps' => $r['steps'], 'probe' => $probe] + ($warn !== '' ? ['warning' => $warn] : []);
     }
 
     /**
@@ -1255,6 +1306,92 @@ PY;
         return null;
     }
 
+    /** SERV-251: the probe's limit; one tiny message through the real inspector. */
+    public const PROBE_LIMIT = 30;
+
+    /**
+     * SERV-251: run the installed inspector exactly as Exim does -- as
+     * exim_user:exim_group, with the live policy -- on a one-line message,
+     * and read its verdict. On production every message logged scan=none
+     * because the inspector, as mailnull:mail, could not read policy.json;
+     * nothing else in the product could see that. The answer is stored
+     * (setting ms_probe) for the panel and the self-check.
+     *
+     * ok only when: the policy and learned file are readable as that user,
+     * and scan is "ok" (or "none" where this server has no clamd at all,
+     * which the panel already reports as "no engine"). Anything that stops
+     * the probe from running is a failure with its reason, never a pass.
+     *
+     * @return array{ok:bool,scan:string,why:string,as:string,at:int}
+     */
+    public static function inspectorProbe(): array
+    {
+        $ids = self::eximIds();
+        $r = ['ok' => false, 'scan' => '', 'why' => '', 'as' => $ids['user'] . ':' . $ids['group'], 'at' => time()];
+        $done = function (array $r): array {
+            Database::setSetting('ms_probe', (string) json_encode($r));
+            return $r;
+        };
+        $py = self::python();
+        $insp = self::path('libexec') . '/inspect.py';
+        $pol = self::path('etc') . '/policy.json';
+        $learned = self::path('etc') . '/learned-sha256.txt';
+        $sp = null;
+        foreach (['/usr/bin/setpriv', '/bin/setpriv'] as $c) { if (is_file($c) && is_executable($c)) { $sp = $c; break; } }
+        if ($py === null)        { $r['why'] = 'no Python 3 for the inspector'; return $done($r); }
+        if (!is_file($insp))     { $r['why'] = 'the inspector is not installed at ' . $insp; return $done($r); }
+        if ($sp === null)        { $r['why'] = 'setpriv is missing, so the inspector cannot be run as ' . $r['as'] . ' to check it'; return $done($r); }
+        if (function_exists('posix_geteuid') && posix_geteuid() !== 0) { $r['why'] = 'the probe needs root to switch to ' . $r['as']; return $done($r); }
+
+        $dir = rtrim(sys_get_temp_dir(), '/') . '/ssms-probe-' . bin2hex(random_bytes(4));
+        if (!@mkdir($dir, 0755)) { $r['why'] = 'could not create ' . $dir; return $done($r); }
+        @chmod($dir, 0755);
+        $eml = $dir . '/probe.eml';
+        @file_put_contents($eml, "From: probe@localhost\r\nTo: probe@localhost\r\nSubject: ServerScrub Mail Shield probe\r\n\r\nprobe\r\n");
+        @chmod($eml, 0644);
+        // The groups Exim gives ${run}: exim_group plus the groups that LIST
+        // exim_user as a member (Exim calls initgroups(user, exim_gid)). Not
+        // the user's own primary group: setpriv --init-groups would add it
+        // (mailnull's 47) and pass the very files production could not read.
+        // Membership matters too: on EL, exim reaches clamd's socket through
+        // group clamscan (checked on real Exim).
+        $grp = self::eximGroupList($ids);
+        $as = ['--reuid=' . $ids['user'], '--regid=' . $ids['group'], $grp !== '' ? '--groups=' . $grp : '--clear-groups', '--'];
+        $files = [$pol];
+        if (is_file($learned)) { $files[] = $learned; }
+        $unreadable = [];
+        foreach ($files as $f) {
+            $t = BoundedRun::argv(array_merge([$sp], $as, ['/bin/sh', '-c', 'test -r "$1"', 'sh', $f]), 10);
+            if ($t['rc'] !== 0) { $unreadable[] = $f; }
+        }
+        $res = BoundedRun::argv(array_merge([$sp], $as, [$py, '-IS', $insp, '--policy', $pol, '--eml', $eml, '--id', 'ssms-probe',
+                                                       '--sender', 'probe@localhost', '--auth', '-', '--rcpts', 'probe@localhost']), self::PROBE_LIMIT);
+        @unlink($eml); @rmdir($dir);
+        $r['scan'] = preg_match('/\bscan=([a-z_]+)/', (string) $res['out'], $m) ? $m[1] : '';
+        // What the policy says, read as root: a socket there means the inspector
+        // must have scanned with it; "none" is right only when there is none.
+        $polRoot = json_decode((string) @file_get_contents($pol), true);
+        $hasClamd = is_array($polRoot) && (string) ($polRoot['clamd_socket'] ?? '') !== '';
+        if ($unreadable) {
+            $r['why'] = 'the inspector cannot read ' . implode(', ', $unreadable) . ' as ' . $r['as']
+                      . ', so it runs with no policy and no virus scan (scan=' . ($r['scan'] ?: '?') . ')';
+        } elseif (!empty($res['timed_out'])) {
+            $r['why'] = 'the inspector did not answer within ' . self::PROBE_LIMIT . ' s';
+        } elseif ($r['scan'] === '') {
+            $r['why'] = 'the inspector gave no verdict (exit ' . $res['rc'] . ': ' . mb_substr(trim((string) $res['err']), 0, 200) . ')';
+        } elseif ($r['scan'] === 'ok' || ($r['scan'] === 'none' && !$hasClamd)) {
+            $r['ok'] = true;
+        } else {
+            $r['why'] = 'run as ' . $r['as'] . ', the inspector reported scan=' . $r['scan']
+                      . ($r['scan'] === 'none' ? ': it has no clamd socket, though this server has one' : '')
+                      . '; mail is delivered unscanned';
+        }
+        if (!$r['ok']) {
+            Logger::event('mailshield', 'critical', '', 'mailshield', 'Mail Shield is NOT scanning mail: ' . $r['why']);
+        }
+        return $done($r);
+    }
+
     /**
      * Hourly: is the block still in the file AND in the live config? A cPanel
      * update or buildeximconf from elsewhere can drop either (req 4).
@@ -1291,9 +1428,11 @@ PY;
         self::installInspector();
         self::ensurePendingDir();   // also the scan dir, for installs that predate it
         self::writePolicy();
+        // SERV-251: the block being there is not the same as it scanning.
+        $probe = self::inspectorProbe();
         if ($fileOk && $live && $nsOk) {
             Database::setSetting('ms_presence_ok', (string) time());
-            return ['checked' => true, 'present' => true];
+            return ['checked' => true, 'present' => true, 'scanning' => $probe['ok'], 'probe' => $probe];
         }
         $why = !$fileOk ? 'the Mail Shield ACL file was missing or changed'
              : (!$live ? 'the live Exim config no longer contains the Mail Shield block' : 'the script-mail ACL file was missing or changed');
@@ -1826,6 +1965,8 @@ PY;
             'engine_outage_since' => (int) Database::setting('ms_engine_outage', '0') ?: null,
             'presence_checked' => (int) Database::setting('ms_presence_at', '0') ?: null,
             'presence_ok' => (int) Database::setting('ms_presence_ok', '0') ?: null,
+            // SERV-251: the last run of the inspector as Exim's user; null until it ran.
+            'probe' => json_decode((string) Database::setting('ms_probe', 'null'), true),
             'export_at' => $exportAt ?: null, 'export_age' => $exportAt ? time() - $exportAt : null,
             'export_count' => (int) Database::setting('ms_export_count', '0'),
             'backup' => (string) Database::setting('ms_backup', ''),

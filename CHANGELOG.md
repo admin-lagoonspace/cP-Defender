@@ -18,6 +18,18 @@ Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
 ### Fixed
+- **Mail Shield scanned no mail, and the panel said it was on (SERV-251).**
+  Exim runs the inspector as `exim_user:exim_group`, which is mailnull:mail
+  on cPanel. Its policy and learned-fingerprint files were given mailnull's
+  own group, so the inspector could not read them. It ran with no policy and
+  no virus scanner, and on production every message was logged `scan=none`.
+  The files now take the group from `exim -bP exim_group` (fallback `mail`),
+  which also covers plain-Linux Exim. Every rewrite fixes the group on
+  existing files too, including the hourly check's. A probe now runs the
+  real inspector as Exim does: Exim's uid and gid, and only the
+  supplementary groups that list the Exim user. It runs on enable, hourly,
+  and in the install self-check. The self-check FAILs and the panel shows
+  ON BUT NOT SCANNING, in red, whenever the inspector does not scan.
 - **The WAF page said Blocking and "only watching" at the same time
   (SERV-248).** After Apply Mode switched the WAF to Blocking on production,
   the engine card said Blocking. The amber banner above it kept "The WAF is

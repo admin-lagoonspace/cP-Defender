@@ -346,6 +346,26 @@ else
   warn "cPanel not found — skipping WHM tests"
 fi
 
+# ── 7b. Mail Shield scans, as Exim's own user (SERV-251) ─────────────────────
+# Exim runs the inspector as exim_user:exim_group. On production it could not
+# read its policy as mailnull:mail and every message logged scan=none while
+# the panel showed Mail Shield on. Run it as that user; FAIL unless it scans.
+if [[ -n "$PHP" && -f "${INSTALL_DIR}/backend/lib/MailShield.php" ]]; then
+  MS_PROBE=$("$PHP" -r 'define("SG_API", 1); require $argv[1] . "/backend/config/config.php";
+    require_once $argv[1] . "/backend/lib/MailShield.php";
+    if (Database::setting("ms_enabled", "0") !== "1") { echo "off"; exit; }
+    if (MailShield::postfix()) { echo "postfix"; exit; }
+    $r = MailShield::inspectorProbe();
+    echo ($r["ok"] ? "ok " : "bad ") . $r["as"] . " scan=" . ($r["scan"] ?: "?") . " " . $r["why"];' "$INSTALL_DIR" 2>&1 | tail -1)
+  case "$MS_PROBE" in
+    off)     pass "Mail Shield is off: nothing to probe" ;;
+    postfix) pass "Mail Shield on Postfix: the milter runs the inspector as root" ;;
+    ok\ *)   pass "Mail Shield inspector scans as ${MS_PROBE#ok }" ;;
+    bad\ *)  fail "Mail Shield is NOT scanning: run as ${MS_PROBE#bad }" ;;
+    *)       fail "Mail Shield probe could not run: $(echo "$MS_PROBE" | cut -c1-200)" ;;
+  esac
+fi
+
 # ── 8. Cron jobs ─────────────────────────────────────────────────────────────
 section "Cron Jobs"
 
