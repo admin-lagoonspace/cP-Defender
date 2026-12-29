@@ -67,6 +67,53 @@ $bdb = null;
 $ev = Database::fetchOne("SELECT severity, description FROM security_events WHERE type = 'database_corruption' ORDER BY id DESC LIMIT 1");
 t_contains((string) ($ev['description'] ?? ''), 'rebuilt', 'the repair is on the record, with the backup path');
 
+// ── 1b. Missing entries: the common damage, and the one 7286e1ac failed on ─
+// Rows written while the index was unknown to SQLite are absent from it. A
+// plain COUNT(*) may answer through that index (the smallest b-tree), so the
+// backup check compared 150,000 table rows with 128,573 index entries, refused
+// with "backup did not verify", changed nothing and blamed the backup.
+function t245_missing_entries(): void
+{
+    $db = Database::get();
+    $db->exec('DROP TABLE IF EXISTS t245m');
+    // Wide rows, as in threats: SQLite then answers COUNT(*) from the smaller index b-tree.
+    $db->exec('CREATE TABLE t245m (id INTEGER PRIMARY KEY, a TEXT, wide TEXT)');
+    $db->exec('CREATE INDEX idx_t245m ON t245m(a)');
+    $db->beginTransaction();
+    $ins = $db->prepare('INSERT INTO t245m (a, wide) VALUES (?, ?)');
+    for ($i = 0; $i < 3000; $i++) { $ins->execute(['a' . $i, str_repeat('w', 400)]); }
+    $db->commit();
+    Database::close();
+    $p = new PDO('sqlite:' . SG_DB); $p->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $p->exec('PRAGMA writable_schema = ON');
+    $row = $p->query("SELECT type, name, tbl_name, rootpage, sql FROM sqlite_master WHERE name = 'idx_t245m'")->fetch(PDO::FETCH_NUM);
+    $p->exec("DELETE FROM sqlite_master WHERE name = 'idx_t245m'");
+    $p = null;
+    $p = new PDO('sqlite:' . SG_DB); $p->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $p->beginTransaction();
+    for ($i = 0; $i < 700; $i++) { $p->exec("INSERT INTO t245m (a, wide) VALUES ('late$i', '" . str_repeat('w', 400) . "')"); }
+    $p->commit();
+    $p = null;
+    $p = new PDO('sqlite:' . SG_DB); $p->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $p->exec('PRAGMA writable_schema = ON');
+    $p->prepare('INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql) VALUES (?, ?, ?, ?, ?)')->execute($row);
+    $p = null;
+}
+t245_missing_entries();
+$chk = Database::integrityCheck(50);
+t_eq(false, $chk['ok'], 'the harness left 700 rows missing from idx_t245m');
+t_eq('index', DbRepair::classify($chk['problems'])['kind'], 'missing entries are index-only damage: ' . implode(' | ', array_slice($chk['problems'], 0, 1)));
+$plain = (int) Database::get()->query('SELECT COUNT(*) FROM t245m')->fetchColumn();
+t_eq(3000, $plain, 'and a plain COUNT(*) really answers from the damaged index, 3000 of 3700: the trap 7286e1ac fell into is live');
+$h = DbRepair::nightly($chk);
+t_eq(true, $h['repair_result']['ok'] ?? null,
+     'MISSING ENTRIES ARE REPAIRED: the backup check counts the table, not the damaged index ('
+   . ($h['repair_result']['error'] ?? '') . ')');
+t_eq(true, Database::integrityCheck(50)['ok'], 'and the check passes afterwards');
+$bdb = new PDO('sqlite:' . ($h['repair_result']['backup'] ?? ''));
+t_eq(3700, (int) $bdb->query('SELECT COUNT(*) FROM t245m NOT INDEXED')->fetchColumn(), 'the backup holds all 3700 rows, the 700 the index lost included');
+$bdb = null;
+
 // ── 2. The same damage with no room for the backup ─────────────────────────
 t245_break_index();
 $chk = Database::integrityCheck(50);

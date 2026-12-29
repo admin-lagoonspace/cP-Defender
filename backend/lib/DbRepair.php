@@ -157,8 +157,14 @@ final class DbRepair
                     if ($hit !== 1) { throw new RuntimeException('cannot back up ' . $o['name'] . ' (not a plain table)'); }
                     $db->exec($sql);
                     $q = '"' . str_replace('"', '""', (string) $o['name']) . '"';
-                    $db->exec("INSERT INTO bk.$q SELECT * FROM main.$q");
-                    $counts[$o['name']] = (int) $db->query("SELECT COUNT(*) FROM main.$q")->fetchColumn();
+                    // Rows are read and counted from the TABLE: the indexes are what
+                    // is damaged. A COUNT(*) answered through an index short of
+                    // entries made a sound backup look short and stopped the repair
+                    // (SERV-245 #9). COUNT(*) is not enough even with NOT INDEXED:
+                    // SQLite 3.26 (AlmaLinux 8) still counts via a covering index.
+                    // SUM(1) with NOT INDEXED is a real table scan.
+                    $db->exec("INSERT INTO bk.$q SELECT * FROM main.$q NOT INDEXED");
+                    $counts[$o['name']] = (int) $db->query("SELECT COALESCE(SUM(1), 0) FROM main.$q NOT INDEXED")->fetchColumn();
                 } else {
                     $sql = (string) preg_replace('/^\s*CREATE\s+(UNIQUE\s+)?INDEX\s+(IF\s+NOT\s+EXISTS\s+)?/i', 'CREATE $1INDEX $2bk.', (string) $o['sql'], 1, $hit);
                     if ($hit !== 1) { throw new RuntimeException('cannot back up index ' . $o['name']); }
@@ -172,7 +178,7 @@ final class DbRepair
             $bkCheck = (string) $db->query('PRAGMA bk.quick_check')->fetchColumn();
             foreach ($counts as $t => $n) {
                 $q = '"' . str_replace('"', '""', (string) $t) . '"';
-                if ((int) $db->query("SELECT COUNT(*) FROM bk.$q")->fetchColumn() !== $n) { $bkCheck = 'row count differs in ' . $t; break; }
+                if ((int) $db->query("SELECT COALESCE(SUM(1), 0) FROM bk.$q NOT INDEXED")->fetchColumn() !== $n) { $bkCheck = 'row count differs in ' . $t; break; }
             }
             if ($bkCheck !== 'ok') { throw new RuntimeException('the backup did not verify (' . $bkCheck . ')'); }
             foreach ($out['indexes'] as $i) { $db->exec('REINDEX main."' . str_replace('"', '""', (string) $i) . '"'); }
