@@ -94,3 +94,13 @@ Shakaal, look hardest at:
 3. Notes now point at `v<ver>/CHANGELOG.md`. That file exists only after the
    push has placed it. The panel link was on GitHub because the host was
    once empty.
+
+Preflight (Windows, on the tree before the update_channels test fix):
+- 1 problem, regression tests. One failure was test_update_channels
+  (`${GITHUB_BASE}` hint). It is fixed in this commit and now gives 0 FAIL.
+- The other is test_verdicts (2 assertions). It fails identically on
+  v4.43.1 on this PC, so it is not caused by SERV-250.
+- Passed: every static check, plugin gate (Docker), Elementor Pro gate,
+  mock-env suite, docker cPanel install + suite, WAF plain 410/0, WAF
+  Elementor 74/0, Mail Shield 96/0.
+- Not rerun after the fix.
