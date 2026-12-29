@@ -221,8 +221,14 @@ final class DbRepair
 
     private static function prune(): void
     {
-        $all = glob(self::backupDir() . '/serverscrub-*.db') ?: [];
+        // Only our own backups: files named serverscrub-*.db directly in the
+        // backup dir beside our database, never a link out of it.
+        $dir = realpath(self::backupDir());
+        if ($dir === false) { return; }
+        $all = glob($dir . '/serverscrub-*.db') ?: [];
         rsort($all);                                    // names sort by time
-        foreach (array_slice($all, self::KEEP_BACKUPS) as $old) { @unlink($old); }
+        foreach (array_slice($all, self::KEEP_BACKUPS) as $old) {
+            if (!is_link($old) && is_file($old) && dirname((string) realpath($old)) === $dir) { @unlink($old); }
+        }
     }
 }

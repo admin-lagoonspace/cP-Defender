@@ -25,6 +25,11 @@ P=$(tier_pass)
 # round, moved by its own cron between two snapshots; not a setting.
 VOLATILE='^(rt_|fw_|fwcache_|license_|quarantine_reconcil|local_admin_hash=|quarantine_dir=$|update_available=|update_latest_ver=|clam_db_update=|scan_cpu_cap_mode=)|_(at|began|ts|time|seen|checked)=|^last_|_last_[a-z]+=|^threat_retention_days=(7|365)$|^admin_watch_(cursor|round_)'
 
+# SERV-248: an applied mode change or re-apply re-runs the WAF health check,
+# so waf_health's checked_at moves on every update. Only that one field is
+# masked; its mode, self-test result and problems are still compared.
+keepcmp() { grep -vE "$VOLATILE" "$1" | sed -E '/^waf_health=/ s/"checked_at":[0-9]+/"checked_at":_/'; }
+
 inner() { cat <<'IN'
 set -u; M=$1; P=$2; D=/usr/local/serverscrub; DB=$D/database/serverscrub.db; C=/etc/serverscrub/waf/serverscrub-waf.conf
 q(){ php /src/docker/tiers/inner/sq.php $DB "$1"; }; CLI="php $D/backend/cli/serverscrub.php"
@@ -97,7 +102,7 @@ for M in on detectiononly off; do
     grep -q "Rolled back to v$PREV" "$TIER_TMP/u-$M.log" && [[ "$(r version)" == "$PREV" ]] && ok "$M: the failure is reported and the rollback is real" \
       || bad "$M: SILENT/UNTRUE failure: rc $(r update_rc), VERSION $(r version), rollback message $(grep -c 'Rolled back' "$TIER_TMP/u-$M.log")"
   fi
-  lost=$(diff <(grep -vE "$VOLATILE" "$TIER_TMP/s0-$M.txt") <(grep -vE "$VOLATILE" "$TIER_TMP/s1-$M.txt") | grep '^<' | cut -c3- | head -8 | tr '\n' ' ')
+  lost=$(diff <(keepcmp "$TIER_TMP/s0-$M.txt") <(keepcmp "$TIER_TMP/s1-$M.txt") | grep '^<' | cut -c3- | head -8 | tr '\n' ' ')
   [[ -z "$lost" ]] && ok "$M: every operator setting kept ($(grep -cvE "$VOLATILE" "$TIER_TMP/s0-$M.txt") compared)" || bad "$M: settings changed or lost: $lost"
   [[ "$(r before_engine)" == "SecRuleEngine $exp_engine" ]] && ok "$M: previous release wrote SecRuleEngine $exp_engine" || bad "$M: previous release wrote '$(r before_engine)'"
   [[ "$(r after_engine)" == "SecRuleEngine $exp_engine" ]] && ok "$M: WAF engine mode kept ($exp_engine)" || bad "$M: WAF engine mode now '$(r after_engine)' (was $exp_engine)"
@@ -116,7 +121,7 @@ for M in on detectiononly off; do
       [[ "$(r next_rc)" == 0 && "$(r next_version)" == "$NEXT" && "$(r next_not_as_packed)" == 0 ]] \
         && ok "on: the NEXT update $CAND -> $NEXT (candidate's own update.sh, standalone) applies, every file as packed" \
         || bad "on: next update $CAND -> $NEXT: rc $(r next_rc), VERSION $(r next_version), $(r next_not_as_packed) not as packed: $(sed 's/\x1b\[[0-9;]*m//g' "$TIER_TMP/un-$M.log" | grep -E '✖|FAILED' | head -2 | tr '\n' ' ' | cut -c1-160)"
-      lost=$(diff <(grep -vE "$VOLATILE" "$TIER_TMP/s2-$M.txt") <(grep -vE "$VOLATILE" "$TIER_TMP/s3-$M.txt") | grep '^<' | cut -c3- | head -8 | tr '\n' ' ')
+      lost=$(diff <(keepcmp "$TIER_TMP/s2-$M.txt") <(keepcmp "$TIER_TMP/s3-$M.txt") | grep '^<' | cut -c3- | head -8 | tr '\n' ' ')
       [[ -z "$lost" && "$(r next_engine)" == "SecRuleEngine On" && "$(r next_apachectl)" == "Syntax OK" ]] && ok "on: next update keeps settings and the WAF (On), Apache OK" || bad "on: next update: lost '$lost', engine '$(r next_engine)', apachectl '$(r next_apachectl)'"
     fi
   fi

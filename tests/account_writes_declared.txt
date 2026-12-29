@@ -103,6 +103,9 @@ backend/lib/CoreIntegrity.php	zip	4
 backend/lib/CoreReleases.php	newer	1
 backend/lib/Database.php	get	1
 backend/lib/Database.php	storagePath	1
+backend/lib/DbRepair.php	prune	1
+backend/lib/DbRepair.php	record	2
+backend/lib/DbRepair.php	repairIndexes	4
 backend/lib/ExternalDefence.php	head	1
 backend/lib/ExternalDefence.php	tail	1
 backend/lib/Firewall.php	setGeoBlock	1
@@ -220,10 +223,10 @@ backend/daemon/mailshield_inspect.py	write_pending	2
 backend/lib/AdminLockout.php	prune	1
 backend/lib/AdminLockout.php	writeBackup	7
 backend/lib/AdminWatch.php	key	6
-backend/lib/MailShield.php	chgrpExim	1
+backend/lib/MailShield.php	chgrpExim	2
 backend/lib/MailShield.php	enable	2
-backend/lib/MailShield.php	ensureEtc	2
-backend/lib/MailShield.php	ensurePendingDir	7
+backend/lib/MailShield.php	ensureEtc	3
+backend/lib/MailShield.php	ensurePendingDir	6
 backend/lib/MailShield.php	exportLearned	4
 backend/lib/MailShield.php	installInspector	11
 backend/lib/MailShield.php	putAcl	4
@@ -233,6 +236,7 @@ backend/lib/MailShieldStore.php	moveFrozen	7
 backend/lib/MailShieldStore.php	release	6
 backend/lib/MailShieldStore.php	rmStore	2
 backend/lib/MailShield.php	putNotSmtp	5
+backend/lib/MailShield.php	inspectorProbe	6
 backend/lib/NginxCache.php	clear	1
 backend/lib/NginxCache.php	note	1
 backend/daemon/mailshield_inspect.py	clamd_allmatch	4
