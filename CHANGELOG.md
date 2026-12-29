@@ -17,8 +17,6 @@ _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
-## [4.43.1] - 2026-12-28
-
 ### Fixed
 - **27 more commands could still hang the panel (SERV-243).** After 4.43.1,
   MailGuard, MailQueue, Firewall, OwnClamd and Scanner still ran 27
@@ -42,6 +40,10 @@ heading or touch VERSION mid-week._
   (SERV-243).** One failed poll (a network blip or a 5xx) was reported as
   "Another Mail Shield change replaced this one". It now keeps polling and
   says when the status could not be read.
+
+## [4.43.1] - 2026-12-28
+
+### Fixed
 - **Turning Mail Shield on or off hung the WHM panel (SERV-231, critical).**
   Every command Mail Shield ran was wrapped in `timeout N` without a kill,
   and its output was read until the pipe closed. An Exim that ignored SIGTERM
