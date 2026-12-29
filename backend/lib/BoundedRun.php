@@ -69,12 +69,28 @@ final class BoundedRun
      */
     public static function argv(array $argv, int $seconds, string $stdin = '', int $maxBytes = self::MAX_BYTES): array
     {
+        return self::start($argv, null, $seconds, $stdin, $maxBytes);
+    }
+
+    /** The same for a shell command line (pipes, redirections). */
+    public static function shell(string $cmd, int $seconds, string $stdin = '', int $maxBytes = self::MAX_BYTES): array
+    {
+        // A Windows host (developer tests with .cmd stand-ins) has no /bin/sh:
+        // proc_open() given a string runs it through cmd.exe. The product
+        // itself runs on Linux only.
+        if (DIRECTORY_SEPARATOR === '\\') { return self::start([$cmd], $cmd, $seconds, $stdin, $maxBytes); }
+        return self::start(['/bin/sh', '-c', $cmd], null, $seconds, $stdin, $maxBytes);
+    }
+
+    private static function start(array $argv, ?string $line, int $seconds, string $stdin, int $maxBytes): array
+    {
         $seconds = max(1, $seconds);
         $res = ['rc' => 127, 'out' => '', 'err' => '', 'timed_out' => false, 'truncated' => false, 'note' => '', 'seconds' => 0.0];
         $argv = array_values(array_map('strval', $argv));
         if (!$argv || !function_exists('proc_open')) { $res['note'] = 'could not start ' . ($argv[0] ?? 'nothing'); return $res; }
         $t = self::timeoutBin();
-        $cmd = $t !== null ? array_merge([$t, '-k', (string) self::KILL_AFTER, (string) $seconds], $argv) : $argv;
+        $cmd = $line !== null ? $line
+             : ($t !== null ? array_merge([$t, '-k', (string) self::KILL_AFTER, (string) $seconds], $argv) : $argv);
 
         $t0 = microtime(true);
         $p = @proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
@@ -183,11 +199,6 @@ final class BoundedRun
         return $res;
     }
 
-    /** The same for a shell command line (pipes, redirections). */
-    public static function shell(string $cmd, int $seconds, string $stdin = '', int $maxBytes = self::MAX_BYTES): array
-    {
-        return self::argv(['/bin/sh', '-c', $cmd], $seconds, $stdin, $maxBytes);
-    }
 
     /** What exec() would have put in its output array. */
     public static function lines(string $out): array
