@@ -465,3 +465,5 @@ major	unit	wp_login_aggregate_merge	SERV-183 on 4.42.4: own-proxy, Cloudflare-vi
 critical	docker	wpl-range	SERV-183: real firewall: /24, per-site and allow-listed-range WordPress sign-in cases
 major	unit	mailbox_watch	SERV-194: planted mailboxes reported, nothing locked unless asked
 critical	unit	serv231_bounded_commands	SERV-231: Mail Shield enable hung the WHM panel 5.7 h; exim ignored TERM under timeout without -k
+major	unit	gate_testlinux_stamp	SERV-255: the gate on the test server could not release; its stamp must still refuse other code and forged hosts
+major	unit	prod_smoke	SERV-255: post-install smoke check must never call PASS what it could not see

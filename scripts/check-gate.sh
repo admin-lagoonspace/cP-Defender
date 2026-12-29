@@ -38,6 +38,12 @@
 # A missing or unreadable count refuses ("expected private count unknown").
 # Lowering it is allowed, deliberately, and said: "expected private count
 # lowered from A to B".
+# SERV-255 (a): a stamp from the test server counts too, if it is signed with
+# that server's gate key and a copy of the key is kept here as
+#   ~/.serverscrub/gate-hosts/<host>.key   (0600; <host> = the stamp's host line)
+# Bring the stamp in with: bash scripts/check-gate.sh --import FILE
+# Every other rule (same tree, every critical/major row PASS, private count,
+# clean tree at run time) applies unchanged.
 # Exit 0 covered, 1 not covered, 2 usage error.
 set -euo pipefail
 SET_EXPECT=""
@@ -48,6 +54,13 @@ if [[ ${1:-} == --expect-private ]]; then
   # pass and a changed count. Setting and checking are separate calls.
   [[ $# -eq 2 ]] || { echo "check-gate: --expect-private N takes no revision; it only sets the count. Check a revision with: bash scripts/check-gate.sh REV" >&2; exit 2; }
   SET_EXPECT=$2
+fi
+IMPORT=""
+if [[ ${1:-} == --import ]]; then
+  # SERV-255 (a): bring in a stamp the gate wrote on the test server. It is
+  # checked like any other at release time; importing proves nothing by itself.
+  [[ $# -eq 2 && -f ${2:-} ]] || { echo "check-gate: --import takes one stamp file" >&2; exit 2; }
+  IMPORT="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; set -- HEAD
 fi
 REV=${1:-HEAD}
 [[ -z $SET_EXPECT ]] || REV=HEAD
@@ -104,6 +117,25 @@ fi
 # "N run, P passed" from a stamp's own line, or nothing.
 private_line() { sed -n 's/^private tests: \([0-9][0-9]*\) run, \([0-9][0-9]*\) passed\r\{0,1\}$/\1 \2/p' "$1" | head -1; }
 signed() { local s; [[ -s $KEY_FILE ]] && s=$(sig_of "$1") && [[ -n $s ]] && [[ $(sed -n 's/^signature hmac-sha256 //p' "$1" | head -1) == "$s" ]]; }
+# SERV-255 (a): the gate also runs on the test server. Its stamps are signed
+# there, with that server's own gate key; a copy of that key, kept here as
+# gate-hosts/<host>.key beside this machine's key (0600), verifies them. The
+# key is picked by the stamp's own signed "host" line, so a stamp cannot claim
+# another host without that host's key. Prints the signer: "local" or the host.
+HOST_KEYS="${SG_GATE_HOST_KEYS:-$(dirname "$KEY_FILE")/gate-hosts}"
+_key_ok() { [[ -s $1 && -r $1 ]] && { _on_windows || [[ $(stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null) =~ ^[67]00$|^400$ ]]; }; }
+signer() {
+  local h k s want
+  if signed "$1"; then echo local; return 0; fi
+  h=$(sed -n 's/^host //p' "$1" | head -1 | tr -d '\r')
+  [[ $h =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]] || return 1
+  k="$HOST_KEYS/$h.key"
+  _key_ok "$k" || return 1
+  s=$(grep -v '^signature ' "$1" | _hmac "$k") && [[ -n $s ]] || return 1
+  want=$(sed -n 's/^signature hmac-sha256 //p' "$1" | head -1 | tr -d '\r')
+  [[ $want == "$s" ]] || return 1
+  echo "$h"
+}
 VERSION_ONLY='^(backend/config/config\.php|frontend/index\.html)$'
 
 # Every changed line of $3 between $1 and $2 is an old line with the old
@@ -156,15 +188,25 @@ rows_missing() {
   comm -23 <(printf '%s\n' "$want") <(awk '/^--- results/{r=1;next} r' "$2" | tr -d '\r' | awk -F'\t' '$3=="PASS"{print $1"\t"$2}' | sort -u) | head -3 | tr '\t\n' ': '
 }
 
-field() { sed -n "s/^$1 //p" "$2" | head -1; }
-best=""; why=""; cl=""
+field() { sed -n "s/^$1 //p" "$2" | head -1 | tr -d '\r'; }
+if [[ -n $IMPORT ]]; then
+  c=$(field commit "$IMPORT")
+  [[ $c =~ ^[0-9a-f]{40}$ ]] || { echo "check-gate: not a gate stamp (no commit line): $IMPORT" >&2; exit 1; }
+  git cat-file -e "${c}^{commit}" 2>/dev/null || { echo "check-gate: stamp is for ${c:0:7}, which this repository does not have" >&2; exit 1; }
+  sg=$(signer "$IMPORT") || { echo "check-gate: stamp not signed by this machine's key or a known test server's ($HOST_KEYS/<host>.key); not imported" >&2; exit 1; }
+  mkdir -p "$GD" && cp -f "$IMPORT" "$GD/$c.txt.tmp" && mv -f "$GD/$c.txt.tmp" "$GD/$c.txt" \
+    || { echo "check-gate: could not write $GD/$c.txt" >&2; exit 1; }
+  echo "imported stamp for ${c:0:7}, signed by $sg ($(field result "$IMPORT"), $(field date "$IMPORT")); check it with: bash scripts/check-gate.sh REV"
+  exit 0
+fi
+best=""; why=""; cl=""; best_signer=""
 if [[ -d $GD ]]; then
   for f in "$GD"/*.txt; do
     [[ -f $f ]] || continue
     c=$(field commit "$f")
     [[ $c =~ ^[0-9a-f]{40}$ && $(basename "$f" .txt) == "$c" ]] || continue
     git cat-file -e "${c}^{commit}" 2>/dev/null || continue
-    if ! signed "$f"; then why="${why}  ${c:0:7}: not signed by run.sh with this machine's gate key ($KEY_FILE)"$'\n'; continue; fi
+    if ! sg=$(signer "$f"); then why="${why}  ${c:0:7}: not signed by run.sh with this machine's gate key ($KEY_FILE) or a known test server's ($HOST_KEYS/<host>.key)"$'\n'; continue; fi
     if [[ $(field tier "$f") != gate || $(field result "$f") != GREEN || $(field exit "$f") != 0 || $(field incomplete "$f") != false ]]; then
       why="${why}  ${c:0:7}: $(field result "$f") (exit $(field exit "$f"))"$'\n'; continue
     fi
@@ -188,12 +230,14 @@ if [[ -d $GD ]]; then
     if [[ -n $extra ]]; then
       why="${why}  ${c:0:7}: GREEN, but $(printf '%s\n' "$extra" | wc -l | tr -d ' ') file(s) changed since, e.g. $(printf '%s\n' "$extra" | head -3 | tr '\n' ' ')"$'\n'; continue
     fi
-    best=$f; cl=$notes; break
+    best=$f; cl=$notes; best_signer=$sg; break
   done
 fi
 if [[ -n $best ]]; then
   c=$(field commit "$best")
   echo "release gate: GREEN for ${c:0:7} ($(field date "$best")), covers ${TARGET:0:7}"
+  if [[ $best_signer == local ]]; then echo "  stamped on $(field host "$best") with this machine's key"
+  else echo "  stamped on test server $best_signer, verified with $HOST_KEYS/$best_signer.key"; fi
   echo "  $(grep -m1 '^private tests: ' "$best" | tr -d '\r') (expected $EXPECT)"
   [[ -n $cl ]] && echo "  CHANGELOG.md text changed since: release notes only, result carried over from stamped commit $c"
   awk '/^--- results/{r=1;next} r' "$best" | awk -F'\t' 'NF>=3{n[$1]++; if($3=="PASS")p[$1]++} END{for(t in n) printf "  %-9s %d/%d passed\n", t, p[t], n[t]}' | sort
