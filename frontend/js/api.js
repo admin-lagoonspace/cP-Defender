@@ -474,6 +474,7 @@ async function req(method, path, data = null, opts2 = {}) {
     msEnable:   ()        => req('POST', 'mailshield/enable', {}),
     msDisable:  ()        => req('POST', 'mailshield/disable', {}),
     msCheck:    ()        => req('POST', 'mailshield/check', {}),
+    msJob:      ()        => req('GET',  'mailshield/job'),
     msSave:     (d)       => req('POST', 'mailshield/save-settings', d),
     msRelease:  (ids, allow) => req('POST', 'mailshield/release', { ids, allow_sender: !!allow, confirm: true }),
     msDelete:   (ids)     => req('POST', 'mailshield/delete', { ids, confirm: true }),

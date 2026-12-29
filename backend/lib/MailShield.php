@@ -7,6 +7,7 @@ require_once __DIR__ . '/SignatureFeeds.php';
 require_once __DIR__ . '/MailShieldStore.php';
 require_once __DIR__ . '/MailGuard.php';
 require_once __DIR__ . '/MailServer.php';
+require_once __DIR__ . '/BoundedRun.php';
 
 /**
  * ServerScrub — Mail Shield (SERV-115)
@@ -171,37 +172,60 @@ class MailShield
 
     // ── Running things, bounded ─────────────────────────────────────────────
 
-    /** @return array{0:int,1:string} exit code and combined output */
+    /**
+     * Seconds each command may run before TERM; BoundedRun sends KILL 5 s
+     * later. Tests shorten them through $limits.
+     */
+    public const LIMITS = ['build' => 300, 'bv' => 30, 'smoke' => 90, 'smoke_ns' => 90, 'restart' => 120,
+                           'option' => 15, 'python' => 10, 'compile' => 30, 'mrm' => 30];
+    /** @var array<string,int> tests */
+    public static array $limits = [];
+
+    public static function limit(string $step): int
+    {
+        return max(1, (int) (self::$limits[$step] ?? self::LIMITS[$step] ?? 60));
+    }
+
+    /**
+     * Run a command, bounded (SERV-231): TERM at $timeout, KILL 5 s later, for
+     * its whole process group, and pipes read without blocking, so this always
+     * returns within $timeout + 10 s. It did not: `exim -bh` ignored TERM on a
+     * production server and held the WHM request for 5.7 hours.
+     *
+     * @return array{0:int,1:string,2:bool} exit code, combined output, timed out
+     */
     public static function run(array $argv, string $stdin = '', int $timeout = 60): array
     {
-        if (is_file('/usr/bin/timeout')) { array_unshift($argv, '/usr/bin/timeout', (string) $timeout); }
-        $p = @proc_open($argv, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
-        if (!is_resource($p)) { return [127, 'could not start ' . $argv[0]]; }
-        fwrite($pipes[0], $stdin);
-        fclose($pipes[0]);
-        $out = (string) stream_get_contents($pipes[1]) . (string) stream_get_contents($pipes[2]);
-        fclose($pipes[1]);
-        fclose($pipes[2]);
-        return [proc_close($p), $out];
+        $r = BoundedRun::argv($argv, $timeout, $stdin);
+        if ($r['rc'] === 127 && $r['out'] === '' && $r['err'] === '' && $r['note'] !== '') { return [127, $r['note'], false]; }
+        return [$r['rc'], $r['out'] . $r['err'] . ($r['note'] !== '' ? "\n[" . $r['note'] . ']' : ''), $r['timed_out']];
+    }
+
+    /** A command as an alert names it: the program's name and its arguments. */
+    public static function describe(array $argv): string
+    {
+        $a = array_values(array_map('strval', $argv));
+        if ($a) { $a[0] = basename($a[0]); }
+        return implode(' ', $a);
     }
 
     /**
      * Run a command that starts a daemon (restartsrv_exim). Its output goes to
      * a file, not a pipe: a daemon that inherits the pipe keeps it open for
      * ever and the panel request never returns. Found in docker, where the
-     * restarted Exim held run()'s stdout and the caller hung.
+     * restarted Exim held run()'s stdout and the caller hung. Bounded as run()
+     * is (SERV-231).
      *
-     * @return array{0:int,1:string}
+     * @return array{0:int,1:string,2:bool}
      */
     public static function runToFile(array $argv, int $timeout = 120): array
     {
-        $out = tempnam(sys_get_temp_dir(), 'ssms');
-        $cmd = (is_file('/usr/bin/timeout') ? '/usr/bin/timeout ' . (int) $timeout . ' ' : '')
-             . implode(' ', array_map('escapeshellarg', $argv)) . ' </dev/null >' . escapeshellarg((string) $out) . ' 2>&1';
-        @exec($cmd, $ignored, $rc);
-        $o = (string) @file_get_contents((string) $out);
-        @unlink((string) $out);
-        return [(int) $rc, $o];
+        $out = (string) tempnam(sys_get_temp_dir(), 'ssms');
+        $r = BoundedRun::shell('exec ' . implode(' ', array_map('escapeshellarg', $argv))
+                             . ' </dev/null >' . escapeshellarg($out) . ' 2>&1', $timeout);
+        $o = (string) @file_get_contents($out, false, null, 0, BoundedRun::MAX_BYTES);
+        @unlink($out);
+        return [(int) $r['rc'], $o . ($r['note'] !== '' ? "\n[" . $r['note'] . ']' : ''), $r['timed_out']];
     }
 
     // ── Is it possible here at all ──────────────────────────────────────────
@@ -250,7 +274,7 @@ class MailShield
         if (self::$python !== null) { return self::$python ?: null; }
         $p = self::bin('python');
         if ($p !== null) {
-            [$rc, $o] = self::run([$p, '-c', 'import sys; print(sys.version_info >= (3, 6))'], '', 10);
+            [$rc, $o] = self::run([$p, '-c', 'import sys; print(sys.version_info >= (3, 6))'], '', self::limit('python'));
             if ($rc !== 0 || trim($o) !== 'True') { $p = null; }
         }
         self::$python = (string) $p;
@@ -261,7 +285,7 @@ class MailShield
     {
         $e = self::bin('exim');
         if ($e === null || !preg_match('/^[a-z_]+$/', $name)) { return ''; }
-        [, $o] = self::run([$e, '-bP', $name], '', 15);
+        [, $o] = self::run([$e, '-bP', $name], '', self::limit('option'));
         // `-bP configure_file` prints the bare path, not "configure_file = x".
         // Reading it as the usual form returned '' and the fallback
         // /etc/exim.conf, which does not exist on a stock Exim: the first
@@ -296,7 +320,7 @@ class MailShield
     {
         $e = self::bin('exim');
         if ($e === null || !preg_match('/^[a-z_]+$/', $name)) { return false; }
-        [, $o] = self::run([$e, '-bP', $name], '', 15);
+        [, $o] = self::run([$e, '-bP', $name], '', self::limit('option'));
         return (bool) preg_match('/^\s*' . $name . '\s*$/m', $o);
     }
 
@@ -714,7 +738,7 @@ ACL;
         if (!@rename($tmp, $mod)) { @unlink($tmp); return false; }
         $py = self::python();
         if ($py !== null && $py !== '') {
-            self::run([$py, '-I', '-m', 'py_compile', $mod], '', 30);
+            self::run([$py, '-I', '-m', 'py_compile', $mod], '', self::limit('compile'));
             $cache = $dir . '/__pycache__';
             if (is_dir($cache)) {
                 @chmod($cache, 0755);
@@ -784,6 +808,15 @@ PY;
         return true;
     }
 
+    /** Prefix of a validation error that is a timeout, not an answer from Exim. */
+    public const TIMED_OUT = 'TIMED OUT: ';
+
+    /** The error text for a step that was stopped at its limit: names the step and the command (req 4). */
+    public static function timedOut(string $step, array $argv, int $limit): string
+    {
+        return self::TIMED_OUT . $step . ' did not finish within ' . $limit . ' s and was killed: ' . self::describe($argv);
+    }
+
     /**
      * Rebuild Exim from the ACL files and prove the result before using it.
      *
@@ -791,43 +824,68 @@ PY;
      * on any failure it is put back and Exim is rebuilt again but NOT
      * restarted, so the running daemon keeps the config it already has.
      *
-     * @return array{ok:bool,error:string,steps:string[]}
+     * A step that times out has FAILED (SERV-231): nothing is "done" that was
+     * not seen to finish. The one exception is $smokeTimeoutFatal = false,
+     * which disable passes: taking Mail Shield's block OUT must not be undone
+     * because a test message did not come back. The config still has to pass
+     * `exim -bV`; the unverified test message is a step and an alert.
+     *
+     * @return array{ok:bool,error:string,steps:string[],warning?:string}
      */
-    public static function applyConfig(?string $previous, bool $expectMarker, $previousNs = false): array
+    public static function applyConfig(?string $previous, bool $expectMarker, $previousNs = false, bool $smokeTimeoutFatal = true): array
     {
         $steps = [];
         $build = self::bin('build');
         $exim  = self::bin('exim');
         if ($build === null || $exim === null) { return ['ok' => false, 'error' => 'buildeximconf or exim missing', 'steps' => $steps]; }
 
-        [$rc, $o] = self::run([$build], '', 300);
+        [$rc, $o, $to] = self::run([$build], '', self::limit('build'));
         $steps[] = 'buildeximconf exit ' . $rc;
         $err = '';
-        if ($rc !== 0) { $err = 'buildeximconf failed: ' . self::tail($o); }
-        if ($err === '') { $err = self::validate($expectMarker); }
+        if ($to) { $err = self::timedOut('buildeximconf', [$build], self::limit('build')); }
+        elseif ($rc !== 0) { $err = 'buildeximconf failed: ' . self::tail($o); }
+        $unverified = '';
+        if ($err === '') {
+            $err = self::validate($expectMarker);
+            if (!$smokeTimeoutFatal && strpos($err, self::TIMED_OUT) === 0 && strpos($err, 'test message did not finish') !== false) {
+                $unverified = $err;
+                $err = '';
+            }
+        }
 
         if ($err === '') {
+            $out = ['ok' => true, 'error' => '', 'steps' => $steps];
+            if ($unverified !== '') {
+                $out['steps'][] = 'test message NOT verified: ' . substr($unverified, strlen(self::TIMED_OUT));
+                $out['warning'] = 'The Exim config passed exim -bV, but ' . substr($unverified, strlen(self::TIMED_OUT)) . '; the change was kept.';
+                Logger::event('mailshield', 'high', '', 'exim', 'Mail Shield: ' . $unverified . '. The change removes Mail Shield\'s block and the config passed exim -bV, so it was kept.');
+            }
             $rs = self::bin('restart');
             if ($rs !== null) {
-                [$rrc, $ro] = self::runToFile([$rs], 120);
-                $steps[] = 'restartsrv_exim exit ' . $rrc;
-                if ($rrc !== 0) {
+                [$rrc, $ro, $rto] = self::runToFile([$rs], self::limit('restart'));
+                $out['steps'][] = 'restartsrv_exim exit ' . $rrc;
+                if ($rto) {
+                    $t = self::timedOut('the Exim restart', [$rs], self::limit('restart'));
+                    $out['steps'][] = $t;
+                    $out['warning'] = trim(($out['warning'] ?? '') . ' The new config is in place and tested, but the Exim restart did not finish: the running Exim may still use the previous config.');
+                    Logger::event('mailshield', 'critical', '', 'exim', 'Mail Shield: ' . $t . '. The validated config is in place; the running Exim may still use the previous one.');
+                } elseif ($rrc !== 0) {
                     Logger::event('mailshield', 'critical', '', 'exim', 'Mail Shield: Exim restart reported a failure after a validated config change: ' . self::tail($ro));
                 }
             } else {
-                $steps[] = 'no restartsrv_exim; Exim picks the config up on its next restart';
+                $out['steps'][] = 'no restartsrv_exim; Exim picks the config up on its next restart';
             }
             Database::setSetting('ms_last_rebuild', (string) time());
-            return ['ok' => true, 'error' => '', 'steps' => $steps];
+            return $out;
         }
 
         // ROLL BACK. The daemon in memory still has the old config; the file
         // on disk is what a local `sendmail` reads, so it is restored at once.
         self::putAcl($previous);
         if ($previousNs !== false) { self::putNotSmtp($previousNs); }
-        [$brc] = self::run([$build], '', 300);
+        [$brc, , $bto] = self::run([$build], '', self::limit('build'));
         $steps[] = 'rolled back, buildeximconf exit ' . $brc;
-        $again = self::validate(false);
+        $again = $bto ? self::timedOut('buildeximconf (rollback)', [$build], self::limit('build')) : self::validate(false);
         Logger::event('mailshield', 'critical', '', 'exim',
             'Mail Shield config change failed validation and was rolled back; Exim was not restarted. ' . $err
             . ($again !== '' ? ' ROLLBACK ALSO FAILS VALIDATION: ' . $again : ''));
@@ -839,7 +897,9 @@ PY;
     {
         $exim = (string) self::bin('exim');
         $conf = self::eximOption('configure_file') ?: '/etc/exim.conf';
-        [$rc, $o] = self::run([$exim, '-C', $conf, '-bV'], '', 30);
+        $argv = [$exim, '-C', $conf, '-bV'];
+        [$rc, $o, $to] = self::run($argv, '', self::limit('bv'));
+        if ($to) { return self::timedOut('the Exim config test', $argv, self::limit('bv')); }
         if ($rc !== 0) { return 'exim -bV failed: ' . self::tail($o); }
         $text = (string) @file_get_contents($conf);
         if ($expectMarker && !self::isOurs($text)) { return 'the rebuilt config does not contain the Mail Shield block'; }
@@ -859,7 +919,9 @@ PY;
         $host = self::eximOption('primary_hostname') ?: 'localhost';
         $msg = "To: postmaster@$host\nSubject: Mail Shield script-mail self-test\n\n"
              . "Mail Shield validates its non-SMTP block with this message. Nothing is delivered (-N).\n";
-        [$rc, $o] = self::run([$exim, '-N', '-odi', '-oi', '-t'], $msg, 90);
+        $argv = [$exim, '-N', '-odi', '-oi', '-t'];
+        [$rc, $o, $to] = self::run($argv, $msg, self::limit('smoke_ns'));
+        if ($to) { return self::timedOut('the Exim script-mail test message', $argv, self::limit('smoke_ns')); }
         foreach (['failed to expand', 'error in ACL', 'unknown ACL', 'temporarily rejected', 'Temporary local problem', 'internal error', 'not permitted in'] as $bad) {
             if (stripos($o, $bad) !== false) { return 'Exim script-mail test message: ' . self::tail($o, $bad); }
         }
@@ -874,7 +936,9 @@ PY;
      * used, so `exim -bV` passes a config whose ACL has an unknown condition,
      * and the first real message then gets "451 temporary local problem".
      * A refusal for a policy reason is fine; a temporary failure, an
-     * expansion failure or an ACL error is not.
+     * expansion failure or an ACL error is not. Its exit code means nothing
+     * (a policy refusal exits non-zero) -- but a TIMEOUT does: the message was
+     * never seen through, so nothing was verified (SERV-231).
      */
     public static function smoke(string $exim, string $conf): string
     {
@@ -883,7 +947,9 @@ PY;
         $smtp = "EHLO serverscrub-selftest\r\nMAIL FROM:<>\r\nRCPT TO:<$rcpt>\r\nDATA\r\n"
               . "From: ServerScrub self-test <>\r\nTo: <$rcpt>\r\nSubject: Mail Shield config self-test\r\n\r\n"
               . "Mail Shield validates its Exim block with this message. Nothing is delivered.\r\n.\r\nQUIT\r\n";
-        [, $o] = self::run([$exim, '-C', $conf, '-bh', '127.0.0.1'], $smtp, 90);
+        $argv = [$exim, '-C', $conf, '-bh', '127.0.0.1'];
+        [, $o, $to] = self::run($argv, $smtp, self::limit('smoke'));
+        if ($to) { return self::timedOut('the Exim test message', $argv, self::limit('smoke')); }
         foreach (['failed to expand', 'error in ACL', 'unknown ACL', 'temporarily rejected', 'Temporary local problem', 'internal error'] as $bad) {
             if (stripos($o, $bad) !== false) { return 'Exim test message: ' . self::tail($o, $bad); }
         }
@@ -965,7 +1031,7 @@ PY;
         }
         Database::setSetting('ms_presence_at', (string) time());
         Logger::event('mailshield', 'medium', '', 'exim', 'Mail Shield enabled' . ($by !== '' ? ' by ' . $by : ''));
-        return ['success' => true, 'steps' => $r['steps']];
+        return ['success' => true, 'steps' => $r['steps']] + (isset($r['warning']) ? ['warning' => $r['warning']] : []);
     }
 
     /**
@@ -1009,10 +1075,10 @@ PY;
             Database::setSetting('ms_enabled', '0');
             if (is_dir(self::path('etc'))) { self::writePolicy(); }
             if (!self::putNotSmtp(self::stripNotSmtp($currentNs))) { return ['success' => false, 'error' => 'could not change ' . $nf]; }
-            $r = self::applyConfig($current, false, $currentNs);
+            $r = self::applyConfig($current, false, $currentNs, false);
             if (!$r['ok']) { return ['success' => false, 'error' => 'Exim rejected the change and the script-mail block was left in place: ' . $r['error']]; }
             Logger::event('mailshield', 'medium', '', 'exim', 'Mail Shield script-mail block removed' . ($by !== '' ? ' by ' . $by : ''));
-            return ['success' => true, 'restored' => false, 'steps' => $r['steps']];
+            return ['success' => true, 'restored' => false, 'steps' => $r['steps']] + (isset($r['warning']) ? ['warning' => $r['warning']] : []);
         }
         // Nothing of ours in Exim: no rebuild, no restart. Uninstall runs this
         // on every server, most of which never turned Mail Shield on.
@@ -1033,7 +1099,7 @@ PY;
             self::writePolicy();
             return ['success' => false, 'error' => 'could not change ' . $nf . '; Mail Shield was left in place'];
         }
-        $r = self::applyConfig($current, false, $nsOurs ? $currentNs : false);
+        $r = self::applyConfig($current, false, $nsOurs ? $currentNs : false, false);
         if (!$r['ok']) {
             Database::setSetting('ms_enabled', '1');
             return ['success' => false, 'error' => 'Exim rejected the change and Mail Shield was left in place: ' . $r['error']];
@@ -1041,7 +1107,133 @@ PY;
         if ($restore !== null) { Database::setSetting('ms_backup', ''); }
         Logger::event('mailshield', 'medium', '', 'exim', 'Mail Shield disabled' . ($by !== '' ? ' by ' . $by : '')
             . ($restore !== null ? '; the previous hand-written block was restored from ' . $backup : ''));
-        return ['success' => true, 'restored' => $restore !== null, 'steps' => $r['steps']];
+        return ['success' => true, 'restored' => $restore !== null, 'steps' => $r['steps']] + (isset($r['warning']) ? ['warning' => $r['warning']] : []);
+    }
+
+    // ── Panel changes run as a background job (SERV-231 req 3) ─────────────
+
+    /**
+     * Enable, disable and repair rebuild and test Exim: minutes, bounded, but
+     * far longer than a panel request may take -- cpsrvd serialises requests,
+     * so one that waits stops the whole dashboard. The panel starts a job and
+     * polls job(); the CLI and uninstall still call enable()/disable() direct.
+     */
+    public const JOB_ACTIONS = ['enable', 'disable', 'repair'];
+    /** A job not finished after this long is dead: well past the worst bounded enable (about 20 minutes). */
+    public const JOB_STALE = 3600;
+    /** A job that has not recorded its process after this long never started. */
+    public const JOB_START_GRACE = 60;
+    /** @var ?callable tests: fn(string $id): bool, instead of starting a process */
+    public static $jobStarter = null;
+
+    /** @return array{success:bool,queued?:bool,job?:array,error?:string,code?:int} */
+    public static function startJob(string $action, string $by = ''): array
+    {
+        if (!in_array($action, self::JOB_ACTIONS, true)) { return ['success' => false, 'code' => 400, 'error' => 'unknown Mail Shield action ' . $action]; }
+        $cur = self::job();
+        if (($cur['state'] ?? '') === 'running') {
+            return ['success' => false, 'code' => 409, 'job' => $cur,
+                    'error' => 'A Mail Shield ' . $cur['action'] . ' is already running; wait for it to finish'];
+        }
+        $id = date('YmdHis') . '-' . bin2hex(random_bytes(4));
+        self::putJob(['id' => $id, 'action' => $action, 'by' => $by, 'state' => 'running', 'started' => time(),
+                      'pid' => 0, 'finished' => 0, 'result' => null]);
+        $started = self::$jobStarter !== null ? (bool) (self::$jobStarter)($id) : self::spawnJob($id);
+        if (!$started) {
+            self::finishJob($id, ['success' => false, 'error' => 'the background job could not be started; nothing was changed']);
+            return ['success' => false, 'error' => 'the background job could not be started; nothing was changed', 'job' => self::job()];
+        }
+        return ['success' => true, 'queued' => true, 'job' => self::job()];
+    }
+
+    /** The current (or last) job. A running one whose process is gone is reported failed, never left "running". */
+    public static function job(): array
+    {
+        $j = json_decode((string) Database::setting('ms_job', ''), true);
+        if (!is_array($j) || !isset($j['id'])) { return ['state' => 'none']; }
+        if (($j['state'] ?? '') === 'running') {
+            $age = time() - (int) ($j['started'] ?? 0);
+            $pid = (int) ($j['pid'] ?? 0);
+            $why = '';
+            if ($age > self::JOB_STALE) { $why = 'the background job did not finish within ' . self::JOB_STALE . ' s'; }
+            elseif ($pid === 0 && $age > self::JOB_START_GRACE) { $why = 'the background job never started'; }
+            elseif ($pid > 0 && DIRECTORY_SEPARATOR === '/' && !is_dir('/proc/' . $pid)) { $why = 'the background job ended without a result'; }
+            if ($why !== '') {
+                self::finishJob((string) $j['id'], ['success' => false, 'error' => $why . '; see Events for what it did']);
+                $j = json_decode((string) Database::setting('ms_job', ''), true) ?: $j;
+            }
+        }
+        return $j;
+    }
+
+    /** The job's own process: do the work, record the result. */
+    public static function runJob(string $id): array
+    {
+        $j = json_decode((string) Database::setting('ms_job', ''), true);
+        if (!is_array($j) || ($j['id'] ?? '') !== $id || ($j['state'] ?? '') !== 'running') {
+            return ['success' => false, 'error' => 'no such Mail Shield job running: ' . $id];
+        }
+        $j['pid'] = getmypid();
+        self::putJob($j);
+        $by = (string) ($j['by'] ?? '');
+        try {
+            switch ($j['action']) {
+                case 'enable':  $r = self::enable($by); break;
+                case 'disable': $r = self::disable($by); break;
+                default:
+                    $c = self::presenceCheck(true);
+                    $r = $c + ['success' => !empty($c['checked']) && (!empty($c['present']) || !empty($c['repaired']))];
+            }
+        } catch (Throwable $e) {
+            $r = ['success' => false, 'error' => 'the ' . $j['action'] . ' job failed: ' . $e->getMessage()];
+            Logger::event('mailshield', 'critical', '', 'exim', 'Mail Shield ' . $j['action'] . ' failed: ' . $e->getMessage());
+        }
+        self::finishJob($id, $r);
+        return $r;
+    }
+
+    private static function finishJob(string $id, array $r): void
+    {
+        $j = json_decode((string) Database::setting('ms_job', ''), true);
+        if (!is_array($j) || ($j['id'] ?? '') !== $id) { return; }
+        $j['state'] = !empty($r['success']) ? 'done' : 'failed';
+        $j['result'] = $r;
+        $j['finished'] = time();
+        self::putJob($j);
+    }
+
+    private static function putJob(array $j): void
+    {
+        Database::setSetting('ms_job', (string) json_encode($j));
+    }
+
+    /** Detached: setsid so it outlives the request, no pipe back to it. */
+    private static function spawnJob(string $id): bool
+    {
+        if (DIRECTORY_SEPARATOR !== '/') { return false; }
+        $php = self::phpCli();
+        if ($php === null) { return false; }
+        $cli = dirname(__DIR__) . '/cli/serverscrub.php';
+        $setsid = is_executable('/usr/bin/setsid') ? '/usr/bin/setsid ' : (is_executable('/bin/setsid') ? '/bin/setsid ' : '');
+        @exec($setsid . 'nohup ' . escapeshellarg($php) . ' ' . escapeshellarg($cli) . ' mail-shield job ' . escapeshellarg($id)
+            . ' </dev/null >/dev/null 2>&1 &', $ignored, $rc);
+        return (int) $rc === 0;
+    }
+
+    /** A CLI php: under cpsrvd PHP_BINARY is php-cgi, which will not run a script. */
+    private static function phpCli(): ?string
+    {
+        if (class_exists('Scanner', false)) { return Scanner::phpBinary(); }
+        $c = [];
+        if (PHP_BINARY !== '') {
+            $b = basename(PHP_BINARY);
+            if (strpos($b, 'cgi') === false && strpos($b, 'fpm') === false) { $c[] = PHP_BINARY; }
+            else { $c[] = (string) preg_replace('/-?(cgi|fpm)$/', '', PHP_BINARY); $c[] = dirname(PHP_BINARY) . '/php'; }
+        }
+        foreach (array_merge($c, ['/usr/local/cpanel/3rdparty/bin/php', '/usr/bin/php', '/usr/local/bin/php']) as $p) {
+            if ($p !== '' && @is_file($p) && @is_executable($p)) { return $p; }
+        }
+        return null;
     }
 
     /**
@@ -1098,9 +1290,11 @@ PY;
         self::putAcl($want);
         if (!$nsOk && $wantNs !== null) { self::putNotSmtp(self::mergeNotSmtp($wantNs, $haveNs)); }
         $r = self::applyConfig($have, true, $nsOk ? false : $haveNs);
-        Logger::event('mailshield', $r['ok'] ? 'high' : 'critical', '', $conf,
-            'Mail Shield: ' . $why . '. ' . ($r['ok'] ? 'Re-inserted and Exim rebuilt.' : 'Re-insert failed and was rolled back: ' . $r['error']));
-        return ['checked' => true, 'present' => false, 'repaired' => $r['ok']];
+        // A failure is applyConfig's one critical alert, which names the step
+        // and the command (SERV-231 req 4); a second one here said the same.
+        if ($r['ok']) { Logger::event('mailshield', 'high', '', $conf, 'Mail Shield: ' . $why . '. Re-inserted and Exim rebuilt.'); }
+        return ['checked' => true, 'present' => false, 'repaired' => $r['ok']]
+             + ($r['ok'] ? [] : ['error' => 'Mail Shield: ' . $why . '. Re-insert failed and was rolled back: ' . $r['error']]);
     }
 
     // ── Learned fingerprints into the mail path (req 13, 14) ────────────────

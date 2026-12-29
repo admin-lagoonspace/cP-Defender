@@ -11190,20 +11190,42 @@ async function msToggle() {
   const btn = g('ms-toggle-btn');
   if (btn) { btn.disabled = true; btn.textContent = 'Working\u2026'; }
   try {
-    const r = on ? await API.msDisable() : await API.msEnable();
+    const r = await msRunJob(on ? API.msDisable() : API.msEnable(), btn);
     if (!r || r.success === false) {
       toast((r && r.error) || 'Exim was not changed', 'error', 12000);
     } else {
       toast(on ? 'Mail Shield is off' + (r.restored ? '; the previous block was restored' : '') : 'Mail Shield is on', 'success', 8000);
+      if (r.warning) toast(r.warning, 'warning', 15000);
     }
   } finally {
     await loadMailShield();
   }
 }
 
+// SERV-231: enable, disable and repair run as a background job on the server
+// (rebuilding and testing Exim takes minutes; a request that waited for it
+// froze the whole panel). Start it, then poll until it says done or failed.
+// Polling stops after MS_JOB_POLL_MAX ms and says so; the job carries on.
+const MS_JOB_POLL_MAX = 25 * 60 * 1000;
+async function msRunJob(started, btn) {
+  const s = await started;
+  if (!s || s.success === false || !s.queued) return s;
+  const t0 = Date.now();
+  while (Date.now() - t0 < MS_JOB_POLL_MAX) {
+    await new Promise(res => setTimeout(res, 2000));
+    const j = await API.msJob();
+    const d = (j && j.data) || {};
+    if (d.id !== (s.job && s.job.id)) return { success: false, error: 'Another Mail Shield change replaced this one; see Events' };
+    if (d.state === 'done' || d.state === 'failed') return d.result || { success: d.state === 'done' };
+    if (btn) btn.textContent = 'Working\u2026 ' + Math.round((Date.now() - t0) / 1000) + ' s';
+  }
+  return { success: false, error: 'Still running on the server after ' + Math.round(MS_JOB_POLL_MAX / 60000) + ' minutes; this page stopped waiting. See Events for the result.' };
+}
+
 async function msCheckNow() {
-  const r = await API.msCheck();
-  const d = (r && r.data) || {};
+  const r = await msRunJob(API.msCheck(), null);
+  const d = (r && r.checked !== undefined) ? r : ((r && r.data) || {});
+  if (r && r.success === false && r.checked === undefined) { toast(r.error || 'Not checked', 'error', 10000); await loadMailShield(); return; }
   if (!d.checked) toast('Not checked: ' + (d.reason || 'unknown'), 'warning');
   else if (d.present) toast('The Mail Shield block is in the live Exim config', 'success');
   else toast(d.repaired ? 'The block was missing and has been re-inserted' : 'The block is missing and could not be re-inserted: see Events', d.repaired ? 'warning' : 'error', 10000);

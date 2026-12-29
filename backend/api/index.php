@@ -2600,12 +2600,16 @@ function routeMailShield(string $action, string $method, array $body, array $q, 
                 'reason' => (string)($q['reason'] ?? ''), 'direction' => (string)($q['direction'] ?? ''),
                 'mailbox' => (string)($q['mailbox'] ?? '')], (int)($q['page'] ?? 1))];
         case 'message':  return MailShieldStore::detail((string)($q['id'] ?? ''));
-        case 'enable':   return $post(function () use ($by) { return MailShield::enable($by); });
-        case 'disable':  return $post(function () use ($by) { return MailShield::disable($by); });
+        // SERV-231: these rebuild and test Exim, which takes minutes. They run
+        // as a background job; the panel polls 'job'. Never inline here: one
+        // hung exim held the WHM request for 5.7 hours.
+        case 'enable':   return $post(function () use ($by) { return MailShield::startJob('enable', $by); });
+        case 'disable':  return $post(function () use ($by) { return MailShield::startJob('disable', $by); });
+        case 'job':      return ['success' => true, 'data' => MailShield::job()];
         case 'save-settings':
             return $post(function () use ($body) { return ['success' => true, 'data' => MailShield::saveSettings($body)]; });
         case 'check':
-            return $post(function () { return ['success' => true, 'data' => MailShield::presenceCheck(true)]; });
+            return $post(function () use ($by) { return MailShield::startJob('repair', $by); });
         case 'export':
             return $post(function () { return ['success' => true, 'data' => MailShield::exportLearned(true)]; });
         case 'release':

@@ -588,6 +588,8 @@ try {
             case 'disable': $r = MailShield::disable('cli'); out($r); if (empty($r['success'])) exit(1); break;
             case 'check':   out(MailShield::presenceCheck(true)); break;
             case 'move':    out(MailShieldStore::moveFrozen()); break;
+            // The panel's background job (SERV-231): started by MailShield::startJob().
+            case 'job':     @set_time_limit(0); $r = MailShield::runJob((string) ($rest[1] ?? '')); out($r); if (empty($r['success'])) exit(1); break;
             default: fail('usage: serverscrub mail-shield status|enable|disable|check|move');
         }
         break;

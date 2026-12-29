@@ -464,3 +464,4 @@ critical	unit	wp_login_range_safe	a /24 is blocked only when no customer, crawle
 major	unit	wp_login_aggregate_merge	SERV-183 on 4.42.4: own-proxy, Cloudflare-visitor and allow-list-range protections kept in the range/site counts
 critical	docker	wpl-range	SERV-183: real firewall: /24, per-site and allow-listed-range WordPress sign-in cases
 major	unit	mailbox_watch	SERV-194: planted mailboxes reported, nothing locked unless asked
+critical	unit	serv231_bounded_commands	SERV-231: Mail Shield enable hung the WHM panel 5.7 h; exim ignored TERM under timeout without -k

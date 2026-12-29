@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/BoundedRun.php';
 require_once __DIR__ . '/FirewallEngine.php';
 require_once __DIR__ . '/WAFScanBlock.php';
 
@@ -602,12 +603,15 @@ class Firewall {
      */
     private static function shBounded(string $cmd, int $seconds = 5): array
     {
-        $out  = [];
-        $code = 0;
-        $wrapped = 'timeout ' . $seconds . ' ' . $cmd;
-        @exec($wrapped . ' 2>/dev/null', $out, $code);
-        // 124 is timeout(1)'s "it did not finish".
-        return ['out' => $out, 'code' => $code, 'timed_out' => $code === 124];
+        // SERV-231: exec() read the output until EOF, so a child that kept
+        // the pipe open held the request whatever timeout(1) did. The inner
+        // timeout -k bounds the first command of a pipeline (its 124 is the
+        // "it did not finish" this reports); BoundedRun bounds the whole line,
+        // pipes and all, and kills the group.
+        $wrapped = 'timeout -k ' . BoundedRun::KILL_AFTER . ' ' . $seconds . ' ' . $cmd;
+        $r = BoundedRun::shell($wrapped . ' 2>/dev/null', $seconds);
+        $code = $r['rc'];
+        return ['out' => BoundedRun::lines($r['out']), 'code' => $code, 'timed_out' => $code === 124 || $code === 137 || $r['timed_out']];
     }
 
     /**

@@ -1,5 +1,6 @@
 <?php
 
+require_once __DIR__ . '/BoundedRun.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/MailShield.php';
@@ -171,7 +172,7 @@ class MailShieldStore
             }
             $meta = $note + ['uid' => $st ? $st['uid'] : 0, 'gid' => $st ? $st['gid'] : 0, 'spool_dir' => $sf['dir']];
             @file_put_contents("$dest/meta.json", json_encode($meta));
-            [$rc, $o] = $exim !== null ? MailShield::run([$exim, '-Mrm', $id], '', 30) : [1, 'exim missing'];
+            [$rc, $o] = $exim !== null ? MailShield::run([$exim, '-Mrm', $id], '', MailShield::limit('mrm')) : [1, 'exim missing'];
             if ($rc !== 0 && self::spoolFiles($id) !== null) {
                 // Locked by a delivery process: try again next tick. The copy is kept.
                 $out['failed']++;
@@ -374,7 +375,7 @@ class MailShieldStore
             // Thaw and deliver in the background: each one is a live delivery
             // and the panel request must not wait on remote MTAs.
             foreach (array_chunk($done, 50) as $chunk) {
-                $cmd = 'nohup ' . (is_file('/usr/bin/timeout') ? '/usr/bin/timeout 900 ' : '') . escapeshellarg($exim) . ' -M '
+                $cmd = 'nohup ' . BoundedRun::prefix(900) . escapeshellarg($exim) . ' -M '
                      . implode(' ', array_map('escapeshellarg', $chunk)) . ' >/dev/null 2>&1 &';
                 @exec($cmd);
             }
@@ -415,7 +416,7 @@ class MailShieldStore
             // on testlinux); Exim's release delivers at once. Ask now, in the
             // background: each is a live delivery.
             foreach ($done as $id) {
-                @exec('nohup ' . (is_file('/usr/bin/timeout') ? '/usr/bin/timeout 300 ' : '') . 'postqueue -i ' . escapeshellarg($id) . ' >/dev/null 2>&1 &');
+                @exec('nohup ' . BoundedRun::prefix(300) . 'postqueue -i ' . escapeshellarg($id) . ' >/dev/null 2>&1 &');
             }
         }
         if ($allowSender && $senders) {

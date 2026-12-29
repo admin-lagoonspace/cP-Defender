@@ -1,5 +1,6 @@
 <?php
 
+require_once __DIR__ . '/BoundedRun.php';
 require_once __DIR__ . '/AccountRead.php';
 require_once __DIR__ . '/SiteInventory.php';
 
@@ -244,9 +245,7 @@ class MailboxInventory
     {
         if (self::$run !== null) { return (self::$run)($argv); }
         if (DIRECTORY_SEPARATOR !== '/') { return ['rc' => 127, 'out' => '']; }
-        $cmd = (is_executable('/usr/bin/timeout') ? 'timeout 15 ' : '') . implode(' ', array_map('escapeshellarg', $argv)) . ' 2>/dev/null';
-        $o = []; $rc = 0;
-        @exec($cmd, $o, $rc);
-        return ['rc' => (int) $rc, 'out' => implode("\n", $o)];
+        $r = BoundedRun::argv($argv, 15);                       // SERV-231
+        return ['rc' => (int) $r['rc'], 'out' => implode("\n", BoundedRun::lines($r['out']))];
     }
 }

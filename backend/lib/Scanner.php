@@ -4,6 +4,7 @@
  * Class "UserScanRequest" not found on all 132 accounts -- silently,
  * because writeAll() catches Throwable per account. require_once is
  * idempotent and safe across the cycles these classes form. */
+require_once __DIR__ . '/BoundedRun.php';
 require_once __DIR__ . '/Heuristics.php';
 require_once __DIR__ . '/PhpFlow.php';
 require_once __DIR__ . '/Signatures.php';
@@ -2150,9 +2151,8 @@ class Scanner {
     /** Can this clamdscan pass descriptors and read a file list? */
     private static function clamdscanUsable(string $bin): bool
     {
-        $help = [];
-        @exec('timeout ' . self::CLAMD_PROBE_SECONDS . ' ' . escapeshellarg($bin) . ' --help 2>&1', $help);
-        $help = implode("\n", $help);
+        $r = BoundedRun::argv([$bin, '--help'], self::CLAMD_PROBE_SECONDS);
+        $help = $r['out'] . $r['err'];
         return strpos($help, '--fdpass') !== false && strpos($help, '--file-list') !== false;
     }
 

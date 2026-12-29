@@ -15,6 +15,7 @@
  * after that starts a worker of its own. A server without ea-nginx has nothing
  * to clear.
  */
+require_once __DIR__ . '/BoundedRun.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/Prevent.php';
@@ -60,9 +61,9 @@ class NginxCache
         if (!self::has($user)) { return ['cleared' => false, 'detail' => 'no ea-nginx here, or no such cPanel account']; }
         if ($wait > 0) { sleep($wait); }
         @unlink(self::marker($user));                      // before the clearing, see above
-        $out = []; $rc = 1;
-        exec((is_file('/usr/bin/timeout') ? '/usr/bin/timeout 120 ' : '') . escapeshellarg(self::root() . self::TOOL)
-           . ' clear_cache ' . escapeshellarg($user) . ' 2>&1', $out, $rc);
+        $r   = BoundedRun::argv([self::root() . self::TOOL, 'clear_cache', $user], 120);   // SERV-231
+        $rc  = $r['rc'];
+        $out = BoundedRun::lines($r['out'] . $r['err']);
         if ($rc !== 0) {
             $why = 'exit ' . $rc . ': ' . substr(trim(implode(' ', $out)), 0, 300);
             Logger::warn('The web cache of ' . $user . ' was NOT cleared after a file was taken away (' . $why

@@ -42,6 +42,7 @@ declare(strict_types=1);
  * Class "UserScanRequest" not found on all 132 accounts -- silently,
  * because writeAll() catches Throwable per account. require_once is
  * idempotent and safe across the cycles these classes form. */
+require_once __DIR__ . '/BoundedRun.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/MailGuard.php';
 require_once __DIR__ . '/MailShieldStore.php';
@@ -452,11 +453,13 @@ class MailQueue
             return ['success' => false, 'error' => 'exim main log not found'];
         }
 
-        $hasTimeout = @is_executable('/usr/bin/timeout') || @is_executable('/bin/timeout');
-        $cmd = 'nice -n 19 ' . ($hasTimeout ? 'timeout ' . max(5, $timeout) . ' ' : '')
+        // The inner timeout -k bounds exigrep; BoundedRun (SERV-231) bounds the
+        // pipeline and never blocks on a pipe a child keeps open.
+        $hasTimeout = BoundedRun::timeoutBin() !== null;
+        $cmd = 'nice -n 19 ' . ($hasTimeout ? 'timeout -k ' . BoundedRun::KILL_AFTER . ' ' . max(5, $timeout) . ' ' : '')
              . escapeshellarg($bin) . ' ' . escapeshellarg($id) . ' '
              . escapeshellarg($log) . ' 2>/dev/null | head -c 65536';
-        $out = (string) @shell_exec($cmd);
+        $out = BoundedRun::shell($cmd, max(5, $timeout))['out'];
 
         return ['success' => true, 'id' => $id, 'log' => $out,
                 'searched' => $log,

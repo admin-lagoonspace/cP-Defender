@@ -5,6 +5,7 @@
  * Class "UserScanRequest" not found on all 132 accounts -- silently,
  * because writeAll() catches Throwable per account. require_once is
  * idempotent and safe across the cycles these classes form. */
+require_once __DIR__ . '/BoundedRun.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 // Mail Shield's log lines and per-mailbox baselines ride this module's log
@@ -1664,7 +1665,6 @@ class MailGuard
         $deadline = microtime(true) + $budgetSeconds;
         $attempted = [];
         $skipped   = 0;
-        $hasTimeout = self::hasTimeoutBinary();
 
         foreach ($clean as $id) {
             if (microtime(true) >= $deadline) {
@@ -1675,21 +1675,18 @@ class MailGuard
                 continue;
             }
 
-            $cmd = 'nice -n 19 ';
-            if ($hasTimeout) {
-                $cmd .= 'timeout ' . (int)$perMsg . ' ';
-            }
-            $cmd .= escapeshellarg($bin) . ' -M ' . escapeshellarg($id) . ' 2>&1';
-
-            $o = []; $rc = 0;
-            @exec($cmd, $o, $rc);
+            // BoundedRun (SERV-231): TERM at $perMsg, KILL 5 s later, the
+            // whole group, and no blocking read of a pipe a child holds open.
+            $r  = BoundedRun::shell('nice -n 19 ' . escapeshellarg($bin) . ' -M ' . escapeshellarg($id), (int)$perMsg);
+            $rc = $r['rc'];
+            $o  = BoundedRun::lines($r['out'] . $r['err']);
             $attempted[$id] = ['rc' => $rc,
                                'out' => trim(implode(' ', array_slice($o, 0, 2)))];
 
             // 124 is `timeout` killing it. The attempt is still in flight as
             // far as exim is concerned, so this is not a failure — it is "we
             // stopped waiting", and saying so is the honest report.
-            if ($rc === 124) {
+            if ($rc === 124 || $rc === 137) {
                 $failed[] = ['id' => $id,
                              'error' => 'still running after ' . $perMsg
                                       . 's — the remote server is slow; it may '
@@ -1806,15 +1803,6 @@ class MailGuard
         }
         $out['enforced'] = true;
         return $out;
-    }
-
-    /** Is GNU coreutils `timeout` available to bound a delivery attempt? */
-    private static function hasTimeoutBinary(): bool
-    {
-        foreach (['/usr/bin/timeout', '/bin/timeout'] as $t) {
-            if (is_executable($t)) { return true; }
-        }
-        return false;
     }
 
     /**

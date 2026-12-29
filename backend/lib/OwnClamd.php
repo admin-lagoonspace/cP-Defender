@@ -37,6 +37,7 @@
  * takes the next engine.
  */
 
+require_once __DIR__ . '/BoundedRun.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
 
@@ -480,8 +481,7 @@ class OwnClamd
     {
         $cc = dirname($clamscan) . '/clamconf';
         if (!is_executable($cc)) { return null; }
-        $out = [];
-        @exec('timeout 20 ' . escapeshellarg($cc) . ' 2>/dev/null', $out);
+        $out = BoundedRun::lines(BoundedRun::argv([$cc], 20)['out']);
         return preg_match('#^Database directory:\s*(/\S+)\s*$#m', implode("\n", $out), $m) && is_dir($m[1])
              ? rtrim($m[1], '/') : null;
     }
@@ -622,8 +622,7 @@ class OwnClamd
         // "ClamAV 1.4.7/28208/date": the program version and the signature
         // database version. Equal means both read the same signatures with the
         // same engine, whichever directory each thinks is the default.
-        $v   = [];
-        @exec('timeout 60 ' . escapeshellarg($clamscan) . ' --version 2>/dev/null', $v);
+        $v   = BoundedRun::lines(BoundedRun::argv([$clamscan, '--version'], 60)['out']);
         $cs  = self::versionPair((string) ($v[0] ?? ''));
         $own = self::versionPair((string) self::talk(self::socket(), 'VERSION', self::PING_SECONDS));
         if ($cs === null || $own !== $cs) {
@@ -689,9 +688,7 @@ class OwnClamd
     {
         $sc = self::tool('systemctl');
         if ($sc === null) { return false; }
-        $out = [];
-        @exec('timeout ' . self::STATE_SECONDS . ' ' . escapeshellarg($sc) . ' show -p ActiveState '
-              . self::UNIT . ' 2>/dev/null', $out);
+        $out = BoundedRun::lines(BoundedRun::argv([$sc, 'show', '-p', 'ActiveState', self::UNIT], self::STATE_SECONDS)['out']);
         return in_array(trim((string) ($out[0] ?? '')),
                         ['ActiveState=inactive', 'ActiveState=failed', 'ActiveState=deactivating'], true);
     }
@@ -702,8 +699,9 @@ class OwnClamd
         $sc = self::tool('systemctl');
         if ($sc === null) { return; }
         $q = escapeshellarg($sc);
-        // Bounded: TimeoutStopSec=10 is followed by SIGKILL.
-        @exec("timeout 30 {$q} stop " . self::UNIT . " 2>/dev/null; {$q} reset-failed " . self::UNIT . ' 2>/dev/null');
+        // Bounded: TimeoutStopSec=10 is followed by SIGKILL, and BoundedRun
+        // (SERV-231) bounds the pair, KILL included, without a blocking read.
+        BoundedRun::shell("{$q} stop " . self::UNIT . " 2>/dev/null; {$q} reset-failed " . self::UNIT . ' 2>/dev/null', 30);
         clearstatcache();
     }
 
