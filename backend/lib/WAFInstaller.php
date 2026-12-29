@@ -12,6 +12,8 @@ require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/WAFExclusions.php';
 require_once __DIR__ . '/WAFScanBlock.php';
 require_once __DIR__ . '/VisitorBlock.php';
+// SERV-248: setMode() refreshes the stored health check (WAFHealth requires this file back; neither extends the other, so the cycle is safe).
+require_once __DIR__ . '/WAFHealth.php';
 
 /**
  * ServerScrub — ModSecurity + OWASP CRS provisioning
@@ -2008,7 +2010,6 @@ CONF;
         // a switch to Blocking on production the card said "Blocking" while
         // the banner still said "only watching", from the hourly check run
         // before the switch. Re-check now, so both describe the engine as it is.
-        require_once __DIR__ . '/WAFHealth.php';
         $health = WAFHealth::refresh();
         return ['success' => true, 'mode' => strtolower($mode), 'health' => $health];
     }
