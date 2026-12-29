@@ -4592,65 +4592,6 @@ class Scanner {
         return self::waitOutBackup($jobId);
     }
 
-    /** Retained for callers that want the old one-shot behaviour. */
-    private function runClamScanLegacy(string $path, int $jobId, string $bin): array {
-        // clamscan follows a link it is given on its command line.
-        if (!$this->rootInTree($path)) { return []; }
-        $nice = self::getCpuNice();
-        $cmd  = sprintf(
-            'nice -n%d ionice -c3 %s --recursive --infected --no-summary --max-filesize=50M --max-scansize=200M %s 2>&1',
-            $nice,
-            escapeshellarg($bin),
-            escapeshellarg($path)
-        );
-
-        $r = BoundedRun::shell($cmd, 6 * 3600, '', 64 * 1048576);     // SERV-243: was unbounded
-        $output = BoundedRun::lines($r['out']);
-        $exitCode = $r['rc'];
-
-        $threats = [];
-        foreach ($output as $line) {
-            // ClamAV format: /path/to/file: ThreatName FOUND
-            if (preg_match('/^(.+):\s+(.+)\s+FOUND$/', $line, $m)) {
-                $filePath   = $m[1];
-                $threatName = $m[2];
-                if (OfficialChecksums::ownPlace($filePath)) { continue; }
-                if (self::notTheirs($filePath)) { continue; }
-                $threatId   = ThreatStore::record([
-                    'scan_job_id'  => $jobId,
-                    'file_path'    => $filePath,
-                    'threat_name'  => $threatName,
-                    'threat_type'  => $this->classifyThreat($threatName),
-                    'severity'     => $this->getSeverity($threatName),
-                    'hash'         => file_exists($filePath) ? AccountRead::sha256($filePath) : null,
-                    'size'         => file_exists($filePath) ? filesize($filePath) : 0,
-                    'status'       => 'active',
-                    'cpanel_user'  => self::getCpanelUser($filePath),
-                ]);
-                // Cleared by an operator verdict: scanned, matched, not reported.
-                if ($threatId === null) { continue; }
-                $threats[] = ['id' => $threatId, 'file' => $filePath, 'name' => $threatName];
-
-                // Record it on the Security Events timeline too. That page had
-                // exactly two writers in the whole product — a failed login and
-                // one firewall path — so it was empty on every server no matter
-                // what the scanner found.
-                Logger::event(
-                    'malware_detected',
-                    $this->getSeverity($threatName),
-                    '',
-                    $filePath,
-                    "Malware detected: {$threatName}"
-                );
-
-                // Severity decides what happens: delete outright, or
-                // quarantine with a deadline.
-                $this->applyThreatPolicy($filePath, $threatId, $this->getSeverity($threatName), $threatName);
-            }
-        }
-
-        return $threats;
-    }
 
     /**
      * Pattern-based PHP scanner (fallback when ClamAV not installed)

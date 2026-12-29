@@ -73,6 +73,11 @@ class MailGuard
     public const RUN_WHMAPI = 60;      // whmapi1 modifyacct
     /** -bp output kept: about 150,000 queued messages. A listing cut short is reported, never read as complete. */
     public const LIST_BYTES = 33554432;
+    /** Where exim is looked for, first executable wins. Tests point it at a stand-in. */
+    public static array $eximPaths = ['/usr/sbin/exim', '/usr/bin/exim'];
+    /** Tests: every RUN_ limit becomes this many seconds. */
+    public static ?int $testLimit = null;
+    public static function lim(int $seconds): int { return self::$testLimit ?? $seconds; }
 
     /** Where exim writes. First readable one wins. */
     private const LOGS = ['/var/log/exim_mainlog', '/var/log/exim/mainlog',
@@ -745,10 +750,12 @@ class MailGuard
     public static function queueDepth(): int
     {
         if (MailServer::isPostfix()) return Postfix::depth();
-        foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $bin) {
+        foreach (self::$eximPaths as $bin) {
             if (!is_executable($bin)) continue;
-            $out = trim(BoundedRun::shell('nice -n 19 ' . escapeshellarg($bin)
-                                            . ' -bpc 2>/dev/null', self::RUN_COUNT)['out']);
+            $r = BoundedRun::shell('nice -n 19 ' . escapeshellarg($bin)
+                                            . ' -bpc 2>/dev/null', self::lim(self::RUN_COUNT));
+            if ($r['timed_out']) return -1;            // not answered is unknown, never 0
+            $out = trim($r['out']);
             if ($out !== '' && ctype_digit($out)) return (int)$out;
         }
         return -1;
@@ -769,11 +776,14 @@ class MailGuard
         // Postfix's parked state is its hold queue.
         // Mail Shield's quarantine stays on the hold queue (SERV-144): not a failing relay.
         if (MailServer::isPostfix()) { $n = Postfix::depth(true); return $n < 0 ? $n : max(0, $n - count(MailShieldStore::parkedIds())); }
-        foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $bin) {
+        foreach (self::$eximPaths as $bin) {
             if (!is_executable($bin)) continue;
-            $out = BoundedRun::shell('nice -n 19 ' . escapeshellarg($bin)
-                                       . ' -bp 2>/dev/null | grep -c frozen', self::RUN_LIST)['out'];
-            $out = trim($out);
+            $r = BoundedRun::shell('nice -n 19 ' . escapeshellarg($bin)
+                                       . ' -bp 2>/dev/null | grep -c frozen', self::lim(self::RUN_LIST));
+            // A listing killed part-way still lets grep print a count: the
+            // count of what it saw, a number too small to be the answer.
+            if ($r['timed_out']) return -1;
+            $out = trim($r['out']);
             // Mail Shield freezes a message it quarantines until the next
             // tick moves it out of the queue. Those are not a failing relay.
             if ($out !== '' && ctype_digit($out)) {
@@ -1007,7 +1017,7 @@ class MailGuard
 
         $cmd = sprintf('%s modifyacct user=%s MAX_EMAIL_PER_HOUR=%d --output=json 2>&1',
                        escapeshellarg(WHMAPI_BINARY), escapeshellarg($account), $perHour);
-        $r    = BoundedRun::shell($cmd, self::RUN_WHMAPI);
+        $r    = BoundedRun::shell($cmd, self::lim(self::RUN_WHMAPI));
         $out  = BoundedRun::lines($r['out']);
         $rc   = $r['rc'];
         $raw  = implode(' ', $out);
@@ -1229,7 +1239,7 @@ class MailGuard
             return ['messages' => [], 'total' => 0, 'shown' => 0, 'truncated' => false, 'error' => 'Mail queue ' . $na];
         }
         $bin = null;
-        foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $b) {
+        foreach (self::$eximPaths as $b) {
             if (is_executable($b)) { $bin = $b; break; }
         }
         if ($bin === null) {
@@ -1239,7 +1249,14 @@ class MailGuard
 
         $limit = max(1, min(1000, $limit));
         $cmd = 'nice -n 19 ' . escapeshellarg($bin) . ' -bp 2>/dev/null';
-        $out = BoundedRun::shell($cmd, self::RUN_LIST, '', self::LIST_BYTES)['out'];
+        $r   = BoundedRun::shell($cmd, self::lim(self::RUN_LIST), '', self::LIST_BYTES);
+        if ($r['timed_out']) {
+            // SERV-243: was "no messages" -- an empty queue, from a queue
+            // that could not be read at all.
+            return ['messages' => [], 'total' => 0, 'shown' => 0, 'truncated' => false, 'timed_out' => true,
+                    'error' => 'exim -bp did not finish within ' . self::lim(self::RUN_LIST) . ' s: the queue could not be read'];
+        }
+        $out = $r['out'];
         if ($out === '') {
             return ['messages' => [], 'total' => 0, 'shown' => 0, 'truncated' => false];
         }
@@ -1301,13 +1318,13 @@ class MailGuard
         if ($dir !== null) { return $dir; }
 
         $bin = null;
-        foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $b) {
+        foreach (self::$eximPaths as $b) {
             if (is_executable($b)) { $bin = $b; break; }
         }
         $dir = '/var/spool/exim';
         if ($bin !== null) {
             $o = BoundedRun::shell(escapeshellarg($bin)
-                                    . ' -bP spool_directory 2>/dev/null', self::RUN_COUNT)['out'];
+                                    . ' -bP spool_directory 2>/dev/null', self::lim(self::RUN_COUNT))['out'];
             if (preg_match('/spool_directory\s*=\s*(\S+)/', $o, $m)) {
                 $dir = rtrim($m[1], '/');
             }
@@ -1516,7 +1533,7 @@ class MailGuard
         }
 
         $bin = null;
-        foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $b) {
+        foreach (self::$eximPaths as $b) {
             if (is_executable($b)) { $bin = $b; break; }
         }
         if ($bin === null) {
@@ -1532,7 +1549,7 @@ class MailGuard
         foreach (array_chunk($clean, 50) as $chunk) {
             $cmd = 'nice -n 19 ' . escapeshellarg($bin) . ' -Mrm '
                  . implode(' ', array_map('escapeshellarg', $chunk)) . ' 2>&1';
-            $r  = BoundedRun::shell($cmd, self::RUN_ACTION);
+            $r  = BoundedRun::shell($cmd, self::lim(self::RUN_ACTION));
             $o  = BoundedRun::lines($r['out']);
             $rc = $r['rc'];
             if ($rc === 0) {
@@ -1657,7 +1674,7 @@ class MailGuard
         }
 
         $bin = null;
-        foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $b) {
+        foreach (self::$eximPaths as $b) {
             if (is_executable($b)) { $bin = $b; break; }
         }
         if ($bin === null) {
@@ -1766,13 +1783,13 @@ class MailGuard
             $done = $r['done']; $failed = array_merge($failed, $r['failed']);
         } else {
             $bin = null;
-            foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $b) { if (is_executable($b)) { $bin = $b; break; } }
+            foreach (self::$eximPaths as $b) { if (is_executable($b)) { $bin = $b; break; } }
             if ($bin === null) return ['success' => false, 'done' => 0, 'failed' => $failed, 'error' => 'exim not found'];
             $done = 0;
             foreach (array_chunk($clean, 50) as $chunk) {
                 $o = []; $rc = 0;
                 $r  = BoundedRun::shell('nice -n 19 ' . escapeshellarg($bin) . ($release ? ' -Mt ' : ' -Mf ')
-                      . implode(' ', array_map('escapeshellarg', $chunk)) . ' 2>&1', self::RUN_ACTION);
+                      . implode(' ', array_map('escapeshellarg', $chunk)) . ' 2>&1', self::lim(self::RUN_ACTION));
                 $o  = BoundedRun::lines($r['out']);
                 $rc = $r['rc'];
                 if ($rc === 0) { $done += count($chunk); }
@@ -1840,7 +1857,7 @@ class MailGuard
         if (MailServer::isPostfix()) { return Postfix::queued($ids); }
 
         $bin = null;
-        foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $b) {
+        foreach (self::$eximPaths as $b) {
             if (is_executable($b)) { $bin = $b; break; }
         }
         if ($bin === null) {
@@ -1853,7 +1870,7 @@ class MailGuard
         }
 
         $o = []; $rc = 0;
-        $r  = BoundedRun::shell('nice -n 19 ' . escapeshellarg($bin) . ' -bp 2>/dev/null', self::RUN_LIST, '', self::LIST_BYTES);
+        $r  = BoundedRun::shell('nice -n 19 ' . escapeshellarg($bin) . ' -bp 2>/dev/null', self::lim(self::RUN_LIST), '', self::LIST_BYTES);
         $o  = BoundedRun::lines($r['out']);
         // A listing cut short by the limit or the cap is not "these are gone".
         $rc = ($r['timed_out'] || $r['truncated']) ? 124 : $r['rc'];
@@ -1892,13 +1909,18 @@ class MailGuard
             if (trim($out) === '') return ['success' => false, 'error' => 'That message is no longer in the queue'];
         } else {
         $bin = null;
-        foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $b) {
+        foreach (self::$eximPaths as $b) {
             if (is_executable($b)) { $bin = $b; break; }
         }
         if ($bin === null) return ['success' => false, 'error' => 'exim not found'];
 
-        $out = BoundedRun::shell('nice -n 19 ' . escapeshellarg($bin) . ' -Mvh '
-                                   . escapeshellarg($id) . ' 2>&1', self::RUN_VIEW)['out'];
+        $r = BoundedRun::shell('nice -n 19 ' . escapeshellarg($bin) . ' -Mvh '
+                                   . escapeshellarg($id) . ' 2>&1', self::lim(self::RUN_VIEW));
+        if ($r['timed_out']) {
+            return ['success' => false, 'timed_out' => true,
+                    'error' => 'exim did not answer within ' . self::lim(self::RUN_VIEW) . ' s: the headers could not be read'];
+        }
+        $out = $r['out'];
         }
         // cPanel adds X-Source headers to locally generated mail, which name
         // the script. That is the same answer cwd= gives in the log, from the
@@ -1951,7 +1973,7 @@ class MailGuard
             return ['success' => false, 'error' => 'Not a valid message id'];
         }
         $bin = null;
-        foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $b) {
+        foreach (self::$eximPaths as $b) {
             if (is_executable($b)) { $bin = $b; break; }
         }
         if (MailServer::isPostfix()) {
@@ -1962,13 +1984,24 @@ class MailGuard
         } else {
         if ($bin === null) { return ['success' => false, 'error' => 'exim not found']; }
 
-        $hdrRaw = BoundedRun::shell('nice -n 19 ' . escapeshellarg($bin) . ' -Mvh '
-                                     . escapeshellarg($id) . ' 2>&1', self::RUN_VIEW)['out'];
+        $hr = BoundedRun::shell('nice -n 19 ' . escapeshellarg($bin) . ' -Mvh '
+                                     . escapeshellarg($id) . ' 2>&1', self::lim(self::RUN_VIEW));
+        // SERV-243: a timeout here read as "no longer in the queue".
+        if ($hr['timed_out']) {
+            return ['success' => false, 'timed_out' => true,
+                    'error' => 'exim did not answer within ' . self::lim(self::RUN_VIEW) . ' s: the message could not be read (it may still be queued)'];
+        }
+        $hdrRaw = $hr['out'];
         // Bounded at the pipe, not after reading. `head -c` stops exim writing
         // once we have enough, so a 50 MB message costs 2 MB of I/O.
-        $bodyRaw = trim($hdrRaw) === '' ? '' : BoundedRun::shell(
+        $br = trim($hdrRaw) === '' ? null : BoundedRun::shell(
             'nice -n 19 ' . escapeshellarg($bin) . ' -Mvb ' . escapeshellarg($id)
-            . ' 2>/dev/null | head -c ' . self::MAX_BODY_BYTES, self::RUN_VIEW, '', self::MAX_BODY_BYTES + 1)['out'];
+            . ' 2>/dev/null | head -c ' . self::MAX_BODY_BYTES, self::lim(self::RUN_VIEW), '', self::MAX_BODY_BYTES + 1);
+        if ($br !== null && $br['timed_out']) {
+            return ['success' => false, 'timed_out' => true,
+                    'error' => 'exim did not finish writing the body within ' . self::lim(self::RUN_VIEW) . ' s: the message could not be read'];
+        }
+        $bodyRaw = $br === null ? '' : $br['out'];
         }
         if (trim($hdrRaw) === '') {
             return ['success' => false,

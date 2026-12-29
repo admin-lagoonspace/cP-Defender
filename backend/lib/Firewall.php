@@ -25,6 +25,9 @@ class Firewall {
     /** Seconds before TERM (SERV-243): one iptables rule; a CSF or iptables reload. */
     public const RUN_RULE   = 10;
     public const RUN_RELOAD = 120;
+    /** Tests: every RUN_ limit becomes this many seconds. */
+    public static ?int $testLimit = null;
+    public static function lim(int $seconds): int { return self::$testLimit ?? $seconds; }
 
     /* ── Where CSF is, with an override for tests ─────────────────────────
      *
@@ -446,35 +449,44 @@ class Firewall {
             'comment'   => $data['comment'] ?? '',
         ]);
 
-        $this->applyRule(Database::fetchOne("SELECT * FROM firewall_rules WHERE id = ?", [$id]));
+        $e = $this->applyRule(Database::fetchOne("SELECT * FROM firewall_rules WHERE id = ?", [$id]));
+        if ($e !== null) { return ['success' => false, 'id' => $id, 'timed_out' => true, 'error' => 'Saved, but NOT applied: ' . $e]; }
         return ['success' => true, 'id' => $id];
     }
 
     public function toggleRule(int $id, bool $enabled): array {
         Database::query("UPDATE firewall_rules SET enabled = ? WHERE id = ?", [(int)$enabled, $id]);
         $rule = Database::fetchOne("SELECT * FROM firewall_rules WHERE id = ?", [$id]);
+        $e = null;
         if ($rule) {
-            $enabled ? $this->applyRule($rule) : $this->removeRule($rule);
+            $e = $enabled ? $this->applyRule($rule) : $this->removeRule($rule);
         }
+        if ($e !== null) { return ['success' => false, 'timed_out' => true, 'error' => 'Saved, but NOT applied: ' . $e]; }
         return ['success' => true];
     }
 
     public function deleteRule(int $id): array {
         $rule = Database::fetchOne("SELECT * FROM firewall_rules WHERE id = ?", [$id]);
-        if ($rule) $this->removeRule($rule);
+        $e = $rule ? $this->removeRule($rule) : null;
         Database::query("DELETE FROM firewall_rules WHERE id = ?", [$id]);
+        if ($e !== null) { return ['success' => false, 'timed_out' => true, 'error' => 'Deleted from the list, but the rule may still be in iptables: ' . $e]; }
         return ['success' => true];
     }
 
-    private function applyRule(array $rule): void {
-        if (!$rule['enabled']) return;
+    /** null, or why the rule may not be in force: a timed-out iptables is not "applied" (SERV-243). */
+    private function applyRule(array $rule): ?string {
+        if (!$rule['enabled']) return null;
         $cmd = $this->buildIptablesCmd($rule, '-A');
-        if ($cmd) BoundedRun::shell($cmd . ' 2>/dev/null', self::RUN_RULE);
+        return $cmd ? self::ruleTimedOut(BoundedRun::shell($cmd . ' 2>/dev/null', self::lim(self::RUN_RULE))) : null;
     }
 
-    private function removeRule(array $rule): void {
+    private function removeRule(array $rule): ?string {
         $cmd = $this->buildIptablesCmd($rule, '-D');
-        if ($cmd) BoundedRun::shell($cmd . ' 2>/dev/null', self::RUN_RULE);
+        return $cmd ? self::ruleTimedOut(BoundedRun::shell($cmd . ' 2>/dev/null', self::lim(self::RUN_RULE))) : null;
+    }
+
+    private static function ruleTimedOut(array $r): ?string {
+        return $r['timed_out'] ? 'iptables did not finish within ' . self::lim(self::RUN_RULE) . ' s (the xtables lock may be held)' : null;
     }
 
     private function buildIptablesCmd(array $rule, string $op): ?string {
@@ -517,7 +529,12 @@ class Firewall {
             // XMAS packets
             IPTABLES_BIN . " -A INPUT -p tcp --tcp-flags ALL ALL -j DROP",
         ];
-        foreach ($rules as $cmd) BoundedRun::shell($cmd . ' 2>/dev/null', self::RUN_RULE);
+        $late = 0;
+        foreach ($rules as $cmd) { if (BoundedRun::shell($cmd . ' 2>/dev/null', self::lim(self::RUN_RULE))['timed_out']) { $late++; } }
+        if ($late > 0) {
+            return ['success' => false, 'timed_out' => true,
+                    'error' => $late . ' of ' . count($rules) . ' rules did not finish within ' . self::lim(self::RUN_RULE) . ' s and may not be in force'];
+        }
         return ['success' => true];
     }
 
@@ -583,9 +600,9 @@ class Firewall {
 
     public function reloadFirewall(): array {
         if ($this->isCSFInstalled()) {
-            $r = BoundedRun::shell(CSF_BIN . ' -r 2>&1', self::RUN_RELOAD);
+            $r = BoundedRun::shell(CSF_BIN . ' -r 2>&1', self::lim(self::RUN_RELOAD));
         } else {
-            $r = BoundedRun::shell('service iptables restart 2>&1', self::RUN_RELOAD);
+            $r = BoundedRun::shell('service iptables restart 2>&1', self::lim(self::RUN_RELOAD));
         }
         $out  = BoundedRun::lines($r['out']);
         $code = $r['rc'];
@@ -897,7 +914,7 @@ class Firewall {
 
         $out = [];
         $rc  = 0;
-        $r   = BoundedRun::shell(escapeshellarg(self::csfBin()) . ' -r 2>&1', self::RUN_RELOAD);
+        $r   = BoundedRun::shell(escapeshellarg(self::csfBin()) . ' -r 2>&1', self::lim(self::RUN_RELOAD));
         $out = BoundedRun::lines($r['out']);
         $rc  = $r['rc'];
         if ($rc !== 0) {

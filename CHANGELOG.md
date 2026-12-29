@@ -18,6 +18,13 @@ Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
 ### Fixed
+- **A queue read that timed out showed "queue empty" (SERV-243).** Once
+  every command was bounded, several callers took the empty output of a
+  killed command as an answer. The Mail Queue page showed an empty queue,
+  and cached it. The message view said "no longer in the queue". The frozen
+  count was whatever grep saw before the kill. Firewall rules reported
+  success while iptables, stuck on its lock, had applied nothing. Each of
+  these now reports a timeout as failed or unknown and never caches it.
 - **27 more commands could still hang the panel (SERV-243).** After 4.43.1,
   MailGuard, MailQueue, Firewall, OwnClamd and Scanner still ran 27
   commands with a plain exec(). That covered the queue view, the message

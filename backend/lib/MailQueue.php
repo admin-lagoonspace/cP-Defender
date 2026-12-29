@@ -72,7 +72,7 @@ class MailQueue
 
     public static function eximBin(): ?string
     {
-        foreach (['/usr/sbin/exim', '/usr/bin/exim'] as $b) {
+        foreach (MailGuard::$eximPaths as $b) {
             if (@is_executable($b)) { return $b; }
         }
         return null;
@@ -146,8 +146,19 @@ class MailQueue
                     'truncated' => false, 'error' => $na !== '' ? 'Mail queue ' . $na : 'exim not found'];
         }
 
-        $out = BoundedRun::shell('nice -n 19 ' . escapeshellarg($bin) . ' -bp 2>/dev/null', MailGuard::RUN_LIST, '', MailGuard::LIST_BYTES)['out'];
-        $snap = self::parseQueue($out);
+        $r = BoundedRun::shell('nice -n 19 ' . escapeshellarg($bin) . ' -bp 2>/dev/null', MailGuard::lim(MailGuard::RUN_LIST), '', MailGuard::LIST_BYTES);
+        // SERV-243: a listing that timed out parsed as an empty queue, was
+        // cached, and the panel said "queue empty". Not cached; said.
+        if ($r['timed_out']) {
+            return ['messages' => [], 'total' => 0, 'built_at' => time(), 'truncated' => false, 'timed_out' => true,
+                    'cached' => false, 'age' => 0,
+                    'error' => 'exim -bp did not finish within ' . MailGuard::lim(MailGuard::RUN_LIST) . ' s: the queue could not be read'];
+        }
+        $snap = self::parseQueue($r['out']);
+        if ($r['truncated']) {
+            $snap['truncated'] = true;
+            $snap['note'] = 'exim -bp printed more than ' . (MailGuard::LIST_BYTES >> 20) . ' MB; only the first part was read';
+        }
         }
         $snap['built_at'] = time();
 
@@ -459,7 +470,13 @@ class MailQueue
         $cmd = 'nice -n 19 ' . ($hasTimeout ? 'timeout -k ' . BoundedRun::KILL_AFTER . ' ' . max(5, $timeout) . ' ' : '')
              . escapeshellarg($bin) . ' ' . escapeshellarg($id) . ' '
              . escapeshellarg($log) . ' 2>/dev/null | head -c 65536';
-        $out = BoundedRun::shell($cmd, max(5, $timeout))['out'];
+        $r   = BoundedRun::shell($cmd, max(5, $timeout));
+        $out = $r['out'];
+        if ($r['timed_out']) {
+            return ['success' => false, 'timed_out' => true, 'id' => $id, 'log' => $out, 'searched' => $log,
+                    'error' => 'The log search did not finish within ' . max(5, $timeout) . ' s'
+                             . ($out === '' ? '; nothing was found before it stopped' : '; what it found before it stopped is shown')];
+        }
 
         return ['success' => true, 'id' => $id, 'log' => $out,
                 'searched' => $log,
@@ -477,8 +494,10 @@ class MailQueue
         if (MailServer::isPostfix()) { return max(0, Postfix::depth()); }
         $bin = self::eximBin();
         if ($bin === null) { return 0; }
-        $o = BoundedRun::shell('nice -n 19 ' . escapeshellarg($bin) . ' -bpc 2>/dev/null', MailGuard::RUN_COUNT)['out'];
-        return (int) trim($o);
+        $r = BoundedRun::shell('nice -n 19 ' . escapeshellarg($bin) . ' -bpc 2>/dev/null', MailGuard::lim(MailGuard::RUN_COUNT));
+        $o = trim($r['out']);
+        // Not answered, or not a number, is unknown (-1), never an empty queue.
+        return ($r['timed_out'] || !ctype_digit($o)) ? -1 : (int) $o;
     }
 
     /** Totals for the section header, from the snapshot we already have. */

@@ -466,3 +466,4 @@ critical	docker	wpl-range	SERV-183: real firewall: /24, per-site and allow-liste
 major	unit	mailbox_watch	SERV-194: planted mailboxes reported, nothing locked unless asked
 critical	unit	serv231_bounded_commands	SERV-231: Mail Shield enable hung the WHM panel 5.7 h; exim ignored TERM under timeout without -k
 critical	unit	serv243_no_unbounded_exec	SERV-243: 27 raw exec calls outside BoundedRun after 4.43.1; any new unbounded command call fails
+critical	unit	serv243_timeout_not_empty	SERV-243: a timed-out queue read showed "queue empty, success"; a timeout must read as failed or unknown
