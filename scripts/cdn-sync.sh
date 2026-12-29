@@ -49,7 +49,11 @@ set -uo pipefail
 DOCROOT="${SG_DOCROOT:-/home/serversc/public_html/releases}"
 REPO="${SG_REPO:-admin-lagoonspace/cP-Defender}"
 BRANCH="${SG_BRANCH:-main}"
-SRC="https://raw.githubusercontent.com/${REPO}/${BRANCH}"
+# SERV-250: publish.sh now PUSHES each release here over SSH and runs this
+# script with SG_SRC=file://<the uploaded release>, so nothing is pulled from
+# GitHub. Without SG_SRC this is the old cron pull from the repo, kept working
+# until the switch; `touch ~/.serverscrub-cdn/push-only` turns the pull off.
+SRC="${SG_SRC:-https://raw.githubusercontent.com/${REPO}/${BRANCH}}"
 # -- Where this script keeps its own files ------------------------------------
 #
 # NOT /tmp. This runs as an unprivileged cPanel user on a shared machine, and
@@ -76,6 +80,11 @@ if [ -z "$SG_WORK" ]; then
 fi
 mkdir -p "$SG_WORK" 2>/dev/null
 chmod 700 "$SG_WORK" 2>/dev/null || true
+
+if [ -z "${SG_SRC:-}" ] && [ -f "${SG_WORK}/push-only" ]; then
+    echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] pull disabled (${SG_WORK}/push-only): releases are pushed by publish.sh"
+    exit 0
+fi
 
 LOCKFILE="${SG_LOCK:-${SG_WORK}/sync.lock}"
 KEEP_VERSIONS="${SG_KEEP_VERSIONS:-0}"   # 0 = keep every version forever

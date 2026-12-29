@@ -10,14 +10,13 @@ require_once __DIR__ . '/Logger.php';
 
 /**
  * ServerScrub — Update Checker
- * Polls the GitHub Releases API and stores the result in the DB.
+ * Reads latest.json on serverscrub.com/releases and stores the result in the DB.
  * The cron script calls checkForUpdates() once a day.
  * The API exposes the cached result so the frontend can show a banner.
  */
 
 class UpdateChecker {
 
-    // GitHub repo — change if the repo moves
     /**
      * WHERE "IS THERE AN UPDATE?" IS ANSWERED FROM
      * --------------------------------------------
@@ -36,10 +35,8 @@ class UpdateChecker {
      * never have fired at all. A manifest that the updater itself reads cannot
      * drift away from what the updater installs.
      *
-     * The channel order matches update.sh: our own CDN first (no API rate
-     * limit, and it works on servers whose firewall blocks github.com, which
-     * is the failure that broke updates in the field at v3.3.6), then the
-     * GitHub raw mirror.
+     * The channel matches update.sh: serverscrub.com/releases only (SERV-250).
+     * The GitHub raw mirror is no longer asked.
      *
      * The Releases API is not consulted at all any more, not even as a
      * fallback. A fallback to a source that can be a version behind would
@@ -76,92 +73,33 @@ class UpdateChecker {
     private static function channels(): array
     {
         $cdn  = getenv('SG_CDN_BASE') ?: 'https://serverscrub.com/releases';
-        $repo = getenv('SG_RELEASES_REPO') ?: 'admin-lagoonspace/cP-Defender';
-        $raw  = 'https://raw.githubusercontent.com/' . $repo . '/'
-              . (getenv('SG_RELEASES_BRANCH') ?: 'main');
 
         $explicit = getenv('SG_MANIFEST_URL');
         if (is_string($explicit) && $explicit !== '') {
             return [preg_replace('#/latest\.json$#', '', $explicit)];
         }
-        return [$cdn, $raw];
-    }
-
-    private static function repoSlug(): string
-    {
-        return getenv('SG_RELEASES_REPO') ?: 'admin-lagoonspace/cP-Defender';
+        return [$cdn];
     }
 
     /**
      * The url of a manifest that is addressed BY VERSION, and so cannot be
-     * served stale by anything.
-     *
-     * `?cb=` is not enough on every channel. MEASURED 2026-11-23 against
-     * raw.githubusercontent.com, the same object, two consecutive requests:
-     *
-     *   .../main/latest.json                   -> X-Cache: MISS  ETag "f7a7cab..."
-     *   .../main/latest.json?cb=17954488137754 -> X-Cache: HIT   ETag "f7a7cab..."
-     *
-     * Identical ETag, cache HIT on the "cache-busted" url: the query string is
-     * not part of Fastly's cache key for raw, so the trick that does defeat
-     * cPanel's nginx cache in front of our own CDN does nothing there. The
-     * branch path is served with max-age=300, which is the five-minute window
-     * the operator landed in when v4.37.8 was published and the updater
-     * reported v4.37.7 as current.
-     *
-     * The shape differs per channel. On raw the version is a git ref and
-     * REPLACES the branch component; appending v<ver> to .../<repo>/main/ is a
-     * 404 and always was. On a file channel it is a directory under the root.
+     * served stale by anything: the per-build v<ver>/ copy publish.sh writes.
      */
     private static function pinnedManifestUrl(string $base, string $ver): string
     {
-        if (strncmp($base, 'https://raw.githubusercontent.com/', 34) === 0) {
-            return 'https://raw.githubusercontent.com/' . self::repoSlug()
-                 . '/v' . $ver . '/latest.json';
-        }
         return rtrim($base, '/') . '/v' . $ver . '/latest.json';
     }
 
     /**
      * The newest version a channel can name without reading a mutable path.
-     *
-     * For the GitHub channel that is the tag list. The releases API is not
-     * used: github.com/<repo>/releases/latest 302s to /releases, which is what
-     * a repo with no published Release objects does, so there is no "latest
-     * release" object to read. Tags exist, and publish.sh fails a release
-     * without one.
-     *
-     * One request. Unauthenticated the limit is 60/hour/IP and the answer
-     * carries s-maxage=60 -- so the LIST can be a minute old, which is worth
-     * saying plainly. It is the manifest under the tag that cannot be stale,
-     * and that is what gets fetched and compared next.
-     *
-     * A channel that is just files over HTTP has no ref listing; it
-     * corroborates through latest/VERSION and its per-build manifest instead.
+     * A channel of files over HTTP has no ref listing, so this is empty; it
+     * corroborates through latest/VERSION and its per-build manifest instead
+     * (channelManifest()). The GitHub tag list that filled it is gone with the
+     * GitHub channel (SERV-250).
      */
     private static function immutableChannelVersion(string $base): string
     {
-        if (strncmp($base, 'https://raw.githubusercontent.com/', 34) !== 0) {
-            return '';
-        }
-        $body = self::httpGet('https://api.github.com/repos/' . self::repoSlug()
-                            . '/tags?per_page=10');
-        if ($body === null) {
-            return '';
-        }
-        if (!preg_match_all('/"name"\s*:\s*"v?(\d+\.\d+\.\d+[^"]*)"/', $body, $mm)) {
-            return '';
-        }
-        // Highest by version, not whatever the API listed first: tag order is
-        // not a documented guarantee, and v4.9.0 sorts above v4.36.0 when
-        // compared one character at a time.
-        $best = '';
-        foreach ($mm[1] as $v) {
-            if ($best === '' || version_compare($v, $best, '>')) {
-                $best = $v;
-            }
-        }
-        return $best;
+        return '';
     }
 
     // ── Public API ────────────────────────────────────────────────────────────
@@ -236,7 +174,7 @@ class UpdateChecker {
     }
 
     /**
-     * Hit the GitHub API, compare versions, persist result.
+     * Read the release channel, compare versions, persist result.
      * Returns the same shape as getCachedStatus().
      * Safe to call from cron — exits silently on network failure.
      */

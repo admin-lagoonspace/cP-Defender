@@ -17,6 +17,19 @@ _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
+### Changed
+- **Installs and updates download from serverscrub.com only (SERV-250).**
+  Servers used to fall back to a GitHub copy of each release, and the release
+  host itself was filled by a scheduled job pulling from GitHub, which once
+  stopped for three weeks without anyone noticing. Now the panel, `update.sh`,
+  `upgrade.sh` and `get.sh` read serverscrub.com alone, and the release
+  manifest names no other host: the per-build copy and the release notes sit
+  under `serverscrub.com/releases/v<version>/`. Each release is pushed straight
+  to the host and counts as published only once both download paths serve the
+  build with its exact SHA-256. The old scheduled pull keeps working until the
+  host is switched over. The release status page reads serverscrub.com only,
+  and its GitHub row is gone, so the privacy page no longer lists GitHub.
+
 ## [4.43.1] - 2026-12-28
 
 ### Fixed

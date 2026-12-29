@@ -95,14 +95,21 @@ t_ok(strpos($pub, 'CDN will pick it up') === false,
      'and nothing anywhere in the script promises a mirror it has not '
    . 'observed — that sentence was printed for every one of the nine '
    . 'releases that never reached the CDN');
-t_contains($pub, 'ok "Published ${TAG}: in git, readable at the tag, and mirrored on the CDN."',
+// SERV-250: the line now also says the live sha was checked, because it is.
+t_contains($pub, 'ok "Published ${TAG}: in git, and served from ${CDN_BASE} with the live sha verified."',
      'the only "Published" line left is inside the branch where both halves '
    . 'of done were verified');
 t_contains($pub, 'CDN IS NOT SERVING ANYTHING',
      'and says so in plain words when it is not');
-t_contains($pub, 'they fall back to the GitHub mirror',
-     'explaining why nothing appeared broken — which is exactly why this went '
-   . 'unnoticed for release after release');
+// SERV-250: this pinned "they fall back to the GitHub mirror", the reason
+// nothing appeared broken. There is no GitHub fallback now, so the message
+// must say the opposite: nothing can take this release until the host has it.
+t_ok(strpos($pub, 'fall back to the GitHub mirror') === false,
+     'SERV-250: the failure no longer promises a GitHub fallback that no '
+   . 'longer exists');
+t_contains($pub, 'serverscrub.com is the only download channel',
+     'and says plainly that no server can take the release until the host '
+   . 'serves it');
 t_contains($pub, 'scripts/cdn-setup.sh)',
      'and gives the one-time setup to fix it, rather than a pointer to a '
    . 'script header. It names the setup SCRIPT, not the five commands that '

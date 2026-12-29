@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ════════════════════════════════════════════════════════════════════════════════
 # ServerScrub — Safe Update Script
-# Downloads the latest release from GitHub, applies it over the current
+# Downloads the latest release from serverscrub.com/releases, applies it over the current
 # installation, and preserves ALL user data (database, settings, quarantine,
 # logs, TLS certs, custom signatures).
 #
@@ -32,7 +32,7 @@ set -euo pipefail
 # from an INFORMATIONAL cross-check of <channel>/latest/VERSION — a line whose
 # only job is to print a nicer message. The CDN had never been populated, so
 # that file was missing, and the updater died on the first channel before ever
-# trying the GitHub mirror that was working perfectly.
+# trying the mirror that was working perfectly.
 #
 # Every one of these assignments is followed by an `[[ -z ... ]]` check or a
 # fallback: the code was written expecting an empty value on failure. `|| true`
@@ -184,13 +184,13 @@ on_error() {
 trap on_error ERR
 
 # ── Config ────────────────────────────────────────────────────────────────────
-# Updates are pulled from a PUBLIC releases channel, NOT the private source repo.
-# This means no GitHub credentials ever ship to customer servers. The channel
-# holds two things: a manifest (latest.json) and the built zips under dist/.
+# Updates come from serverscrub.com/releases only (SERV-250): no other host,
+# and no credentials on customer servers. The channel holds a manifest
+# (latest.json), the built zips under dist/ and one v<ver>/ folder per build.
 #
 #   latest.json:
 #     { "version": "3.5.0",
-#       "url":     "https://raw.githubusercontent.com/<repo>/main/dist/serverscrub-3.5.0.zip",
+#       "url":     "https://serverscrub.com/releases/dist/serverscrub-3.5.0.zip",
 #       "sha256":  "<hex>",
 #       "notes":   "https://..." }
 #
@@ -251,15 +251,9 @@ if [[ "${SG_UPDATE_REEXEC:-0}" == "1" ]]; then
         /tmp/sg-updater.*) rm -f "$(readlink -f "${BASH_SOURCE[0]}")" 2>/dev/null || true ;;
     esac
 fi
-# Repo is public, so updates are served straight from it — no separate channel,
-# no credentials on customer servers. Override via env if you ever split it out.
-RELEASES_REPO="${SG_RELEASES_REPO:-admin-lagoonspace/cP-Defender}"
-RELEASES_BRANCH="${SG_RELEASES_BRANCH:-main}"
-# Primary channel is our own CDN — no API rate limits, and it keeps working on
-# servers whose firewall blocks github.com (the exact failure that broke v3.3.6
-# updates in the field). GitHub raw stays as an automatic fallback.
+# The release channel: serverscrub.com only (SERV-250). The GitHub raw
+# fallback is gone: builds are downloaded and checked from our own host alone.
 CDN_BASE="${SG_CDN_BASE:-https://serverscrub.com/releases}"
-GITHUB_BASE="https://raw.githubusercontent.com/${RELEASES_REPO}/${RELEASES_BRANCH}"
 # The old download host, kept as a channel through the move to
 # serverscrub.com.
 #
@@ -272,7 +266,7 @@ GITHUB_BASE="https://raw.githubusercontent.com/${RELEASES_REPO}/${RELEASES_BRANC
 # The legacy mirror is named only by the operator (the old host's name is not
 # published here); empty, it is left out.
 LEGACY_BASE="${SG_LEGACY_BASE:-}"
-CHANNELS=("$CDN_BASE" "$LEGACY_BASE" "$GITHUB_BASE")
+CHANNELS=("$CDN_BASE" "$LEGACY_BASE")
 _c=(); for _b in "${CHANNELS[@]}"; do [[ -n "$_b" ]] && _c+=("$_b"); done; CHANNELS=("${_c[@]}")
 # Explicit override wins and disables channel rotation
 [[ -n "${SG_MANIFEST_URL:-}" ]] && CHANNELS=("${SG_MANIFEST_URL%/latest.json}")
@@ -364,69 +358,19 @@ _nocache() { # _nocache <url> -> same url with a single-use cache-buster
 
 # -- Helper: a url that is addressed BY VERSION, and so cannot be stale -------
 #
-# `?cb=` is not enough on every channel. MEASURED 2026-11-23 against
-# raw.githubusercontent.com, the same object, two consecutive requests:
-#
-#   .../main/latest.json                   -> X-Cache: MISS  ETag "f7a7cab..."
-#   .../main/latest.json?cb=17954488137754 -> X-Cache: HIT   ETag "f7a7cab..."
-#
-# Identical ETag, cache HIT on the "cache-busted" url: the query string is NOT
-# part of Fastly's cache key for raw, so the trick that defeats cPanel's nginx
-# cache on our own CDN does nothing there. The branch path carries
-# Cache-Control: max-age=300, which is the five-minute window the operator
-# landed in when v4.37.8 was published and this updater answered
-# "Already up to date -- v4.37.7".
-#
 # A path that names a version is written once and never rewritten, so no cache
-# layer can hold a wrong answer for it. The shape differs per channel:
-#
-#   raw.githubusercontent.com/<repo>/v4.37.9/latest.json   <- the git TAG
-#   <cdn>/v4.37.9/latest.json                              <- per-build copy
-#
-# On raw the version replaces the BRANCH component, it is not appended to it:
-# .../<repo>/main/v4.37.9/latest.json is a 404 and always was.
+# layer can hold a wrong answer for it: <channel>/v4.37.9/latest.json, the
+# per-build copy publish.sh writes.
 _pinned_manifest_url() { # _pinned_manifest_url <channel-base> <version>
-    local base="${1%/}" ver="$2"
-    case "$base" in
-        https://raw.githubusercontent.com/*)
-            printf 'https://raw.githubusercontent.com/%s/v%s/latest.json' \
-                   "$RELEASES_REPO" "$ver" ;;
-        *)  printf '%s/v%s/latest.json' "$base" "$ver" ;;
-    esac
+    printf '%s/v%s/latest.json' "${1%/}" "$2"
 }
 
 # -- Helper: the newest version a channel can name without a mutable path -----
 #
-# For the GitHub channel that is the tag list. The releases API is NOT used:
-# github.com/<repo>/releases/latest 302s to /releases, which is what a repo
-# with no published Release objects does, so there is no "latest release" to
-# read. Tags do exist, and publish.sh fails the release without one.
-#
-# One request, `Cache-Control: s-maxage=60` on the answer and 60 requests an
-# hour unauthenticated -- and this runs once a day on a schedule. The 60s is
-# worth stating plainly: the tag list can be a minute old, so this is not a
-# perfectly live reading. It is the manifest UNDER the tag that cannot be
-# stale, and that is what gets fetched and compared next.
-#
-# A channel that is just files over HTTP has no ref listing at all; it
-# corroborates through latest/VERSION and its per-build manifest instead.
+# A channel that is files over HTTP has no ref listing; it corroborates through
+# latest/VERSION and its per-build manifest instead. Kept as a hook, empty.
 _immutable_channel_version() { # _immutable_channel_version <channel-base>
-    local base="$1" tags=""
-    case "$base" in
-        https://raw.githubusercontent.com/*)
-            tags="$(curl -fsSL --max-time 10 "${NOCACHE_HDRS[@]}" \
-                     -H 'Accept: application/vnd.github+json' \
-                     "$(_nocache "https://api.github.com/repos/${RELEASES_REPO}/tags?per_page=10")" \
-                     2>/dev/null || true)"
-            # Highest by version, not whatever the API listed first. Tag order
-            # is not a documented guarantee, and `v4.9.0` sorts above `v4.36.0`
-            # one character at a time.
-            printf '%s' "$tags" \
-                | grep -oE '"name"[[:space:]]*:[[:space:]]*"v?[0-9]+\.[0-9]+\.[0-9]+[^"]*"' \
-                | grep -oE '[0-9]+\.[0-9]+\.[0-9]+[^"]*' \
-                | sort -V | tail -1
-            ;;
-    esac
+    :
 }
 
 # ── Helper: download a URL to a file (curl first, wget fallback) ──────────────
@@ -600,7 +544,7 @@ else
         for BASE in "${CHANNELS[@]}"; do echo "    - ${BASE}/latest.json"; done
         echo ""
         echo -e "  ${BOLD}Diagnostics:${NC}"
-        for _H in "${CDN_BASE#https://}" raw.githubusercontent.com; do
+        for _H in "${CDN_BASE#https://}"; do
             _H="${_H%%/*}"
             info "DNS for ${_H}…"
             if command -v host >/dev/null 2>&1; then
@@ -683,14 +627,6 @@ else
         # which the stale top-level manifest does not. Preferred over guessing
         # the dist path precisely so the download stays checksum-verified.
         PINNED_URL="${BEST_LIVE_BASE}/v${BEST_LIVE}/latest.json"
-        # The two shapes differ: on raw the version is a git ref and REPLACES
-        # the branch component, so appending v<ver> to .../<repo>/main/ is a
-        # 404 every time. Written out here rather than called out to
-        # _pinned_manifest_url so this block reads in one piece.
-        case "$BEST_LIVE_BASE" in
-            https://raw.githubusercontent.com/*)
-                PINNED_URL="https://raw.githubusercontent.com/${RELEASES_REPO}/v${BEST_LIVE}/latest.json" ;;
-        esac
         info "  Fetching the per-version manifest: ${PINNED_URL}"
         PINNED_JSON="$(curl -fsSL --max-time 15 "${NOCACHE_HDRS[@]}" "$(_nocache "$PINNED_URL")" 2>/dev/null || true)"
         PINNED_VER="$(printf '%s' "$PINNED_JSON" | grep -oP '"version"\s*:\s*"\K[^"]+' | head -1 || true)"
@@ -863,7 +799,7 @@ if [[ -z "$FORCE_VERSION" && -z "$FORCE_URL" ]]; then
         # This was six warn lines and two curl commands, with the operative
         # sentence last, after five lines of cache archaeology -- printed on
         # every daily cron run on a server where nothing is wrong and, if it is
-        # firewalled off github.com, nothing can be. A block that long and that
+        # firewalled off our host, nothing can be. A block that long and that
         # frequent trains an operator to skip it, which is how the next real
         # warning gets missed. The claim is unchanged; the delivery is not.
         warn "NOT CONFIRMED: nothing newer than the installed v${CURRENT_VERSION} was offered,"
@@ -871,11 +807,8 @@ if [[ -z "$FORCE_VERSION" && -z "$FORCE_URL" ]]; then
         warn "  answer came from ${ACTIVE_BASE:-the release channel}/latest.json, a cacheable"
         warn "  url that can be up to 5 minutes behind a release."
         if [[ "${VERBOSE:-false}" == true ]]; then
-            info "  Measured on raw.githubusercontent.com: a cache-busted request is served"
-            info "  from the SAME cached object (identical ETag, X-Cache: HIT), and"
-            info "  .../main/latest/VERSION is a 404, so there is nothing on that channel"
-            info "  that a cache cannot have answered. Nothing addressed by version could"
-            info "  be reached to check it."
+            info "  Neither <channel>/latest/VERSION nor a manifest addressed by version"
+            info "  could be reached to check it, so only a cacheable answer was had."
         else
             info "  Re-run with --verbose for why, or in a few minutes for a confirmed answer."
         fi
@@ -884,8 +817,8 @@ if [[ -z "$FORCE_VERSION" && -z "$FORCE_URL" ]]; then
         if [[ -t 1 ]]; then
             echo ""
             echo -e "  ${BOLD}To settle it by hand (immutable paths only):${NC}"
-            echo -e "    curl -fsS 'https://api.github.com/repos/${RELEASES_REPO}/tags?per_page=5' | grep name | head -3"
-            echo -e "    curl -fsS https://raw.githubusercontent.com/${RELEASES_REPO}/v<version>/latest.json"
+            echo -e "    curl -fsS ${CDN_BASE}/latest/VERSION"
+            echo -e "    curl -fsS ${CDN_BASE}/v<version>/latest.json"
             echo ""
         fi
         # Exit 0 on purpose. Cron and the one-click updater both call this, and
@@ -942,7 +875,7 @@ except Exception:
             for _B in "${CHANNELS[@]}"; do echo "    ${_B}/latest.json"; done
             echo ""
             echo -e "  ${BOLD}To take the newest build from a specific channel:${NC}"
-            echo -e "    SG_MANIFEST_URL=${GITHUB_BASE}/latest.json bash $0 --yes"
+            echo -e "    SG_MANIFEST_URL=${CDN_BASE}/latest.json bash $0 --yes"
             echo ""
             echo -e "  ${BOLD}If you really do mean to roll back:${NC}"
             echo -e "    bash $0 --version ${LATEST_VERSION} --allow-downgrade"
@@ -1069,7 +1002,7 @@ if [[ -n "$DOWNLOAD_URL" ]]; then
     fi
 fi
 
-# 2nd attempt: the manifest's declared mirror (GitHub raw when primary is the CDN)
+# 2nd attempt: the manifest's declared mirror (the per-build v<ver>/ copy on our host)
 if [[ "$DOWNLOADED" == false ]] && [[ -n "${MIRROR_URL:-}" ]] && [[ "$MIRROR_URL" != "$DOWNLOAD_URL" ]]; then
     if _download "$MIRROR_URL" "$RELEASE_ZIP" "mirror zip"; then
         DOWNLOADED=true

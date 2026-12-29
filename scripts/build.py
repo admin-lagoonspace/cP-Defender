@@ -60,9 +60,9 @@ OPS_SCRIPTS = {"cdn-sync.sh", "cdn-setup.sh", "cdn-trigger-watch.sh"}
 SKIP_DIRS = {".git", "__pycache__", "node_modules", "tests", "php", ".github"}
 NEVER_PACKAGE = ("/tests/", "/php/", "/.github/", "/.git/")
 SKIP_FILES = {".DS_Store", "Thumbs.db", "signatures.json"}
-CDN = "https://serverscrub.com/serverscrub/code"
-MIRROR = "https://raw.githubusercontent.com/admin-lagoonspace/cP-Defender/main"
-GH_REPO = "https://github.com/admin-lagoonspace/cP-Defender"
+# Every manifest url is on serverscrub.com (SERV-250); none is on GitHub. Must
+# match make-release.sh; tests/test_packaging.php asserts it.
+CDN = "https://serverscrub.com/releases"
 
 
 def discard(path):
@@ -238,14 +238,11 @@ def main():
     manifest = {
         "version": version,
         "url": "%s/dist/serverscrub-%s.zip" % (CDN, version),
-        "mirror": "%s/dist/serverscrub-%s.zip" % (MIRROR, version),
+        "mirror": "%s/v%s/serverscrub-%s.zip" % (CDN, version, version),
         "sha256": sha,
-        # GitHub, not the CDN. The panel renders ONE "Release Notes" link with
-        # no fallback, and the CDN has never been populated -- every
-        # serverscrub.com path 404s. The zip survives that because
-        # update.sh walks both channels; a single link in the UI does not.
-        # Must match make-release.sh; tests/test_packaging.php asserts it.
-        "notes": "%s/blob/main/dist/notes-%s.md" % (GH_REPO, version),
+        # Beside the per-build copy, where the push places this version's
+        # notes; publish.sh verifies the host before the release counts.
+        "notes": "%s/v%s/CHANGELOG.md" % (CDN, version),
     }
     with io.open(os.path.join(REPO, "latest.json"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write(json.dumps(manifest, indent=2) + "\n")

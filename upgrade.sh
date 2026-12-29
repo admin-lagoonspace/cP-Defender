@@ -42,15 +42,10 @@ section() { echo -e "\n${BOLD}${BLUE}▶ $*${NC}"; }
 die()     { err "$*"; exit 1; }
 
 INSTALL_DIR="${SG_ROOT:-/usr/local/serverscrub}"
-RELEASES_REPO="${SG_RELEASES_REPO:-admin-lagoonspace/cP-Defender}"
-RELEASES_BRANCH="${SG_RELEASES_BRANCH:-main}"
 
-# Same channel order as update.sh and UpdateChecker: our CDN first, because it
-# has no API rate limit and keeps working on servers whose firewall blocks
-# github.com; the GitHub raw mirror second.
+# Same channel as update.sh and UpdateChecker: serverscrub.com only (SERV-250).
 CDN_BASE="${SG_CDN_BASE:-https://serverscrub.com/releases}"
-GITHUB_BASE="https://raw.githubusercontent.com/${RELEASES_REPO}/${RELEASES_BRANCH}"
-CHANNELS=("$CDN_BASE" "$GITHUB_BASE")
+CHANNELS=("$CDN_BASE")
 
 AUTO_YES=false
 CHECK_ONLY=false
@@ -135,35 +130,15 @@ _ver_gt() { # _ver_gt <a> <b> -> true when a > b
 _json() { # _json <body> <key>
     printf '%s' "$1" | grep -oP "\"$2\"\\s*:\\s*\"\\K[^\"]+" | head -1 || true
 }
-# On raw.githubusercontent.com the version is a git ref and REPLACES the
-# branch component; on a file channel it is a directory under the root.
+# On a file channel the version is a directory under the root.
 _pinned_prefix() { # _pinned_prefix <channel-base> <version>
-    local base="${1%/}" ver="$2"
-    case "$base" in
-        https://raw.githubusercontent.com/*)
-            printf 'https://raw.githubusercontent.com/%s/v%s' "$RELEASES_REPO" "$ver" ;;
-        *)  printf '%s/v%s' "$base" "$ver" ;;
-    esac
+    printf '%s/v%s' "${1%/}" "$2"
 }
-# The newest version a channel can name without reading a mutable path. One
-# request to the tags API (60/hour unauthenticated, s-maxage=60 -- so the LIST
-# can be a minute old; it is the manifest under the tag that cannot be stale).
-# A plain file channel has no ref listing and corroborates through
-# latest/VERSION and its per-build manifest instead.
+# The newest version a channel can name without reading a mutable path. A
+# plain file channel has no ref listing and corroborates through
+# latest/VERSION and its per-build manifest instead; kept as a hook, empty.
 _immutable_channel_version() { # _immutable_channel_version <channel-base>
-    local base="$1" tags=""
-    case "$base" in
-        https://raw.githubusercontent.com/*)
-            tags="$(curl -fsSL --max-time 10 "${NOCACHE_HDRS[@]}" \
-                     -H 'Accept: application/vnd.github+json' \
-                     "$(_nocache "https://api.github.com/repos/${RELEASES_REPO}/tags?per_page=10")" \
-                     2>/dev/null || true)"
-            printf '%s' "$tags" \
-                | grep -oE '"name"[[:space:]]*:[[:space:]]*"v?[0-9]+\.[0-9]+\.[0-9]+[^"]*"' \
-                | grep -oE '[0-9]+\.[0-9]+\.[0-9]+[^"]*' \
-                | sort -V | tail -1
-            ;;
-    esac
+    :
 }
 
 LATEST=""
@@ -311,7 +286,7 @@ else
     if $CORROBORATED; then
         err "Refusing to replace v${CURRENT} with the older v${LATEST}."
         echo "      To roll back deliberately:  bash ${INSTALL_DIR}/update.sh --version ${LATEST} --allow-downgrade" >&2
-        echo "      To pin a channel:           SG_MANIFEST_URL=${GITHUB_BASE}/latest.json bash \"$0\"" >&2
+        echo "      To pin a channel:           SG_MANIFEST_URL=${CDN_BASE}/latest.json bash \"$0\"" >&2
         exit 1
     fi
     warn "  That reading is not corroborated either, so the decision is not made"

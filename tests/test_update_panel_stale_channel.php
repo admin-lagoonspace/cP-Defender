@@ -18,6 +18,10 @@
  *   2. Nothing it sent could miss that cache. Only a url the proxy has never
  *      seen does, which means a query parameter, not a header.
  *
+ * SERV-250: serverscrub.com is now the only channel. The GitHub raw url is
+ * still served by the fixtures below, newer than the CDN, so that a resolver
+ * which still asked it would be caught taking its answer.
+ *
  * These are not text assertions. The fetcher seam feeds the real
  * fetchManifest()/channelManifest() fixtures and records every url and header
  * they ask for.
@@ -28,11 +32,10 @@ $ctx  = require __DIR__ . '/bootstrap.php';
 $repo = $ctx['repo'];
 
 $CDN = 'https://cdn.example/releases';
-// channels() builds this from SG_RELEASES_REPO; the host is fixed in code.
-$GH  = 'https://raw.githubusercontent.com/example/repo/main';
+// The former GitHub raw channel, at the address the shipped code used.
+$GH  = 'https://raw.githubusercontent.com/admin-lagoonspace/cP-Defender/main';
 
 putenv('SG_CDN_BASE=' . $CDN);
-putenv('SG_RELEASES_REPO=example/repo');
 
 /** The urls and headers the class asked for during the last resolve(). */
 $seen = [];
@@ -77,13 +80,11 @@ $urls = function () use (&$seen): array {
 // ── THE 4.36.0 FAILURE ──────────────────────────────────────────────────────
 //
 // The CDN answers with a cached 4.35.1 manifest while its own extracted tree
-// reads 4.36.0, and the GitHub raw mirror is behind its own cache serving
-// 4.35.1 too. Before the fix this returned 4.35.1 and the panel stayed quiet.
+// reads 4.36.0. Before the fix this returned 4.35.1 and the panel stayed quiet.
 $m = $resolve([
     $CDN . '/latest.json'         => $manifest('4.35.1', str_repeat('a', 64), $CDN),
     $CDN . '/latest/VERSION'      => "4.36.0\n",
     $CDN . '/v4.36.0/latest.json' => $manifest('4.36.0', str_repeat('b', 64), $CDN),
-    $GH  . '/latest.json'         => $manifest('4.35.1', str_repeat('a', 64), $GH),
 ]);
 
 t_eq('4.36.0', $m['version'] ?? null,
@@ -141,25 +142,31 @@ for ($i = 0; $i < 3000; $i++) { $get->invoke(null, $CDN . '/latest.json'); }
 UpdateChecker::setFetcherForTests(null);
 t_eq(3000, count($many), 'no two checks share a cache key, however close together they run');
 
-// ── First-answer rule ───────────────────────────────────────────────────────
+// ── SERV-250: GitHub is not a channel ───────────────────────────────────────
 //
-// The v4.28.9 incident, on the panel side. The CDN answered with a valid
-// older manifest and the loop stopped there.
+// This was the first-answer rule (the v4.28.9 incident, where the newer
+// GitHub manifest had to win). With serverscrub.com the only channel, a newer
+// GitHub manifest must now be IGNORED: taking it would be a download from a
+// host the product no longer uses.
 $m = $resolve([
     $CDN . '/latest.json' => $manifest('4.28.9',  str_repeat('a', 64), $CDN),
     $GH  . '/latest.json' => $manifest('4.28.10', str_repeat('c', 64), $GH),
 ]);
-t_eq('4.28.10', $m['version'] ?? null,
-     'FIRST-ANSWER RULE: the newest manifest across channels wins, not the '
-   . 'first channel that replied — and 4.28.10 over 4.28.9 needs a version '
-   . 'compare, not a string compare');
-t_eq($GH . '/dist/serverscrub-4.28.10.zip', $m['url'] ?? null,
-     'and the url comes from the channel that actually has it');
+t_eq('4.28.9', $m['version'] ?? null,
+     'SERV-250: a newer manifest on GitHub is not taken, because GitHub is '
+   . 'no longer a download channel');
+t_eq($CDN . '/dist/serverscrub-4.28.9.zip', $m['url'] ?? null,
+     'and the download url is on serverscrub.com');
+t_eq([], array_values(array_filter($urls(), function ($u) {
+         return stripos($u, 'github') !== false;
+     })),
+     'and GitHub is not even asked');
 
-// A dead channel still falls through — the one thing the old rule got right.
+// A dead release host does not fall through to GitHub.
 $m = $resolve([$GH . '/latest.json' => $manifest('4.36.0', str_repeat('c', 64), $GH)]);
-t_eq('4.36.0', $m['version'] ?? null,
-     'an unreachable first channel is skipped and a later one answers');
+t_eq(null, $m,
+     'SERV-250: with serverscrub.com unreachable there is no answer, not one '
+   . 'quietly taken from GitHub');
 
 // Nothing reachable at all is null, not a fabricated version. The caller
 // keeps its cached state and records the error rather than claiming a check.
@@ -192,11 +199,10 @@ $m = $resolve([
     $CDN . '/latest.json'         => $manifest('4.30.0', str_repeat('a', 64), $CDN),
     $CDN . '/latest/VERSION'      => "4.36.0\n",
     $CDN . '/v4.36.0/latest.json' => $manifest('4.36.0', str_repeat('b', 64), $CDN),
-    $GH  . '/latest.json'         => $manifest('4.35.1', str_repeat('c', 64), $GH),
 ]);
 t_eq('4.36.0', $m['version'] ?? null,
-     'A LOSING CHANNEL STILL REPORTS ITS TREE: the CDN manifest (4.30.0) is '
-   . 'older than GitHub\'s (4.35.1), and the CDN tree (4.36.0) still decides');
+     'A STALE MANIFEST STILL YIELDS TO ITS TREE: the manifest (4.30.0) is '
+   . 'well behind, and the tree (4.36.0) decides');
 
 // No per-version manifest: report the version, carry no checksum. Presenting
 // the stale manifest's hash as verification of a different build would be

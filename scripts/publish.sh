@@ -585,6 +585,62 @@ if [[ -n "$VERIFY_FAIL" ]]; then
 fi
 ok "Tag ${TAG} verified: annotated, on ${TAG_COMMIT:0:7}, newest by version, on origin"
 
+# ── 7a. Push the release straight to serverscrub.com (SERV-250) ─────────────
+#
+# serverscrub.com/releases is the ONLY place installs and updates download
+# from now. It used to be filled by cdn-sync.sh pulling from GitHub on a
+# */10 cron, which froze for three weeks once and nobody found out. So the
+# release is pushed: zip, manifest, notes and get.sh go over SSH into the
+# account's own work dir, and THIS checkout's cdn-sync.sh (uploaded beside
+# them, so a stale copy on the server cannot run instead) places them with
+# SG_SRC=file://... -- the same checksum-before-publish, atomic place,
+# builds/ + latest/ + v<ver>/ layout and read-back as the pull always had.
+#
+# SG_CDN_MODE=pull is the old behaviour (wait for the cron pull from GitHub),
+# kept working until the switch is made on the server.
+CDN_MODE="${SG_CDN_MODE:-push}"
+CDN_BASE="${SG_CDN_BASE:-https://serverscrub.com/releases}"
+CDN_ACCT="${SG_CDN_ACCOUNT:-serversc}"
+CDN_SSH="${SG_CDN_SSH:-${CDN_ACCT}@serverscrub.com}"
+CDN_SSH_PORT="${SG_CDN_SSH_PORT:-22}"
+CDN_DOCROOT="${SG_CDN_DOCROOT:-/home/${CDN_ACCT}/public_html/releases}"
+case "$CDN_MODE" in push|pull) ;; *) die "SG_CDN_MODE must be push or pull, not '${CDN_MODE}'" ;; esac
+
+if [[ "$CDN_MODE" == "push" ]]; then
+    command -v ssh >/dev/null 2>&1 || die "ssh not found: cannot push the release (SG_CDN_MODE=pull waits for the cron sync instead)"
+    command -v scp >/dev/null 2>&1 || die "scp not found: cannot push the release"
+    _push_zip="dist/serverscrub-${VER}.zip"
+    _push_notes="dist/notes-${VER}.md"
+    for _f in "$_push_zip" latest.json get.sh scripts/cdn-sync.sh; do
+        [[ -s "$_f" ]] || die "Cannot push: ${_f} is missing or empty"
+    done
+    # The manifest pushed must describe the zip pushed; a mismatch here is a
+    # release that cdn-sync.sh would refuse on the server anyway.
+    _push_sha="$(grep -oE '"sha256"[[:space:]]*:[[:space:]]*"[0-9a-f]{64}"' latest.json | grep -oE '[0-9a-f]{64}' || true)"
+    [[ "$_push_sha" == "$SHA" ]] || die "latest.json carries sha ${_push_sha:-none}, the zip is ${SHA}: not pushing a manifest that does not describe the build"
+    _ssh_opts=(-o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+    _inc=".serverscrub-cdn/incoming/v${VER}"
+    info "Pushing ${TAG} to ${CDN_SSH}:${CDN_DOCROOT} over SSH..."
+    timeout 60 ssh "${_ssh_opts[@]}" -p "$CDN_SSH_PORT" "$CDN_SSH" \
+        "rm -rf ~/${_inc} && mkdir -p ~/${_inc}/dist && chmod 700 ~/.serverscrub-cdn" \
+        || die "SSH to ${CDN_SSH} failed: nothing was pushed (git is already on origin; re-run to resume)"
+    _push_files=("$_push_zip")
+    [[ -s "$_push_notes" ]] && _push_files+=("$_push_notes") || warn "  no ${_push_notes}: the release goes out without notes"
+    timeout 600 scp "${_ssh_opts[@]}" -P "$CDN_SSH_PORT" -q "${_push_files[@]}" "${CDN_SSH}:${_inc}/dist/" \
+        || die "Upload of the zip to ${CDN_SSH} failed: nothing was published"
+    timeout 60 scp "${_ssh_opts[@]}" -P "$CDN_SSH_PORT" -q latest.json get.sh scripts/cdn-sync.sh "${CDN_SSH}:${_inc}/" \
+        || die "Upload of the manifest to ${CDN_SSH} failed: nothing was published"
+    # cdn-sync.sh exits non-zero when the public url does not serve the new
+    # version after placing it; that is a failed publish, not a warning.
+    if ! timeout 600 ssh "${_ssh_opts[@]}" -p "$CDN_SSH_PORT" "$CDN_SSH" \
+        "SG_SRC=\"file://\$HOME/${_inc}\" SG_DOCROOT='${CDN_DOCROOT}' SG_PUBLIC_BASE='${CDN_BASE}' bash \"\$HOME/${_inc}/cdn-sync.sh\""; then
+        die "The release was uploaded but cdn-sync.sh on ${CDN_SSH} did not publish it (its output is above). Re-run: bash scripts/publish.sh ${VER}"
+    fi
+    timeout 60 ssh "${_ssh_opts[@]}" -p "$CDN_SSH_PORT" "$CDN_SSH" "rm -rf ~/${_inc}" >/dev/null 2>&1 \
+        || warn "  could not remove ~/${_inc} on ${CDN_SSH} (harmless; it is overwritten next time)"
+    ok "Pushed ${TAG} to ${CDN_SSH}"
+fi
+
 # ── 7. The GitHub channel, verified THROUGH THE TAG ─────────────────
 #
 # Not through .../main/latest.json. MEASURED 2026-11-23, same object, two
@@ -598,37 +654,41 @@ ok "Tag ${TAG} verified: annotated, on ${TAG_COMMIT:0:7}, newest by version, on 
 # by a cached copy of the PREVIOUS release -- which is to say it can pass
 # without the release having happened. The tag path is written once and cannot
 # be stale, so this is the only version of this check that proves anything.
-info "Verifying the GitHub channel through the tag..."
-GH_TAG_BASE="https://raw.githubusercontent.com/${SLUG}/${TAG}"
-_gh_tries="${SG_GH_POLL_TRIES:-6}"
-_gh_wait="${SG_GH_POLL_SECS:-10}"
-_gh_ver=""
-for _try in $(seq 1 "$_gh_tries"); do
-    _gh_ver="$(curl -fsS --max-time 15 "${GH_TAG_BASE}/latest.json" 2>/dev/null \
-               | grep -o '"version"[^,]*' | head -1 \
-               | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true)"
-    [[ "$_gh_ver" == "$VER" ]] && break
-    if [[ "$_try" -lt "$_gh_tries" ]]; then
-        info "  tag path not readable yet (${_try}/${_gh_tries}); ${_gh_wait}s..."
-        sleep "$_gh_wait"
+# Only in pull mode: the cron sync reads the release from GitHub, so GitHub
+# has to hold it. In push mode nothing downloads from GitHub (SERV-250).
+if [[ "$CDN_MODE" == "pull" ]]; then
+    info "Verifying the GitHub channel through the tag..."
+    GH_TAG_BASE="https://raw.githubusercontent.com/${SLUG}/${TAG}"
+    _gh_tries="${SG_GH_POLL_TRIES:-6}"
+    _gh_wait="${SG_GH_POLL_SECS:-10}"
+    _gh_ver=""
+    for _try in $(seq 1 "$_gh_tries"); do
+        _gh_ver="$(curl -fsS --max-time 15 "${GH_TAG_BASE}/latest.json" 2>/dev/null \
+                   | grep -o '"version"[^,]*' | head -1 \
+                   | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true)"
+        [[ "$_gh_ver" == "$VER" ]] && break
+        if [[ "$_try" -lt "$_gh_tries" ]]; then
+            info "  tag path not readable yet (${_try}/${_gh_tries}); ${_gh_wait}s..."
+            sleep "$_gh_wait"
+        fi
+    done
+    if [[ "$_gh_ver" == "$VER" ]]; then
+        ok "GitHub channel serves ${VER} at ${GH_TAG_BASE}/latest.json"
+    else
+        echo "" >&2
+        err "RELEASE NOT READABLE ON THE GITHUB CHANNEL"
+        echo "    ${GH_TAG_BASE}/latest.json served ${_gh_ver:-nothing}, expected ${VER}." >&2
+        echo "" >&2
+        echo "    The commit and the tag ARE pushed -- git is not the problem and" >&2
+        echo "    nothing here rolls that back. What is missing is latest.json at" >&2
+        echo "    that tag, so every installed server resolving the release through" >&2
+        echo "    the tag path will not see ${VER}." >&2
+        echo "" >&2
+        echo "    Check: git show ${TAG}:latest.json | head -5" >&2
+        echo "    and:   curl -fsS ${GH_TAG_BASE}/latest.json" >&2
+        echo "" >&2
+        exit 1
     fi
-done
-if [[ "$_gh_ver" == "$VER" ]]; then
-    ok "GitHub channel serves ${VER} at ${GH_TAG_BASE}/latest.json"
-else
-    echo "" >&2
-    err "RELEASE NOT READABLE ON THE GITHUB CHANNEL"
-    echo "    ${GH_TAG_BASE}/latest.json served ${_gh_ver:-nothing}, expected ${VER}." >&2
-    echo "" >&2
-    echo "    The commit and the tag ARE pushed -- git is not the problem and" >&2
-    echo "    nothing here rolls that back. What is missing is latest.json at" >&2
-    echo "    that tag, so every installed server resolving the release through" >&2
-    echo "    the tag path will not see ${VER}." >&2
-    echo "" >&2
-    echo "    Check: git show ${TAG}:latest.json | head -5" >&2
-    echo "    and:   curl -fsS ${GH_TAG_BASE}/latest.json" >&2
-    echo "" >&2
-    exit 1
 fi
 
 # ── 7b. The CDN mirror, WAITED FOR and then verified ────────────
@@ -648,13 +708,17 @@ fi
 #
 # So: wait for the sync (cron is */10) and then require BOTH halves of the
 # user's definition of done, or fail the release.
-CDN_BASE="${SG_CDN_BASE:-https://serverscrub.com/releases}"
-CDN_ACCT="${SG_CDN_ACCOUNT:-serversc}"
 # Defaults are the stated bound: every 30s for 12 minutes, which covers one
 # full */10 cron cycle plus the sync's own runtime. Overridable so a test can
 # exercise this without a 12-minute wait.
-CDN_TRIES="${SG_CDN_POLL_TRIES:-24}"
-CDN_WAIT="${SG_CDN_POLL_SECS:-30}"
+# A push has already placed the files, so only a cache can lag: 6 x 10s.
+if [[ "$CDN_MODE" == "push" ]]; then
+    CDN_TRIES="${SG_CDN_POLL_TRIES:-6}"
+    CDN_WAIT="${SG_CDN_POLL_SECS:-10}"
+else
+    CDN_TRIES="${SG_CDN_POLL_TRIES:-24}"
+    CDN_WAIT="${SG_CDN_POLL_SECS:-30}"
+fi
 info "Waiting for the CDN mirror (every ${CDN_WAIT}s, up to ${CDN_TRIES} times)..."
 
 _cdn_code=000
@@ -692,12 +756,32 @@ done
 if $_cdn_ok; then
     ok "CDN mirror verified: ${CDN_BASE}/latest.json serves ${VER} on a plain request"
     ok "  and ${CDN_BASE}/v${VER}/latest.json returns 200"
-else
+    # The LIVE sha, not the manifest's word for it: download each zip a server
+    # can be sent to and hash what arrived. A version string that matches over
+    # a zip that does not is the release half-done.
+    _live_bad=0
+    _live_tmp="$(mktemp -d 2>/dev/null || mktemp -d -t sgpub)"
+    for _u in "${CDN_BASE}/dist/serverscrub-${VER}.zip" "${CDN_BASE}/v${VER}/serverscrub-${VER}.zip"; do
+        _live_sha=""
+        if curl -fsSL --max-time 300 -o "${_live_tmp}/z" "$_u" 2>/dev/null; then
+            _live_sha="$(sha256sum "${_live_tmp}/z" | awk '{print $1}' || true)"
+        fi
+        if [[ -n "$_live_sha" && "$_live_sha" == "$SHA" ]]; then
+            ok "  live sha256 matches the build: ${_u}"
+        else
+            err "  live sha256 ${_live_sha:-unreadable} != build ${SHA}: ${_u}"
+            _live_bad=1
+        fi
+    done
+    rm -rf "$_live_tmp"
+    [[ "$_live_bad" -eq 0 ]] || _cdn_ok=false
+fi
+if ! $_cdn_ok; then
     echo "" >&2
     err "RELEASE IS IN GIT BUT NOT MIRRORED"
     echo "" >&2
-    echo "    ${TAG} is committed, tagged and pushed, and readable on the" >&2
-    echo "    GitHub channel. Nothing below rolls any of that back." >&2
+    echo "    ${TAG} is committed, tagged and pushed to origin." >&2
+    echo "    Nothing below rolls any of that back." >&2
     echo "" >&2
     if [[ "$_cdn_code" != "200" ]]; then
         # Different diagnosis, different fix: a CDN that is not answering is a
@@ -723,8 +807,8 @@ else
     echo "      grep -hE '^documentroot:' /var/cpanel/userdata/${CDN_ACCT}/* | sort -u" >&2
     echo "      bash /home/${CDN_ACCT}/bin/cdn-setup.sh --check" >&2
     echo "" >&2
-    echo "    Installs still work -- they fall back to the GitHub mirror -- but" >&2
-    echo "    this release is NOT mirrored, and no output above says it is." >&2
+    echo "    serverscrub.com is the only download channel: no server can take" >&2
+    echo "    this release until it serves it, and no output above says it does." >&2
     echo "" >&2
     # A failure that does not say how to finish is how a blocked release
     # becomes a burned version number.
@@ -740,7 +824,7 @@ else
 fi
 
 echo ""
-ok "Published ${TAG}: in git, readable at the tag, and mirrored on the CDN."
+ok "Published ${TAG}: in git, and served from ${CDN_BASE} with the live sha verified."
 
 # UPGRADE FIRST, install second.
 #
@@ -753,4 +837,4 @@ echo -e "  ${BOLD}Upgrade an existing server:${NC}"
 echo -e "  ${BOLD}bash /usr/local/serverscrub/update.sh --yes${NC}"
 echo ""
 echo -e "  Fresh install (new server only):"
-echo -e "  bash <(curl -fsSL https://raw.githubusercontent.com/${SLUG}/main/get.sh)"
+echo -e "  bash <(curl -fsSL ${CDN_BASE}/get.sh)"

@@ -3,7 +3,7 @@
 /**
  * ServerScrub — Daily Update Check Cron
  * Installed by install.sh to run once per day.
- * Fetches latest GitHub release and caches the result.
+ * Fetches the latest release manifest from serverscrub.com and caches the result.
  */
 
 // ── Bootstrap ─────────────────────────────────────────────────────────────────

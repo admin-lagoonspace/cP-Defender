@@ -38,27 +38,22 @@
 # Tried in order; the sha256 in latest.json is verified regardless of source:
 #   1. https://serverscrub.com/releases          (primary)
 #   2. https://defender.example-prod.net/releases      (legacy, during the move)
-#   3. raw.githubusercontent.com/<repo>/main             (mirror)
 # Override with SG_BASE_URL=<base> (pins to that one channel).
 # ═══════════════════════════════════════════════════════════════════════════════
 
 set -o pipefail
 
-REPO="${SG_REPO:-admin-lagoonspace/cP-Defender}"
-BRANCH="${SG_BRANCH:-main}"
 PIN_VERSION="${SG_VERSION:-}"
 
 # ── Release channels, tried in order ───────────────────────────────────────────
-# Primary is our own CDN: no API rate limits, and it stays reachable on servers
-# whose firewall blocks github.com / api.github.com. GitHub raw is the fallback.
+# serverscrub.com only (SERV-250): no GitHub fallback.
 # Each base must serve:  <base>/latest.json  and  <base>/dist/serverscrub-<v>.zip
 PRIMARY_BASE="${SG_BASE_URL:-https://serverscrub.com/releases}"
-GITHUB_BASE="https://raw.githubusercontent.com/${REPO}/${BRANCH}"
 # Kept through the move to serverscrub.com; see update.sh for why.
 # The legacy mirror is named only by the operator (the old host's name is not
 # published here); empty, it is left out.
 LEGACY_BASE="${SG_LEGACY_BASE:-}"
-MIRRORS=("$PRIMARY_BASE" "$LEGACY_BASE" "$GITHUB_BASE")
+MIRRORS=("$PRIMARY_BASE" "$LEGACY_BASE")
 _m=(); for _b in "${MIRRORS[@]}"; do [[ -n "$_b" ]] && _m+=("$_b"); done; MIRRORS=("${_m[@]}")
 
 # Explicit override wins and disables mirror rotation
@@ -107,7 +102,7 @@ fetch() { # fetch <url> -> stdout
 
 # The manifest, fetched past any cache in front of it.
 #
-# raw.githubusercontent.com serves through a CDN with a short TTL, so for a few
+# The release host sits behind a cache with a short TTL, so for a few
 # minutes after a release it keeps handing out the PREVIOUS latest.json. An
 # install run in that window reports success and installs the old version,
 # which is exactly as confusing as it sounds: the command said 4.3.0 was

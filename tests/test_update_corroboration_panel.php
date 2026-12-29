@@ -20,6 +20,13 @@
  * version is available, the install is CONFIRMED current, and the check could
  * not be corroborated. The third one is the one that was being rounded down.
  *
+ * SERV-250: serverscrub.com/releases is now the ONLY channel. The GitHub raw
+ * channel, its tag listing and the tag-path manifests are gone, so the cases
+ * that exercised them are gone too; what is left is the same three states,
+ * corroborated the way a file channel can be -- latest/VERSION read out of the
+ * extracted build, and the per-build v<ver>/latest.json it names. The
+ * two-channel "lagging mirror" cases went with the second channel.
+ *
  * The fetcher seam feeds the real fetchManifest()/channelManifest(); these are
  * not text assertions about the class, except where the defect was structural.
  */
@@ -29,15 +36,7 @@ $ctx  = require __DIR__ . '/bootstrap.php';
 $repo = $ctx['repo'];
 
 $CDN = 'https://cdn.example/releases';
-$GH  = 'https://raw.githubusercontent.com/example/repo/main';
-// The TAG path. Not $GH . '/v<ver>/...': on raw the version is a git ref and
-// replaces the branch component, so appending it to .../repo/main/ is a 404 --
-// which is what the shipped per-version fetch asked for on this channel.
-$TAG = 'https://raw.githubusercontent.com/example/repo/v';
-$API = 'https://api.github.com/repos/example/repo/tags';
-
 putenv('SG_CDN_BASE=' . $CDN);
-putenv('SG_RELEASES_REPO=example/repo');
 
 $seen = [];
 
@@ -50,26 +49,19 @@ $manifest = function (string $ver, string $sha, string $base): string {
     ]);
 };
 
-$tags = function (array $vers): string {
-    return json_encode(array_map(function ($v) {
-        return ['name' => 'v' . $v, 'commit' => ['sha' => str_repeat('f', 40)]];
-    }, $vers));
-};
-
-$resolve = function (array $fixtures) use (&$seen): ?array {
+$fetcher = function (array $fixtures) use (&$seen) {
     $seen = [];
     UpdateChecker::setFetcherForTests(
         function (string $url, array $headers) use ($fixtures, &$seen): ?string {
             $seen[] = $url;
             $bare = explode('?', $url)[0];
-            // The tags url carries a real query string of its own, so it is
-            // keyed on the path and matched before the query is stripped.
-            foreach ($fixtures as $k => $v) {
-                if ($k === $bare || strpos($url, $k) === 0) { return $v; }
-            }
-            return null;
+            return array_key_exists($bare, $fixtures) ? $fixtures[$bare] : null;
         }
     );
+};
+
+$resolve = function (array $fixtures) use ($fetcher): ?array {
+    $fetcher($fixtures);
     $m = (function () {
         $r = new ReflectionMethod('UpdateChecker', 'fetchManifest');
         if (PHP_VERSION_ID < 80100) { $r->setAccessible(true); }
@@ -82,174 +74,97 @@ $resolve = function (array $fixtures) use (&$seen): ?array {
 $bare = function () use (&$seen): array {
     return array_map(function ($u) { return explode('?', $u)[0]; }, $seen);
 };
+$offHost = function () use (&$seen, $CDN): array {
+    return array_values(array_filter($seen, function ($u) use ($CDN) {
+        return strpos($u, $CDN . '/') !== 0;
+    }));
+};
 
-// ── THE REPORTED INCIDENT ───────────────────────────────────────────────────
+// ── THE REPORTED INCIDENT, on the one channel left ──────────────────────────
 //
-// The branch manifest is a cached 4.37.7 while the newest tag is v4.37.8.
+// The manifest is a cached 4.37.7 while the extracted build already is 4.37.8.
 $m = $resolve([
-    $GH . '/latest.json' => $manifest('4.37.7', str_repeat('a', 64), $GH),
-    $API                 => $tags(['4.37.8', '4.37.7']),
-    $TAG . '4.37.8/latest.json' => $manifest('4.37.8', str_repeat('d', 64), $GH),
+    $CDN . '/latest.json'         => $manifest('4.37.7', str_repeat('a', 64), $CDN),
+    $CDN . '/latest/VERSION'      => "4.37.8\n",
+    $CDN . '/v4.37.8/latest.json' => $manifest('4.37.8', str_repeat('d', 64), $CDN),
 ]);
-
 t_eq('4.37.8', $m['version'] ?? null,
-     'THE REPORTED INCIDENT: a branch manifest cached at 4.37.7 beside a '
-   . 'v4.37.8 tag resolves to 4.37.8, so the panel raises the notification '
+     'THE REPORTED INCIDENT: a manifest cached at 4.37.7 beside a deployed '
+   . '4.37.8 tree resolves to 4.37.8, so the panel raises the notification '
    . 'instead of showing a clean dot');
 t_eq(str_repeat('d', 64), $m['sha256'] ?? null,
-     'and carries the checksum from the manifest committed under that tag — '
-   . 'the cached manifest describes the 4.37.7 zip');
+     'and carries the checksum from the per-build manifest -- the cached '
+   . 'manifest describes the 4.37.7 zip');
 t_eq(true, !empty($m['_corroborated']),
      'and the answer is marked corroborated, which is what permits the panel '
    . 'to state a patch level as fact');
-t_eq($TAG . '4.37.8/latest.json', (string)($m['_source'] ?? ''),
+t_eq($CDN . '/v4.37.8/latest.json', (string)($m['_source'] ?? ''),
      'naming the url that confirmed it, so an operator can recheck by hand');
-t_ok(in_array($TAG . '4.37.8/latest.json', $bare(), true),
-     'THE TAG PATH, NOT THE BRANCH PATH: .../repo/v4.37.8/latest.json is '
-   . 'fetched. The shipped code appended v<ver> to the branch base, giving '
-   . '.../repo/main/v4.37.8/latest.json, which 404s on this channel');
-t_ok(!in_array($GH . '/v4.37.8/latest.json', $bare(), true),
-     'and nothing asks for v<ver> underneath main/, which cannot exist');
-t_eq(1, count(array_filter($bare(), function ($u) use ($API) {
-         return strpos($u, 'api.github.com') !== false;
-     })),
-     'the tags api is asked exactly ONCE per check: unauthenticated the limit '
-   . 'is 60 requests an hour per IP, and scheduled checks run once a day');
+
+// ── SERV-250: NOTHING OFF serverscrub.com IS ASKED ─────────────────────────
+t_eq([], $offHost(),
+     'SERV-250: every request the update check makes is to the release host; '
+   . 'a request to GitHub (raw or the tags api) here is a download channel '
+   . 'that was supposed to be removed');
+$m = $resolve([]);
+t_eq([], $offHost(),
+     'and that holds when the release host does not answer at all: there is '
+   . 'no fallback host to quietly fall through to');
+t_eq(null, $m,
+     'NO CHANNEL REACHABLE: null, so checkForUpdates keeps its cached state '
+   . 'instead of inventing one');
 
 // ── NO IMMUTABLE SOURCE: labelled, not asserted ─────────────────────────────
 $m = $resolve([
-    $GH . '/latest.json' => $manifest('4.37.7', str_repeat('a', 64), $GH),
+    $CDN . '/latest.json' => $manifest('4.37.7', str_repeat('a', 64), $CDN),
 ]);
 t_eq('4.37.7', $m['version'] ?? null,
-     'NO IMMUTABLE SOURCE: the branch answer still stands — a rate-limited or '
-   . 'firewalled server must still get an answer');
+     'NO IMMUTABLE SOURCE: the manifest answer still stands -- a server with '
+   . 'no latest/ tree to read must still get an answer');
 t_eq(false, !empty($m['_corroborated']),
      'but it is NOT corroborated, so nothing may present it as a confirmed '
    . 'patch level');
+t_ok(in_array($CDN . '/latest/VERSION', $bare(), true),
+     'the latest/VERSION cross-check is attempted, and its 404 is not read '
+   . 'as a cross-check that passed');
 
 // ── THE TAUTOLOGY: a pinned manifest may not corroborate ITSELF ───────────
 //
-// Shakaal's blocker, 2026-11-23. The first version of this fix substituted the
-// branch answer when no immutable ref could be read (`$iv = $bestVer;`) and
-// then "confirmed" it by fetching v<that same version>/latest.json. That url
-// proves the version EXISTS; it never proves it is the newest. Every released
-// version has a tag, and cdn-sync.sh retains KEEP_VERSIONS old v<ver>/
-// folders, so the check could not fail — and it set corroborated => true with
-// an empty note in exactly the case the panel's third state was built for,
-// leaving #dash-update-error hidden on a stale read.
-//
-// These fixtures are the real shape of the channel: the installed version's
-// own tag manifest IS present, because it always is.
-$m = $resolve([
-    $GH . '/latest.json'        => $manifest('4.37.7', str_repeat('a', 64), $GH),
-    $TAG . '4.37.7/latest.json' => $manifest('4.37.7', str_repeat('a', 64), $GH),
-    $TAG . '4.37.8/latest.json' => $manifest('4.37.8', str_repeat('d', 64), $GH),
-]);
-t_eq('4.37.7', $m['version'] ?? null,
-     'with the tags api unreachable the branch answer still stands');
-t_eq(false, !empty($m['_corroborated']),
-     'THE TAUTOLOGY: but it is NOT corroborated, even though '
-   . 'v4.37.7/latest.json answers — that url proves 4.37.7 exists, and there '
-   . 'is a v4.37.8 tag sitting next to it');
-t_ok(!in_array($TAG . '4.37.7/latest.json', $bare(), true),
-     'and the pinned manifest for the version in hand is not even requested: '
-   . 'a version no immutable source named is not a candidate, so the request '
-   . 'could only ever produce a false confirmation');
-
-// The CDN shape of the same thing: cdn-sync.sh keeps old v<ver>/ folders, so
-// the mirror frozen at 4.37.0 serves v4.37.0/latest.json perfectly well.
+// Shakaal's blocker, 2026-11-23. v<X>/latest.json proves version X exists,
+// never that it is the newest, and cdn-sync.sh retains old v<ver>/ folders --
+// the mirror frozen at 4.37.0 served v4.37.0/latest.json perfectly well.
 $m = $resolve([
     $CDN . '/latest.json'         => $manifest('4.37.0', str_repeat('b', 64), $CDN),
     $CDN . '/v4.37.0/latest.json' => $manifest('4.37.0', str_repeat('b', 64), $CDN),
 ]);
 t_eq(false, !empty($m['_corroborated']),
-     'A FILE CHANNEL WITH NO latest/VERSION: its retained per-build manifest '
-   . 'does not corroborate the answer either. The frozen CDN serves exactly '
-   . 'this and has been nine releases behind for a month');
+     'THE TAUTOLOGY: the retained per-build manifest for the version in hand '
+   . 'does not corroborate the answer; the frozen CDN served exactly this and '
+   . 'was nine releases behind for a month');
 
-// ── latest/VERSION 404 IS NOT A PASSED CROSS-CHECK ──────────────────────────
+// ── A deployed tree with no per-build manifest ──────────────────────────────
 $m = $resolve([
-    $GH . '/latest.json' => $manifest('4.37.7', str_repeat('a', 64), $GH),
-]);
-t_ok(in_array($GH . '/latest/VERSION', $bare(), true),
-     'the cross-check is still attempted where it used to exist');
-t_ok(in_array($GH . '/VERSION', $bare(), true),
-     'AND, when it 404s, the alternative that DOES exist on a git-shaped '
-   . 'channel is tried: VERSION at the repo root. A 404 was being treated as '
-   . '"nothing to disagree with", which reads downstream as a cross-check '
-   . 'that passed — that is how the one safety net for a cached manifest '
-   . 'became a no-op on the only working channel');
-t_eq(false, !empty($m['_corroborated']),
-     'and the repo-root VERSION does not make the answer confirmed: it sits '
-   . 'behind the same edge cache, with the same five-minute window, so it is '
-   . 'a second opinion rather than an independent one');
-
-// A repo-root VERSION AHEAD of the manifest is the cached-manifest case, and
-// it must move the answer forward.
-$m = $resolve([
-    $GH . '/latest.json'        => $manifest('4.37.7', str_repeat('a', 64), $GH),
-    $GH . '/VERSION'            => "4.37.8\n",
-    $TAG . '4.37.8/latest.json' => $manifest('4.37.8', str_repeat('d', 64), $GH),
+    $CDN . '/latest.json'    => $manifest('4.37.7', str_repeat('a', 64), $CDN),
+    $CDN . '/latest/VERSION' => "4.37.8\n",
 ]);
 t_eq('4.37.8', $m['version'] ?? null,
-     'A SEPARATELY-KEYED OBJECT AHEAD OF THE MANIFEST: when the repo-root '
-   . 'VERSION reads 4.37.8 beside a manifest reading 4.37.7, the newer one '
-   . 'wins — one of the two is a cached copy and only one of them can be');
+     'A TREE AHEAD OF THE MANIFEST still moves the answer forward');
+t_eq('', (string)($m['sha256'] ?? ''),
+     'but with no checksum: the cached manifest\'s sha256 describes another '
+   . 'build, and an unverified download must not look like a verified one');
 
 // ── CONFIRMED CURRENT ───────────────────────────────────────────────────────
 $m = $resolve([
-    $GH . '/latest.json'        => $manifest('4.37.9', str_repeat('e', 64), $GH),
-    $API                        => $tags(['4.37.9', '4.37.8']),
-    $TAG . '4.37.9/latest.json' => $manifest('4.37.9', str_repeat('e', 64), $GH),
+    $CDN . '/latest.json'    => $manifest('4.37.9', str_repeat('e', 64), $CDN),
+    $CDN . '/latest/VERSION' => "4.37.9\n",
 ]);
 t_eq('4.37.9', $m['version'] ?? null, 'CONFIRMED CURRENT: the version does not move');
-t_eq(true, !empty($m['_corroborated']), 'and it is confirmed against the tag');
-
-// ── A LAGGING MIRROR IS REPORTED ────────────────────────────────────────────
-$m = $resolve([
-    $CDN . '/latest.json'       => $manifest('4.37.0', str_repeat('b', 64), $CDN),
-    $CDN . '/latest/VERSION'    => "4.37.0\n",
-    $GH  . '/latest.json'       => $manifest('4.37.9', str_repeat('e', 64), $GH),
-    $API                        => $tags(['4.37.9']),
-    $TAG . '4.37.9/latest.json' => $manifest('4.37.9', str_repeat('e', 64), $GH),
-]);
-t_eq('4.37.9', $m['version'] ?? null,
-     'A FROZEN MIRROR CANNOT PULL THE ANSWER BACK DOWN');
-t_ok(strpos((string)($m['_lag'] ?? ''), $CDN) !== false,
-     'and it is REPORTED as a mirror problem, naming the channel: nine '
-   . 'releases (4.37.1 … 4.37.9) went unmirrored for a month with no '
-   . 'indication anywhere a human looks');
-t_ok(strpos((string)($m['_lag'] ?? ''), '4.37.0') !== false,
-     'with the version that mirror is stuck on');
-
-// Tag order is not a documented guarantee, and v4.9.0 sorts above v4.36.0 one
-// character at a time -- the bug that made 38 releases verify the wrong tag.
-$m = $resolve([
-    $GH . '/latest.json'        => $manifest('4.9.0', str_repeat('a', 64), $GH),
-    $API                        => $tags(['4.9.0', '4.36.0', '4.10.0']),
-    $TAG . '4.36.0/latest.json' => $manifest('4.36.0', str_repeat('c', 64), $GH),
-]);
-t_eq('4.36.0', $m['version'] ?? null,
-     'TAG ORDER IS NOT TRUSTED: the highest tag BY VERSION wins, whatever the '
-   . 'api listed first');
-
-// ── Nothing reachable is still null, not a fabricated version ───────────────
-t_eq(null, $resolve([]),
-     'NO CHANNEL REACHABLE: null, so checkForUpdates keeps its cached state '
-   . 'instead of inventing one');
+t_eq(true, !empty($m['_corroborated']),
+     'and it is confirmed against latest/VERSION, read out of the build itself');
 
 // ── THE THREE STATES, as the panel receives them ────────────────────────────
-$check = function (array $fixtures) use (&$seen) {
-    UpdateChecker::setFetcherForTests(
-        function (string $url, array $headers) use ($fixtures, &$seen): ?string {
-            $seen[] = $url;
-            $b = explode('?', $url)[0];
-            foreach ($fixtures as $k => $v) {
-                if ($k === $b || strpos($url, $k) === 0) { return $v; }
-            }
-            return null;
-        }
-    );
+$check = function (array $fixtures) use ($fetcher) {
+    $fetcher($fixtures);
     $r = UpdateChecker::checkForUpdates();
     UpdateChecker::setFetcherForTests(null);
     return $r;
@@ -259,71 +174,54 @@ $cur = defined('SG_VERSION') ? SG_VERSION : '0.0.0';
 
 // 1. A newer version is available.
 $s = $check([
-    $GH . '/latest.json'      => $manifest('99.0.0', str_repeat('a', 64), $GH),
-    $API                      => $tags(['99.0.0']),
-    $TAG . '99.0.0/latest.json' => $manifest('99.0.0', str_repeat('d', 64), $GH),
+    $CDN . '/latest.json'        => $manifest('99.0.0', str_repeat('a', 64), $CDN),
+    $CDN . '/latest/VERSION'     => "99.0.0\n",
 ]);
 t_eq(true, (bool)$s['update_available'], 'STATE 1: a newer version is available');
-t_eq(true, (bool)$s['corroborated'], 'confirmed against the tag');
+t_eq(true, (bool)$s['corroborated'], 'confirmed against the deployed tree');
 t_eq('', (string)$s['uncorroborated_note'], 'so there is nothing to hedge');
 
 // 2. Confirmed current.
 $s = $check([
-    $GH . '/latest.json'       => $manifest($cur, str_repeat('a', 64), $GH),
-    $API                       => $tags([$cur]),
-    $TAG . $cur . '/latest.json' => $manifest($cur, str_repeat('a', 64), $GH),
+    $CDN . '/latest.json'    => $manifest($cur, str_repeat('a', 64), $CDN),
+    $CDN . '/latest/VERSION' => $cur . "\n",
 ]);
 t_eq(false, (bool)$s['update_available'], 'STATE 2: no newer version');
 t_eq(true, (bool)$s['corroborated'],
-     'and it is CONFIRMED, against a url that names the version');
+     'and it is CONFIRMED, against a reading a cache cannot fake');
 t_eq('', (string)$s['uncorroborated_note'], 'so the panel shows no notice');
 t_eq('', (string)$s['check_error'], 'and no error');
 
 // 3. Could not be corroborated.
 $s = $check([
-    $GH . '/latest.json' => $manifest($cur, str_repeat('a', 64), $GH),
+    $CDN . '/latest.json' => $manifest($cur, str_repeat('a', 64), $CDN),
 ]);
 t_eq(false, (bool)$s['update_available'], 'STATE 3: no newer version seen');
 t_eq(false, (bool)$s['corroborated'],
-     'but the reading is not confirmed — this is the state that was being '
+     'but the reading is not confirmed -- this is the state that was being '
    . 'rendered identically to state 2, which is how a server a version behind '
    . 'showed a clean dot');
 t_ok(strpos($s['uncorroborated_note'], '5 minutes') !== false,
      'and the note says how stale the evidence can be, in minutes');
-t_ok(strpos($s['uncorroborated_note'], 'raw.githubusercontent.com') !== false,
+t_ok(strpos($s['uncorroborated_note'], $CDN) !== false,
      'naming the channel the answer came from');
 t_eq('', (string)$s['check_error'],
      'check_error stays empty: the scheduler SKIPS the automatic update when '
-   . 'that setting is non-empty (scheduler.php:394), and an uncorroborated '
-   . 'check is not a reason to stop applying an update that was found');
+   . 'that setting is non-empty, and an uncorroborated check is not a reason '
+   . 'to stop applying an update that was found');
 
 // ── And the tautology, all the way through to the panel ──────────────────
-//
-// This is where the consequence landed: corroborated true, note empty, notice
-// hidden, on a reading that could be five minutes old.
 $s = $check([
-    $GH . '/latest.json'         => $manifest($cur, str_repeat('a', 64), $GH),
-    $TAG . $cur . '/latest.json' => $manifest($cur, str_repeat('a', 64), $GH),
+    $CDN . '/latest.json'              => $manifest($cur, str_repeat('a', 64), $CDN),
+    $CDN . '/v' . $cur . '/latest.json' => $manifest($cur, str_repeat('a', 64), $CDN),
 ]);
 t_eq(false, (bool)$s['corroborated'],
-     'THROUGH TO THE PANEL: a pinned manifest for the version the branch '
+     'THROUGH TO THE PANEL: a pinned manifest for the version the manifest '
    . 'already named leaves the check uncorroborated');
 t_ok((string)$s['uncorroborated_note'] !== '',
      'and the note is NOT empty, so #dash-update-error shows rather than the '
    . 'dashboard collapsing back to two states in the one case the third was '
    . 'added for');
-
-// 4. A lagging mirror reaches the panel.
-$s = $check([
-    $CDN . '/latest.json'       => $manifest('1.0.0', str_repeat('b', 64), $CDN),
-    $CDN . '/latest/VERSION'    => "1.0.0\n",
-    $GH  . '/latest.json'       => $manifest('99.0.0', str_repeat('e', 64), $GH),
-    $API                        => $tags(['99.0.0']),
-    $TAG . '99.0.0/latest.json' => $manifest('99.0.0', str_repeat('e', 64), $GH),
-]);
-t_ok(strpos($s['mirror_lag'], $CDN) !== false,
-     'STATE 4: a channel behind the newest version seen reaches the panel as '
-   . 'a release-mirror problem, named');
 
 // ── The dashboard actually renders all of it ────────────────────────────────
 //

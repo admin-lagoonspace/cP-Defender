@@ -564,51 +564,49 @@ run_checker_suite() {
     run_version_test "3.3.9" "3.4.0" "true"  "minor bump"
     run_version_test "3.0.0" "3.3.5" "true"  "multi-patch gap"
 
-    # ── 3.2 GitHub API JSON parsing ──────────────────────────────────────────
-    header "3.2  GitHub API JSON parsing (grep/sed)"
-    local API_JSON="${TEST_ROOT}/api-test.json"
+    # ── 3.2 Release manifest parsing ─────────────────────────────────────────
+    # SERV-250: updates read latest.json on serverscrub.com, not the GitHub
+    # Releases API, so the manifest is what gets parsed here.
+    header "3.2  Release manifest parsing (grep/sed)"
+    local API_JSON="${TEST_ROOT}/manifest-test.json"
     cat > "$API_JSON" << 'EOF'
 {
-  "tag_name": "v3.9.0",
-  "html_url": "https://github.com/admin-lagoonspace/cP-Defender/releases/tag/v3.9.0",
-  "body": "## Whats new\n- Feature A\n- Bug fix B",
-  "assets": [
-    { "browser_download_url": "https://example.com/serverscrub-3.9.0.zip" }
-  ]
+  "version": "3.9.0",
+  "url": "https://serverscrub.com/releases/dist/serverscrub-3.9.0.zip",
+  "mirror": "https://serverscrub.com/releases/v3.9.0/serverscrub-3.9.0.zip",
+  "sha256": "5befcb1492664a9eaf6d18d59ae5be12c96ac60c6376c72f28fc29fdffa63a05",
+  "notes": "https://serverscrub.com/releases/v3.9.0/CHANGELOG.md"
 }
 EOF
-    # Parse tag (same technique as update.sh)
     local PARSED_TAG
-    PARSED_TAG="$(grep -oP '"tag_name"\s*:\s*"\Kv?[^"]+' "$API_JSON" | head -1 | sed 's/^v//')"
+    PARSED_TAG="$(grep -oP '"version"\s*:\s*"\Kv?[^"]+' "$API_JSON" | head -1 | sed 's/^v//')"
     local PARSED_URL
-    PARSED_URL="$(grep -oP '"html_url"\s*:\s*"\Khttps://github\.com[^"]+releases/tag[^"]+' "$API_JSON" | head -1)"
-    local PARSED_ASSET
-    PARSED_ASSET="$(grep -oP '"browser_download_url"\s*:\s*"\K[^"]+\.zip' "$API_JSON" | head -1)"
+    PARSED_URL="$(grep -oP '"url"\s*:\s*"\K[^"]+\.zip' "$API_JSON" | head -1)"
+    local PARSED_SHA
+    PARSED_SHA="$(grep -oP '"sha256"\s*:\s*"\K[0-9a-f]{64}' "$API_JSON" | head -1)"
 
-    [[ "$PARSED_TAG" == "3.9.0" ]]        && { log_ok "tag_name parsed: v${PARSED_TAG}"; PASS=$((PASS+1)); } \
-                                           || { log_fail "tag_name parse failed: '${PARSED_TAG}'"; FAIL=$((FAIL+1)); }
-    [[ "$PARSED_URL" == *"releases/tag"* ]] && { log_ok "html_url parsed"; PASS=$((PASS+1)); } \
-                                           || { log_fail "html_url parse failed: '${PARSED_URL}'"; FAIL=$((FAIL+1)); }
-    [[ "$PARSED_ASSET" == *".zip" ]]       && { log_ok "asset URL parsed: ...${PARSED_ASSET: -30}"; PASS=$((PASS+1)); } \
-                                           || { log_fail "asset URL parse failed: '${PARSED_ASSET}'"; FAIL=$((FAIL+1)); }
+    [[ "$PARSED_TAG" == "3.9.0" ]]        && { log_ok "version parsed: v${PARSED_TAG}"; PASS=$((PASS+1)); } \
+                                           || { log_fail "version parse failed: '${PARSED_TAG}'"; FAIL=$((FAIL+1)); }
+    [[ "$PARSED_URL" == https://serverscrub.com/releases/* ]] && { log_ok "download url parsed, on serverscrub.com"; PASS=$((PASS+1)); } \
+                                           || { log_fail "download url parse failed: '${PARSED_URL}'"; FAIL=$((FAIL+1)); }
+    [[ ${#PARSED_SHA} -eq 64 ]]            && { log_ok "sha256 parsed"; PASS=$((PASS+1)); } \
+                                           || { log_fail "sha256 parse failed: '${PARSED_SHA}'"; FAIL=$((FAIL+1)); }
 
-    # ── 3.3 Live GitHub API reachability ────────────────────────────────────
-    header "3.3  Live GitHub API reachability"
+    # ── 3.3 Live release host reachability ──────────────────────────────────
+    header "3.3  Live release host reachability"
     local LIVE_JSON
     set +e
-    LIVE_JSON="$(curl -fsSL --max-time 10 \
-        -H 'Accept: application/vnd.github+json' \
-        'https://api.github.com/repos/admin-lagoonspace/cP-Defender/releases/latest' 2>/dev/null)"
+    LIVE_JSON="$(curl -fsSL --max-time 10 'https://serverscrub.com/releases/latest.json' 2>/dev/null)"
     local CURL_CODE=$?
     set -e
 
     if [[ $CURL_CODE -eq 0 && -n "$LIVE_JSON" ]]; then
         local LIVE_TAG
-        LIVE_TAG="$(echo "$LIVE_JSON" | grep -oP '"tag_name"\s*:\s*"\K[^"]+' | head -1)"
-        log_ok "GitHub API reachable — latest tag: ${LIVE_TAG}"
+        LIVE_TAG="$(echo "$LIVE_JSON" | grep -oP '"version"\s*:\s*"\K[^"]+' | head -1)"
+        log_ok "serverscrub.com/releases reachable — latest: ${LIVE_TAG}"
         PASS=$((PASS+1))
     else
-        log_warn "GitHub API unreachable (network/firewall) — skipping live check"
+        log_warn "serverscrub.com/releases unreachable (network/firewall) — skipping live check"
         SKIP=$((SKIP+1))
     fi
 

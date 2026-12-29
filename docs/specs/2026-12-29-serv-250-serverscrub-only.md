@@ -1,0 +1,96 @@
+# SERV-250: downloads and updates only from serverscrub.com
+
+Status: ready-for-shakaal
+Branch: bug-serv-250 (from v4.43.1)
+Source: coordinator brief, 2026-12-29. The ServerScrub Main ticket could not
+be read from this session because no Multica tool was available. This file
+records the brief as it was relayed.
+
+## Brief
+
+1. publish.sh pushes the dist zip, latest.json and v<ver>/ straight to
+   serverscrub.com/releases over SSH, then verifies the live sha. cdn-sync.sh
+   becomes unnecessary; it is kept working behind a flag until the switch.
+2. Remove the GitHub channel from UpdateChecker::channels(), update.sh
+   (GITHUB_BASE) and get.sh. latest.json from build.py carries no GitHub URLs.
+3. website/status.html reads serverscrub.com only; the "GitHub mirror" rows go.
+4. Update the tests that assert GitHub URLs. Third-party downloads stay as
+   they are.
+
+## W4 hand-off
+
+What changed:
+- **publish.sh 7a (push, the default)**: refuses a latest.json whose sha256 is
+  not the zip's. Uploads the zip, the notes, latest.json, get.sh and this
+  checkout's cdn-sync.sh to `~/.serverscrub-cdn/incoming/v<ver>/` over
+  ssh/scp (BatchMode, bounded by timeouts). Then runs the **uploaded**
+  cdn-sync.sh with `SG_SRC=file://...`, which reuses its checksum check, its
+  atomic placement, the builds/ + latest/ + v<ver>/ layout and its public
+  read-back. Any failure stops the release with nothing claimed.
+- **7 (GitHub tag check)**: runs only with `SG_CDN_MODE=pull`.
+- **7b**: in push mode the wait is 6 x 10 s, because only a cache can lag. In
+  both modes it now downloads `dist/` and `v<ver>/` and compares each sha256
+  with the build. A mismatch or an unreadable zip fails the release.
+- **cdn-sync.sh**: SRC is `${SG_SRC:-<GitHub raw>}`, so the cron pull still
+  works. A `~/.serverscrub-cdn/push-only` marker turns the pull off.
+- **UpdateChecker / update.sh / upgrade.sh / get.sh**: the channel is
+  serverscrub.com, plus the operator-named legacy host in update.sh/get.sh as
+  before. The tag-listing helpers are kept as empty hooks, so the
+  corroboration loops are untouched.
+- **build.py / make-release.sh**: the manifest now reads:
+  - url `.../releases/dist/`
+  - mirror `.../releases/v<ver>/serverscrub-<ver>.zip`
+  - notes `.../releases/v<ver>/CHANGELOG.md`
+
+  build.py's CDN constant was `/serverscrub/code` (the Alias-shadowed path);
+  it is now `/releases`.
+- **status.html**: "published" is the cache-busted manifest on serverscrub.com.
+  The GitHub mirror card is now "Per-build copy" (v<ver>/ zip); the element id
+  `v-mirror` is kept. The "CDN behind" verdict became "extracted tree behind".
+  privacy.html no longer says the page contacts GitHub.
+
+Tests changed, all under brief item 4 and all disclosed:
+- test_update_corroboration_panel.php and test_update_corroboration.py:
+  - tags-API cases removed: incident-via-tag, tag order, tag without
+    manifest, tag-path cache key.
+  - two-channel cases now use a second file channel.
+  - new assertions that no GitHub URL is requested, even when a GitHub base
+    is passed in.
+- test_update_panel_stale_channel.php: the first-answer rule is inverted. A
+  newer GitHub manifest must now be ignored, and a dead CDN gives null.
+- upgrade.sh pinned-prefix assertion: replaced with a channel assertion. A
+  file channel's v<ver>/ has no update.sh, so the updater comes from
+  `<channel>/latest/`.
+- test_autoupdate, test_packaging, test_cron_and_cdn,
+  test_release_mirror_verified, run-tests.sh 3.2/3.3: the GitHub expectations
+  are reversed.
+- New test: tests/test_serv250_push.py (critical), 50 checks. It runs the push
+  block with ssh/scp stubbed, and runs cdn-sync.sh end to end from a
+  file:// upload.
+- Checked against v4.43.1: the new SERV-250 assertions fail there.
+
+Not done:
+- The server side. Nothing was run on prod, and the publish push has never
+  reached the real host. Before the first push release, the user needs to:
+  - put an SSH key for `serversc@serverscrub.com` on the publishing machine
+    (`SG_CDN_SSH` / `SG_CDN_SSH_PORT` override the target);
+  - after the first verified push, run
+    `touch /home/serversc/.serverscrub-cdn/push-only` as serversc to stop
+    the cron pull.
+- latest.json and dist/latest.json are not edited (Gabbar's). build.py
+  regenerates them on Friday.
+- scripts/cdn-setup.sh, deploy-site.sh and the extract-notes "Full history"
+  link still name GitHub. They are host-side and site tooling, not customer
+  downloads, and are left out of scope.
+- The full unit tier and the Docker runs were not done (Docker was busy).
+  Targeted tests were run on Windows only.
+
+Shakaal, look hardest at:
+1. 7a's quoting of the remote command (`$HOME` expanded remotely). It has
+   only been run against stubs.
+2. Already-shipped servers: their update.sh still lists GitHub until they
+   take this release, and the GitHub manifest keeps being committed, so
+   nothing breaks during the transition.
+3. Notes now point at `v<ver>/CHANGELOG.md`. That file exists only after the
+   push has placed it. The panel link was on GitHub because the host was
+   once empty.
