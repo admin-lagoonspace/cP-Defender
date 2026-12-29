@@ -181,8 +181,8 @@ ok('bash &lt;(wget -qO- https://serverscrub.com/releases/get.sh)' in HTML['insta
    'install.html also gives the wget form for servers without curl')
 ok('see what was blocked' not in HTML['features.html'],
    'the WAF copy no longer claims blocks a DetectionOnly WAF never made')
-ok('whether it is blocking or only detecting' in HTML['features.html'],
-   'it says what the WAF matched and which mode it is in')
+ok('"Watching only"' in HTML['features.html'] and 'blocking is your switch' in HTML['features.html'],
+   'it says which mode the WAF is in, and that blocking is a switch')
 for claim in ('Fifteen', '15+', 'Sixteen', 'about a minute'):
     ok(claim not in allsite,
        'no "%s": a module count that disagreed with the cards, or an unbacked timing' % claim)
@@ -230,7 +230,7 @@ def blocks(html):
     # It resumes after four hours."), but not these.
     html = re.sub(r'<(script|style)\b.*?</\1>', ' ', html, flags=re.S)
     out = [plain(b).strip() for b in
-           re.split(r'</(?:p|li|h[1-6]|pre|title|td|th|div)>', html)]
+           re.split(r'</(?:p|li|h[1-6]|pre|title|td|th|div|dd|dt|figcaption)>', html)]
     metas = re.findall(r'<meta[^>]+content="([^"]*)"', html)
     # A visitor reads the blocks; a search result shows the metas.
     return [b for b in out + [re.sub(r'\s+', ' ', m) for m in metas] if b]
@@ -304,7 +304,8 @@ def false_claims(pages):
             if quarantine and re.search(
                     r'\bas it was\b|\bexactly as\b|\balways\b[^.]*\b(?:owner|permissions|mode)\b', lb):
                 hit('a restore puts back the recorded owner and mode, not always the original', b)
-            if re.search(r'auto\w*[- ]quarantine', lb) and 'aside' in lb:
+            if any(re.search(r'auto\w*[- ]quarantine', s.lower()) and 'aside' in s.lower()
+                   for s in sentences(b)):
                 hit('auto-quarantine deletes high and critical findings', b)
             # Scanner: a delete decision becomes quarantine unless confirmedMalware().
             if re.search(r'keeps? no copy|deletes? (?:all )?high and critical', lb):
@@ -330,7 +331,10 @@ def false_claims(pages):
                 if 'scan' in low and re.search(r'backup|rsync', low) and re.search(
                         r'\bpaus|\bwaits?\b|\bholds? off|\bstops?\b|\byields?\b', low):
                     hit('the malware scan does not stop for a backup by default', s)
-                if re.search(r'namespac|\bown (?:rules|chain|table)|own serverscrub nftables', low) \
+                # "our own rules" of a malware scanner are signatures, not a chain.
+                if (re.search(r'namespac|\bown (?:chain|table)|own serverscrub nftables', low)
+                        or (re.search(r'\bown rules\b', low)
+                            and re.search(r'chain|table|nftables|iptables|firewall', low))) \
                         and 'without csf' not in low:
                     hit('its own table/chain exists only without CSF', s)
                 if 'malscan_quarantine' in low:
@@ -502,37 +506,43 @@ for label, good in (
     got = false_claims({'x.html': good})
     ok(not got, 'the claim guard accepts: ' + label + ('' if not got else '  (%r)' % got))
 
-for p in ('features.html', 'index.html', 'pricing.html'):
+# index.html only says that blocks go through CSF where it runs; the pages
+# that describe the no-CSF case must say what happens on cPanel.
+for p in ('features.html', 'pricing.html'):
     t = plain(HTML[p])
-    ok('cpanel-csf' in t and 'TESTING mode, where blocks are not enforced' in t
+    ok('cpanel-csf' in t and 'TESTING mode' in t and re.search(r'not enforc|are not enforced', t)
        and '--no-csf' in t,
        p + ' says cPanel without CSF gets cpanel-csf, not enforced until switched '
        'live, and how to decline it')
 for p in ('features.html', 'pricing.html'):
     t = plain(HTML[p])
-    ok('pauses while a JetBackup or rsync job is running.' in t,
+    ok(re.search(r'(?i)pauses while (?:a )?JetBackup or rsync (?:job is running|runs)', t),
        p + ' says when the monitor pauses, and stops there (W1)')
-    ok('the individual addresses listed in csf.deny and csf.allow' in t
-       and 'does not read temporary lfd bans or match address ranges' in t,
-       p + ' says what is compared with CSF and what is not (W3)')
+# Only features.html compares with CSF's lists; it must say what is not matched.
+t = plain(HTML['features.html'])
+ok('csf.deny and csf.allow' in t and 'not ranges or lfd bans' in t,
+   'features.html says what is compared with CSF and what is not (W3)')
 for p in ('features.html', 'index.html'):
     ok('Quarantine button that moves a file aside' in plain(HTML[p])
-       or 'The Quarantine button moves a file aside' in plain(HTML[p]),
+       or 'The Quarantine button moves a file aside' in plain(HTML[p])
+       or 'Quarantine moves a file aside' in plain(HTML[p])
+       or 'Quarantine button: moves a file aside' in plain(HTML[p]),
        p + ' says what the Quarantine button does, and nothing about how long (W2)')
-m = re.search(r'<h3>What happens to my data when I update\?</h3>(.*?)</div>', HTML['pricing.html'], re.S)
+m = re.search(r'<h3>What does an update keep\?</h3>(.*?)</div>', HTML['pricing.html'], re.S)
 u = plain(m.group(1)) if m else 'evidence never'
 ok('evidence' not in u and 'never' not in u and 'daily clean-up' in u,
    'pricing.html upgrade answer: no "evidence", no "never", and it names the clean-up (W5)')
 for p, sect in (('install.html', 'Remove'), ('pricing.html', 'How do I remove it?')):
     m = re.search(r'<h3>%s</h3>(.*?)</div>' % re.escape(sect), HTML[p], re.S)
     u = plain(m.group(1)) if m else ''
-    ok('left on disk when it is outside /usr/local/serverscrub' in u,
-       p + ' removal: the quarantine stays, and when (R11a)')
-    ok('its database' in u and 'can no longer restore' in u,
+    # Since 4.41.0 uninstall keeps the quarantine unless told to delete it, and
+    # writes where each file came from before the database goes (FACTS #22).
+    ok('quarantine' in u.lower() and 'unless' in u and 'delete' in u,
+       p + ' removal: the quarantine stays unless you say delete (R11a)')
+    ok('database' in u and 'can no longer restore' in u,
        p + ' removal: the database goes, and restore with it (R11b)')
-    ok('before you uninstall' in u and 'serverscrub quarantine status' in u,
-       p + ' removal: back up BEFORE; the command that locates the quarantine is '
-       'removed as well (R11c)')
+    ok('where each' in u and 'came from' in u,
+       p + ' removal: it writes where each quarantined file came from (R11c)')
     ok('csf.deny' in u, p + ' removal: the csf.deny entries stay')
     ok('sed -i' not in u, p + ' removal: offers no bulk edit of a live csf.deny')
 
@@ -575,20 +585,26 @@ for p, seed, w in (
          WITHDRAWN[3])):
     ok((p, w) in withdrawn({p: HTML[p].replace('</main>', seed + '</main>')}),
        'the guard FAILS on "%s" put back on %s' % (w, p))
+# The trial is 14 days since 4.41.3 (License::TRIAL_DAYS, FACTS #2).
+TRIAL = re.compile(r'14-day trial|14 days')
 for p in ('index.html', 'pricing.html', 'install.html'):
-    ok(any('3 days' in b and 'licence key' in b for b in blocks(HTML[p])),
-       p + ' says a first install runs for 3 days without a licence key')
+    ok(any(TRIAL.search(b) for b in blocks(HTML[p])),
+       p + ' says a first install has a 14-day trial')
+ok(not re.search(r'\b3[- ]days?\b', allsite), 'no page still gives the old 3-day trial')
 
 # ── 3d. The page about replacing cxs and OSM ──────────────────────────────────
 cxs = HTML['replacing-cxs-and-osm.html']
+# The page's own wording since the 2026-12-27 rewrite. It needs no exemption.
+for b in ('Backups: the real-time monitor pauses for JetBackup or rsync. The scheduled scan does not',
+          'Quarantine is not storage. A daily clean-up removes files when their time is up.'):
+    ok(b in blocks(cxs), 'the page says it as reviewed: "%s..."' % b[:40])
 for b in REVIEWED:
-    ok(b in blocks(cxs), 'the reviewed wording is on the page as exempted: "%s..."' % b[:40])
     ok(not false_claims({'x': '<p>%s</p>' % b}) and
        false_claims({'x': '<p>%s Really.</p>' % b}),
        'and the exemption covers exactly that wording, not a changed one')
 for draft in ('<!--', '[CLAIM', 'needs Dang', 'Notes for Dang', 'Alternatives:', 'TRIAL'):
     ok(draft not in cxs, 'no draft material is published on it: ' + draft)
-ok(any('3 days' in b and 'licence key' in b for b in blocks(cxs)), 'it shows the trial')
+ok(any(TRIAL.search(b) for b in blocks(cxs)), 'it shows the trial')
 ok('its scan engine runs at the lowest priority' in plain(cxs)
    and 'always at the lowest priority' not in plain(cxs),
    'the Load item says only the scan engine is at the lowest priority (worker is nice 10)')

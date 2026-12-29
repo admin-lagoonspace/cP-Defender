@@ -124,7 +124,8 @@
         <h3>Will it fight my existing setup?</h3>
         <ul>
           <li><strong>CSF:</strong> used, not replaced; its entries are marked "ServerScrub"</li>
-          <li><strong>No CSF:</strong> its own nftables table, iptables chain or firewalld ipset</li>
+          <li><strong>cPanel without CSF:</strong> the installer adds <code>cpanel-csf</code> in TESTING mode, where blocks are not enforced until you switch it live; <code>--no-csf</code> skips it</li>
+          <li><strong>Plain Linux without CSF:</strong> its own nftables table, iptables chain or firewalld ipset</li>
           <li><strong>Backups:</strong> the real-time monitor pauses while JetBackup or rsync runs</li>
           <li><strong>cPHulk:</strong> it shows whether cPHulk is on, and does not read its blocks</li>
         </ul>
@@ -143,7 +144,7 @@
       </div>
       <div class="row">
         <h3>How do I remove it?</h3>
-        <p>Run <code>uninstall.sh</code>. It keeps the quarantine unless you say delete, and writes a list of where each file came from.</p>
+        <p>Run <code>uninstall.sh</code>. It keeps the quarantine unless you say delete, and writes a list of where each file came from. It deletes its database, so ServerScrub can no longer restore those files. With CSF, its <code>csf.deny</code> entries stay.</p>
       </div>
       <div class="row">
         <h3>How do I reach you?</h3>

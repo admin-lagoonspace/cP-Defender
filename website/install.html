@@ -135,6 +135,7 @@ php /usr/local/serverscrub/backend/cron/scheduler.php --status</code></pre>
         <ul>
           <li><strong>Removes</strong> the application, database, cron entries, panel registrations and its firewall table, chain or ipset</li>
           <li><strong>Quarantine:</strong> kept unless you type <code>delete</code>; <code>--keep-quarantine</code> and <code>--delete-quarantine</code> decide in advance</li>
+          <li><strong>Restore:</strong> its database goes too, so ServerScrub can no longer restore quarantined files</li>
           <li><strong>A list for you:</strong> where each quarantined file came from, in <code>/root/serverscrub-quarantine-originals-&lt;date-time&gt;.tsv</code></li>
           <li><strong>Mail:</strong> Mail Shield leaves Exim and keeps its quarantined mail; Postfix's <code>main.cf</code> is put back</li>
           <li><strong>CSF:</strong> its <code>csf.deny</code> entries stay. <code>grep ServerScrub /etc/csf/csf.deny</code> lists them</li>

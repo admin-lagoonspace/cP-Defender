@@ -139,7 +139,7 @@
         <p>Works with the firewall you already run.</p>
         <ul>
           <li><strong>CSF:</strong> used where installed; its blocks are <code>csf.deny</code> entries marked "ServerScrub"</li>
-          <li><strong>cPanel without CSF:</strong> adds <code>cpanel-csf</code> in TESTING mode, not enforcing, until you switch it live</li>
+          <li><strong>cPanel without CSF:</strong> adds <code>cpanel-csf</code> in TESTING mode, not enforcing, until you switch it live; <code>--no-csf</code> skips it</li>
           <li><strong>Otherwise:</strong> firewalld, nftables or iptables, in an ipset, table or chain of its own</li>
           <li><strong>Without cPanel:</strong> CSF is used if present, never installed</li>
           <li><strong>Checked:</strong> every block is read back; a failed one shows "NOT blocked" and why</li>
