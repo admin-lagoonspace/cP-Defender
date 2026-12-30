@@ -589,8 +589,8 @@ class RealTimeMonitor {
         // Fallback: direct background launch
         $logFile = escapeshellarg($this->logFile);
         $script  = escapeshellarg($this->daemonScript);
-        $cmd = "SG_ROOT=" . escapeshellarg(SG_ROOT) .
-               " /usr/bin/python3 $script >> $logFile 2>&1 < /dev/null" . BoundedRun::closeFdSuffix() . ' &';
+        $cmd = BoundedRun::shLine("SG_ROOT=" . escapeshellarg(SG_ROOT) .
+               " /usr/bin/python3 $script >> $logFile 2>&1 < /dev/null" . BoundedRun::closeFdSuffix() . ' &');
         exec($cmd, $out, $code);
 
         usleep(500000); // 0.5s — let it start

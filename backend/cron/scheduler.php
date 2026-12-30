@@ -1121,9 +1121,9 @@ $tasks = [
         'day'      => 0,
         'run'      => function () {
             $cli = SG_ROOT . '/backend/cli/serverscrub.php';
-            $cmd = 'nice -n 19 ' . (is_executable('/usr/bin/ionice') ? '/usr/bin/ionice -c3 ' : '')
+            $cmd = BoundedRun::shLine('nice -n 19 ' . (is_executable('/usr/bin/ionice') ? '/usr/bin/ionice -c3 ' : '')
                  . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($cli) . ' core-check > /dev/null 2>&1 < /dev/null'
-                 . BoundedRun::closeFdSuffix() . ' &';   // SERV-260: never with our scheduler.lock fd
+                 . BoundedRun::closeFdSuffix() . ' &');   // SERV-260: never with our scheduler.lock fd
             exec($cmd);
             slog('  core check started in the background');
         },

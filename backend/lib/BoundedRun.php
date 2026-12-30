@@ -286,8 +286,15 @@ final class BoundedRun
     // flock on scheduler.lock is such an fd: the daily core check (up to
     // 45 min) held it, and every tick in that window logged "skipped: another
     // scheduler run is still going" and ran nothing. Every background launch
-    // appends closeFdSuffix() before its `&`. (Moved here from Scanner, which
-    // has done this for scan processes since SERV-61.)
+    // is exec(BoundedRun::shLine(<cmd> . closeFdSuffix() . ' &')). (Moved here
+    // from Scanner, which has closed descriptors for scans since SERV-61.)
+    //
+    // Shakaal #21: POSIX sh takes ONE digit before ">&-". dash, /bin/sh on
+    // Debian and Ubuntu and what exec() runs, read "10>&-" as the word "10"
+    // plus ">&-" (close stdout): the child got an extra argument and no
+    // stdout. The scheduler has fds 10 and 11 open. So fds 3-9 are closed in
+    // the line sh runs, and when any fd is 10 or above the launch is handed to
+    // bash, which takes multi-digit descriptors.
 
     /** This process's open descriptors above stderr, from /proc (Linux); [] elsewhere. */
     public static function fdsAboveStderr(): array
@@ -308,7 +315,7 @@ final class BoundedRun
         return $out;
     }
 
-    /** " 3>&- 4>&-" for the given (default: our own) descriptors; '' when none. Capped at 64. */
+    /** " 3>&- 4>&-" for the given (default: our own) descriptors; '' when none. Capped at 64. Any shell for 3-9; bash only for 10+. */
     public static function closeFdSuffix(?array $fds = null): string
     {
         $fds = $fds ?? self::fdsAboveStderr();
@@ -319,5 +326,22 @@ final class BoundedRun
             $out .= ' ' . $n . '>&-';
         }
         return $out;
+    }
+
+    /** Test seam: the bash to use ('' = none). */
+    public static $bash = null;
+
+    /**
+     * A shell line exec() can hand to /bin/sh on every distribution. A line
+     * that closes a descriptor of 10 or more ("10>&-") is given to bash;
+     * without bash those closes are dropped (logged), never mis-parsed.
+     */
+    public static function shLine(string $line): string
+    {
+        if (!preg_match_all('/\s(\d{2,})>&-/', $line, $m)) { return $line; }
+        $bash = self::$bash ?? (is_executable('/bin/bash') ? '/bin/bash' : (is_executable('/usr/bin/bash') ? '/usr/bin/bash' : ''));
+        if ($bash !== '') { return escapeshellarg($bash) . ' -c ' . escapeshellarg($line); }
+        error_log('ServerScrub: no bash; descriptors ' . implode(',', $m[1]) . ' stay open in a background job');
+        return (string) preg_replace('/\s\d{2,}>&-/', '', $line);
     }
 }

@@ -1285,8 +1285,8 @@ PY;
         if ($php === null) { return false; }
         $cli = dirname(__DIR__) . '/cli/serverscrub.php';
         $setsid = is_executable('/usr/bin/setsid') ? '/usr/bin/setsid ' : (is_executable('/bin/setsid') ? '/bin/setsid ' : '');
-        @exec($setsid . 'nohup ' . escapeshellarg($php) . ' ' . escapeshellarg($cli) . ' mail-shield job ' . escapeshellarg($id)
-            . ' </dev/null >/dev/null 2>&1' . BoundedRun::closeFdSuffix() . ' &', $ignored, $rc);
+        @exec(BoundedRun::shLine($setsid . 'nohup ' . escapeshellarg($php) . ' ' . escapeshellarg($cli) . ' mail-shield job ' . escapeshellarg($id)
+            . ' </dev/null >/dev/null 2>&1' . BoundedRun::closeFdSuffix() . ' &'), $ignored, $rc);
         return (int) $rc === 0;
     }
 

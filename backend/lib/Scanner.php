@@ -1614,6 +1614,9 @@ class Scanner {
             $jobId,
             self::closeFdSuffix()
         );
+        // Shakaal #21: "10>&-" is not sh; dash (Debian, Ubuntu) mis-parsed it
+        // since SERV-61. shLine() hands such a line to bash.
+        $cmd = BoundedRun::shLine($cmd);
         exec($cmd);
 
         return $jobId;
