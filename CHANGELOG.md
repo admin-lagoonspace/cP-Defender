@@ -40,6 +40,16 @@ _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
+### Fixed
+- **The dashboard's Protection tile said "Could not check" on plain-Linux
+  installs (SERV-261).** The standalone panel's helper passes only the modules
+  it lists to the product, and `protection` was not on that list, so
+  `protection/summary` was refused with a 404 that the page reads as "could
+  not check". It is on the list now. A test compares the list with every
+  module the router answers and every module the page asks for, so the next
+  module added cannot be missed the same way; the existing check had missed
+  this one because its pattern did not see a route guarded by a role check.
+
 ## [4.43.2] - 2026-12-29
 
 ### Fixed

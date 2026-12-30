@@ -87,6 +87,10 @@ MODULES = frozenset((
     'owners',
     # SERV-194: the planted-mailbox report (admin only, as routed).
     'mailboxes',
+    # SERV-261: the dashboard's Protection tile (admin only, as routed). It
+    # was missing, so standalone answered 404 and the tile said "Could not
+    # check" on every plain-Linux install.
+    'protection',
 ))
 # The site-owner module (SERV-142): reached only with an owner session.
 OWNER_MODULE = 'owner'

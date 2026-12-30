@@ -85,7 +85,13 @@ def refused(req, why, code=None):
 router = open(os.path.join(REPO, 'backend', 'api', 'index.php'), encoding='utf-8').read()
 disp = router[router.index('// ── Route dispatcher'):]
 disp = disp[:disp.index('default:')]
-mods = set(re.findall(r"case '([a-z]+)':\s+\$response = route", disp))
+# EVERY case label in the dispatcher, not only the one-line
+# `case 'x': $response = routeX(...)` shape. SERV-261: 'protection' is routed
+# as `case 'protection':` followed by Auth::requireRole on the next line, the
+# old pattern did not see it, and the helper's list went without it -- so the
+# dashboard's Protection tile said "Could not check" on every standalone
+# install while this assertion passed.
+mods = set(re.findall(r"^\s*case '([a-z]+)':", disp, re.M))
 ok(len(mods) >= 20 and mods == set(h.MODULES),
    'the helper opens exactly the router\'s %d modules (a new module stays closed until added on purpose); '
    'only in router: %s, only in helper: %s' % (len(mods), sorted(mods - h.MODULES), sorted(h.MODULES - mods)))
