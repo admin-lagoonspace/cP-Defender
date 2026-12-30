@@ -49,7 +49,11 @@ set -uo pipefail
 DOCROOT="${SG_DOCROOT:-/home/serversc/public_html/releases}"
 REPO="${SG_REPO:-admin-lagoonspace/cP-Defender}"
 BRANCH="${SG_BRANCH:-main}"
-SRC="https://raw.githubusercontent.com/${REPO}/${BRANCH}"
+# SERV-250: publish.sh now PUSHES each release here over SSH and runs this
+# script with SG_SRC=file://<the uploaded release>, so nothing is pulled from
+# GitHub. Without SG_SRC this is the old cron pull from the repo, kept working
+# until the switch; `touch ~/.serverscrub-cdn/push-only` turns the pull off.
+SRC="${SG_SRC:-https://raw.githubusercontent.com/${REPO}/${BRANCH}}"
 # -- Where this script keeps its own files ------------------------------------
 #
 # NOT /tmp. This runs as an unprivileged cPanel user on a shared machine, and
@@ -76,6 +80,11 @@ if [ -z "$SG_WORK" ]; then
 fi
 mkdir -p "$SG_WORK" 2>/dev/null
 chmod 700 "$SG_WORK" 2>/dev/null || true
+
+if [ -z "${SG_SRC:-}" ] && [ -f "${SG_WORK}/push-only" ]; then
+    echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] pull disabled (${SG_WORK}/push-only): releases are pushed by publish.sh"
+    exit 0
+fi
 
 LOCKFILE="${SG_LOCK:-${SG_WORK}/sync.lock}"
 KEEP_VERSIONS="${SG_KEEP_VERSIONS:-0}"   # 0 = keep every version forever
@@ -545,7 +554,11 @@ _purge_manifest_cache || true
 #
 # The whole failure was that these two can disagree, so a publish that only
 # checks its own disk writes proves nothing about what customers are served.
-PUBLIC_BASE="${SG_PUBLIC_BASE:-https://serverscrub.com/releases}"
+# www is the canonical url; the apex is what servers installed before the
+# switch read. Both must serve the new version (APEX_BASE checked below).
+PUBLIC_BASE="${SG_PUBLIC_BASE:-https://www.serverscrub.com/releases}"
+# Set SG_APEX_BASE= (empty) to skip the apex check, e.g. in a test.
+APEX_BASE="${SG_APEX_BASE-https://serverscrub.com/releases}"
 _verify_public_manifest() {
     local plain busted
     # Deliberately NO cache-buster on the first fetch: this is the url every
@@ -561,6 +574,22 @@ _verify_public_manifest() {
     fi
     if [ "$plain" = "$NEW_VER" ]; then
         log "verified ${PUBLIC_BASE}/latest.json serves v${NEW_VER}"
+        # Servers installed before the www switch read the bare apex, and accept
+        # only a 200 with no redirect there. Asked without -L for that reason.
+        local apex="${APEX_BASE:-}" acode abody
+        if [ -n "$apex" ] && [ "$apex" != "$PUBLIC_BASE" ]; then
+            acode="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "${apex}/latest.json" 2>/dev/null || true)"
+            abody=""
+            [ "$acode" = "200" ] && abody="$(curl -fsS --max-time 20 "${apex}/latest.json" 2>/dev/null || true)"
+            abody="$(json_get "${abody:-}" version || true)"
+            if [ "$acode" != "200" ] || [ "$abody" != "$NEW_VER" ]; then
+                log "WARNING: ${apex}/latest.json -> HTTP ${acode:-none}, v${abody:-unparseable}."
+                log "         Servers installed before the www switch read that url and need"
+                log "         a 200 with no redirect serving v${NEW_VER}."
+                return 1
+            fi
+            log "verified ${apex}/latest.json serves v${NEW_VER} (200, not redirected)"
+        fi
         return 0
     fi
     log "WARNING: ${PUBLIC_BASE}/latest.json serves v${plain:-unparseable}, not v${NEW_VER}."

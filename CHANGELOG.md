@@ -17,6 +17,25 @@ release where the bump and the commits disagree.
 - **A read-only smoke check after every install (SERV-255).** After an install, the only check that production was healthy was someone clicking around. `scripts/prod-smoke.sh` now checks, in at most five minutes and without changing anything: the self-check, WAF refusals in the last 30 minutes (and which of them look like our own traffic), the Mail Shield inspector as the mail server's own user, sites, mail banners, the billing site, the licence check, load and the scheduler. A check that cannot run says UNKNOWN, never PASS.
 - **Release tests on the test server (SERV-255).** A gate run on the test server could not release anything, because only stamps signed on this PC were accepted. Its stamps are now accepted when signed with that server's key, and are still refused for other code or a forged host.
 
+### Changed
+- **Installs and updates download from serverscrub.com only (SERV-250).**
+  Servers used to fall back to a GitHub copy of each release, and the release
+  host itself was filled by a scheduled job pulling from GitHub, which once
+  stopped for three weeks without anyone noticing. Now the panel, `update.sh`,
+  `upgrade.sh` and `get.sh` read serverscrub.com alone, and the release
+  manifest names no other host: the per-build copy and the release notes sit
+  under `serverscrub.com/releases/v<version>/`. Each release is pushed straight
+  to the host and counts as published only once both download paths serve the
+  build with its exact SHA-256. The old scheduled pull keeps working until the
+  host is switched over. The release status page reads serverscrub.com only,
+  and its GitHub row is gone, so the privacy page no longer lists GitHub.
+- **Downloads move to www.serverscrub.com (SERV-250).** New installs and
+  updates use https://www.serverscrub.com/releases. The bare
+  serverscrub.com/releases keeps answering with no redirect, so servers
+  installed earlier keep updating, and a release now fails if that address
+  does not serve it. Release uploads accept only the release host's pinned
+  SSH key and stop with a clear message if it changes.
+
 _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._

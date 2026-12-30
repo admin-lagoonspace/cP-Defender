@@ -115,8 +115,9 @@ t_contains($guard, 'exit 1',
 t_contains($upd, 'This usually means a mirror has fallen behind rather than that',
      'the likely cause is named — a mirror behind the others, not a '
    . 'withdrawn release');
-t_contains($upd, 'SG_MANIFEST_URL=${GITHUB_BASE}/latest.json bash $0 --yes',
-     'with the command that takes the newest build anyway');
+// SERV-250: this named ${GITHUB_BASE}; the release host is the only channel.
+t_contains($upd, 'SG_MANIFEST_URL=${CDN_BASE}/latest.json bash $0 --yes',
+     'with the command that takes the newest build anyway, from serverscrub.com');
 t_contains($upd, 'bash $0 --version ${LATEST_VERSION} --allow-downgrade',
      'and the command for a rollback that IS intended');
 

@@ -287,23 +287,38 @@ $pyNotes = preg_match('/"notes":\s*"([^"]+)"/', $buildPy, $pn) ? $pn[1] : '';
 t_ok($mkNotes !== '', 'make-release.sh defines a notes url');
 t_ok($pyNotes !== '', 'build.py defines a notes url');
 
+// SERV-250 (4.43.3): the link moved from GitHub to serverscrub.com. The
+// reason it was on GitHub -- "the CDN has never been populated" -- stopped
+// being true, and publish.sh now pushes the release to the host and verifies
+// it live before the release counts, so the per-build folder the link names
+// exists whenever the manifest does. cdn-sync.sh places this version's notes
+// (dist/notes-<v>.md) there as v<v>/CHANGELOG.md, never the whole history.
 foreach (['make-release.sh' => $mkNotes, 'build.py' => $pyNotes] as $who => $u) {
-    t_ok(strpos($u, 'serverscrub.com') === false,
-         "$who does not point the notes link at the CDN, which is not populated");
-    t_ok(strpos($u, 'CDN') === false,
-         "$who does not interpolate the CDN variable into it either");
-    t_contains($u, 'notes-',
-         "$who links THIS version's notes, not the whole changelog");
+    t_ok(stripos($u, 'github') === false,
+         "SERV-250: $who does not point the notes link at GitHub");
+    t_ok(preg_match('#/v(\$\{VERSION\}|%s)/CHANGELOG\.md$#', $u) === 1,
+         "$who links THIS version's notes, in its own v<version>/ folder, not the whole changelog");
 }
+t_contains($buildPy, 'CDN = "https://www.serverscrub.com/releases"',
+     'build.py resolves every manifest host to www.serverscrub.com/releases (it '
+   . 'read /serverscrub/code, which the plugin\'s own Alias shadows)');
+t_contains($makeSh, 'CDN_BASE="${SG_CDN_BASE:-https://www.serverscrub.com/releases}"',
+     'and make-release.sh to the same host');
 
-// build.py interpolates a variable, so the host is asserted where it is
-// actually written rather than in the format string.
-t_contains($buildPy, 'GH_REPO = "https://github.com/',
-     'build.py resolves the notes host to GitHub');
-t_contains($pyNotes, '%s/blob/',
-     'and builds the notes url from it');
-t_contains($mkNotes, 'github.com',
-     'make-release.sh names GitHub directly');
+// No GitHub url anywhere in the generated manifest, from either generator.
+$mkMirror = preg_match('/MIRROR_URL="([^"]+)"/', $makeSh, $mm) ? $mm[1] : '';
+$pyMirror = preg_match('/"mirror":\s*"([^"]+)"/', $buildPy, $pm) ? $pm[1] : '';
+foreach (['make-release.sh' => $mkMirror, 'build.py' => $pyMirror] as $who => $u) {
+    t_ok($u !== '' && stripos($u, 'github') === false,
+         "SERV-250: $who's mirror url is not on GitHub (got '$u')");
+}
+t_ok(stripos(t_shell(dirname(__DIR__) . '/scripts/make-release.sh'), 'githubusercontent') === false,
+     'and make-release.sh builds no raw GitHub url at all');
+$pyCode = implode("\n", array_filter(explode("\n", $buildPy), function ($l) {
+    return !preg_match('/^\s*#/', $l);
+}));
+t_ok(stripos($pyCode, 'github.com/') === false && stripos($pyCode, 'githubusercontent') === false,
+     'nor does build.py');
 
 // publish.sh has to commit the file that url names, or the link 404s one
 // release later instead of immediately.
@@ -327,16 +342,47 @@ $repoRoot = dirname(__DIR__);
 
 foreach (['get.sh', 'update.sh', 'upgrade.sh', 'backend/lib/UpdateChecker.php'] as $f) {
     $src = (string) file_get_contents($repoRoot . '/' . $f);
-    t_contains($src, 'https://serverscrub.com/releases',
+    t_contains($src, 'https://www.serverscrub.com/releases',
          $f . ' points at the product\'s own domain');
 }
 
+// WWW (SERV-250): www is the canonical download url, and no shipped default
+// or generated manifest url points at the bare apex any more. The apex is NOT
+// retired: every server installed before this reads it, so /releases must keep
+// answering 200 with no redirect on BOTH hosts.
+foreach (['get.sh', 'update.sh', 'upgrade.sh', 'backend/lib/UpdateChecker.php',
+          'scripts/build.py', 'scripts/make-release.sh', 'scripts/publish.sh',
+          'scripts/cdn-sync.sh'] as $f) {
+    $src = (string) file_get_contents($repoRoot . '/' . $f);
+    t_ok(!preg_match('#(BASE|CDN)[A-Z_]*\s*=\s*"?\$?\{?[A-Z_]*:?-?https://serverscrub\.com/releases#', $src)
+         || $f === 'scripts/publish.sh' || $f === 'scripts/cdn-sync.sh',
+         "WWW: $f has no download default on the bare apex");
+}
+$pubSrc = (string) file_get_contents($repoRoot . '/scripts/publish.sh');
+t_contains($pubSrc, 'APEX_BASE="${SG_APEX_BASE:-https://serverscrub.com/releases}"',
+     'WWW: publish.sh still verifies the bare apex, which older installs read');
+$syncSrc = (string) file_get_contents($repoRoot . '/scripts/cdn-sync.sh');
+t_contains($syncSrc, 'APEX_BASE="${SG_APEX_BASE-https://serverscrub.com/releases}"',
+     'and so does cdn-sync.sh after placing a release');
+$ht = (string) file_get_contents($repoRoot . '/website/htaccess.site');
+t_ok(substr_count($ht, 'RewriteCond %{REQUEST_URI} !^/(releases|serverscrub)(/|$) [NC]') >= 2,
+     'WWW: every redirect rule in the site .htaccess exempts /releases, so the '
+   . 'bare serverscrub.com/releases answers 200 and is never sent to www');
+
 // The legacy host stays reachable as a CHANNEL, not as the primary.
 $upd = (string) file_get_contents($repoRoot . '/update.sh');
-t_contains($upd, 'CHANNELS=("$CDN_BASE" "$LEGACY_BASE" "$GITHUB_BASE")',
+t_contains($upd, 'CHANNELS=("$CDN_BASE" "$LEGACY_BASE")',
      'THE TRANSITION: the old host is still tried, after the new one, so a '
    . 'server that has taken this update is not stranded on a day the new host '
-   . 'is unreachable');
+   . 'is unreachable -- and (SERV-250) GitHub is not a third channel');
+t_ok(strpos($upd, 'GITHUB_BASE') === false,
+     'SERV-250: update.sh has no GitHub channel left to fall back to');
+$getSh = (string) file_get_contents($repoRoot . '/get.sh');
+t_contains($getSh, 'MIRRORS=("$PRIMARY_BASE" "$LEGACY_BASE")',
+     'SERV-250: get.sh installs from serverscrub.com (and the operator-named '
+   . 'legacy host) only');
+t_ok(stripos(t_shell($repoRoot . '/get.sh'), 'github') === false,
+     'and its code names no GitHub fallback');
 $cdnAt    = strpos($upd, '$CDN_BASE" "$LEGACY_BASE');
 t_ok($cdnAt !== false, 'and the new host is first, so it is the one that is actually used');
 

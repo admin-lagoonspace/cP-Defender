@@ -3019,7 +3019,7 @@ function routeUpdate(string $action, string $method, array $body, ?array $user):
                 Updater::clearFailures();
                 return ['success' => true, 'data' => Updater::status()];
             })() : ['success' => false, 'code' => 405];
-        // Force an immediate live check against GitHub
+        // Force an immediate live check against the release channel
         case 'check':
             return $method === 'POST'
                 ? ['success' => true, 'data' => UpdateChecker::checkForUpdates()]

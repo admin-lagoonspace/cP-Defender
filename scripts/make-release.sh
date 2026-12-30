@@ -284,24 +284,16 @@ else
 fi
 
 # ── Manifest ──────────────────────────────────────────────────────────────────
-# Primary download is our own CDN (no API limits, reachable when GitHub is
-# firewalled); get.sh/update.sh fall back to the GitHub raw mirror on failure.
-CDN_BASE="${SG_CDN_BASE:-https://serverscrub.com/releases}"
+# Every url is on serverscrub.com (SERV-250): downloads and updates come from
+# our own host only. publish.sh pushes the build there and verifies it live
+# before the release counts, so these paths exist when the manifest does.
+#   url:    the canonical dist/ path
+#   mirror: the per-build v<version>/ copy on the same host
+#   notes:  THIS version's notes, placed beside that copy
+CDN_BASE="${SG_CDN_BASE:-https://www.serverscrub.com/releases}"
 DL_URL="${CDN_BASE}/dist/${ZIP_NAME}"
-MIRROR_URL="https://raw.githubusercontent.com/${RELEASES_REPO}/${RELEASES_BRANCH}/dist/${ZIP_NAME}"
-# Notes point at THIS version's notes, not the full history. A user opening the
-# notes for the release they just installed wants the one section.
-#
-# ON GITHUB, NOT THE CDN, and unlike the download there is no fallback here:
-# the panel renders ONE url as a "Release Notes" link, so it has to be one that
-# exists. It pointed at ${CDN_BASE}/v<version>/CHANGELOG.md, which 404s --
-# the CDN has never been populated, so every serverscrub.com path is empty.
-# The zip survives that because update.sh walks both channels; a single link in
-# the UI does not.
-#
-# dist/notes-<version>.md is committed by publish.sh, so this URL is live the
-# moment the release is pushed, and GitHub renders the markdown.
-NOTES_URL="https://github.com/${RELEASES_REPO}/blob/${RELEASES_BRANCH}/dist/notes-${VERSION}.md"
+MIRROR_URL="${CDN_BASE}/v${VERSION}/${ZIP_NAME}"
+NOTES_URL="${CDN_BASE}/v${VERSION}/CHANGELOG.md"
 cat > "${OUT_DIR}/latest.json" << JSON
 {
   "version": "${VERSION}",
@@ -311,7 +303,7 @@ cat > "${OUT_DIR}/latest.json" << JSON
   "notes": "${NOTES_URL}"
 }
 JSON
-ok "Wrote ${OUT_DIR}/latest.json  (primary: CDN, mirror: GitHub raw)"
+ok "Wrote ${OUT_DIR}/latest.json  (serverscrub.com only: dist/ and v${VERSION}/)"
 
 # ── Stage an upload tree matching the CDN layout exactly ──────────────────────
 # Upload the CONTENTS of this dir to ${CDN_BASE}/ so paths line up 1:1:

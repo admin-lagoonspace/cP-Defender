@@ -29,6 +29,11 @@ reported success:
 
 These tests execute the real blocks out of both scripts against a stubbed CDN,
 so they fail on a revert rather than on a reworded comment.
+
+SERV-250: serverscrub.com became the only download channel. The GitHub tag
+check now runs only in SG_CDN_MODE=pull (the old cron pull reads GitHub), the
+release must be served with the LIVE sha of the build, and the failure text no
+longer promises a GitHub fallback. The push itself is test_serv250_push.py.
 """
 import os
 import re
@@ -93,9 +98,9 @@ with open(os.path.join(REPO, 'scripts', 'cdn-sync.sh'), encoding='utf-8') as fh:
 REMOTE_TAG_GUARD = _block(PUB, 'RESUMING=no', 'fi')
 BUILD_OR_RESUME  = _between(PUB, 'if [[ "$RESUMING" == "yes" ]]; then',
                             '# \u2500\u2500 3b. The tree must be clean')
-GH_VERIFY = _between(PUB, 'info "Verifying the GitHub channel through the tag',
+GH_VERIFY = _between(PUB, 'if [[ "$CDN_MODE" == "pull" ]]; then',
                      '# ── 7b.')
-CDN_WAIT  = _between(PUB, 'CDN_BASE="${SG_CDN_BASE:-', '# UPGRADE FIRST, install second.')
+CDN_WAIT  = _between(PUB, '# ── 7b. The CDN mirror', '# UPGRADE FIRST, install second.')
 
 JSON_GET  = _block(SYNC, 'json_get() {', '}')
 VERIFY_FN = _block(SYNC, '_verify_public_manifest() {', '}')
@@ -129,12 +134,14 @@ log()  { echo "LOG $*"; }
 ROUNDS="${SG_FIXDIR}/rounds"
 : > "$ROUNDS"
 curl() {
-    local url="" code=false
+    local url="" code=false out="" prev=""
     for a in "$@"; do
         case "$a" in
             http*) url="$a" ;;
             -w)    code=true ;;
         esac
+        [ "$prev" = "-o" ] && [ "$a" != "/dev/null" ] && out="$a"
+        prev="$a"
     done
     local bare="${url%%\?*}"
     printf '%s\n' "$bare" >> "${SG_FIXDIR}/urls.log"
@@ -150,7 +157,9 @@ curl() {
     key="$(printf '%s' "$bare" | sed -e 's#^https\?://##' -e 's#[^A-Za-z0-9]#_#g')"
     local f="${SG_FIXDIR}/${state}_${key}"
     if [ -f "$f" ]; then
-        if [ "$code" = true ]; then printf '200'; else cat "$f"; fi
+        if [ "$code" = true ]; then printf '200'
+        elif [ -n "$out" ]; then cat "$f" > "$out"
+        else cat "$f"; fi
         return 0
     fi
     if [ "$code" = true ]; then printf '404'; return 0; fi
@@ -187,17 +196,44 @@ def run(script, old_fixtures, new_fixtures, env=None):
         e.update(env)
     r = subprocess.run([BASH, path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        universal_newlines=True, env=e, cwd=d)
+    r.fixdir = d
     return r
+
+
+def asked(r):
+    p = os.path.join(r.fixdir, 'urls.log')
+    if not os.path.exists(p):
+        return []
+    with open(p, encoding='utf-8') as fh:
+        return fh.read().split()
 
 
 # ═════════════════════════════════════════════════════════════════════════════
 # 1. publish.sh waits for the mirror, then requires BOTH halves of done
 # ═════════════════════════════════════════════════════════════════════════════
 
-def publish_cdn(old, new, switch=0, tries=4):
+ZIPBODY = 'the 4.37.9 build\n'
+
+
+def _sha(text):
+    import hashlib
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+ZIPSHA = _sha(ZIPBODY)
+ZIPS = {CDN + '/dist/serverscrub-4.37.9.zip': ZIPBODY,
+        CDN + '/v4.37.9/serverscrub-4.37.9.zip': ZIPBODY}
+
+
+APEX = 'https://apex.example/releases'
+
+
+def publish_cdn(old, new, switch=0, tries=4, mode='push', apex=None):
     script = (HARNESS
+              + ('APEX_BASE="%s"\n' % apex if apex else '')
               + 'VER="%s"\nTAG="v%s"\nSLUG="%s"\n' % (VER, VER, SLUG)
-              + 'SG_CDN_BASE="%s"\n' % CDN
+              + 'SHA="%s"\nCDN_MODE="%s"\n' % (ZIPSHA, mode)
+              + 'CDN_BASE="%s"\nCDN_ACCT="serversc"\n' % CDN
               + 'export SG_CDN_POLL_TRIES=%d\nexport SG_CDN_POLL_SECS=0\n' % tries
               + CDN_WAIT + '\n'
               + 'echo "RESULT reached_end=1"\n')
@@ -206,8 +242,8 @@ def publish_cdn(old, new, switch=0, tries=4):
 
 FROZEN = {CDN + '/latest.json': manifest('4.37.0'),
           CDN + '/v4.37.0/latest.json': manifest('4.37.0')}
-MIRRORED = {CDN + '/latest.json': manifest(VER),
-            CDN + '/v4.37.9/latest.json': manifest(VER)}
+MIRRORED = dict({CDN + '/latest.json': manifest(VER),
+                 CDN + '/v4.37.9/latest.json': manifest(VER)}, **ZIPS)
 
 # ── The mirror never appears ──────────────────────────────────────────────────
 r = publish_cdn(FROZEN, FROZEN, switch=99, tries=3)
@@ -240,15 +276,39 @@ ok('Do NOT bump VERSION' in r.stdout,
    'obvious move')
 
 # ── The mirror appears on the third poll ─────────────────────────────────────
-r = publish_cdn(FROZEN, MIRRORED, switch=2, tries=6)
+r = publish_cdn(FROZEN, MIRRORED, switch=2, tries=6, mode='pull')
 eq(0, r.returncode,
    'IT WAITS: a mirror that appears on the third poll passes - the sync cron '
    'is */10, so the first answer after a push is always the old version')
 ok('CDN mirror verified' in r.stdout, 'and reports the mirror as verified')
-ok('Published v4.37.9: in git, readable at the tag, and mirrored on the CDN.'
+ok('Published v4.37.9: in git, and served from %s with the live sha verified.' % CDN
    in r.stdout,
    'the one "Published" sentence left is in the branch where both halves were '
    'observed')
+
+# ── SERV-250: the LIVE sha, not the manifest's word for it ───────────────────
+r = publish_cdn(MIRRORED, MIRRORED, switch=0, tries=2)
+eq(0, r.returncode, 'LIVE SHA: both zips served with the build\'s sha256 pass')
+eq(2, r.stdout.count('live sha256 matches the build'),
+   'and BOTH download paths were hashed: dist/ and the per-build v<ver>/ copy')
+
+WRONG = dict(MIRRORED)
+WRONG[CDN + '/v4.37.9/serverscrub-4.37.9.zip'] = 'some other build\n'
+r = publish_cdn(WRONG, WRONG, switch=0, tries=2)
+eq(1, r.returncode,
+   'SERV-250: a per-build zip whose live sha is not the build fails the '
+   'release, though both manifests name 4.37.9 -- a version string over the '
+   'wrong zip is a release half done')
+ok('Published' not in r.stdout, 'and nothing says Published')
+ok(('live sha256 %s != build' % _sha('some other build\n')) in r.stdout,
+   'naming the sha that was actually served')
+
+NOZIP = {k: v for k, v in MIRRORED.items() if not k.endswith('/dist/serverscrub-4.37.9.zip')}
+r = publish_cdn(NOZIP, NOZIP, switch=0, tries=2)
+eq(1, r.returncode,
+   'and a zip that cannot be downloaded at all is not "verified" either: '
+   'an unreadable sha is a failure, not a pass')
+ok('unreadable' in r.stdout, 'and says the reading could not be made')
 
 # ── Partial mirror: the manifest moved, the v<version>/ folder did not ───────
 r = publish_cdn(FROZEN, {CDN + '/latest.json': manifest(VER)}, switch=0, tries=2)
@@ -267,9 +327,12 @@ ok('CDN IS NOT SERVING ANYTHING' in r.stdout,
 ok('cdn-setup.sh' in r.stdout,
    'so the fix offered is the one-time setup, which reads the docroot out of '
    'cPanel rather than assuming /home/<acct>/public_html')
-ok('they fall back to the GitHub mirror' in r.stdout,
-   'while still explaining why installs keep working, which is exactly why '
-   'this went unnoticed release after release')
+ok('GitHub mirror' not in r.stdout,
+   'SERV-250: and it no longer says installs fall back to a GitHub mirror, '
+   'because there is none')
+ok('serverscrub.com is the only download channel' in r.stdout,
+   'it says instead that no server can take the release until the host '
+   'serves it')
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -283,6 +346,7 @@ GHBRANCH = 'https://raw.githubusercontent.com/example/repo/main'
 def publish_gh(fixtures, tries=2):
     script = (HARNESS
               + 'VER="%s"\nTAG="v%s"\nSLUG="%s"\n' % (VER, VER, SLUG)
+              + 'CDN_MODE="pull"\n'
               + 'export SG_GH_POLL_TRIES=%d\nexport SG_GH_POLL_SECS=0\n' % tries
               + GH_VERIFY + '\n'
               + 'echo "RESULT reached_end=1"\n')
@@ -308,15 +372,34 @@ ok('nothing here rolls that back' in r.stdout,
    'rolled back - the git side is correct and must be left alone')
 
 
+def publish_gh_push(fixtures):
+    script = (HARNESS
+              + 'VER="%s"\nTAG="v%s"\nSLUG="%s"\nCDN_MODE="push"\n' % (VER, VER, SLUG)
+              + GH_VERIFY + '\n'
+              + 'echo "RESULT reached_end=1"\n')
+    return run(script, fixtures, fixtures)
+
+
+r = publish_gh_push({})
+eq(0, r.returncode,
+   'SERV-250: in push mode nothing downloads from GitHub, so a release is not '
+   'failed for being unreadable there')
+eq([], [u for u in asked(r) if 'github' in u],
+   'and GitHub is not asked')
+
+
 # ═════════════════════════════════════════════════════════════════════════════
 # 3. cdn-sync.sh does not log "published" over a failed read-back
 # ═════════════════════════════════════════════════════════════════════════════
 
-def sync_publish(served):
+def sync_publish(served, apex_served=None, apex=False):
     fx = {}
     if served is not None:
         fx[CDN + '/latest.json'] = manifest(served)
+    if apex_served is not None:
+        fx[APEX + '/latest.json'] = manifest(apex_served)
     script = (HARNESS
+              + ('APEX_BASE="%s"\n' % APEX if apex else '')
               + 'NEW_VER="%s"\nDOCROOT="/home/serversc/public_html/releases"\n' % VER
               + 'PUBLIC_BASE="%s"\n' % CDN
               + JSON_GET + '\n' + VERIFY_FN + '\n'
@@ -350,6 +433,34 @@ ok('published v4.37.9' not in r.stdout,
    'A PUBLIC URL THAT CANNOT BE READ AT ALL is also not a publish')
 eq(1, r.returncode, 'and also exits non-zero')
 
+
+
+# ── WWW: the bare apex must still serve it, 200 and no redirect ──────────────
+r = sync_publish(VER, apex_served=VER, apex=True)
+eq(0, r.returncode, 'WWW: with the apex serving the new version too, the sync publishes')
+ok('not redirected' in r.stdout, 'and says the apex was checked')
+r = sync_publish(VER, apex_served='4.37.0', apex=True)
+eq(1, r.returncode,
+   'WWW: an apex still on the old version is NOT a publish -- every server '
+   'installed before the switch reads that url')
+r = sync_publish(VER, apex_served=None, apex=True)
+eq(1, r.returncode, 'and neither is an apex that does not answer 200')
+
+APEXED = dict(MIRRORED, **{APEX + '/latest.json': manifest(VER)})
+r = publish_cdn(APEXED, APEXED, tries=2, apex=APEX)
+eq(0, r.returncode, 'WWW: publish.sh passes when www AND the bare apex serve the build')
+ok('%s/latest.json serves %s with a 200 and no redirect' % (APEX, VER) in r.stdout,
+   'and says the apex was checked')
+r = publish_cdn(MIRRORED, MIRRORED, tries=2, apex=APEX)
+eq(1, r.returncode,
+   'WWW: an apex that does not answer 200 fails the release, though www is '
+   'perfect -- a redirect there strands every server installed before the switch')
+ok('THE BARE APEX IS NOT SERVING IT' in r.stdout, 'and names the apex as the problem')
+ok('The CDN IS answering, with the WRONG release' not in r.stdout,
+   'without blaming the www channel, which is fine')
+STALE_APEX = dict(MIRRORED, **{APEX + '/latest.json': manifest('4.37.0')})
+r = publish_cdn(STALE_APEX, STALE_APEX, tries=2, apex=APEX)
+eq(1, r.returncode, 'and an apex serving the previous version fails it too')
 
 
 # ═════════════════════════════════════════════════════════════════════════════

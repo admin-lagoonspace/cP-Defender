@@ -276,14 +276,14 @@ t_contains($uc, 'latest.json',
 // cannot be skipped by a release the way a Release object can, and the answer
 // taken from it is confirmed against the manifest committed under that tag.
 //
-// So: the releases endpoint stays banned by name, and the tags endpoint is
-// required.
-t_ok(strpos($uc, 'api.github.com/repos/') !== false
-     || strpos($uc, "api.github.com/repos/' . self::repoSlug()") !== false,
-     'the version is discovered through an immutable git ref, not only '
-   . 'through a branch path a cache can hold for five minutes');
-t_contains($uc, '/tags?per_page=',
-     'and that ref listing is /tags, which no release-time step can skip');
+// SERV-250 (4.43.3): GitHub is no longer a channel at all, so the tags
+// requirement went with it. The immutable reading on serverscrub.com is
+// latest/VERSION, read out of the extracted build, plus the per-build
+// v<ver>/latest.json it names -- both exercised behaviourally in
+// test_update_corroboration_panel.php. What is asserted here is the absence.
+t_ok(strpos($uc, 'api.github.com') === false,
+     'SERV-250: UpdateChecker asks no GitHub api for a version; the release '
+   . 'host is the only source');
 // Matched against api.github.com rather than against the bare word: the CDN
 // base is https://serverscrub.com/releases, so a plain substring test for
 // '/releases' passes or fails on the wrong thing entirely.
@@ -296,11 +296,16 @@ $up = t_shell(dirname(__DIR__) . '/update.sh');
 t_contains($up, 'latest.json',
      'update.sh reads the same manifest');
 
-// Both must try the CDN and the GitHub raw mirror, in that order.
-foreach (['serverscrub.com' => 'the CDN',
-          'raw.githubusercontent.com' => 'the GitHub raw mirror'] as $host => $what) {
-    t_contains($uc, $host, "UpdateChecker knows about $what");
-    t_contains($up, $host, "update.sh knows about $what");
+// Both read serverscrub.com, and (SERV-250) neither reads GitHub any more.
+t_contains($uc, 'https://www.serverscrub.com/releases', 'UpdateChecker reads the release host');
+t_contains($up, 'https://www.serverscrub.com/releases', 'update.sh reads the release host');
+// Comments may still tell the history of the GitHub channel; code may not
+// name it, so the check is on t_code()/t_shell() output with comments gone.
+foreach (['raw.githubusercontent.com', 'api.github.com'] as $host) {
+    t_ok(strpos($uc, $host) === false,
+         "SERV-250: UpdateChecker code names no $host channel");
+    t_ok(strpos($up, $host) === false,
+         "SERV-250: update.sh code names no $host channel");
 }
 
 // ── The scheduler actually runs it ─────────────────────────────────────────

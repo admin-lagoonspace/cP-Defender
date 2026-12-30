@@ -40,6 +40,13 @@ that answered, and when that channel (the CDN, frozen at 4.37.0 since
 September) was behind the install it printed "Refusing to downgrade" and exited
 1 WITHOUT EVER REACHING update.sh. The frozen mirror did not merely fail to
 help, it blocked the documented upgrade path outright.
+
+SERV-250 (4.43.3): GitHub is no longer a channel. The tag-listing cases went
+with it, since _immutable_channel_version has no ref listing to read on a file
+channel; they are replaced by an assertion that nothing off the release hosts
+is asked. The two-channel cases now use a second FILE channel (the legacy host
+update.sh still tries), corroborated the way a file channel is: through
+latest/VERSION and the per-build v<ver>/latest.json.
 """
 import os
 import re
@@ -126,13 +133,13 @@ if BASH is None:
     sys.exit(0)
 
 CDN  = 'https://cdn.example/releases'
-GH   = 'https://raw.githubusercontent.com/example/repo/main'
-REPO_SLUG = 'example/repo'
-API  = 'https://api.github.com/repos/example/repo/tags'
-# The tag path. NOT GH + '/v<ver>/...': on raw the version is a git ref and
-# replaces the branch component, so appending it to .../repo/main/ is a 404 --
-# which is what the shipped per-version fetch did on this channel.
-GHTAG = 'https://raw.githubusercontent.com/example/repo/v%s/latest.json'
+# A second file channel: the legacy host update.sh still tries after the CDN.
+LEG  = 'https://legacy.example/releases'
+# The former GitHub channel, at the addresses the shipped code used. Served by
+# the fixtures where noted, so a resolver that still asked would be caught.
+GH   = 'https://raw.githubusercontent.com/admin-lagoonspace/cP-Defender/main'
+API  = 'https://api.github.com/repos/admin-lagoonspace/cP-Defender/tags'
+GHTAG = 'https://raw.githubusercontent.com/admin-lagoonspace/cP-Defender/v%s/latest.json'
 
 
 def manifest(ver, sha='a' * 64, base=CDN):
@@ -188,8 +195,9 @@ curl() {
     return 22
 }
 sleep() { :; }
-RELEASES_REPO="example/repo"
-GITHUB_BASE="https://raw.githubusercontent.com/example/repo/main"
+# What update.sh defaulted this to before SERV-250. Set so that a helper which
+# still built GitHub urls would build real ones here and be caught asking.
+RELEASES_REPO="admin-lagoonspace/cP-Defender"
 '''
 
 
@@ -252,59 +260,43 @@ def corroborate(fixtures, channels, latest, best_live='', best_live_base='',
     return run(script, fixtures)
 
 
-# ── THE REPORTED INCIDENT ────────────────────────────────────────────────────
+# ── SERV-250: NOTHING OFF THE RELEASE HOSTS IS ASKED ──────────────────────────
 #
-# The branch path serves 4.37.7 out of Fastly's cache while the newest tag is
-# v4.37.8. Installed version is 4.37.7. Before this change the updater had
-# nothing left to ask and printed "Already up to date - v4.37.7".
+# This was THE REPORTED INCIDENT, resolved through the GitHub tag list: a
+# branch manifest cached at 4.37.7 beside a v4.37.8 tag. With GitHub removed
+# as a channel the same fixtures must now be IGNORED -- a v4.37.8 taken from
+# them would be a download from a host the product no longer uses. On a file
+# channel the incident is caught by latest/VERSION (below, and in
+# test_update_stale_channel.py).
 res, urls, r = corroborate({
-    GH + '/latest.json': manifest('4.37.7', base=GH),
-    API:                 tags('4.37.8', '4.37.7', '4.37.6'),
-    GHTAG % '4.37.8':    manifest('4.37.8', sha='d' * 64, base=GH),
+    CDN + '/latest.json': manifest('4.37.7'),
+    GH + '/latest.json':  manifest('4.37.8', base=GH),
+    API:                  tags('4.37.8', '4.37.7'),
+    GHTAG % '4.37.8':     manifest('4.37.8', sha='d' * 64, base=GH),
 }, [CDN, GH], latest='4.37.7')
-
-eq('4.37.8', res.get('latest_version'),
-   'THE REPORTED INCIDENT: a branch manifest cached at 4.37.7 beside a '
-   'v4.37.8 tag resolves to 4.37.8 - the operator is offered the release that '
-   'exists, not told they are current')
-eq(GH + '/dist/serverscrub-4.37.8.zip', res.get('download_url'),
-   'and the download url comes from the manifest committed under that tag, '
-   'so it points at the build that exists')
-eq('d' * 64, res.get('sha'),
-   'with THAT build\'s checksum - the cached 4.37.7 manifest carried the '
-   '4.37.7 hash, which would have failed verification mid-update')
-eq('true', res.get('immutable'),
-   'and the answer is marked corroborated, which is what permits a factual '
-   'claim about patch level downstream')
-ok(any(u.startswith('https://raw.githubusercontent.com/example/repo/v4.37.8/')
-       for u in urls),
-   'THE TAG PATH, NOT THE BRANCH PATH: the per-version manifest is fetched at '
-   '.../repo/v4.37.8/latest.json. The shipped code appended v<ver> to the '
-   'BRANCH base, giving .../repo/main/v4.37.8/latest.json, which is a 404 on '
-   'this channel and always was')
-ok(not any('/main/v4.37.8/' in u for u in urls),
-   'and nothing asks for v<ver> underneath main/, which cannot exist')
-ok(any(u.startswith(API) for u in urls),
-   'the newest ref is discovered through the tags api: with latest/VERSION a '
-   '404 and the manifest cacheable, it is the only immutable reading of '
-   '"what is the newest version" this channel has')
-eq(1, len([u for u in urls if u.startswith(API)]),
-   'and exactly once per check - unauthenticated the limit is 60/hour/IP')
+# GH is handed in as a channel ON PURPOSE: update.sh's CHANNELS no longer
+# contains it (test_packaging.php), and this proves the corroboration helpers
+# would not consult GitHub's tag list even if a GitHub base reached them.
+eq('4.37.7', res.get('latest_version'),
+   'SERV-250: a newer version visible only through GitHub tags is not taken')
+eq([], [u for u in urls if 'github' in u],
+   'and neither raw.githubusercontent.com nor the tags api is asked at all')
+eq(0, r.returncode, 'and the check completes normally')
 
 # ── NO IMMUTABLE SOURCE: the answer still stands, and is labelled ────────────
 #
 # Rate-limited, firewalled, or an api returning nonsense. The updater has to
 # keep working; what it must not do is present the branch answer as confirmed.
 res, urls, r = corroborate({
-    GH + '/latest.json': manifest('4.37.7', base=GH),
-}, [CDN, GH], latest='4.37.7')
+    LEG + '/latest.json': manifest('4.37.7', base=LEG),
+}, [CDN, LEG], latest='4.37.7')
 eq('4.37.7', res.get('latest_version'),
-   'NO IMMUTABLE SOURCE: the branch answer still stands - a firewalled server '
+   'NO IMMUTABLE SOURCE: the manifest answer still stands - a firewalled server '
    'that can only reach a cacheable url still has to be able to update')
 eq('false', res.get('immutable'),
    'but it is NOT corroborated, so nothing downstream may claim the install '
    'is current on the strength of it')
-eq(0, r.returncode, 'and an unreachable tags api is not an error')
+eq(0, r.returncode, 'and a missing latest/ tree is not an error')
 
 # ── THE TAUTOLOGY: a pinned manifest may not corroborate ITSELF ──────────────
 #
@@ -326,18 +318,18 @@ eq(0, r.returncode, 'and an unreachable tags api is not an error')
 # and a real v4.37.8 tag sitting there. An explicit assurance of freshness on a
 # stale read, in the exact case requirement 4 exists to hedge.
 #
-# These fixtures are the real shape of the GitHub channel: the installed
-# version's own tag manifest IS present, because it always is.
+# These fixtures are the real shape of a file channel: the installed
+# version's own per-build manifest IS present, because it always is.
 res, urls, r = corroborate({
-    GH + '/latest.json': manifest('4.37.7', base=GH),
-    GHTAG % '4.37.7':    manifest('4.37.7', base=GH),
-    GHTAG % '4.37.8':    manifest('4.37.8', sha='d' * 64, base=GH),
-}, [CDN, GH], latest='4.37.7')
+    LEG + '/latest.json':         manifest('4.37.7', base=LEG),
+    LEG + '/v4.37.7/latest.json': manifest('4.37.7', base=LEG),
+    LEG + '/v4.37.8/latest.json': manifest('4.37.8', sha='d' * 64, base=LEG),
+}, [CDN, LEG], latest='4.37.7')
 eq('false', res.get('immutable'),
-   'THE TAUTOLOGY: with the tags api unreachable, the branch answer is NOT '
-   'corroborated even though v4.37.7/latest.json answers. That url proves '
-   '4.37.7 exists; it cannot prove 4.37.7 is current, and there is a v4.37.8 '
-   'tag right beside it')
+   'THE TAUTOLOGY: with no latest/VERSION to name a version, the manifest '
+   'answer is NOT corroborated even though v4.37.7/latest.json answers. That '
+   'url proves 4.37.7 exists; it cannot prove 4.37.7 is current, and there is '
+   'a v4.37.8 folder right beside it')
 eq('', res.get('source'), 'and no source is claimed for it')
 ok(not any(('/v4.37.7/' in u) for u in urls),
    'the pinned manifest for the version in hand is not even fetched: a '
@@ -357,31 +349,9 @@ eq('false', res.get('immutable'),
    'this, and it has been nine releases behind for a month')
 
 
-# ── A TAG WITH NO MANIFEST UNDER IT ──────────────────────────────────────────
-res, urls, r = corroborate({
-    GH + '/latest.json': manifest('4.37.7', base=GH),
-    API:                 tags('4.37.8'),
-}, [CDN, GH], latest='4.37.7')
-eq('4.37.7', res.get('latest_version'),
-   'TAG WITHOUT A MANIFEST: a tag made over a tree that does not contain '
-   'latest.json yields nothing to download, so the version is not moved to it')
-eq('false', res.get('immutable'),
-   'and the answer stays labelled uncorroborated rather than claiming a ref '
-   'it could not read')
-eq(0, r.returncode, 'and it does not abort the update')
-
-# ── GENUINELY CURRENT ────────────────────────────────────────────────────────
-res, urls, r = corroborate({
-    GH + '/latest.json': manifest('4.37.9', base=GH),
-    API:                 tags('4.37.9', '4.37.8'),
-    GHTAG % '4.37.9':    manifest('4.37.9', sha='e' * 64, base=GH),
-}, [CDN, GH], latest='4.37.9')
-eq('4.37.9', res.get('latest_version'), 'GENUINELY CURRENT: the version does not move')
-eq('true', res.get('immutable'),
-   'and it is corroborated against the tag, so "Already up to date" is '
-   'allowed to be printed')
-eq(GHTAG % '4.37.9', res.get('source'),
-   'naming the url that confirmed it, so the claim can be rechecked by hand')
+# (A TAG WITH NO MANIFEST UNDER IT and GENUINELY CURRENT through the tag were
+# GitHub-only and went with the channel, SERV-250. The file-channel form of
+# "genuinely current" is THE TREE COUNTS below.)
 
 # ── latest/VERSION 404 IS NOT A PASSED CROSS-CHECK ───────────────────────────
 res, urls, r = corroborate({
@@ -409,38 +379,21 @@ res, urls, r = corroborate({
     CDN + '/latest.json':         manifest('4.37.0'),
     CDN + '/latest/VERSION':      '4.37.0\n',
     CDN + '/v4.37.0/latest.json': manifest('4.37.0'),
-    GH + '/latest.json':          manifest('4.37.9', base=GH),
-    API:                          tags('4.37.9'),
-    GHTAG % '4.37.9':             manifest('4.37.9', sha='e' * 64, base=GH),
-}, [CDN, GH], latest='4.37.9', active=GH)
+    LEG + '/latest.json':         manifest('4.37.9', base=LEG),
+    LEG + '/latest/VERSION':      '4.37.9\n',
+    LEG + '/v4.37.9/latest.json': manifest('4.37.9', sha='e' * 64, base=LEG),
+}, [CDN, LEG], latest='4.37.9', active=LEG, best_live='4.37.9', best_live_base=LEG)
 eq('4.37.9', res.get('latest_version'),
    'LAGGING MIRROR: the frozen CDN at 4.37.0 cannot pull the answer back down')
 ok(not any('/v4.37.0/' in u for u in urls),
    'and its per-build manifest is not even fetched - a ref older than the '
    'answer in hand is nothing to download from')
+eq('true', res.get('immutable'),
+   'while the channel that has the build corroborates it through its tree')
 
-# ── Tag order is not trusted ─────────────────────────────────────────────────
-res, urls, r = corroborate({
-    GH + '/latest.json': manifest('4.9.0', base=GH),
-    API:                 tags('4.9.0', '4.36.0', '4.10.0'),
-    GHTAG % '4.36.0':    manifest('4.36.0', sha='c' * 64, base=GH),
-}, [CDN, GH], latest='4.9.0')
-eq('4.36.0', res.get('latest_version'),
-   'TAG ORDER IS NOT TRUSTED: the highest tag by VERSION wins, whatever the '
-   'api listed first - v4.9.0 sorts above v4.36.0 one character at a time, '
-   'which is the bug that made 38 releases verify the wrong tag')
-
-# ── Every version-bearing fetch is still cache-busted ────────────────────────
-res, urls, r = corroborate({
-    GH + '/latest.json': manifest('4.37.7', base=GH),
-    API:                 tags('4.37.8'),
-    GHTAG % '4.37.8':    manifest('4.37.8', base=GH),
-}, [CDN, GH], latest='4.37.7')
-ok(urls and all('cb=' in u for u in urls),
-   'CACHE KEY: every fetch still carries a single-use cache-buster (%d urls). '
-   'It is not sufficient on raw, but it is necessary in front of cPanel\'s '
-   'nginx cache, where it was measured to be the only thing that worked'
-   % len(urls))
+# (TAG ORDER IS NOT TRUSTED and the tag-path CACHE KEY case were GitHub-only
+# and went with the channel, SERV-250. The cache-buster on every fetch is
+# exercised against update.sh's channel loop in test_update_stale_channel.py.)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -453,7 +406,7 @@ def gate(immutable, current='4.37.7', latest='4.37.7', source='https://pinned/x'
     script = (HARNESS_HEAD
               + 'CURRENT_VERSION="%s"\nLATEST_VERSION="%s"\n' % (current, latest)
               + 'VER_IMMUTABLE=%s\nVER_SOURCE="%s"\nACTIVE_BASE="%s"\n'
-                % (immutable, source, GH)
+                % (immutable, source, LEG)
               + 'VER_SOURCE_WHY="%s"\nVERBOSE=%s\n' % (why, 'true' if verbose else 'false')
               + GATE + '\n'
               + 'echo "RESULT reached_end=1"\n')
@@ -496,7 +449,7 @@ ok('not a confirmation that this install is current' in r.stdout,
 ok('5 minutes' in r.stdout,
    'and how stale the evidence can be, in minutes, rather than leaving the '
    'operator to guess')
-ok(GH in r.stdout, 'naming the channel the answer came from')
+ok(LEG in r.stdout, 'naming the channel the answer came from')
 ok(len([l for l in r.stdout.splitlines() if l.startswith('WARN')]) <= 4,
    'in at most four lines. It was six warn lines plus two curl commands on '
    'every cron run of a server where nothing was wrong, which is how an '
@@ -510,26 +463,26 @@ eq(0, r.returncode,
 
 
 # THE REPRODUCTION FROM THE FINDING, end to end: resolve then gate, with the
-# tags api dead and the installed version's own tag manifest present.
+# no latest/ tree and the installed version's own per-build manifest present.
 script = (HARNESS_HEAD
           + PINNED_FN + '\n' + IMMUTABLE_FN + '\n'
           + VER_GT.replace('    _ver_gt', '_ver_gt') + '\n'
-          + 'CHANNELS=("%s" "%s")\n' % (CDN, GH)
+          + 'CHANNELS=("%s" "%s")\n' % (CDN, LEG)
           + 'LATEST_VERSION="4.37.7"\nCURRENT_VERSION="4.37.7"\n'
           + 'DOWNLOAD_URL=""\nMIRROR_URL=""\nRELEASE_URL=""\nEXPECTED_SHA256=""\n'
           + 'BEST_LIVE=""\nBEST_LIVE_BASE=""\n'
-          + 'ACTIVE_BASE="%s"\nDIST_BASE="%s/dist"\n' % (GH, GH)
+          + 'ACTIVE_BASE="%s"\nDIST_BASE="%s/dist"\n' % (LEG, LEG)
           + 'VER_IMMUTABLE=false\nVER_SOURCE=""\n'
           + CORROBORATE + '\n' + GATE + '\n'
           + 'echo "RESULT reached_end=1"\n')
 _, _, r = run(script, {
-    GH + '/latest.json': manifest('4.37.7', base=GH),
-    GHTAG % '4.37.7':    manifest('4.37.7', base=GH),
-    GHTAG % '4.37.8':    manifest('4.37.8', sha='d' * 64, base=GH),
+    LEG + '/latest.json':         manifest('4.37.7', base=LEG),
+    LEG + '/v4.37.7/latest.json': manifest('4.37.7', base=LEG),
+    LEG + '/v4.37.8/latest.json': manifest('4.37.8', sha='d' * 64, base=LEG),
 })
 ok('Already up to date' not in r.stdout,
-   'THE FINDING, END TO END: with the tags api dead, a branch manifest cached '
-   'at 4.37.7 and a v4.37.8 tag present, the updater does NOT print "Already '
+   'THE FINDING, END TO END: with no latest/ tree, a manifest cached at '
+   '4.37.7 and a v4.37.8 folder present, the updater does NOT print "Already '
    'up to date". On the first version of this fix it printed it WITH a '
    '"no cache can stale it" assurance attached')
 ok('no cache can stale it' not in r.stdout,
@@ -561,20 +514,20 @@ def upgrade(fixtures, channels, current):
     return run(script, fixtures)
 
 
-FROZEN_CDN_AND_LIVE_GITHUB = {
+FROZEN_CDN_AND_LIVE_LEGACY = {
     CDN + '/latest.json':         manifest('4.37.0'),
     CDN + '/latest/VERSION':      '4.37.0\n',
     CDN + '/v4.37.0/latest.json': manifest('4.37.0'),
-    GH + '/latest.json':          manifest('4.37.9', base=GH),
-    API:                          tags('4.37.9', '4.37.8'),
-    GHTAG % '4.37.9':             manifest('4.37.9', sha='e' * 64, base=GH),
+    LEG + '/latest.json':         manifest('4.37.9', base=LEG),
+    LEG + '/latest/VERSION':      '4.37.9\n',
+    LEG + '/v4.37.9/latest.json': manifest('4.37.9', sha='e' * 64, base=LEG),
 }
 
-for order, label in (([CDN, GH], 'stale channel first'),
-                     ([GH, CDN], 'stale channel last')):
-    res, urls, r = upgrade(FROZEN_CDN_AND_LIVE_GITHUB, order, '4.37.7')
+for order, label in (([CDN, LEG], 'stale channel first'),
+                     ([LEG, CDN], 'stale channel last')):
+    res, urls, r = upgrade(FROZEN_CDN_AND_LIVE_LEGACY, order, '4.37.7')
     eq('4.37.9', res.get('latest'),
-       'THE BLOCKED UPGRADE (%s): with the CDN frozen at 4.37.0, GitHub at '
+       'THE BLOCKED UPGRADE (%s): with the CDN frozen at 4.37.0, a second channel at '
        '4.37.9 and 4.37.7 installed, upgrade.sh offers 4.37.9. On 4.37.9\'s '
        'own code this combination printed "Refusing to downgrade" and exited '
        '1 without ever reaching update.sh' % label)
@@ -589,20 +542,23 @@ for order, label in (([CDN, GH], 'stale channel first'),
        'the output names the lagging channel and the version it gave (%s), '
        'which is the only place nine unmirrored releases would have shown up'
        % label)
-    ok('4.37.9' in r.stdout and 'raw.githubusercontent.com' in r.stdout,
+    ok('4.37.9' in r.stdout and 'legacy.example' in r.stdout,
        'and names the channel that was used (%s)' % label)
     eq('true', res.get('corroborated'),
-       'and the answer is corroborated against the tag (%s)' % label)
-    eq('https://raw.githubusercontent.com/example/repo/v4.37.9',
-       res.get('pinned_prefix'),
-       'recording the version-pinned prefix (%s), so the updater itself is '
-       'fetched from the tree that ships WITH 4.37.9 rather than from a '
-       'mirror frozen at 4.37.0' % label)
+       'and the answer is corroborated against that channel\'s tree (%s)' % label)
+    # SERV-250: this asserted the GitHub TAG prefix. A file channel's v<ver>/
+    # folder holds the zip and manifest, not update.sh, so no pinned prefix is
+    # recorded there; the updater comes from <channel>/latest/, the tree
+    # that was just corroborated to read 4.37.9.
+    eq(LEG, res.get('channel'),
+       'and the channel recorded (%s) is the one whose tree holds 4.37.9, so '
+       'the updater itself is fetched from it rather than from a mirror frozen '
+       'at 4.37.0' % label)
 
 # ── Already current, corroborated ────────────────────────────────────────────
-res, _, r = upgrade(FROZEN_CDN_AND_LIVE_GITHUB, [GH, CDN], '4.37.9')
+res, _, r = upgrade(FROZEN_CDN_AND_LIVE_LEGACY, [LEG, CDN], '4.37.9')
 ok('Already on v4.37.9' in r.stdout,
-   'GENUINELY CURRENT: corroborated against the tag, so upgrade.sh says so '
+   'GENUINELY CURRENT: corroborated against the tree, so upgrade.sh says so '
    'once and stops')
 ok(res.get('reached_end') is None, 'and exits before fetching anything')
 eq(0, r.returncode, 'exit 0')
@@ -642,12 +598,12 @@ eq(0, r.returncode, 'and does not fail the run')
 
 # ── upgrade.sh carries the same tautology, and must not either ──────────────
 res, urls, r = upgrade({
-    GH + '/latest.json': manifest('4.37.7', base=GH),
-    GHTAG % '4.37.7':    manifest('4.37.7', base=GH),
-    GHTAG % '4.37.8':    manifest('4.37.8', sha='d' * 64, base=GH),
-}, [GH], '4.37.7')
+    LEG + '/latest.json':         manifest('4.37.7', base=LEG),
+    LEG + '/v4.37.7/latest.json': manifest('4.37.7', base=LEG),
+    LEG + '/v4.37.8/latest.json': manifest('4.37.8', sha='d' * 64, base=LEG),
+}, [LEG], '4.37.7')
 eq('false', res.get('corroborated'),
-   'THE TAUTOLOGY IN upgrade.sh: a pinned manifest for the version the branch '
+   'THE TAUTOLOGY IN upgrade.sh: a pinned manifest for the version the manifest '
    'already named does not corroborate it')
 ok('Already on v4.37.7' not in r.stdout,
    'so it does not report "nothing to do" with a v4.37.8 tag sitting beside '
@@ -662,7 +618,7 @@ eq(0, r.returncode, 'exit 0')
 # script exists to repair -- took the "every channel is behind this install"
 # branch and told the operator the release mirrors had stalled, four lines
 # after reporting the newest version as corroborated.
-res, _, r = upgrade(FROZEN_CDN_AND_LIVE_GITHUB, [CDN, GH], 'unknown')
+res, _, r = upgrade(FROZEN_CDN_AND_LIVE_LEGACY, [CDN, LEG], 'unknown')
 ok('No channel offers anything newer' not in r.stdout,
    'UNREADABLE VERSION: it does not claim every channel is behind the install')
 ok('stalled sync, not a release' not in r.stdout,
@@ -677,8 +633,24 @@ ok('4.37.0' in r.stdout,
    'different statement from blaming it')
 
 
+# ── SERV-250: upgrade.sh asks GitHub for nothing ─────────────────────────────
+res, urls, r = upgrade({
+    CDN + '/latest.json': manifest('4.37.7'),
+    GH + '/latest.json':  manifest('4.37.9', base=GH),
+    API:                  tags('4.37.9'),
+    GHTAG % '4.37.9':     manifest('4.37.9', sha='e' * 64, base=GH),
+}, [CDN], '4.37.7')
+ok(res.get('latest') != '4.37.9',
+   'SERV-250: upgrade.sh does not take a version only GitHub offers')
+eq([], [u for u in urls if 'github' in u],
+   'and asks neither raw.githubusercontent.com nor the tags api')
+UPG_CH = re.search(r'^CHANNELS=\((.*)\)$', UPG, re.M)
+eq('"$CDN_BASE"', UPG_CH.group(1) if UPG_CH else None,
+   'and its channel list is serverscrub.com alone')
+
+
 # ── No channel answers at all ────────────────────────────────────────────────
-res, _, r = upgrade({}, [CDN, GH], '4.37.7')
+res, _, r = upgrade({}, [CDN, LEG], '4.37.7')
 eq(1, r.returncode,
    'NO CHANNEL AT ALL: unchanged behaviour - this is a real failure and it is '
    'reported as one')
