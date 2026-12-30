@@ -6,6 +6,7 @@
  * idempotent and safe across the cycles these classes form. */
 require_once __DIR__ . '/BoundedRun.php';
 require_once __DIR__ . '/Heuristics.php';
+require_once __DIR__ . '/PharRead.php';
 require_once __DIR__ . '/PhpFlow.php';
 require_once __DIR__ . '/Signatures.php';
 require_once __DIR__ . '/AccountRead.php';
@@ -4609,6 +4610,14 @@ class Scanner {
                 }
                 $content = $this->readForRules($file);
                 if ($content === null) { continue; }
+                // SERV-226: a .phar is judged by its stub (or, when it is plain
+                // PHP, by all of it) from here on, exactly as a .php file; the
+                // code inside a real archive only reports.
+                $pharNote = null;
+                $before = count($threats);
+                if (PharRead::isPharName($file)) {
+                    [$content, $pharNote] = $this->pharPrepare($file, $content, $jobId, $threats);
+                }
 
                 // An extensionless file is admitted for the learned exact match and
                 // nothing else (SERV-45 R1.1): the December list holds payloads
@@ -4782,6 +4791,13 @@ class Scanner {
                 }
             } catch (\Throwable $e) {
                 $this->noteUnchecked($file, $e->getMessage());
+            } finally {
+                // SERV-226: a .phar that could not be read as an archive was
+                // judged on its first 64 KB; whatever was found says so.
+                if (isset($pharNote) && $pharNote !== null) {
+                    $this->pharNoteOn(array_slice($threats, $before ?? 0), $pharNote);
+                    $pharNote = null;
+                }
             }
         }
 
@@ -4851,8 +4867,128 @@ class Scanner {
         }
         $content = $this->readForRules($file);
         if ($content === null) { return null; }
-        return $this->kitInspect($file, $content, $jobId, true)
+        $inner = [];
+        $pharNote = null;
+        if (PharRead::isPharName($file)) {
+            [$content, $pharNote] = $this->pharPrepare($file, $content, $jobId, $inner);
+        }
+        $t = $this->kitInspect($file, $content, $jobId, true)
             ?? (Heuristics::kitConfigName($file) !== null ? null : $this->reportForeignOwner($file, $jobId));
+        if ($pharNote !== null && $t !== null) { $this->pharNoteOn([$t], $pharNote); }
+        return $t ?? ($inner[0] ?? null);
+    }
+
+    /**
+     * SERV-226: what the rules read of a .phar, and the note for its finding.
+     *
+     * Plain PHP with a .phar name: all of it, as a .php. A real archive: its
+     * stub, which is what runs, and each code file inside it, judged here; a
+     * match inside is recorded on the archive as report only (SERV-56). An
+     * archive that cannot be read: its first 64 KB, with a note saying so.
+     * Past PharRead's bounds the archive is named in the not-read list.
+     *
+     * @return array{0:string,1:?string}
+     */
+    private function pharPrepare(string $file, string $content, int $jobId, array &$threats): array
+    {
+        $ph = PharRead::read($content);
+        if ($ph['kind'] === 'text') { return [$content, null]; }
+        if ($ph['kind'] === 'broken') {
+            $this->noteUnchecked($file, $ph['why']);
+            return [$ph['stub'], 'Read as PHP text: this .phar ' . $ph['why'] . ', so only its first '
+                                 . PharRead::BROKEN_HEAD . ' bytes were judged'];
+        }
+        if (!$ph['complete']) { $this->noteUnchecked($file, $ph['why']); }
+        foreach ($ph['entries'] as [$name, $data]) {
+            $v = $this->pharEntryVerdict($file . '/' . $name, $data);
+            if ($v === null) { continue; }
+            $t = $this->recordPharInside($file, $name, $v, $jobId);
+            if ($t !== null) { $threats[] = $t; }
+            break;   // one finding per file, as everywhere else
+        }
+        return [$ph['stub'], null];
+    }
+
+    /**
+     * The rules for one file inside an archive: the learned fingerprints, the
+     * heuristics that act, the flat patterns that act (less ARCHIVE_QUIET) and
+     * the operator's custom signatures. Nothing is recorded here.
+     *
+     * @return array{name:string,severity:string,why:string}|null
+     */
+    private function pharEntryVerdict(string $path, string $content): ?array
+    {
+        if (($l = LearnedSignatures::matchExact($content)) !== null) {
+            return ['name' => (string) $l['name'], 'severity' => (string) ($l['severity'] ?? 'high'), 'why' => 'a known malware fingerprint'];
+        }
+        $h = Heuristics::evaluate($path, $content);
+        if ($h !== null && empty($h['report_only'])) {
+            return ['name' => 'SG.WP.' . $h['name'], 'severity' => (string) $h['severity'], 'why' => (string) $h['why']];
+        }
+        $l = LearnedSignatures::match($content);
+        if ($l !== null && strpos((string) $l['name'], LearnedSignatures::ADDRESS) !== 0) {
+            return ['name' => (string) $l['name'], 'severity' => (string) ($l['severity'] ?? 'high'), 'why' => 'a known malware fingerprint'];
+        }
+        // The flat shell patterns too (Shakaal #26: c99, reverse-shell and
+        // fsockopen shells inside a phar were silent). Not the ones that only
+        // report anyway, and not ARCHIVE_QUIET: stdin_exec is what wp-cli.phar
+        // and phpunit.phar's own proc_open() helpers match, and a CLI tool
+        // packed as a phar runs subprocesses by design. Everything here only
+        // reports; the stub, which runs, gets every rule.
+        $code = WeakPatterns::code($content);
+        foreach ($this->flatOrder() as $sigName => $pattern) {
+            $sigName = (string) $sigName;
+            if (in_array($sigName, self::ARCHIVE_QUIET, true) || in_array($sigName, Signatures::REPORT_ONLY, true)
+                || WeakPatterns::is("SG.PHP.$sigName")) { continue; }
+            if (!preg_match(PhpFlow::fast($pattern, $code), $code)) { continue; }
+            if (EncodedData::rule("SG.PHP.$sigName") !== null && EncodedData::blob($code)) { continue; }
+            return ['name' => "SG.PHP.$sigName", 'severity' => $this->getSeverityFromSig($sigName), 'why' => 'the ' . $sigName . ' pattern'];
+        }
+        foreach ($this->customSignatures as $sig) {
+            if ($sig['type'] === 'regex' && preg_match($sig['pattern'], $code)) {
+                return ['name' => (string) $sig['name'], 'severity' => 'high', 'why' => 'a custom signature'];
+            }
+        }
+        return null;
+    }
+
+    /** Flat patterns not asked inside a .phar: genuine packed CLI tools match them (see pharEntryVerdict). */
+    public const ARCHIVE_QUIET = ['stdin_exec'];
+
+    /** A match inside a .phar archive: recorded on the archive, reported, never moved (SERV-56). */
+    private function recordPharInside(string $file, string $entry, array $v, int $jobId): ?array
+    {
+        $why = 'Reported, not moved: ' . $v['why'] . ' in ' . $entry . ' inside this .phar archive. Nothing inside an '
+             . 'archive runs from where it is (its stub, which does run, was judged separately), so it was left for '
+             . 'you to decide: open the archive, or remove it if nothing on the site uses it';
+        $threatId = ThreatStore::record([
+            'scan_job_id' => $jobId,
+            'file_path'   => $file,
+            'threat_name' => $v['name'],
+            'threat_type' => 'backdoor',
+            'severity'    => $v['severity'],
+            'hash'        => AccountRead::sha256($file),
+            'size'        => @filesize($file),
+            'status'      => 'active',
+            'cpanel_user' => self::getCpanelUser($file),
+            'detail'      => $why,
+        ]);
+        if ($threatId === null) { return null; }
+        Database::query('UPDATE threats SET action_taken=?, detail=? WHERE id=?', [self::FLAGGED_ONLY, $why, $threatId]);
+        Logger::event('malware_detected', $v['severity'], '', $file, 'Suspected ' . $v['name'] . ' - left in place for review: ' . $why);
+        return ['id' => $threatId, 'file' => $file, 'name' => $v['name'], 'why' => $why];
+    }
+
+    /** Add the .phar read note to the findings just recorded for that file. */
+    private function pharNoteOn(array $found, string $note): void
+    {
+        foreach ($found as $t) {
+            $id = (int) ($t['id'] ?? 0);
+            if ($id <= 0) { continue; }
+            $was = (string) (Database::fetchOne('SELECT detail FROM threats WHERE id=?', [$id])['detail'] ?? '');
+            if (strpos($was, $note) !== false) { continue; }
+            Database::query('UPDATE threats SET detail=? WHERE id=?', [trim($was === '' ? $note : $was . '. ' . $note), $id]);
+        }
     }
 
     /** PHP in a file named as an image (SERV-75). 512 bytes of a real one, then nothing more. */

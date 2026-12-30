@@ -1585,10 +1585,10 @@ class Heuristics
 
     /**
      * Names web servers are commonly set up to run as PHP: .php with up to two
-     * digits, .pht, .phtml and .phps. index.php0, .php8 and .pht were opened by
-     * neither engine (SERV-73). Kept in step with monitor.py _PHP_NAME.
+     * digits, .pht, .phtml, .phps and .phar. index.php0, .php8 and .pht were opened by
+     * neither engine (SERV-73), nor .phar until SERV-226. Kept in step with monitor.py _PHP_NAME.
      */
-    public const PHP_NAME = '/\.(?:php\d{0,2}|pht|phtml|phps)$/iD';
+    public const PHP_NAME = '/\.(?:php\d{0,2}|pht|phtml|phps|phar)$/iD';
 
     public static function isPhpName(string $path): bool
     {
