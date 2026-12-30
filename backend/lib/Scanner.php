@@ -1503,20 +1503,7 @@ class Scanner {
      */
     public static function fdsAboveStderr(): array
     {
-        $dir = '/proc/self/fd';
-        if (!is_dir($dir)) { return []; }
-
-        $out = [];
-        foreach ((array) @scandir($dir) as $f) {
-            if (!ctype_digit((string) $f)) { continue; }
-            $n = (int) $f;
-            // 0, 1 and 2 are the child's stdin/stdout/stderr and are
-            // redirected explicitly by the caller.
-            if ($n < 3) { continue; }
-            $out[] = $n;
-        }
-        sort($out);
-        return $out;
+        return BoundedRun::fdsAboveStderr();
     }
 
     /**
@@ -1532,14 +1519,7 @@ class Scanner {
      */
     public static function closeFdSuffix(?array $fds = null): string
     {
-        $fds = $fds ?? self::fdsAboveStderr();
-        $out = '';
-        foreach (array_slice($fds, 0, 64) as $n) {
-            $n = (int) $n;
-            if ($n < 3) { continue; }
-            $out .= ' ' . $n . '>&-';
-        }
-        return $out;
+        return BoundedRun::closeFdSuffix($fds);   // SERV-260: one implementation, shared by every background launch
     }
 
     public function startScan(string $path = '/home', string $type = 'quick',
@@ -1634,6 +1614,9 @@ class Scanner {
             $jobId,
             self::closeFdSuffix()
         );
+        // Shakaal #21: "10>&-" is not sh; dash (Debian, Ubuntu) mis-parsed it
+        // since SERV-61. shLine() hands such a line to bash.
+        $cmd = BoundedRun::shLine($cmd);
         exec($cmd);
 
         return $jobId;

@@ -40,6 +40,7 @@ if (sgUninstalling()) { fwrite(STDERR, "scheduler: ServerScrub is being uninstal
 require_once __DIR__ . '/../config/config.php';
 require_once SG_ROOT . '/backend/lib/Database.php';
 require_once SG_ROOT . '/backend/lib/Logger.php';
+require_once SG_ROOT . '/backend/lib/BoundedRun.php';
 require_once SG_ROOT . '/backend/lib/Heuristics.php';
 require_once SG_ROOT . '/backend/lib/UpdateChecker.php';
 require_once SG_ROOT . '/backend/lib/Updater.php';
@@ -1120,8 +1121,9 @@ $tasks = [
         'day'      => 0,
         'run'      => function () {
             $cli = SG_ROOT . '/backend/cli/serverscrub.php';
-            $cmd = 'nice -n 19 ' . (is_executable('/usr/bin/ionice') ? '/usr/bin/ionice -c3 ' : '')
-                 . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($cli) . ' core-check > /dev/null 2>&1 &';
+            $cmd = BoundedRun::shLine('nice -n 19 ' . (is_executable('/usr/bin/ionice') ? '/usr/bin/ionice -c3 ' : '')
+                 . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($cli) . ' core-check > /dev/null 2>&1 < /dev/null'
+                 . BoundedRun::closeFdSuffix() . ' &');   // SERV-260: never with our scheduler.lock fd
             exec($cmd);
             slog('  core check started in the background');
         },

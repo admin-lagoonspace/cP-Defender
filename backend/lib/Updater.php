@@ -8,6 +8,7 @@ require_once __DIR__ . '/Scanner.php';
 require_once __DIR__ . '/UpdateChecker.php';
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
+require_once __DIR__ . '/BoundedRun.php';
 
 /**
  * ServerScrub — Automatic update policy
@@ -262,8 +263,9 @@ class Updater
         $log = SG_LOGS . '/update.log';
         // setsid so it survives this request or cron run ending; </dev/null so
         // it can never block on input even if a prompt slips through.
-        $cmd = sprintf('setsid nohup bash %s --yes </dev/null >> %s 2>&1 & echo $!',
-                       escapeshellarg($script), escapeshellarg($log));
+        // SERV-260: without our descriptors (from the scheduler: its lock).
+        $cmd = BoundedRun::shLine(sprintf('setsid nohup bash %s --yes </dev/null >> %s 2>&1%s & echo $!',
+                       escapeshellarg($script), escapeshellarg($log), BoundedRun::closeFdSuffix()));
         // In a unit of its own where there is systemd: started from the panel,
         // it would otherwise belong to the panel's service, and restarting
         // that would end the update half way.

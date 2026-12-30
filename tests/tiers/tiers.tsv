@@ -476,3 +476,4 @@ major	unit	gate_testlinux_stamp	SERV-255: the gate on the test server could not 
 major	unit	prod_smoke	SERV-255: post-install smoke check must never call PASS what it could not see
 critical	unit	serv250_push	SERV-250: releases pushed to serverscrub.com over SSH; nothing downloads from GitHub
 major	unit	serv261_protection_standalone	SERV-261: standalone helper refused protection/summary; Protection tile said Could not check
+major	unit	scheduler_lock_children	SERV-260: the core check held the scheduler lock for 45 min, every tick skipped

@@ -375,8 +375,8 @@ class MailShieldStore
             // Thaw and deliver in the background: each one is a live delivery
             // and the panel request must not wait on remote MTAs.
             foreach (array_chunk($done, 50) as $chunk) {
-                $cmd = 'nohup ' . BoundedRun::prefix(900) . escapeshellarg($exim) . ' -M '
-                     . implode(' ', array_map('escapeshellarg', $chunk)) . ' >/dev/null 2>&1 &';
+                $cmd = BoundedRun::shLine('nohup ' . BoundedRun::prefix(900) . escapeshellarg($exim) . ' -M '
+                     . implode(' ', array_map('escapeshellarg', $chunk)) . ' >/dev/null 2>&1 </dev/null' . BoundedRun::closeFdSuffix() . ' &');
                 @exec($cmd);
             }
         }
@@ -416,7 +416,7 @@ class MailShieldStore
             // on testlinux); Exim's release delivers at once. Ask now, in the
             // background: each is a live delivery.
             foreach ($done as $id) {
-                @exec('nohup ' . BoundedRun::prefix(300) . 'postqueue -i ' . escapeshellarg($id) . ' >/dev/null 2>&1 &');
+                @exec(BoundedRun::shLine('nohup ' . BoundedRun::prefix(300) . 'postqueue -i ' . escapeshellarg($id) . ' >/dev/null 2>&1 </dev/null' . BoundedRun::closeFdSuffix() . ' &'));
             }
         }
         if ($allowSender && $senders) {

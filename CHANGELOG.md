@@ -49,6 +49,7 @@ heading or touch VERSION mid-week._
   module the router answers and every module the page asks for, so the next
   module added cannot be missed the same way; the existing check had missed
   this one because its pattern did not see a route guarded by a role check.
+- **The daily WordPress core check stopped the scheduler for up to 45 minutes (SERV-260).** The core check, started in the background at 04:30, kept the scheduler's lock open for as long as it ran, so every run in that window skipped everything: due scans, blocks, signature updates. Background jobs no longer keep the scheduler's lock, and the scheduler runs normally while the core check works. The core check still runs one at a time. On Debian and Ubuntu, background jobs (scans, the core check, the real-time monitor, mail redelivery) were started with a stray argument and no output, because of a shell syntax only bash understands; they now start correctly there too. An automatic update started by the scheduler no longer keeps the scheduler's lock either.
 
 ## [4.43.2] - 2026-12-29
 
