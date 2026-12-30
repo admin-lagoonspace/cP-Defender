@@ -472,3 +472,5 @@ major	unit	serv246_update_holds_scheduler	SERV-246: a scheduled scan started mid
 major	unit	serv248_waf_mode_health	SERV-248: card said Blocking, banner kept "only watching" from a stale hourly check; mode change re-runs it
 major	docker	waf-mode-banner	SERV-248: real app.js switches mode via Apply Mode; banner and card must agree (node), with a failing control
 critical	unit	serv251_inspector_exim_group	SERV-251: inspector as mailnull:mail could not read policy.json; every message scan=none, panel green
+major	unit	gate_testlinux_stamp	SERV-255: the gate on the test server could not release; its stamp must still refuse other code and forged hosts
+major	unit	prod_smoke	SERV-255: post-install smoke check must never call PASS what it could not see

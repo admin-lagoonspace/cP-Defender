@@ -51,6 +51,27 @@ A release is published only with a GREEN `gate` result for the code being releas
    file: a rename, deletion, mode change, symlink or binary content is refused. Any other file
    changed beside it, code or docs (one byte is enough), still needs a full run.
 
+### On the test server (SERV-255)
+
+The gate runs on the test server, not in Docker on the Windows PC, under the
+safety rules (one agent, holding the lock for the whole run; load at most nproc;
+work under /home; health check at the end). `run.sh` there signs the stamp with
+that server's own gate key and records `host` in it.
+
+- Keep a copy of the server's key on the release machine as
+  `~/.serverscrub/gate-hosts/<host>.key` (0600). `<host>` is the stamp's host line.
+- Bring a stamp in with `bash scripts/check-gate.sh --import FILE`, then check
+  as before. Every other rule applies unchanged: same tree, every critical and
+  major row PASS, the private count, a clean tree at run time.
+- A stamp naming a host whose key is not kept here, edited after signing, or
+  signed with one host's key but naming another, is refused.
+
+Docker stays only for the distributions the test server does not cover. The
+tier images use AlmaLinux 8 and 9, Rocky Linux 8, Debian 12 and 13, and Ubuntu
+22.04 and 24.04; the ones the test server itself does not run stay in Docker.
+The test server's own distribution is to be recorded here at its first gate run
+(not checked yet: no test-server access without the lock).
+
 Cosmetic results are reported in the table and never block.
 
 Shakaal's first handoff for these suites: `docs/findings/2026-12-16-tiered-suites-handoff.md`.

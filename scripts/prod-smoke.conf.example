@@ -1,0 +1,13 @@
+# Copy to tests/private/prod-smoke.conf (never committed) and fill in.
+# See scripts/prod_smoke.py for every key.
+site = https://www.example.test/
+whmcs = https://billing.example.test/
+clientarea = https://billing.example.test/clientarea.php
+# licence_url = https://licence.example.test
+mail_host = mail.example.test
+mail_port = 25
+mail_port = 465
+mail_port = 587
+own_ip = 192.0.2.10
+owner_ips_file = tests/private/owner-ips.txt
+ss_dir = /usr/local/serverscrub
