@@ -17,6 +17,8 @@ _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
+## [4.43.2] - 2026-12-29
+
 ### Fixed
 - **Mail Shield scanned no mail, and the panel said it was on (SERV-251).**
   Exim runs the inspector as `exim_user:exim_group`, which is mailnull:mail
