@@ -177,6 +177,12 @@ Logger::info("scan.php: Starting job $jobId ({$job['scan_type']}) on $scanPath"
            . " (pid $workerPid, pgid $workerPgid)");
 $t = microtime(true);
 
+// SERV-226 (Shakaal #25): a hard memory ceiling. The CLI's own limit is
+// often -1, so one file that unpacked to gigabytes could take the whole
+// server's memory with it. Setting scan_memory_mb (0 = PHP's own limit).
+$sgMemMb = (int) (Database::setting('scan_memory_mb', '2048') ?? '2048');
+if ($sgMemMb > 0) { @ini_set('memory_limit', $sgMemMb . 'M'); }
+
 // SERV-72: one crafted file took the process past PHP's memory limit. No catch
 // block runs for that, so the job stayed "running" and the rest of the server
 // was never read. $reserve is given back so this still has room to run.

@@ -28,7 +28,11 @@ heading or touch VERSION mid-week._
   such as composer.phar, wp-cli.phar and phpunit.phar stay silent. Archives
   over 2,000 files, 20 MB of code or 10 seconds are listed as not fully
   read, and one that will not open as an archive is checked as PHP text and
-  says so.
+  says so. Packed content is unpacked a little at a time and stopped at the
+  limit, whatever size the archive claims, so a small crafted file cannot
+  exhaust the server's memory; gzip and bzip2 archives are both opened. The
+  scan and the live monitor now also run under a memory ceiling (settings
+  `scan_memory_mb`, default 2048, and `rt_memory_mb`, default 1024).
 
 ## [4.43.2] - 2026-12-29
 

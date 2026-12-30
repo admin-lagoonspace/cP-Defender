@@ -568,6 +568,31 @@ class BackupActivityDetector:
         self.since = None
 
 
+def apply_memory_cap(conn):
+    """SERV-226 (Shakaal #25): a hard ceiling on this daemon's heap.
+
+    One crafted archive took it to 422 MB; nothing stopped it going further.
+    RLIMIT_DATA (heap and private mappings, Linux 4.7+) makes an allocation
+    past it a MemoryError, which scan() turns into "not fully checked".
+    Setting rt_memory_mb; 0 leaves the limit as it is."""
+    try:
+        mb = int(db_get(conn, 'rt_memory_mb', '1024') or '1024')
+    except ValueError:
+        mb = 1024
+    if mb <= 0:
+        return
+    try:
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+        cap = mb * 1024 * 1024
+        if hard != resource.RLIM_INFINITY:
+            cap = min(cap, hard)
+        resource.setrlimit(resource.RLIMIT_DATA, (cap, hard))
+        log.info('memory cap %d MB (RLIMIT_DATA)', cap // (1024 * 1024))
+    except Exception as e:      # never a reason not to watch
+        log.warning('memory cap not set: %s', e)
+
+
 def apply_io_priority():
     """Best-effort idle I/O priority.
 
@@ -4817,6 +4842,7 @@ _PHAR_TOKEN = b'__HALT_COMPILER();'
 _PHAR_CODE = re.compile(r'\.(?:php\d{0,2}|pht|phtml|phps|phar|inc)\Z', re.I)
 _PHAR_DATA = re.compile(r'\.(?:json|md|txt|lock|xml|dist|yml|yaml|neon|png|gif|svg|css|js|map|html?|crt|pem)\Z', re.I)
 _PHAR_NAME = re.compile(r'\.phar\Z', re.I)
+ARCHIVE_QUIET = {'stdin_exec'}   # Scanner::ARCHIVE_QUIET
 _PHAR_INSIDE = {}   # path -> True: the finding came from inside the archive, so it only reports
 
 
@@ -4834,23 +4860,57 @@ def _phar_is_code(name, head):
     return h[:2] == b'<?'
 
 
-def _phar_inflate(data, method, usize):
-    if method == 0:
-        return data
-    if usize > PHAR_MAX_BYTES:
-        return None
+def phar_unpack(data, kind, cap):
+    """PharRead::unpack(): bytes, None past cap ("too large"), False if it will not unpack.
+
+    Shakaal #25: bz2.decompress() of a 435-byte entry took this daemon to
+    422 MB. Never the stated size; both decompressors stop at cap."""
     try:
-        if method == 8:
-            d = zlib.decompressobj(-15)
-            out = d.decompress(data, PHAR_MAX_BYTES + 1)
-            return None if len(out) > PHAR_MAX_BYTES else out
-        if method == 12:
-            import bz2
-            out = bz2.decompress(data)
-            return None if len(out) > PHAR_MAX_BYTES else out
+        if kind == 'bz2':
+            try:
+                import bz2
+            except ImportError:
+                return False
+            d = bz2.BZ2Decompressor()
+            out = d.decompress(data, cap + 1)
+            if len(out) > cap or (not d.eof and not d.needs_input):
+                return None
+            return out if out else False
+        d = zlib.decompressobj(31 if kind == 'gzip' else -15)
+        out = d.decompress(data, cap + 1)
+        if len(out) > cap or d.unconsumed_tail:
+            return None
+        return out
     except Exception:
-        return None
-    return None
+        return False
+
+
+def _phar_entry(r, name, data, kind):
+    """PharRead::unpackEntry(): (bytes or None, stop)."""
+    d = phar_unpack(data, kind, PHAR_MAX_BYTES - r['bytes'])
+    if isinstance(d, bytes):
+        return d, False
+    r['complete'] = False
+    r['count'] += 1
+    if d is None:
+        r['why'] = ('not fully read: %s is too large (it unpacks to more than the %d-byte limit '
+                    'for code in one archive)' % (name, PHAR_MAX_BYTES))
+        return None, True
+    r['why'] = 'not fully read: %s would not unpack' % name
+    return None, False
+
+
+def _phar_go_on(r, deadline):
+    """PharRead::mayGoOn()."""
+    if r['count'] >= PHAR_MAX_ENTRIES:
+        r['complete'] = False
+        r['why'] = 'not fully read: more than %d entries' % PHAR_MAX_ENTRIES
+        return False
+    if time.time() > deadline:
+        r['complete'] = False
+        r['why'] = 'not fully read: over the %d-second limit' % PHAR_MAX_SECONDS
+        return False
+    return True
 
 
 def _phar_take(r, name, data, deadline):
@@ -4940,6 +5000,8 @@ def _phar_phar(c, t, deadline):
         lst.append((name, usize, csize, flags))
     o = end
     for name, usize, csize, flags in lst:
+        if not _phar_go_on(r, deadline):
+            break
         if o + csize > n:
             raise _PharBroken('its file data is shorter than its manifest says')
         data = c[o:o + csize]
@@ -4952,15 +5014,12 @@ def _phar_phar(c, t, deadline):
             if not _phar_skip(r):
                 break
             continue
-        if flags & 0x1000:
-            data = _phar_inflate(data, 8, usize)
-        elif flags & 0x2000:
-            data = _phar_inflate(data, 12, usize)
-        if data is None:
-            r['complete'] = False
-            r['why'] = 'not fully read: %s would not unpack' % name
-            r['count'] += 1
-            continue
+        if packed:
+            data, stop = _phar_entry(r, name, data, 'raw' if flags & 0x1000 else 'bz2')
+            if data is None:
+                if stop:
+                    break
+                continue
         if not _phar_is_code(name, data):
             r['count'] += 1
             continue
@@ -4981,6 +5040,8 @@ def _phar_zip(c, deadline):
     r = _phar_new('zip')
     o = off
     for _ in range(count):
+        if not _phar_go_on(r, deadline):
+            break
         if o + 46 > e or c[o:o + 4] != b'PK\x01\x02':
             raise _PharBroken('its zip directory is malformed')
         method = struct.unpack('<H', c[o + 10:o + 12])[0]
@@ -5004,12 +5065,20 @@ def _phar_zip(c, deadline):
         if not name_ok and method != 0 and _PHAR_DATA.search(name):
             r['count'] += 1
             continue
-        data = _phar_inflate(raw, method, usize)
-        if data is None:
-            r['complete'] = False
-            r['why'] = 'not fully read: %s would not unpack' % name
-            r['count'] += 1
-            continue
+        if method == 0:
+            data = raw
+        else:
+            kind = 'raw' if method == 8 else ('bz2' if method == 12 else '')
+            if not kind:
+                r['complete'] = False
+                r['why'] = 'not fully read: %s uses a compression this reader does not open' % name
+                r['count'] += 1
+                continue
+            data, stop = _phar_entry(r, name, raw, kind)
+            if data is None:
+                if stop:
+                    break
+                continue
         if not name_ok and not _phar_is_code(name, data):
             r['count'] += 1
             continue
@@ -5023,6 +5092,8 @@ def _phar_tar(c, deadline):
     r = _phar_new('tar')
     o = 0
     while o + 512 <= n:
+        if not _phar_go_on(r, deadline):
+            break
         h = c[o:o + 512]
         if not h.strip(b'\0'):
             break
@@ -5062,14 +5133,15 @@ def phar_read(c, deadline=None):
     """PharRead::read(): kind text, archive or broken; the stub; the code files inside."""
     deadline = time.time() + PHAR_MAX_SECONDS if deadline is None else deadline
     raw = c
-    if c[:2] == b'\x1f\x8b':
-        try:
-            d = zlib.decompressobj(31)
-            c = d.decompress(c, PHAR_MAX_BYTES + 1)
-        except Exception:
-            return _phar_broken(raw, 'it is gzip data that would not unpack')
-        if len(c) > PHAR_MAX_BYTES:
-            return _phar_broken(raw, 'it unpacks to more than the %d-byte limit' % PHAR_MAX_BYTES)
+    whole = 'gzip' if c[:2] == b'\x1f\x8b' else (
+        'bz2' if c[:3] == b'BZh' and len(c) > 3 and c[3:4] in b'123456789' else '')
+    if whole:
+        # Phar::GZ and Phar::BZ2: PHP runs code out of either (Shakaal #27).
+        d = phar_unpack(c, whole, PHAR_MAX_BYTES)
+        if not isinstance(d, bytes):
+            return _phar_broken(raw, 'too large: it unpacks to more than %d bytes' % PHAR_MAX_BYTES if d is None
+                                else 'it is %s data that would not unpack' % whole)
+        c = d
     try:
         if c[:4] in (b'PK\x03\x04', b'PK\x05\x06'):
             r = _phar_zip(c, deadline)
@@ -5078,7 +5150,7 @@ def phar_read(c, deadline=None):
         elif _PHAR_TOKEN in c:
             r = _phar_phar(c, c.find(_PHAR_TOKEN), deadline)
         elif c is not raw:
-            return _phar_broken(raw, 'it is gzip data with no archive inside')
+            return _phar_broken(raw, 'it is %s data with no archive inside' % whole)
         else:
             return {'kind': 'text', 'format': '', 'stub': c, 'entries': [], 'complete': True, 'why': '', 'count': 0}
     except _PharBroken as e:
@@ -5104,8 +5176,12 @@ def phar_inside(path, entries):
         lm = learned_match(data)
         if lm and not lm[0].startswith(LEARNED_ADDRESS):
             return lm
-        # Not the flat patterns: genuine tools' bundled libraries match them
-        # (Scanner::pharEntryVerdict()).
+        # The flat patterns that act (Shakaal #26). This daemon has no
+        # stdin_exec, the one Scanner::ARCHIVE_QUIET leaves out.
+        code = code_only(data)
+        for n, pat in PATTERNS:
+            if n not in WEAK and n not in ARCHIVE_QUIET and pat.search(code):
+                return ('SG.RT.' + n, SEV.get(n, 'medium'))
     return None
 
 
@@ -7490,6 +7566,8 @@ def scan(path, max_size=None):
                         log.warning('PHAR %s: %s inside the archive; reported, not moved', path, inner[0])
                     return inner
         return scan_text(path, data)
+    except MemoryError:
+        log.warning('NOT FULLY CHECKED %s: too large to judge within the memory cap', path)
     except (PermissionError, OSError): pass
     return None
 
@@ -7535,6 +7613,8 @@ def scan_text(path, data):
         if lm: return lm
         if _PHP_NAME.search(path) and foreign_owner(path):
             return ('SG.WP.foreign_owner_php', 'medium')
+    except MemoryError:
+        log.warning('NOT FULLY CHECKED %s: too large to judge within the memory cap', path)
     except (PermissionError, OSError): pass
     return None
 
@@ -10235,6 +10315,7 @@ def main():
         limits = load_profile(conn)
         apply_cpu_priority_nice(limits['nice'])
         apply_io_priority()
+        apply_memory_cap(conn)
         log.info('profile=%s nice=%d files/s=%d max_file=%dMB poll=%ds watches=%d debounce=%ds',
                  limits['profile'], limits['nice'], limits['files_per_sec'],
                  limits['max_file_size'] // (1024*1024), limits['poll_interval'],

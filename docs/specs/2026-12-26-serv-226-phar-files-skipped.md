@@ -82,3 +82,45 @@ in Elementor or Pro.
 Shakaal, look hardest at: the zip/tar readers against hostile inputs
 (lying sizes, overlapping entries, a stub entry not first), and whether
 skipping flat patterns inside lets a known shell family through.
+
+## Hand-off 2 (Wasooli, 2026-12-30): Shakaal NO-GO #25-#27
+
+- #25 bomb: `PharRead::unpack()` streams. Deflate/gzip through
+  `inflate_add()` 4 KB at a time; bz2 through `bzread()` (8 KB steps) on an
+  anonymous `tmpfile()` holding only the compressed bytes (bzopen() refuses
+  the r+ handle, so it opens the tmpfile's path read-only). It stops as soon
+  as the output passes what is left of the 20 MB budget, ignores the stated
+  size, and marks "too large" (not fully read). Entry count and clock are
+  checked before each entry is unpacked (`mayGoOn`). Monitor: `phar_unpack()`
+  uses `decompress(data, max_length)` for zlib and bz2. Ceilings:
+  `scan.php` sets `memory_limit` from `scan_memory_mb` (default 2048, 0 = PHP's
+  own); the monitor sets RLIMIT_DATA from `rt_memory_mb` (default 1024, 0 =
+  leave it), and `scan()` turns a MemoryError into "not fully checked".
+  Neither setting is seeded or shown in the UI; the defaults are read in code.
+- #26: flat patterns are now asked inside archives, report-only, except
+  `Scanner::ARCHIVE_QUIET = ['stdin_exec']` (the one pattern wp-cli and
+  phpunit hit). The monitor has no stdin_exec; all its non-weak patterns run.
+  Inside matches still never act, even under a default stub that includes
+  index.php: the generic web stub is what genuine phars carry too.
+- #27: whole-file bz2 (`BZh` + digit) is unpacked like gzip in both engines.
+- Not changed: #28 (disguised .jpg phar), left to Dagdu.
+- Test edits disclosed: my own new test's "flat patterns not asked inside"
+  assertion was reversed to match #26; two `??`-on-null test bugs fixed.
+
+Verified by me (testlinux, PHP 8.2, Python 3.6.8, under lock, cleaned up):
+- test_serv226_phar_scanned: 114 PASS, 0 FAIL, with real composer, wp-cli,
+  phpunit and /usr/bin/phar.phar silent in scan and monitor.
+- 100 MB bombs (gzip entry, bz2 entry, whole gzip, whole bz2): about 20-24 MB
+  held (PHP), 40-42 MB (Python). The scan with a 400 MB bz2 bomb grew by
+  23 MB; monitor peak 42 MB RSS.
+- RLIMIT_DATA cap applied; a 1.5 GB allocation raised MemoryError.
+- bug98, serv219, serv200, serv88, serv73, hosting silence: 0 FAIL.
+- JetBackup: the JetApps CentOS 8 `stable` and `base` repo file lists
+  (157,292 files) contain no file with "phar" in its name, so there is no
+  JetBackup phar to test against. Nothing was installed.
+
+Not done: PHP 7.4 run, Docker tiers, Elementor+Pro and plugin gates (W2).
+
+Shakaal, look hardest at: whether 2048 MB is too low for a normal prod
+scan (the CLI ran at -1 until now; the fatal handler records any stop), and
+whether the tmpfile used for bz2 is acceptable on prod `/tmp`.

@@ -4928,8 +4928,8 @@ class Scanner {
 
     /**
      * The rules for one file inside an archive: the learned fingerprints, the
-     * heuristics that act and the operator's custom signatures. Nothing is
-     * recorded here.
+     * heuristics that act, the flat patterns that act (less ARCHIVE_QUIET) and
+     * the operator's custom signatures. Nothing is recorded here.
      *
      * @return array{name:string,severity:string,why:string}|null
      */
@@ -4946,12 +4946,21 @@ class Scanner {
         if ($l !== null && strpos((string) $l['name'], LearnedSignatures::ADDRESS) !== 0) {
             return ['name' => (string) $l['name'], 'severity' => (string) ($l['severity'] ?? 'high'), 'why' => 'a known malware fingerprint'];
         }
-        // Not the flat patterns. They ask "does this regex appear?", and the
-        // libraries packed into genuine tools answer yes: wp-cli.phar and
-        // phpunit.phar each carry a proc_open() helper that matches stdin_exec.
-        // Inside an archive only a conjunction rule or a known fingerprint is
-        // worth a finding; the stub, which runs, gets every rule.
+        // The flat shell patterns too (Shakaal #26: c99, reverse-shell and
+        // fsockopen shells inside a phar were silent). Not the ones that only
+        // report anyway, and not ARCHIVE_QUIET: stdin_exec is what wp-cli.phar
+        // and phpunit.phar's own proc_open() helpers match, and a CLI tool
+        // packed as a phar runs subprocesses by design. Everything here only
+        // reports; the stub, which runs, gets every rule.
         $code = WeakPatterns::code($content);
+        foreach ($this->flatOrder() as $sigName => $pattern) {
+            $sigName = (string) $sigName;
+            if (in_array($sigName, self::ARCHIVE_QUIET, true) || in_array($sigName, Signatures::REPORT_ONLY, true)
+                || WeakPatterns::is("SG.PHP.$sigName")) { continue; }
+            if (!preg_match(PhpFlow::fast($pattern, $code), $code)) { continue; }
+            if (EncodedData::rule("SG.PHP.$sigName") !== null && EncodedData::blob($code)) { continue; }
+            return ['name' => "SG.PHP.$sigName", 'severity' => $this->getSeverityFromSig($sigName), 'why' => 'the ' . $sigName . ' pattern'];
+        }
         foreach ($this->customSignatures as $sig) {
             if ($sig['type'] === 'regex' && preg_match($sig['pattern'], $code)) {
                 return ['name' => (string) $sig['name'], 'severity' => 'high', 'why' => 'a custom signature'];
@@ -4959,6 +4968,9 @@ class Scanner {
         }
         return null;
     }
+
+    /** Flat patterns not asked inside a .phar: genuine packed CLI tools match them (see pharEntryVerdict). */
+    public const ARCHIVE_QUIET = ['stdin_exec'];
 
     /** A match inside a .phar archive: recorded on the archive, reported, never moved (SERV-56). */
     private function recordPharInside(string $file, string $entry, array $v, int $jobId): ?array
