@@ -13,6 +13,9 @@ release where the bump and the commits disagree.
 
 ## [Unreleased]
 
+### Fixed
+- **The daily WordPress core check stopped the scheduler for up to 45 minutes (SERV-260).** The core check, started in the background at 04:30, kept the scheduler's lock open for as long as it ran, so every run in that window skipped everything: due scans, blocks, signature updates. Background jobs no longer keep the scheduler's lock, and the scheduler runs normally while the core check works. The core check still runs one at a time.
+
 _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._

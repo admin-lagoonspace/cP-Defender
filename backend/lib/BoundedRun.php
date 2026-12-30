@@ -278,4 +278,46 @@ final class BoundedRun
         $f = explode(' ', substr($stat, $rp + 2));
         return (int) ($f[2] ?? 0);
     }
+
+    // ── SERV-260: background children must not inherit our descriptors ──
+    //
+    // A command started with `... &` through exec() inherits every open fd,
+    // and PHP does not set close-on-exec on fopen()ed files. The scheduler's
+    // flock on scheduler.lock is such an fd: the daily core check (up to
+    // 45 min) held it, and every tick in that window logged "skipped: another
+    // scheduler run is still going" and ran nothing. Every background launch
+    // appends closeFdSuffix() before its `&`. (Moved here from Scanner, which
+    // has done this for scan processes since SERV-61.)
+
+    /** This process's open descriptors above stderr, from /proc (Linux); [] elsewhere. */
+    public static function fdsAboveStderr(): array
+    {
+        $dir = '/proc/self/fd';
+        if (!is_dir($dir)) { return []; }
+
+        $out = [];
+        foreach ((array) @scandir($dir) as $f) {
+            if (!ctype_digit((string) $f)) { continue; }
+            $n = (int) $f;
+            // 0, 1 and 2 are the child's stdin/stdout/stderr and are
+            // redirected explicitly by the caller.
+            if ($n < 3) { continue; }
+            $out[] = $n;
+        }
+        sort($out);
+        return $out;
+    }
+
+    /** " 3>&- 4>&-" for the given (default: our own) descriptors; '' when none. Capped at 64. */
+    public static function closeFdSuffix(?array $fds = null): string
+    {
+        $fds = $fds ?? self::fdsAboveStderr();
+        $out = '';
+        foreach (array_slice($fds, 0, 64) as $n) {
+            $n = (int) $n;
+            if ($n < 3) { continue; }
+            $out .= ' ' . $n . '>&-';
+        }
+        return $out;
+    }
 }

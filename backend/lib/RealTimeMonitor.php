@@ -7,6 +7,7 @@
  * idempotent and safe across the cycles these classes form. */
 require_once __DIR__ . '/Database.php';
 require_once __DIR__ . '/Logger.php';
+require_once __DIR__ . '/BoundedRun.php';
 // For the engine report. Scanner requires this file too; neither extends the
 // other, so the cycle is harmless.
 require_once __DIR__ . '/Scanner.php';
@@ -589,7 +590,7 @@ class RealTimeMonitor {
         $logFile = escapeshellarg($this->logFile);
         $script  = escapeshellarg($this->daemonScript);
         $cmd = "SG_ROOT=" . escapeshellarg(SG_ROOT) .
-               " /usr/bin/python3 $script >> $logFile 2>&1 &";
+               " /usr/bin/python3 $script >> $logFile 2>&1 < /dev/null" . BoundedRun::closeFdSuffix() . ' &';
         exec($cmd, $out, $code);
 
         usleep(500000); // 0.5s — let it start

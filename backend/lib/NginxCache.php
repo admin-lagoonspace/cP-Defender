@@ -44,7 +44,7 @@ class NginxCache
             if (@file_put_contents($mark, '') === false) { Logger::warn('The marker for clearing a web cache could not be written: ' . $mark); }
             if (self::$test) { (self::$test['start'])($user); return true; }
             exec('nohup ' . escapeshellarg(self::php()) . ' ' . escapeshellarg(dirname(__DIR__) . '/cli/serverscrub.php')
-               . ' nginx-cache --clear ' . escapeshellarg($user) . ' > /dev/null 2>&1 < /dev/null &');
+               . ' nginx-cache --clear ' . escapeshellarg($user) . ' > /dev/null 2>&1 < /dev/null' . BoundedRun::closeFdSuffix() . ' &');
             return true;
         } catch (Throwable $e) {
             // The file is gone all the same: that must not be reported as a failure.
