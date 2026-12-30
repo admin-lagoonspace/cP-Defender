@@ -13,6 +13,12 @@ release where the bump and the commits disagree.
 
 ## [Unreleased]
 
+_Work lands here through the week. Gabbar turns this into a dated heading on
+Friday and bumps the version once for the whole batch. Do not add a version
+heading or touch VERSION mid-week._
+
+## [4.43.3] - 2026-12-30
+
 ### Added
 - **A read-only smoke check after every install (SERV-255).** After an install, the only check that production was healthy was someone clicking around. `scripts/prod-smoke.sh` now checks, in at most five minutes and without changing anything: the self-check, WAF refusals in the last 30 minutes (and which of them look like our own traffic), the Mail Shield inspector as the mail server's own user, sites, mail banners, the billing site, the licence check, load and the scheduler. A check that cannot run says UNKNOWN, never PASS.
 - **Release tests on the test server (SERV-255).** A gate run on the test server could not release anything, because only stamps signed on this PC were accepted. Its stamps are now accepted when signed with that server's key, and are still refused for other code or a forged host.
@@ -35,10 +41,6 @@ release where the bump and the commits disagree.
   installed earlier keep updating, and a release now fails if that address
   does not serve it. Release uploads accept only the release host's pinned
   SSH key and stop with a clear message if it changes.
-
-_Work lands here through the week. Gabbar turns this into a dated heading on
-Friday and bumps the version once for the whole batch. Do not add a version
-heading or touch VERSION mid-week._
 
 ### Fixed
 - **The dashboard's Protection tile said "Could not check" on plain-Linux
