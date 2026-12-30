@@ -26,6 +26,7 @@ come from a conf file (--conf, default tests/private/prod-smoke.conf), one
     ss_dir = /usr/local/serverscrub
 Python 3.6 (AlmaLinux 8's platform-python), standard library only.
 """
+import calendar
 import http.client
 import json
 import os
@@ -48,6 +49,7 @@ WAF_WINDOW = 1800       # "the last 30 minutes"
 WAF_ROWS = 20000        # refusals read at most
 SCHED_MAX_AGE = 1200    # the scheduler runs every 15 min: 20 min without a run is a miss
 CRON_BYTES = 262144     # /etc/cron.d read at most
+LOG_TAIL = 65536        # cron.log read at most, from its end
 
 # Paths and commands; tests point these at fixtures.
 P = {
@@ -58,7 +60,9 @@ P = {
     'mailshield_libexec': '/usr/local/libexec/serverscrub-mailshield',
     'exim_acls': '/usr/local/cpanel/etc/exim/acls',
     'sendlimit_unit': 'serverscrub-sendlimit',
+    'sched_lock': '/tmp/serverscrub/scheduler.lock',
 }
+GETENT_GROUP = None     # tests: the text of `getent group`
 RUN_AS = True           # tests: False = run the inspector as the current user
 SELFCHECK_CMD = None    # tests: [python, fake_test.py]
 NOW = None              # tests: fixed clock
@@ -227,6 +231,29 @@ def _acl_python(inspector):
     return None
 
 
+def _exim_groups(user, group):
+    """exim_group plus every group listing exim_user as a member, as Exim's
+    initgroups gives ${run} (SERV-251: on EL, exim reaches clamd's socket
+    through such a group). Not the user's own primary group. '' if unreadable."""
+    if GETENT_GROUP is not None:
+        out = GETENT_GROUP
+    else:
+        rc, out = run(['getent', 'group'], 10)
+        if rc != 0:
+            return ''
+    gids = []
+    for line in out.splitlines()[:5000]:
+        f = line.strip().split(':')
+        if len(f) < 4:
+            continue
+        if f[0] == group or f[2] == group or user in [m.strip() for m in f[3].split(',')]:
+            if f[2] not in gids:
+                gids.append(f[2])
+    if group.isdigit() and group not in gids:
+        gids.append(group)
+    return ','.join(gids)
+
+
 def _exim_ids(exim):
     ids = []
     for k in ('exim_user', 'exim_group'):
@@ -281,11 +308,13 @@ def check_mailshield(conf):
     if RUN_AS and os.name == 'posix':
         if not os.path.exists('/usr/bin/setpriv'):
             return 'UNKNOWN', 'setpriv missing: cannot run the inspector as ' + user
-        cmd = ['/usr/bin/setpriv', '--reuid=' + user, '--regid=' + group, '--clear-groups'] + cmd
+        grp = _exim_groups(user, group)
+        cmd = ['/usr/bin/setpriv', '--reuid=' + user, '--regid=' + group,
+               ('--groups=' + grp) if grp else '--clear-groups', '--'] + cmd
     rc, out = run(cmd, T_INSPECT, stdin=SMOKE_MESSAGE)
     if rc is None:
         return 'UNKNOWN', 'inspector ' + out
-    m = re.search(r'\bscan=(\S+)', out)
+    m = re.search(r'\bscan=([^\s"]+)', out)   # the log value may end right after it
     if not m:
         return 'UNKNOWN', 'inspector printed no verdict: ' + out.strip()[:160]
     a = re.search(r'\ba="([^"]*)"', out)
@@ -447,19 +476,32 @@ def check_scheduler(conf):
     cr = _cron_running()
     if cr is False:
         return 'FAIL', 'cron entry present, but no cron daemon running'
-    db = os.path.join(d, 'database', 'serverscrub.db')
+    # SERV-255 #15: judged on the last tick that RAN, not the last that started.
+    # A tick that gets the lock writes its pid into scheduler.lock (so its
+    # mtime moves); a tick that finds the lock held only opens it and logs
+    # "skipped: another scheduler run is still going". license_flag_at is
+    # written before the lock, so it moved on every skipped tick too.
     try:
-        c = sqlite3.connect('file:%s?mode=ro' % db, uri=True, timeout=5)
-        r = c.execute("SELECT value FROM settings WHERE key = 'license_flag_at'").fetchone()
-        c.close()
-    except sqlite3.Error as e:
-        return 'UNKNOWN', 'cannot read the last scheduler run: ' + str(e)[:100]
-    if not r or not str(r[0]).isdigit():
-        return 'UNKNOWN', 'no record of a scheduler run'
-    age = now() - int(r[0])
+        age = now() - int(os.stat(P['sched_lock']).st_mtime)
+    except OSError:
+        return 'UNKNOWN', 'no scheduler lock file: no record of a tick that ran'
+    skipped, holder = 0, ''
+    try:
+        log = os.path.join(d, 'logs', 'cron.log')
+        with open(log, 'rb') as fh:
+            fh.seek(max(0, os.path.getsize(log) - LOG_TAIL))
+            tail = fh.read(LOG_TAIL).decode('utf-8', 'replace')
+        for m in re.finditer(r'^\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)Z\] skipped: another scheduler run is still going(?: \(pid (\d+)\))?', tail, re.M):
+            t = calendar.timegm(time.strptime(m.group(1), '%Y-%m-%dT%H:%M:%S'))   # slog() writes UTC
+            if t >= now() - age:
+                skipped += 1
+                holder = m.group(2) or holder
+    except (IOError, OSError):
+        pass
+    held = ('; %d tick(s) since skipped on a held lock%s' % (skipped, ' (pid %s)' % holder if holder else '')) if skipped else ''
     if age > SCHED_MAX_AGE:
-        return 'FAIL', 'last scheduler run %d min ago (it runs every 15)' % (age // 60)
-    return 'PASS', 'last scheduler run %d min ago%s' % (age // 60, '' if cr else '; cron daemon not checked')
+        return 'FAIL', 'last scheduler tick that ran jobs: %d min ago (it runs every 15)%s' % (age // 60, held)
+    return 'PASS', 'last scheduler tick that ran jobs: %d min ago%s%s' % (age // 60, held, '' if cr else '; cron daemon not checked')
 
 
 CHECKS = [('self-check', check_selfcheck), ('WAF refusals', check_waf), ('Mail Shield inspector', check_mailshield),

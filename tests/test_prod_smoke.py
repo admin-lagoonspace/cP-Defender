@@ -111,13 +111,44 @@ S.P['proc'] = os.path.join(T, 'proc')
 w(os.path.join(T, 'proc', '1', 'comm'), 'systemd\n')
 w(os.path.join(T, 'proc', '812', 'comm'), 'crond\n')
 w(os.path.join(S.P['cron_d'], 'serverscrub'), '*/15 * * * * root php %s/backend/cron/scheduler.php >> /x 2>&1\n' % SS)
-waf([], flag_at=NOW - 300)
+LOCK = os.path.join(T, 'scheduler.lock')
+S.P['sched_lock'] = LOCK
+CRONLOG = os.path.join(SS, 'logs', 'cron.log')
+
+
+def tick_ran(ago):
+    """A tick that got the lock writes its pid there: the file's mtime is that tick."""
+    w(LOCK, '4242')
+    os.utime(LOCK, (NOW - ago, NOW - ago))
+
+
+def utc(ago):
+    import time as _t
+    return _t.strftime('%Y-%m-%dT%H:%M:%SZ', _t.gmtime(NOW - ago))
+
+
+tick_ran(300)
+w(CRONLOG, '')
+waf([], flag_at=NOW - 60)
 st, d = S.check_scheduler(conf)
-ok(st == 'PASS', 'scheduler: cron entry, crond running and a run 5 min ago is a PASS (%s)' % d)
-waf([], flag_at=NOW - 3600)
+ok(st == 'PASS' and '5 min ago' in d, 'scheduler: cron entry, crond running and a tick that ran 5 min ago is a PASS (%s)' % d)
+
+# Shakaal #15: with scheduler.lock held, every tick logs "skipped" and exits,
+# but license_flag_at is written before the lock, so it said "0 min ago".
+tick_ran(3600)
+waf([], flag_at=NOW - 30)
+w(CRONLOG, ''.join('[%s] skipped: another scheduler run is still going (pid 777) — declining to run everything twice\n' % utc(a)
+                   for a in (2700, 1800, 900, 30)))
 st, d = S.check_scheduler(conf)
-ok(st == 'FAIL' and '60 min' in d, 'scheduler: no run for an hour is a FAIL (%s)' % d)
-waf([], flag_at=NOW - 300)
+ok(st == 'FAIL' and '60 min ago' in d, 'scheduler: ticks skipping on a held lock for an hour are a FAIL, though a tick started 30 s ago (%s)' % d)
+ok('4 tick(s) since skipped on a held lock (pid 777)' in d, 'scheduler: and the FAIL says the ticks are skipping on a held lock, and who holds it')
+tick_ran(600)
+w(CRONLOG, '[%s] skipped: another scheduler run is still going (pid 777) — x\n' % utc(60))
+st, d = S.check_scheduler(conf)
+ok(st == 'PASS' and '1 tick(s) since skipped' in d, 'scheduler: one skipped tick after a real one 10 min ago is still a PASS, and is mentioned (%s)' % d)
+os.remove(LOCK)
+ok(S.check_scheduler(conf)[0] == 'UNKNOWN', 'scheduler: no lock file is no record of a tick that ran: UNKNOWN')
+tick_ran(300)
 os.remove(os.path.join(T, 'proc', '812', 'comm'))
 st, d = S.check_scheduler(conf)
 ok(st == 'FAIL' and 'no cron daemon' in d, 'scheduler: an entry with no cron daemon running is a FAIL')
@@ -233,6 +264,26 @@ S.EXIM_IDS = None
 S.MTA = os.path.join(T, 'no-exim')
 ok(S.check_mailshield(conf)[0] == 'UNKNOWN', 'Mail Shield: exim -bP not answering is UNKNOWN')
 
+# Shakaal #17: --clear-groups dropped exim's real groups; on EL exim reaches
+# clamd's socket through group clamscan, so the probe said scan=down while
+# real Exim scanned. The groups are exim_group plus every group listing
+# exim_user (Exim's initgroups), never the user's own primary group.
+S.GETENT_GROUP = 'root:x:0:\nexim:x:93:\nclamscan:x:983:clamd,exim\nmail:x:12:postfix\nnobody:x:65534:\n'
+ok(S._exim_groups('exim', 'exim') == '93,983', 'groups: exim_group plus clamscan, which lists exim, as Exim gives ${run}')
+ok(S._exim_groups('mailnull', 'mail') == '12', 'groups: on cPanel, mail only; mailnull is in no other list')
+ok(S._exim_groups('exim', '93') == '93,983', 'groups: a numeric exim_group works too')
+S.GETENT_GROUP = None
+seen = []
+real_run, real_exists = S.run, S.os.path.exists
+S.run = lambda cmd, t, stdin=None, **kw: (seen.append(cmd), (0, 'log="v=1 scan=ok" a="deliver"'))[1] if cmd[0].endswith('setpriv') else ((0, 'clamscan:x:983:exim\nexim:x:93:\n') if cmd[0] == 'getent' else real_run(cmd, t, stdin, **kw))
+S.os.path.exists = lambda p: True if p == '/usr/bin/setpriv' else real_exists(p)
+S.RUN_AS, S.EXIM_IDS, keep_os = True, ['exim', 'exim'], S.os.name
+w(os.path.join(S.P['mailshield_libexec'], 'inspect.py'), 'x')
+st, d = S.check_mailshield(conf) if os.name == 'posix' else ('PASS', 'skipped off Linux')
+ok(os.name != 'posix' or (seen and '--groups=983,93' in seen[-1] and '--clear-groups' not in seen[-1]),
+   'groups: the inspector runs with --groups from getent, not --clear-groups (%s)' % (seen[-1][:5] if seen else '-'))
+S.run, S.os.path.exists, S.RUN_AS, S.EXIM_IDS = real_run, real_exists, True, None
+
 if os.name != 'posix':
     print('NEEDS-LINUX Mail Shield inspector run: the message is handed over as /proc/self/fd')
 else:
@@ -242,7 +293,7 @@ import sys
 a = sys.argv[1:]
 e = a[a.index('--eml') + 1]
 one = open(e, 'rb').read(); two = open(e, 'rb').read()
-v = 'ok' if (one == two and b'smoke check' in one and open(sys.argv[0]).read().find('BROKEN') < 0) else 'error'
+v = 'ok' if (one == two and b'smoke check' in one and open(sys.argv[0]).read().find('BRO' + 'KEN') < 0) else 'error'
 print('a="deliver" hdr="" pfx="" log="v=1 id=smoke a=deliver dir=in scan=%s"' % v)
 ''')
     w(os.path.join(S.P['exim_acls'], 'ACL_EXISCAN_BLOCK', 'custom_begin_exiscan'),
