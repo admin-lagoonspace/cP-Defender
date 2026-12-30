@@ -472,3 +472,4 @@ major	unit	serv246_update_holds_scheduler	SERV-246: a scheduled scan started mid
 major	unit	serv248_waf_mode_health	SERV-248: card said Blocking, banner kept "only watching" from a stale hourly check; mode change re-runs it
 major	docker	waf-mode-banner	SERV-248: real app.js switches mode via Apply Mode; banner and card must agree (node), with a failing control
 critical	unit	serv251_inspector_exim_group	SERV-251: inspector as mailnull:mail could not read policy.json; every message scan=none, panel green
+major	unit	schedule_local_zone	SERV-265: scan_time 05:00 fired at 00:00 local on a Toronto server; times were UTC

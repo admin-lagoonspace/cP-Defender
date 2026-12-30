@@ -92,6 +92,7 @@ require_once __DIR__ . '/../lib/HtaccessClean.php';
 require_once __DIR__ . '/../lib/CoreFiles.php';
 require_once __DIR__ . '/../lib/LogRotate.php';
 require_once __DIR__ . '/../lib/SiteInventory.php';
+require_once __DIR__ . '/../lib/Schedule.php';
 
 // ── CORS & Headers ────────────────────────────────────────────────────────────
 header('Content-Type: application/json');
@@ -1598,6 +1599,10 @@ function routeSettings(string $action, string $method, array $body, ?array $user
                 $rows = Database::fetchAll("SELECT key, value FROM settings ORDER BY key");
                 $out  = [];
                 foreach ($rows as $r) $out[$r['key']] = $r['value'];
+                // SERV-265: every HH:MM setting is the server's local time; the panel shows which zone.
+                $z = Schedule::zoneInfo();
+                $out['server_time_zone'] = $z['name'];
+                $out['server_time_zone_known'] = $z['known'] ? '1' : '0';
                 return ['success' => true, 'data' => $out];
             })();
         case 'set':
