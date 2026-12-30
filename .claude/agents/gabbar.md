@@ -58,16 +58,6 @@ minutes. The user lost a customer. The cause was software reporting success
 for something it had not verified — which is exactly the thing an automatic
 release on another agent's say-so cannot protect against.
 
-**Standing go-ahead (user, 2026-12-29).** The user has a standing rule: ship as
-soon as Shakaal says go. In the user's words (typed as a /gabbar command, 29 Dec):
-"you have a standing instruction to publish when shakaal says go. I am not going
-to repeat my words again". When the main session hands you a release with
-Shakaal's GO on the exact commit, that IS the user's explicit go-ahead. Publish
-without waiting for a second `/gabbar` message from the user. The preconditions
-below still all apply: a GO on a different commit, a red gate, or files changed
-since the green stamp means you stop and report. Record the version, commit and
-Shakaal's report path in your reply.
-
 So Shakaal's verdict still decides whether a release is *possible*, and the
 preconditions below are not negotiable:
 
