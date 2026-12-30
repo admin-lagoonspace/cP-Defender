@@ -472,3 +472,5 @@ major	unit	serv246_update_holds_scheduler	SERV-246: a scheduled scan started mid
 major	unit	serv248_waf_mode_health	SERV-248: card said Blocking, banner kept "only watching" from a stale hourly check; mode change re-runs it
 major	docker	waf-mode-banner	SERV-248: real app.js switches mode via Apply Mode; banner and card must agree (node), with a failing control
 critical	unit	serv251_inspector_exim_group	SERV-251: inspector as mailnull:mail could not read policy.json; every message scan=none, panel green
+major	unit	serv262_waf_restart_health	SERV-262: after a full httpd restart the re-check stored "self-test could not be sent"; banner stale until the hourly check
+major	docker	waf-restart-health	SERV-262: real Apache, full restart that takes 4 s: three switches to Blocking each show the refusal within 15 s, with a failing control

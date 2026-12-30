@@ -62,6 +62,14 @@ foreach ([
     require_once $repo . '/backend/lib/' . $lib . '.php';
 }
 
+// SERV-262: an unanswered WAF self-test is retried for up to 10 s. Nothing
+// listens on 127.0.0.1 here, so every setMode() would really wait 10 s
+// (+46 s on two files). A virtual clock: the sleeps advance it, the bound is
+// still exercised, no time passes. A test may set its own.
+$sgSlept = 0.0;
+WAFHealth::setClock(function () use (&$sgSlept) { return microtime(true) + $sgSlept; });
+WAFHealth::setSleeper(function (int $s) use (&$sgSlept) { $sgSlept += $s; });
+
 register_shutdown_function(function () use ($sandbox) {
     // The open database first: Windows will not delete an open file.
     if (class_exists('Database', false)) { Database::close(); }
