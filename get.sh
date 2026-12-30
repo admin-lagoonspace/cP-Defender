@@ -7,10 +7,10 @@
 #
 # ── INSTALL (one line, as root) ───────────────────────────────────────────────
 # curl — present by default on RHEL/CentOS/AlmaLinux/CloudLinux (all cPanel hosts):
-#   bash <(curl -fsSL https://serverscrub.com/releases/get.sh)
+#   bash <(curl -fsSL https://www.serverscrub.com/releases/get.sh)
 #
 # wget — present by default on Debian/Ubuntu:
-#   bash <(wget -qO- https://serverscrub.com/releases/get.sh)
+#   bash <(wget -qO- https://www.serverscrub.com/releases/get.sh)
 #
 # Both forms behave identically. Once this script is running it uses whichever of
 # curl/wget exists, so only the bootstrap line differs.
@@ -36,7 +36,7 @@
 #
 # ── CHANNELS ──────────────────────────────────────────────────────────────────
 # Tried in order; the sha256 in latest.json is verified regardless of source:
-#   1. https://serverscrub.com/releases          (primary)
+#   1. https://www.serverscrub.com/releases      (primary; the apex serves the same files)
 #   2. https://defender.example-prod.net/releases      (legacy, during the move)
 # Override with SG_BASE_URL=<base> (pins to that one channel).
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -48,7 +48,10 @@ PIN_VERSION="${SG_VERSION:-}"
 # ── Release channels, tried in order ───────────────────────────────────────────
 # serverscrub.com only (SERV-250): no GitHub fallback.
 # Each base must serve:  <base>/latest.json  and  <base>/dist/serverscrub-<v>.zip
-PRIMARY_BASE="${SG_BASE_URL:-https://serverscrub.com/releases}"
+# www is the canonical host. The bare serverscrub.com/releases keeps answering
+# 200 with no redirect (website/htaccess.site exempts /releases), because every
+# server installed before this reads it.
+PRIMARY_BASE="${SG_BASE_URL:-https://www.serverscrub.com/releases}"
 # Kept through the move to serverscrub.com; see update.sh for why.
 # The legacy mirror is named only by the operator (the old host's name is not
 # published here); empty, it is left out.

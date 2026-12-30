@@ -137,11 +137,11 @@ foreach ([
 // that then names some other account's home is worse than no advice.
 t_contains($pub, 'CDN_ACCT="${SG_CDN_ACCOUNT:-serversc}"',
      'the account the CDN is served from is named once');
-t_contains($pub, 'CDN_BASE="${SG_CDN_BASE:-https://serverscrub.com/releases}"',
+t_contains($pub, 'CDN_BASE="${SG_CDN_BASE:-https://www.serverscrub.com/releases}"',
      'and matches the URL the updater reads');
 
 $uc = (string) file_get_contents($repo . '/backend/lib/UpdateChecker.php');
-t_contains($uc, "'https://serverscrub.com/releases'",
+t_contains($uc, "'https://www.serverscrub.com/releases'",
      'which is the same base the product itself checks for updates — a probe '
    . 'against a different URL than the one that matters proves nothing');
 

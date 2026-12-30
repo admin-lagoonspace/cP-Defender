@@ -62,7 +62,7 @@ NEVER_PACKAGE = ("/tests/", "/php/", "/.github/", "/.git/")
 SKIP_FILES = {".DS_Store", "Thumbs.db", "signatures.json"}
 # Every manifest url is on serverscrub.com (SERV-250); none is on GitHub. Must
 # match make-release.sh; tests/test_packaging.php asserts it.
-CDN = "https://serverscrub.com/releases"
+CDN = "https://www.serverscrub.com/releases"
 
 
 def discard(path):

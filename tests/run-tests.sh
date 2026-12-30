@@ -572,10 +572,10 @@ run_checker_suite() {
     cat > "$API_JSON" << 'EOF'
 {
   "version": "3.9.0",
-  "url": "https://serverscrub.com/releases/dist/serverscrub-3.9.0.zip",
-  "mirror": "https://serverscrub.com/releases/v3.9.0/serverscrub-3.9.0.zip",
+  "url": "https://www.serverscrub.com/releases/dist/serverscrub-3.9.0.zip",
+  "mirror": "https://www.serverscrub.com/releases/v3.9.0/serverscrub-3.9.0.zip",
   "sha256": "5befcb1492664a9eaf6d18d59ae5be12c96ac60c6376c72f28fc29fdffa63a05",
-  "notes": "https://serverscrub.com/releases/v3.9.0/CHANGELOG.md"
+  "notes": "https://www.serverscrub.com/releases/v3.9.0/CHANGELOG.md"
 }
 EOF
     local PARSED_TAG
@@ -587,7 +587,7 @@ EOF
 
     [[ "$PARSED_TAG" == "3.9.0" ]]        && { log_ok "version parsed: v${PARSED_TAG}"; PASS=$((PASS+1)); } \
                                            || { log_fail "version parse failed: '${PARSED_TAG}'"; FAIL=$((FAIL+1)); }
-    [[ "$PARSED_URL" == https://serverscrub.com/releases/* ]] && { log_ok "download url parsed, on serverscrub.com"; PASS=$((PASS+1)); } \
+    [[ "$PARSED_URL" == https://www.serverscrub.com/releases/* ]] && { log_ok "download url parsed, on serverscrub.com"; PASS=$((PASS+1)); } \
                                            || { log_fail "download url parse failed: '${PARSED_URL}'"; FAIL=$((FAIL+1)); }
     [[ ${#PARSED_SHA} -eq 64 ]]            && { log_ok "sha256 parsed"; PASS=$((PASS+1)); } \
                                            || { log_fail "sha256 parse failed: '${PARSED_SHA}'"; FAIL=$((FAIL+1)); }
@@ -596,17 +596,17 @@ EOF
     header "3.3  Live release host reachability"
     local LIVE_JSON
     set +e
-    LIVE_JSON="$(curl -fsSL --max-time 10 'https://serverscrub.com/releases/latest.json' 2>/dev/null)"
+    LIVE_JSON="$(curl -fsSL --max-time 10 'https://www.serverscrub.com/releases/latest.json' 2>/dev/null)"
     local CURL_CODE=$?
     set -e
 
     if [[ $CURL_CODE -eq 0 && -n "$LIVE_JSON" ]]; then
         local LIVE_TAG
         LIVE_TAG="$(echo "$LIVE_JSON" | grep -oP '"version"\s*:\s*"\K[^"]+' | head -1)"
-        log_ok "serverscrub.com/releases reachable — latest: ${LIVE_TAG}"
+        log_ok "www.serverscrub.com/releases reachable — latest: ${LIVE_TAG}"
         PASS=$((PASS+1))
     else
-        log_warn "serverscrub.com/releases unreachable (network/firewall) — skipping live check"
+        log_warn "www.serverscrub.com/releases unreachable (network/firewall) — skipping live check"
         SKIP=$((SKIP+1))
     fi
 

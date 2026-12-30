@@ -20,6 +20,9 @@ What is executed here, not read:
   2. cdn-sync.sh end to end against a temporary docroot with SG_SRC=file://,
      including a manifest whose sha256 does not match the zip.
   3. The flag that turns the old cron pull off once the switch is made.
+  4. (#18) the host key is pinned in the repo and a mismatch stops the push
+     loudly; (www) the canonical url is www and the bare apex is still
+     verified to answer 200 with no redirect.
 """
 import hashlib
 import os
@@ -152,6 +155,13 @@ ssh() {
     local a last=""
     for a in "$@"; do last="$a"; done
     printf 'ssh %s\n' "$last" >> "$CALLS"
+    printf '%s\n' "$*" >> "${SG_T_DIR}/sshargs.log"
+    if [ "${SG_T_FAIL:-}" = hostkey ]; then
+        echo '@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@' >&2
+        echo '@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @' >&2
+        echo 'Host key verification failed.' >&2
+        return 255
+    fi
     case "$last" in
         *cdn-sync.sh*) [ "${SG_T_FAIL:-}" = run ] && return 1 ;;
         mkdir*|rm\ -rf*mkdir*) [ "${SG_T_FAIL:-}" = connect ] && return 255 ;;
@@ -166,10 +176,10 @@ scp() {
 '''
 
 
-def push(co, sha, mode=None, fail=None):
+def push(co, sha, mode=None, fail=None, extra=None):
     d = tmpdir('sg-push-t-')
     script = (PUSH_HARNESS
-              + 'cd "%s"\n' % fwd(co)
+              + 'cd "%s"\nREPO_ROOT="%s"\n' % (fwd(co), fwd(REPO))
               + 'VER="%s"\nTAG="v%s"\nSHA="%s"\n' % (VER, VER, sha)
               + PUSH + '\n'
               + 'echo "RESULT reached_end=1"\n')
@@ -178,14 +188,22 @@ def push(co, sha, mode=None, fail=None):
         fh.write(script)
     e = dict(os.environ)
     e['SG_T_DIR'] = fwd(d)
-    for k in ('SG_CDN_MODE', 'SG_CDN_SSH', 'SG_CDN_BASE', 'SG_CDN_DOCROOT', 'SG_T_FAIL'):
+    for k in ('SG_CDN_MODE', 'SG_CDN_SSH', 'SG_CDN_BASE', 'SG_CDN_DOCROOT', 'SG_T_FAIL',
+              'SG_CDN_KNOWN_HOSTS', 'SG_APEX_BASE'):
         e.pop(k, None)
     if mode:
         e['SG_CDN_MODE'] = mode
     if fail:
         e['SG_T_FAIL'] = fail
+    if extra:
+        e.update(extra)
     r = subprocess.run([BASH, path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        universal_newlines=True, env=e, cwd=d)
+    global LAST_SSH_ARGS
+    LAST_SSH_ARGS = ''
+    if os.path.exists(os.path.join(d, 'sshargs.log')):
+        with open(os.path.join(d, 'sshargs.log'), encoding='utf-8') as fh:
+            LAST_SSH_ARGS = fh.read()
     calls = []
     p = os.path.join(d, 'calls.log')
     if os.path.exists(p):
@@ -223,12 +241,45 @@ ok('bash "$HOME/.serverscrub-cdn/incoming/v%s/cdn-sync.sh"' % VER in rc,
    'and it is the UPLOADED copy that runs, not ~/bin/cdn-sync.sh -- the copy '
    'on the server does not self-update and was three weeks stale once')
 ok("SG_DOCROOT='/home/serversc/public_html/releases'" in rc
-   and "SG_PUBLIC_BASE='https://serverscrub.com/releases'" in rc,
-   'into the docroot that serves serverscrub.com/releases, read back from the '
-   'public url')
+   and "SG_PUBLIC_BASE='https://www.serverscrub.com/releases'" in rc,
+   'into the docroot that serves /releases, read back from the canonical www url')
+ok("SG_APEX_BASE='https://serverscrub.com/releases'" in rc,
+   'WWW: and the bare apex is read back too, because every server installed '
+   'before the switch still reads it')
+
 ok(calls[-1].startswith('ssh rm -rf ~/.serverscrub-cdn/incoming/v%s' % VER) if calls else False,
    'and the upload folder is removed after the publish')
 ok('serversc@serverscrub.com' in r.stdout, 'naming the account and host it pushed to')
+
+# ── #18: the host key is pinned ──────────────────────────────────────────────
+PIN = os.path.join(REPO, 'scripts', 'release-known-hosts')
+ok('StrictHostKeyChecking=yes' in LAST_SSH_ARGS,
+   '#18: ssh is told to refuse any host key it was not given')
+ok('UserKnownHostsFile=%s' % fwd(PIN) in LAST_SSH_ARGS,
+   'and is given only the pinned file in the repo')
+ok('GlobalKnownHostsFile=/dev/null' in LAST_SSH_ARGS,
+   'not the machine\'s own known_hosts, which can hold anything')
+ok('accept-new' not in PUB and 'StrictHostKeyChecking=no' not in PUB,
+   'and nothing anywhere in publish.sh accepts a new key on first sight')
+with open(PIN, encoding='utf-8') as fh:
+    pins = [l.split() for l in fh if l.strip() and not l.startswith('#')]
+ok(any(p[0].split(',') == ['serverscrub.com', 'www.serverscrub.com'] and p[1] == 'ssh-ed25519'
+       for p in pins),
+   'the pinned file holds an ed25519 key for serverscrub.com and www')
+ok(pins and all(len(p) == 3 and re.match(r'^[A-Za-z0-9+/=]{60,}$', p[2]) for p in pins),
+   'every line is a complete host-key entry, not a placeholder')
+r, calls = push(co, sha, fail='hostkey')
+eq(1, r.returncode, '#18: A CHANGED HOST KEY STOPS THE RELEASE')
+ok('HOST KEY MISMATCH' in r.stdout, 'loudly, naming it as a host key mismatch')
+ok('NOTHING WAS PUSHED' in r.stdout and not [c for c in calls if c.startswith('scp ')],
+   'and nothing is uploaded to a host that could not be verified')
+ok('Do NOT turn StrictHostKeyChecking off' in r.stdout,
+   'telling the operator not to take the shortcut that would defeat it')
+ok('ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub' in r.stdout,
+   'and how to check the real fingerprint on the server itself')
+r, calls = push(co, sha, extra={'SG_CDN_KNOWN_HOSTS': fwd(os.path.join(co, 'no-such-file'))})
+eq(1, r.returncode, 'with no pinned keys at all the push refuses')
+eq([], calls, 'before any connection is made')
 
 # ── the manifest must describe the zip ───────────────────────────────────────
 co2, sha2 = checkout(sha_override='0' * 64)
@@ -310,6 +361,10 @@ def sync(src, docroot, work, extra=None, with_src=True):
     e['SG_DOCROOT'] = fwd(docroot)
     e['SG_WORK'] = fwd(work)
     e['SG_PUBLIC_BASE'] = file_url(docroot)
+    # file:// has no HTTP status, so the apex read-back is off here; it is
+    # exercised against a stubbed apex in section 4.
+    e['SG_APEX_BASE'] = ''
+
     if extra:
         e.update(extra)
     return subprocess.run([BASH, fwd(SYNC_PATH)], stdout=subprocess.PIPE,

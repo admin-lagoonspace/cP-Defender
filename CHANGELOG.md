@@ -29,6 +29,12 @@ heading or touch VERSION mid-week._
   build with its exact SHA-256. The old scheduled pull keeps working until the
   host is switched over. The release status page reads serverscrub.com only,
   and its GitHub row is gone, so the privacy page no longer lists GitHub.
+- **Downloads move to www.serverscrub.com (SERV-250).** New installs and
+  updates use https://www.serverscrub.com/releases. The bare
+  serverscrub.com/releases keeps answering with no redirect, so servers
+  installed earlier keep updating, and a release now fails if that address
+  does not serve it. Release uploads accept only the release host's pinned
+  SSH key and stop with a clear message if it changes.
 
 ## [4.43.1] - 2026-12-28
 

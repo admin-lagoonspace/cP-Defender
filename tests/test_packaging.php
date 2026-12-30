@@ -299,10 +299,10 @@ foreach (['make-release.sh' => $mkNotes, 'build.py' => $pyNotes] as $who => $u) 
     t_ok(preg_match('#/v(\$\{VERSION\}|%s)/CHANGELOG\.md$#', $u) === 1,
          "$who links THIS version's notes, in its own v<version>/ folder, not the whole changelog");
 }
-t_contains($buildPy, 'CDN = "https://serverscrub.com/releases"',
-     'build.py resolves every manifest host to serverscrub.com/releases (it '
+t_contains($buildPy, 'CDN = "https://www.serverscrub.com/releases"',
+     'build.py resolves every manifest host to www.serverscrub.com/releases (it '
    . 'read /serverscrub/code, which the plugin\'s own Alias shadows)');
-t_contains($makeSh, 'CDN_BASE="${SG_CDN_BASE:-https://serverscrub.com/releases}"',
+t_contains($makeSh, 'CDN_BASE="${SG_CDN_BASE:-https://www.serverscrub.com/releases}"',
      'and make-release.sh to the same host');
 
 // No GitHub url anywhere in the generated manifest, from either generator.
@@ -342,9 +342,32 @@ $repoRoot = dirname(__DIR__);
 
 foreach (['get.sh', 'update.sh', 'upgrade.sh', 'backend/lib/UpdateChecker.php'] as $f) {
     $src = (string) file_get_contents($repoRoot . '/' . $f);
-    t_contains($src, 'https://serverscrub.com/releases',
+    t_contains($src, 'https://www.serverscrub.com/releases',
          $f . ' points at the product\'s own domain');
 }
+
+// WWW (SERV-250): www is the canonical download url, and no shipped default
+// or generated manifest url points at the bare apex any more. The apex is NOT
+// retired: every server installed before this reads it, so /releases must keep
+// answering 200 with no redirect on BOTH hosts.
+foreach (['get.sh', 'update.sh', 'upgrade.sh', 'backend/lib/UpdateChecker.php',
+          'scripts/build.py', 'scripts/make-release.sh', 'scripts/publish.sh',
+          'scripts/cdn-sync.sh'] as $f) {
+    $src = (string) file_get_contents($repoRoot . '/' . $f);
+    t_ok(!preg_match('#(BASE|CDN)[A-Z_]*\s*=\s*"?\$?\{?[A-Z_]*:?-?https://serverscrub\.com/releases#', $src)
+         || $f === 'scripts/publish.sh' || $f === 'scripts/cdn-sync.sh',
+         "WWW: $f has no download default on the bare apex");
+}
+$pubSrc = (string) file_get_contents($repoRoot . '/scripts/publish.sh');
+t_contains($pubSrc, 'APEX_BASE="${SG_APEX_BASE:-https://serverscrub.com/releases}"',
+     'WWW: publish.sh still verifies the bare apex, which older installs read');
+$syncSrc = (string) file_get_contents($repoRoot . '/scripts/cdn-sync.sh');
+t_contains($syncSrc, 'APEX_BASE="${SG_APEX_BASE-https://serverscrub.com/releases}"',
+     'and so does cdn-sync.sh after placing a release');
+$ht = (string) file_get_contents($repoRoot . '/website/htaccess.site');
+t_ok(substr_count($ht, 'RewriteCond %{REQUEST_URI} !^/(releases|serverscrub)(/|$) [NC]') >= 2,
+     'WWW: every redirect rule in the site .htaccess exempts /releases, so the '
+   . 'bare serverscrub.com/releases answers 200 and is never sent to www');
 
 // The legacy host stays reachable as a CHANNEL, not as the primary.
 $upd = (string) file_get_contents($repoRoot . '/update.sh');

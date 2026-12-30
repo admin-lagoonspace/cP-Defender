@@ -1,0 +1,8 @@
+# Pinned SSH host keys for the release host (SERV-250 #18). publish.sh uses ONLY
+# this file with StrictHostKeyChecking=yes, so a changed key stops the release.
+# Taken 2026-12-29 from the operator's existing known_hosts for that machine.
+# To rotate: read the new fingerprints on the server's console
+#   (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub), compare, then edit here.
+serverscrub.com,www.serverscrub.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINjO7cxiVOvui+V8+WS0qhhYLIpxLmbmHxo+IcujK7aK
+serverscrub.com,www.serverscrub.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCkqSE2bRd8H6PcSR7dDfZClPAIKd9CmqJ4vccKj/wOIP1nQxF/nEWV2HOFQ2mGus8QcrMpllXJhXUqn+YXp+wK/rkGQq45ZcRavE0DIZrSfMT1t6stR4WjhVR4J+5MXaemoElrvVmz75l8ddVFz700VubNtFyY52w5/GibrfcBbERMCcZqFyJsQt9hYOYRsfPOy/Z+XGsWOR07/SnMTId0IYWmAQ3G0sBBco37eNO1dK+iRgviIJ000v7WhqNa5qqwElBuH5vk1v6IViRQ9W+/x8zk65Lt9ztVt1w30SByV1fdsAD06qy2EMfaf1gMjBMeQXX+IAKO81wLe2SRfvpVTDI4NjZUO1SxHfiSlnzU+Roo52ghDhSu/XLSBAfaVCG1KY4nwjhrY4cstu8OUtjhc/OjF+OTVIxUFOXyk6KxHc1UaH74VRVi2rCUYfw3rHFR+fZWBJaDRQpHnfEZ71B7DB3IGGsWwukQtgM1N34BjUm7FgI/b8ehZUNPqdoRpEc=
+serverscrub.com,www.serverscrub.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBMo9IVgSWb5dMZj93wNmTJoGQd+PRMBomhFAUUg2t4u2gysab0fQd0dby4e2SfkqSlxV52QrUXQ3IbWAF5zx+HU=

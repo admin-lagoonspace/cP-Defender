@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ════════════════════════════════════════════════════════════════════════════════
 # ServerScrub — Safe Update Script
-# Downloads the latest release from serverscrub.com/releases, applies it over the current
+# Downloads the latest release from www.serverscrub.com/releases, applies it over the current
 # installation, and preserves ALL user data (database, settings, quarantine,
 # logs, TLS certs, custom signatures).
 #
@@ -190,7 +190,7 @@ trap on_error ERR
 #
 #   latest.json:
 #     { "version": "3.5.0",
-#       "url":     "https://serverscrub.com/releases/dist/serverscrub-3.5.0.zip",
+#       "url":     "https://www.serverscrub.com/releases/dist/serverscrub-3.5.0.zip",
 #       "sha256":  "<hex>",
 #       "notes":   "https://..." }
 #
@@ -253,7 +253,9 @@ if [[ "${SG_UPDATE_REEXEC:-0}" == "1" ]]; then
 fi
 # The release channel: serverscrub.com only (SERV-250). The GitHub raw
 # fallback is gone: builds are downloaded and checked from our own host alone.
-CDN_BASE="${SG_CDN_BASE:-https://serverscrub.com/releases}"
+# www is the canonical host; the bare serverscrub.com/releases serves the same
+# files with no redirect, for every server installed before the switch.
+CDN_BASE="${SG_CDN_BASE:-https://www.serverscrub.com/releases}"
 # The old download host, kept as a channel through the move to
 # serverscrub.com.
 #

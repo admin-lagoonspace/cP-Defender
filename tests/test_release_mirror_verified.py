@@ -225,8 +225,12 @@ ZIPS = {CDN + '/dist/serverscrub-4.37.9.zip': ZIPBODY,
         CDN + '/v4.37.9/serverscrub-4.37.9.zip': ZIPBODY}
 
 
-def publish_cdn(old, new, switch=0, tries=4, mode='push'):
+APEX = 'https://apex.example/releases'
+
+
+def publish_cdn(old, new, switch=0, tries=4, mode='push', apex=None):
     script = (HARNESS
+              + ('APEX_BASE="%s"\n' % apex if apex else '')
               + 'VER="%s"\nTAG="v%s"\nSLUG="%s"\n' % (VER, VER, SLUG)
               + 'SHA="%s"\nCDN_MODE="%s"\n' % (ZIPSHA, mode)
               + 'CDN_BASE="%s"\nCDN_ACCT="serversc"\n' % CDN
@@ -388,11 +392,14 @@ eq([], [u for u in asked(r) if 'github' in u],
 # 3. cdn-sync.sh does not log "published" over a failed read-back
 # ═════════════════════════════════════════════════════════════════════════════
 
-def sync_publish(served):
+def sync_publish(served, apex_served=None, apex=False):
     fx = {}
     if served is not None:
         fx[CDN + '/latest.json'] = manifest(served)
+    if apex_served is not None:
+        fx[APEX + '/latest.json'] = manifest(apex_served)
     script = (HARNESS
+              + ('APEX_BASE="%s"\n' % APEX if apex else '')
               + 'NEW_VER="%s"\nDOCROOT="/home/serversc/public_html/releases"\n' % VER
               + 'PUBLIC_BASE="%s"\n' % CDN
               + JSON_GET + '\n' + VERIFY_FN + '\n'
@@ -426,6 +433,34 @@ ok('published v4.37.9' not in r.stdout,
    'A PUBLIC URL THAT CANNOT BE READ AT ALL is also not a publish')
 eq(1, r.returncode, 'and also exits non-zero')
 
+
+
+# ── WWW: the bare apex must still serve it, 200 and no redirect ──────────────
+r = sync_publish(VER, apex_served=VER, apex=True)
+eq(0, r.returncode, 'WWW: with the apex serving the new version too, the sync publishes')
+ok('not redirected' in r.stdout, 'and says the apex was checked')
+r = sync_publish(VER, apex_served='4.37.0', apex=True)
+eq(1, r.returncode,
+   'WWW: an apex still on the old version is NOT a publish -- every server '
+   'installed before the switch reads that url')
+r = sync_publish(VER, apex_served=None, apex=True)
+eq(1, r.returncode, 'and neither is an apex that does not answer 200')
+
+APEXED = dict(MIRRORED, **{APEX + '/latest.json': manifest(VER)})
+r = publish_cdn(APEXED, APEXED, tries=2, apex=APEX)
+eq(0, r.returncode, 'WWW: publish.sh passes when www AND the bare apex serve the build')
+ok('%s/latest.json serves %s with a 200 and no redirect' % (APEX, VER) in r.stdout,
+   'and says the apex was checked')
+r = publish_cdn(MIRRORED, MIRRORED, tries=2, apex=APEX)
+eq(1, r.returncode,
+   'WWW: an apex that does not answer 200 fails the release, though www is '
+   'perfect -- a redirect there strands every server installed before the switch')
+ok('THE BARE APEX IS NOT SERVING IT' in r.stdout, 'and names the apex as the problem')
+ok('The CDN IS answering, with the WRONG release' not in r.stdout,
+   'without blaming the www channel, which is fine')
+STALE_APEX = dict(MIRRORED, **{APEX + '/latest.json': manifest('4.37.0')})
+r = publish_cdn(STALE_APEX, STALE_APEX, tries=2, apex=APEX)
+eq(1, r.returncode, 'and an apex serving the previous version fails it too')
 
 
 # ═════════════════════════════════════════════════════════════════════════════

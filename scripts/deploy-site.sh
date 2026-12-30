@@ -266,8 +266,8 @@ verify_exempt() {
         ok "  200  ${url} (not redirected)"
       elif [[ "$code" == "404" && "$have_manifest" == "0" && "$loc" == "-" ]]; then
         warn "  404  ${url} (not redirected; nothing published there yet)"
-      elif [[ "$code" == "000" && "$h" != "$DOMAIN" ]]; then
-        # www forced or flaky; the apex is the URL installed servers read.
+      elif [[ "$code" == "000" && "$h" != "$DOMAIN" && "$scheme" == "http" ]]; then
+        # Plain http on www may be refused outright; updaters use https.
         warn "  ---  ${url} (no response)"
       else
         fail "  ${code}  ${url}  Location: ${loc}"
@@ -373,9 +373,10 @@ if [[ -f "${CODE_DIR}/latest.json" ]]; then
   ok "Download directory present: ${CODE_DIR} (latest.json found, left untouched)"
 else
   warn "Download directory is EMPTY: ${CODE_DIR}"
-  warn "  Until latest.json and dist/ are there, https://${DOMAIN}/releases/"
-  warn "  serves nothing and installs fall back to the GitHub mirror."
-  warn "  Populate it with scripts/cdn-sync.sh (see its header)."
+  warn "  Until latest.json and dist/ are there, https://www.${DOMAIN}/releases/"
+  warn "  and https://${DOMAIN}/releases/ serve nothing, and no install or update"
+  warn "  can succeed: there is no other download host (SERV-250)."
+  warn "  Populate it with scripts/publish.sh (it pushes the release here)."
 fi
 
 # ── Canonical host: is www usable? ────────────────────────────────────────────
@@ -505,7 +506,8 @@ done
 echo
 ok "Done."
 echo "   Site:      ${CANON}/"
-echo "   Downloads: https://${DOMAIN}/releases/   (always the apex, never redirected)"
+echo "   Downloads: https://www.${DOMAIN}/releases/   (canonical, never redirected)"
+echo "              https://${DOMAIN}/releases/       (bare apex for older installs: 200, never redirected)"
 echo
 echo "   If TLS is not valid yet, issue it with:"
 echo "     /usr/local/cpanel/bin/autossl_check --user=${CP_USER}"

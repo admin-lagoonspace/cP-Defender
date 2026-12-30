@@ -10,7 +10,7 @@ require_once __DIR__ . '/Logger.php';
 
 /**
  * ServerScrub — Update Checker
- * Reads latest.json on serverscrub.com/releases and stores the result in the DB.
+ * Reads latest.json on www.serverscrub.com/releases and stores the result in the DB.
  * The cron script calls checkForUpdates() once a day.
  * The API exposes the cached result so the frontend can show a banner.
  */
@@ -72,7 +72,7 @@ class UpdateChecker {
 
     private static function channels(): array
     {
-        $cdn  = getenv('SG_CDN_BASE') ?: 'https://serverscrub.com/releases';
+        $cdn  = getenv('SG_CDN_BASE') ?: 'https://www.serverscrub.com/releases';
 
         $explicit = getenv('SG_MANIFEST_URL');
         if (is_string($explicit) && $explicit !== '') {

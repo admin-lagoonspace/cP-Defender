@@ -297,8 +297,8 @@ t_contains($up, 'latest.json',
      'update.sh reads the same manifest');
 
 // Both read serverscrub.com, and (SERV-250) neither reads GitHub any more.
-t_contains($uc, 'https://serverscrub.com/releases', 'UpdateChecker reads the release host');
-t_contains($up, 'https://serverscrub.com/releases', 'update.sh reads the release host');
+t_contains($uc, 'https://www.serverscrub.com/releases', 'UpdateChecker reads the release host');
+t_contains($up, 'https://www.serverscrub.com/releases', 'update.sh reads the release host');
 // Comments may still tell the history of the GitHub channel; code may not
 // name it, so the check is on t_code()/t_shell() output with comments gone.
 foreach (['raw.githubusercontent.com', 'api.github.com'] as $host) {

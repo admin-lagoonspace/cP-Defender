@@ -44,7 +44,7 @@ die()     { err "$*"; exit 1; }
 INSTALL_DIR="${SG_ROOT:-/usr/local/serverscrub}"
 
 # Same channel as update.sh and UpdateChecker: serverscrub.com only (SERV-250).
-CDN_BASE="${SG_CDN_BASE:-https://serverscrub.com/releases}"
+CDN_BASE="${SG_CDN_BASE:-https://www.serverscrub.com/releases}"
 CHANNELS=("$CDN_BASE")
 
 AUTO_YES=false

@@ -290,7 +290,7 @@ fi
 #   url:    the canonical dist/ path
 #   mirror: the per-build v<version>/ copy on the same host
 #   notes:  THIS version's notes, placed beside that copy
-CDN_BASE="${SG_CDN_BASE:-https://serverscrub.com/releases}"
+CDN_BASE="${SG_CDN_BASE:-https://www.serverscrub.com/releases}"
 DL_URL="${CDN_BASE}/dist/${ZIP_NAME}"
 MIRROR_URL="${CDN_BASE}/v${VERSION}/${ZIP_NAME}"
 NOTES_URL="${CDN_BASE}/v${VERSION}/CHANGELOG.md"
