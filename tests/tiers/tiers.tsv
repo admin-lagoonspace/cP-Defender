@@ -477,3 +477,4 @@ major	unit	prod_smoke	SERV-255: post-install smoke check must never call PASS wh
 critical	unit	serv250_push	SERV-250: releases pushed to serverscrub.com over SSH; nothing downloads from GitHub
 major	unit	serv261_protection_standalone	SERV-261: standalone helper refused protection/summary; Protection tile said Could not check
 major	unit	scheduler_lock_children	SERV-260: the core check held the scheduler lock for 45 min, every tick skipped
+major	unit	schedule_local_zone	SERV-265: scan_time 05:00 fired at 00:00 local on a Toronto server; times were UTC

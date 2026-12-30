@@ -6023,6 +6023,28 @@ async function loadSiteInventory() {
   box.innerHTML = html;
 }
 
+// SERV-265: every time of day is the server's local time; say which zone, next
+// to each time field. An unknown zone is UTC, and the panel says so.
+function showTimeZone(d) {
+  const known = d.server_time_zone_known === '1';
+  const text = known ? (d.server_time_zone || 'UTC') : 'time zone unknown, using UTC';
+  ['set-scan-time', 'set-rootkit-time', 'au-time'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el || !el.parentNode) return;
+    let note = el.parentNode.querySelector('.tz-note[data-for="' + id + '"]');
+    if (!note) {
+      note = document.createElement('span');
+      note.className = 'tz-note';
+      note.dataset.for = id;
+      note.style.marginLeft = '6px';
+      el.insertAdjacentElement('afterend', note);
+    }
+    note.textContent = text;
+    note.style.color = known ? '' : '#c0392b';
+    note.title = known ? 'The server\'s local time zone' : 'The server\'s time zone could not be read; times run in UTC';
+  });
+}
+
 async function loadSettings() {
   loadLicense();   // license card lives on this page
 
@@ -6066,6 +6088,7 @@ async function loadSettings() {
   set('set-rootkit-schedule', d.rootkit_schedule || 'weekly');
   set('set-rootkit-time',     d.rootkit_time     || '05:00');
   set('set-rootkit-day',      d.rootkit_day      || '0');
+  showTimeZone(d);
   loadQuarantineInfo();
 
   // Real-time monitor resource profile

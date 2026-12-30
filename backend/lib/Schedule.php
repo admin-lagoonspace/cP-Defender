@@ -5,9 +5,94 @@
  * Pulled out of scheduler.php so it can be tested. It had never been: the
  * logic lived inside a script that runs its tasks on include, so the only way
  * to exercise it was to let it fire real scans.
+ *
+ * SERV-265: every HH:MM is the SERVER's local time. It used to be read in
+ * PHP's default zone, which is UTC unless php.ini says otherwise: on a server
+ * in America/Toronto, scan_time 05:00 fired at 00:00 local. The zone is the
+ * system's (/etc/localtime, /etc/timezone, then timedatectl), never PHP's
+ * default; when none can be found it is UTC and zoneInfo() says so, so the
+ * panel can show "time zone unknown, using UTC" instead of guessing silently.
+ * No migration, by decision (Shakaal #22, coordinator 30 Dec): operators
+ * typed these times meaning local time, so reading them as local IS the fix.
+ * A value set to work around the bug (prod's 10:00 for 05:00 EST) is reset
+ * by hand at install.
  */
 class Schedule
 {
+    /** Test seams: a zone name to use, and the root to read /etc from. */
+    public static $zone = null;
+    public static $etc = '/etc';
+    /** @var array|null ['name' => string, 'known' => bool, 'source' => string] */
+    private static $info = null;
+
+    /** The system time zone: name, whether it was found, and where from. Cached per process. */
+    public static function zoneInfo(): array
+    {
+        if (self::$info !== null) { return self::$info; }
+        $found = function (string $name, string $src): ?array {
+            $name = trim($name);
+            if ($name === '' || !in_array($name, timezone_identifiers_list(DateTimeZone::ALL_WITH_BC), true)) { return null; }
+            return ['name' => $name, 'known' => true, 'source' => $src];
+        };
+        if (self::$zone !== null) {
+            return self::$info = ($found((string) self::$zone, 'setting') ?? ['name' => 'UTC', 'known' => false, 'source' => 'none']);
+        }
+        $lt = self::$etc . '/localtime';
+        $link = @readlink($lt);
+        if (is_string($link) && preg_match('#zoneinfo/(?:posix/|right/)?([A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+){0,2})$#', $link, $m)
+            && ($r = $found($m[1], '/etc/localtime'))) { return self::$info = $r; }
+        $tz = @file_get_contents(self::$etc . '/timezone', false, null, 0, 256);
+        if (is_string($tz) && ($r = $found($tz, '/etc/timezone'))) { return self::$info = $r; }
+        if (self::$etc === '/etc' && is_executable('/usr/bin/timedatectl')) {
+            $o = []; @exec('timeout 5 /usr/bin/timedatectl show -p Timezone --value 2>/dev/null', $o);
+            if (($r = $found((string) ($o[0] ?? ''), 'timedatectl'))) { return self::$info = $r; }
+        }
+        return self::$info = ['name' => 'UTC', 'known' => false, 'source' => 'none'];
+    }
+
+    /** Forget the cached zone (tests). */
+    public static function reset(): void { self::$info = null; }
+
+    public static function tz(): DateTimeZone { return new DateTimeZone(self::zoneInfo()['name']); }
+
+    /** "America/Toronto", or "UTC (time zone unknown)": for any time shown to the operator. */
+    public static function zoneLabel(): string
+    {
+        $z = self::zoneInfo();
+        return $z['known'] ? $z['name'] : 'UTC (time zone unknown)';
+    }
+
+    /** The local calendar fields of $ts: 'Y', 'n', 'j', 'G', 'w'. */
+    public static function local(int $ts, string $fmt): int
+    {
+        return (int) (new DateTime('@' . $ts))->setTimezone(self::tz())->format($fmt);
+    }
+
+    /**
+     * The instant of HH:MM local on the local day $dayOffset days after $now's.
+     * DST: a time that does not exist that day (02:30 on spring-forward) is the
+     * first valid minute after the gap (03:00); a time that occurs twice
+     * (01:30 on fall-back) is its first occurrence. One instant per day, so a
+     * task runs once either way.
+     */
+    public static function at(string $hhmm, int $now, int $dayOffset = 0): int
+    {
+        [$h, $m] = array_pad(explode(':', $hhmm, 2), 2, '0');
+        $h = max(0, min(23, (int) $h)); $m = max(0, min(59, (int) $m));
+        $tz = self::tz();
+        $day = (new DateTime('@' . $now))->setTimezone($tz);
+        if ($dayOffset) { $day->modify(($dayOffset > 0 ? '+' : '') . $dayOffset . ' days'); }
+        $d = new DateTime($day->format('Y-m-d') . sprintf(' %02d:%02d:00', $h, $m), $tz);
+        if ((int) $d->format('G') !== $h || (int) $d->format('i') !== $m) {
+            // In a spring-forward gap: PHP moved it past the gap by the gap's
+            // length. The first valid minute is the transition itself.
+            $start = (new DateTime($day->format('Y-m-d') . ' 00:00:00', $tz))->getTimestamp();
+            foreach ($tz->getTransitions($start, $start + 2 * 86400) as $t) {
+                if ($t['ts'] > $start && $t['ts'] <= $d->getTimestamp()) { return (int) $t['ts']; }
+            }
+        }
+        return $d->getTimestamp();
+    }
     /**
      * Is a task due?
      *
@@ -69,7 +154,7 @@ class Schedule
                 return self::pastTimeOfDay($atTime, $now, $last);
 
             case 'weekly':
-                if ((int) date('w', $now) !== $onDay) { return false; }
+                if (self::local($now, 'w') !== $onDay) { return false; }
                 return self::pastTimeOfDay($atTime, $now, $last);
         }
         return false;
@@ -87,9 +172,8 @@ class Schedule
         if (self::isDue($schedule, $last, $now, $atTime, $onDay)) { return $now; }
         if ($schedule === 'every')  { return $last + 60; }
         if ($schedule === 'hourly') { return $last + 3600 - 300; }
-        [$h, $m] = array_pad(explode(':', $atTime, 2), 2, '0');
         for ($d = 0; $d <= 8; $d++) {
-            $t = mktime((int) $h, (int) $m, 0, (int) date('n', $now), (int) date('j', $now) + $d, (int) date('Y', $now));
+            $t = self::at($atTime, $now, $d);
             if ($t > $now && self::isDue($schedule, $last, $t, $atTime, $onDay)) { return $t; }
         }
         return null;
@@ -98,9 +182,7 @@ class Schedule
     /** True once today has passed the configured time and we have not run since. */
     public static function pastTimeOfDay(string $hhmm, int $now, int $last): bool
     {
-        [$h, $m] = array_pad(explode(':', $hhmm, 2), 2, '0');
-        $target  = mktime((int) $h, (int) $m, 0,
-                          (int) date('n', $now), (int) date('j', $now), (int) date('Y', $now));
+        $target = self::at($hhmm, $now);
         if ($now < $target) { return false; }
         return $last < $target;
     }

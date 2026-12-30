@@ -1174,7 +1174,7 @@ $tasks = [
         'day'      => 0,
         'run'      => function () {
             $on = PhpExecHardening::enabled();
-            if ($on && (int) date('G') < 5 && (int) setting('harden_php_last_run', '0') > 0) { return; }
+            if ($on && Schedule::local(time(), 'G') < 5 && (int) setting('harden_php_last_run', '0') > 0) { return; }
             $r = PhpExecHardening::apply();
             if (!in_array($r['state'], ['off', 'waiting'], true)) { slog('  ' . $r['message']); }
         },
