@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/BoundedRun.php';
 /**
  * When a scheduled task is due.
  *
@@ -44,7 +45,9 @@ class Schedule
         $tz = @file_get_contents(self::$etc . '/timezone', false, null, 0, 256);
         if (is_string($tz) && ($r = $found($tz, '/etc/timezone'))) { return self::$info = $r; }
         if (self::$etc === '/etc' && is_executable('/usr/bin/timedatectl')) {
-            $o = []; @exec('timeout 5 /usr/bin/timedatectl show -p Timezone --value 2>/dev/null', $o);
+            // Through BoundedRun like every command (SERV-243): 5 s, killed after.
+            $t = BoundedRun::argv(['/usr/bin/timedatectl', 'show', '-p', 'Timezone', '--value'], 5);
+            $o = $t['rc'] === 0 ? BoundedRun::lines($t['out']) : [];
             if (($r = $found((string) ($o[0] ?? ''), 'timedatectl'))) { return self::$info = $r; }
         }
         return self::$info = ['name' => 'UTC', 'known' => false, 'source' => 'none'];

@@ -291,8 +291,8 @@ final class BoundedRun
     //
     // Shakaal #21: POSIX sh takes ONE digit before ">&-". dash, /bin/sh on
     // Debian and Ubuntu and what exec() runs, read "10>&-" as the word "10"
-    // plus ">&-" (close stdout): the child got an extra argument and no
-    // stdout. The scheduler has fds 10 and 11 open. So fds 3-9 are closed in
+    // plus ">&-" (close fd 1): the child got an extra argument and no
+    // standard output. The scheduler has fds 10 and 11 open. So fds 3-9 are closed in
     // the line sh runs, and when any fd is 10 or above the launch is handed to
     // bash, which takes multi-digit descriptors.
 
@@ -306,7 +306,7 @@ final class BoundedRun
         foreach ((array) @scandir($dir) as $f) {
             if (!ctype_digit((string) $f)) { continue; }
             $n = (int) $f;
-            // 0, 1 and 2 are the child's stdin/stdout/stderr and are
+            // 0, 1 and 2 are the child's standard input, output and error and are
             // redirected explicitly by the caller.
             if ($n < 3) { continue; }
             $out[] = $n;

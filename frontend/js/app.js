@@ -6040,7 +6040,7 @@ function showTimeZone(d) {
       el.insertAdjacentElement('afterend', note);
     }
     note.textContent = text;
-    note.style.color = known ? '' : '#c0392b';
+    note.style.color = known ? '' : 'var(--bad)';
     note.title = known ? 'The server\'s local time zone' : 'The server\'s time zone could not be read; times run in UTC';
   });
 }

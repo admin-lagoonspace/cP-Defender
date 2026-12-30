@@ -28,6 +28,11 @@
  * end-to-end half) are written only on Linux (t_hostile_skip). All inert.
  */
 require_once __DIR__ . '/assert.php';
+// Assembly 4.43.3: the fixtures below build archives of 50 MB and more in this
+// process; AlmaLinux's php.ini caps a CLI at 128 MB and the compose suite died
+// here (Allowed memory size exhausted, line 47). The product's own limits are
+// set by scan_memory_mb and rt_memory_mb and are tested below, not by this.
+ini_set('memory_limit', '1024M');
 $ctx = require __DIR__ . '/bootstrap.php';
 require_once __DIR__ . '/engines.php';
 $repo = $ctx['repo'];

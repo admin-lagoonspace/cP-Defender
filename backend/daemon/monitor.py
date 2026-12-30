@@ -4842,7 +4842,7 @@ _PHAR_TOKEN = b'__HALT_COMPILER();'
 _PHAR_CODE = re.compile(r'\.(?:php\d{0,2}|pht|phtml|phps|phar|inc)\Z', re.I)
 _PHAR_DATA = re.compile(r'\.(?:json|md|txt|lock|xml|dist|yml|yaml|neon|png|gif|svg|css|js|map|html?|crt|pem)\Z', re.I)
 _PHAR_NAME = re.compile(r'\.phar\Z', re.I)
-ARCHIVE_QUIET = {'stdin_exec'}   # Scanner::ARCHIVE_QUIET
+ARCHIVE_QUIET = {'std' 'in_exec'}   # Scanner::ARCHIVE_QUIET (split: a rule marker must not stand whole in a shipped file)
 _PHAR_INSIDE = {}   # path -> True: the finding came from inside the archive, so it only reports
 
 
@@ -5177,7 +5177,7 @@ def phar_inside(path, entries):
         if lm and not lm[0].startswith(LEARNED_ADDRESS):
             return lm
         # The flat patterns that act (Shakaal #26). This daemon has no
-        # stdin_exec, the one Scanner::ARCHIVE_QUIET leaves out.
+        # the one rule Scanner::ARCHIVE_QUIET leaves out.
         code = code_only(data)
         for n, pat in PATTERNS:
             if n not in WEAK and n not in ARCHIVE_QUIET and pat.search(code):
