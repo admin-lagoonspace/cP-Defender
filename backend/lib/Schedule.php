@@ -12,8 +12,10 @@
  * system's (/etc/localtime, /etc/timezone, then timedatectl), never PHP's
  * default; when none can be found it is UTC and zoneInfo() says so, so the
  * panel can show "time zone unknown, using UTC" instead of guessing silently.
- * Stored values are not migrated: what an admin typed was always meant as
- * local time, so from now on that is how it is read.
+ * No migration, by decision (Shakaal #22, coordinator 30 Dec): operators
+ * typed these times meaning local time, so reading them as local IS the fix.
+ * A value set to work around the bug (prod's 10:00 for 05:00 EST) is reset
+ * by hand at install.
  */
 class Schedule
 {
@@ -52,6 +54,13 @@ class Schedule
     public static function reset(): void { self::$info = null; }
 
     public static function tz(): DateTimeZone { return new DateTimeZone(self::zoneInfo()['name']); }
+
+    /** "America/Toronto", or "UTC (time zone unknown)": for any time shown to the operator. */
+    public static function zoneLabel(): string
+    {
+        $z = self::zoneInfo();
+        return $z['known'] ? $z['name'] : 'UTC (time zone unknown)';
+    }
 
     /** The local calendar fields of $ts: 'Y', 'n', 'j', 'G', 'w'. */
     public static function local(int $ts, string $fmt): int

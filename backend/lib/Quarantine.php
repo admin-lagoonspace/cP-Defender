@@ -45,6 +45,7 @@ require_once __DIR__ . '/Scanner.php';
 require_once __DIR__ . '/LearnedSignatures.php';
 require_once __DIR__ . '/Prevent.php';
 require_once __DIR__ . '/GenuineQuarantine.php';
+require_once __DIR__ . '/Schedule.php';
 
 class Quarantine
 {
@@ -1575,9 +1576,12 @@ class Quarantine
         $s = (string) Database::setting('quarantine_clean_schedule', 'daily');
         $t = (string) Database::setting('quarantine_clean_time', '04:30');
         if ($s === 'daily' && preg_match('/^(\d{1,2}):(\d\d)$/', $t, $m)) {
-            $at = mktime((int) $m[1], (int) $m[2], 0);
-            if ($at <= time()) { $at = strtotime('+1 day', $at); }
-            return date('Y-m-d H:i', $at);
+            // SERV-265 #23: the scheduler's own clock (server local zone), so
+            // the panel's "next clean-up" is when the clean-up actually runs.
+            $now = time();
+            $at = Schedule::at($t, $now);
+            if ($at <= $now) { $at = Schedule::at($t, $now, 1); }
+            return (new DateTime('@' . $at))->setTimezone(Schedule::tz())->format('Y-m-d H:i') . ' ' . Schedule::zoneLabel();
         }
         if (in_array($s, ['off', 'disabled', ''], true)) { return 'switched off'; }
         return $s . ' at ' . $t;

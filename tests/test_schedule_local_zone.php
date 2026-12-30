@@ -100,3 +100,17 @@ t_eq(0, preg_match_all('/(?<![\w>:$])(?:date|mktime|strtotime|localtime|getdate)
      'Schedule itself never uses PHP\'s default zone');
 t_ok(strpos($sched, "isDue(\$name, \$t['schedule'], \$now, \$t['time'], \$t['day'])") !== false,
      'every task\'s time, *_time setting or fixed, reaches Schedule::isDue through the one loop');
+
+// ── #23 (Shakaal): the panel's "next clean-up" is when the clean-up runs ───
+require_once $repo . '/backend/lib/Quarantine.php';
+$zone('America/Toronto');
+Database::setSetting('quarantine_clean_schedule', 'daily');
+Database::setSetting('quarantine_clean_time', '04:30');
+$next = Quarantine::nextCleanup();
+t_ok((bool) preg_match('/^\d{4}-\d\d-\d\d 04:30 America\/Toronto$/', $next),
+     'next clean-up is 04:30 in the server\'s zone, and says which zone (' . $next . '); it was 04:30 in PHP\'s UTC');
+$zone('Not/AZone');
+t_ok(substr(Quarantine::nextCleanup(), -23) === 'UTC (time zone unknown)', 'with no zone, it says UTC and that the zone is unknown');
+t_ok(strpos(t_fn_body(t_code("$repo/backend/lib/Quarantine.php"), 'nextCleanup', 'php'), 'mktime') === false,
+     'nextCleanup no longer reads PHP\'s default zone');
+$zone('America/Toronto');

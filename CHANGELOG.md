@@ -14,7 +14,7 @@ release where the bump and the commits disagree.
 ## [Unreleased]
 
 ### Fixed
-- **Scheduled times ran in UTC, not the server's time (SERV-265).** Every time of day in the settings (scan, database sweep, rootkit check and the rest) was read in UTC: on a server in Toronto, a 05:00 scan ran at midnight. Times are now the server's own local time, the same all year, and the settings page shows the zone beside each time. On the day the clocks change, a time that is skipped runs at the first valid minute and a time that repeats runs once. **Check your scheduled times after updating:** they are now read as local time, which is what they were meant to be. If the server's zone cannot be read, times run in UTC and the settings page says so.
+- **Scheduled times ran in UTC, not the server's time (SERV-265).** Every time of day in the settings (scan, database sweep, rootkit check and the rest) was read in UTC: on a server in Toronto, a 05:00 scan ran at midnight. Times are now the server's own local time, the same all year, and the settings page shows the zone beside each time. On the day the clocks change, a time that is skipped runs at the first valid minute and a time that repeats runs once. **Check your scheduled times after updating:** saved times are not converted; they are now read as the server's local time, which is what they were meant to be. A time you moved to make up for the old behaviour should be moved back. If the server's zone cannot be read, times run in UTC and the settings page says so.
 
 _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
