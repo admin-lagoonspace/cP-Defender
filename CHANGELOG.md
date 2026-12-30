@@ -17,6 +17,19 @@ _Work lands here through the week. Gabbar turns this into a dated heading on
 Friday and bumps the version once for the whole batch. Do not add a version
 heading or touch VERSION mid-week._
 
+### Fixed
+- **A web shell named `.phar` was never scanned or watched (SERV-226).**
+  The scan and the live monitor opened a file as PHP only by its name, and
+  `.phar` was not one of the names, so a shell saved as `x.phar` was never
+  read while the same file as `x.php` was quarantined. A `.phar` is now read
+  as PHP by both. A real phar archive is opened byte by byte, never run: its
+  start-up code gets every rule, as a `.php` file does, and a match in the
+  code packed inside it is reported and left for you to decide. Genuine tools
+  such as composer.phar, wp-cli.phar and phpunit.phar stay silent. Archives
+  over 2,000 files, 20 MB of code or 10 seconds are listed as not fully
+  read, and one that will not open as an archive is checked as PHP text and
+  says so.
+
 ## [4.43.2] - 2026-12-29
 
 ### Fixed
