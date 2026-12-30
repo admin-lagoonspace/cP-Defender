@@ -107,6 +107,36 @@ allow() { check "[$mode] $1 passes, logged by none of our rules: $CODE $IDS" "[[
 fast()  { check "[$mode] $1 costs under 2 s of nginx CPU: $MS ms" "[[ \$MS -lt 2000 ]]"; }
 
 php /root/sg/docker/elementor-saves.php /tmp/els
+# SERV-223/249/263/272: the shipped exceptions on ModSecurity 3 (parity with
+# Apache; docker/waf-genuine-requests.sh has the full set there).
+php -r '
+  $w=function($n,$s){file_put_contents("/tmp/g_$n",$s);};
+  $notes="<p>Website setup &amp; copy editing; <a href=\"https://example.org/b?id=7\" target=\"_blank\">brief</a>.</p><p>Net 30 - start date Monday.</p><p><img src=\"https://example.org/l.png\" alt=\"l\"></p><p>Q: can you <set> up email? Our <form> is blank.</p>";
+  $lw2=["fingerprint"=>["id"=>"Xy12","name"=>"app.filament.resources.invoice-resource.pages.create-invoice","locale"=>"en","path"=>"admin/invoices/create","method"=>"GET","v"=>"acj"],
+        "serverMemo"=>["children"=>[],"errors"=>[],"htmlHash"=>"3f9a","data"=>["data"=>["number"=>"INV-0142","notes"=>$notes]],"dataMeta"=>[],"checksum"=>"9c1e"],
+        "updates"=>[["type"=>"syncInput","payload"=>["id"=>"k3j","name"=>"data.notes","value"=>$notes]]]];
+  $w("lw2",json_encode($lw2));
+  $snap=json_encode(["data"=>["data"=>[["notes"=>$notes],["s"=>"arr"]]],"memo"=>["id"=>"Xy12","name"=>"create-invoice"],"checksum"=>"9c1e"]);
+  $w("lw3",json_encode(["_token"=>"Zk3x9QmN","components"=>[["snapshot"=>$snap,"updates"=>["data.notes"=>$notes],"calls"=>[]]]]));
+  $w("lw3x",json_encode(["_token"=>"Zk3x9QmN","components"=>[["snapshot"=>$snap,"updates"=>["data.notes"=>"<script>alert(document.cookie)</script>"],"calls"=>[]]]]));
+  $w("cf7","_wpcf7=123&your-email=dana%40example.org&your-message=".rawurlencode("Q: can you <set> up email for us? Our <form> on /contact is blank."));
+  $w("cf7x","_wpcf7=123&your-message=".rawurlencode("1\x27 UNION SELECT user_login,user_pass FROM wp_users-- -"));
+  $w("el",json_encode(["items"=>["g-1"=>["id"=>"g-1","variants"=>[["props"=>["color"=>["\$\$type"=>"color","value"=>"#fff"]]]]]],"order"=>["g-1"],"changes"=>["added"=>[],"deleted"=>[],"modified"=>["g-1"]]]));
+  $w("empty","");'
+LWH=(-H 'X-Livewire: true' -H "$CK")
+genuine_set() {
+  send /livewire/message/app.filament.resources.invoice-resource.pages.create-invoice /tmp/g_lw2 "$J" "${LWH[@]}"; allow "Livewire 2 invoice form"
+  send /livewire/update /tmp/g_lw3 "$J" "${LWH[@]}"; allow "Livewire 3 invoice form"
+  send /livewire/update /tmp/g_lw3x "$J" "${LWH[@]}"; deny "Livewire 3 with <script> in a field"
+  send '/livewire/update?q=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E' /tmp/g_lw3 "$J" "${LWH[@]}"; deny "Livewire 3 with an XSS query string"
+  send /save.php /tmp/g_lw2 "$J" "${LWH[@]}"; deny "the Livewire body on another path"
+  send /wp-json/contact-form-7/v1/contact-forms/12/feedback /tmp/g_cf7 "$F"; allow "a CF7 message that 941160 scores elsewhere"
+  send /save.php /tmp/g_cf7 "$F"; deny "the same message on another path"
+  send /wp-json/contact-form-7/v1/contact-forms/12/feedback /tmp/g_cf7x "$F"; deny "SQL injection to CF7"
+  send '/wp-json/elementor/v1/global-classes?context=preview' /tmp/g_el "$J" -X PUT -H "$CK"; allow "Elementor global classes PUT"
+  send /blog/ /tmp/g_empty "$F" -X PURGE; allow "PURGE from the server itself"
+  send /blog/ /tmp/g_empty "$F" -X PURGE -H 'X-Forwarded-For: 203.0.113.9'; deny "PURGE through the proxy for an outside client"
+}
 for mode in detectiononly on; do
   sgphp 'WAFInstaller::setMode($argv[1]);' "$mode" >/dev/null 2>&1 || true
   systemctl restart nginx; sleep 2
@@ -127,6 +157,7 @@ for mode in detectiononly on; do
   for f in /tmp/els/*; do for u in /wp-admin/admin-ajax.php '/wp-admin/admin-ajax.php?lang=en'; do send "$u" "$f" "$F; charset=UTF-8" -H "$CK"; allow "${f##*/} to $u"; done; done
   for u in /about-us/ /contact/ /checkout/; do send $u /tmp/b_form "$F"; allow "a form post to $u"; done
   send /wp-admin/nav-menus.php /tmp/b_menu "$F"; allow "a 900-item menu"
+  genuine_set
   # Uploads: whole, however large; malformed or too much text is not.
   for n in 5 100; do
     head -c $((n * 1048576)) /dev/zero | tr '\0' 'b' > /tmp/up.bin; c0=$(ticks); logs_clear

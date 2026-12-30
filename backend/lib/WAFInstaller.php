@@ -12,6 +12,7 @@ require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/WAFExclusions.php';
 require_once __DIR__ . '/WAFScanBlock.php';
 require_once __DIR__ . '/VisitorBlock.php';
+require_once __DIR__ . '/WAFAppExceptions.php';
 // SERV-248: setMode() refreshes the stored health check (WAFHealth requires this file back; neither extends the other, so the cycle is safe).
 require_once __DIR__ . '/WAFHealth.php';
 
@@ -202,6 +203,9 @@ class WAFInstaller
             'include_present'       => $inc !== null && is_file($inc),
             'validator'             => self::server() === 'nginx' ? self::nginxBinary() : self::validatorBinary(),
             'inspection'            => self::inspectionLimits(),
+            // SERV-249/252/263: hand copies of the shipped exceptions in
+            // modsec2.user.conf, reported and never edited.
+            'hand_exception_notes'  => WAFAppExceptions::handCopyNotes(),
         ];
     }
 
@@ -1137,6 +1141,11 @@ class WAFInstaller
         }
 
         $scan = WAFScanBlock::render();
+        // SERV-223/249/252/263: the shipped exceptions. The PURGE one needs this
+        // server's addresses, read now, so install, update and every mode
+        // change pick up an address added since.
+        try { $own = WAFScanBlock::serverAddresses(); } catch (Throwable $e) { $own = []; }
+        $appExc = WAFAppExceptions::render($own);
         try { $visitor = VisitorBlock::render(); } catch (Throwable $e) {
             $visitor = "    # Visitor blocks (30170-30172): not written: " . str_replace("\n", ' ', $e->getMessage()) . "\n";
         }
@@ -1511,7 +1520,7 @@ CONF;
         "id:30114,phase:2,deny,status:403,log,auditlog,t:none,chain,msg:'ServerScrub: PHP code in a large request body'"
         SecRule ARGS|ARGS_NAMES "@rx (?i)<\?(?:php\b|=)" "t:none,t:utf8toUnicode,t:urlDecodeUni,t:removeNulls{$den}"
 
-    # -- end of ServerScrub's own rules --
+{$appExc}    # -- end of ServerScrub's own rules --
 {$visitor}
 {$scan}
 {$rules}{$excl}

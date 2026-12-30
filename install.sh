@@ -1010,6 +1010,26 @@ if [[ -n "$_SG_HAND" ]]; then
   done <<< "$_SG_HAND"
 fi
 
+# Hand-written copies of the WAF exceptions ServerScrub now ships (SERV-223/
+# 249/252/263; WAFAppExceptions, ids 30180-30186): rules 9913010-9913012 in
+# cPanel's modsec2.user.conf. Reported, never edited: it is the operator's file,
+# and the copies do no harm beside ours. The panel's WAF card says the same.
+_SG_USERCONF=/etc/apache2/conf.d/modsec/modsec2.user.conf
+if [[ -f "$_SG_USERCONF" ]]; then
+  if [[ ! -r "$_SG_USERCONF" ]]; then
+    warn "Could not read ${_SG_USERCONF}: cannot tell whether hand copies of ServerScrub's WAF exceptions are in it."
+  else
+    for _id in 9913010 9913011 9913012; do
+      if grep -Eq "^[^#]*\bid[[:space:]]*:[[:space:]]*${_id}\b" "$_SG_USERCONF" 2>/dev/null; then
+        warn "Rule ${_id} in ${_SG_USERCONF} is superseded by ServerScrub's shipped WAF exceptions; it is no longer needed. Remove it when convenient, then: apachectl -t && apachectl graceful"
+      fi
+    done
+    if grep -Eqi '^[^#]*livewire/' "$_SG_USERCONF" 2>/dev/null; then
+      warn "A Livewire rule in ${_SG_USERCONF} is superseded by ServerScrub's shipped WAF exception (30187); it is no longer needed. Remove it when convenient, then: apachectl -t && apachectl graceful"
+    fi
+  fi
+fi
+
 # ═══ INSTALL-ONLY SECTIONS (skipped in --register-only mode) ═══════════════════
 if ! $REGISTER_ONLY; then
 
