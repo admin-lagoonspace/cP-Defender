@@ -75,6 +75,35 @@ heading or touch VERSION mid-week._
   after a change made outside the panel), or when an unanswered self-test is
   more than 30 seconds old, so a page reload shows the WAF as it is. A
   self-test that still gets no answer is reported as not known, never as a pass.
+- **WAF Blocking mode no longer refuses these genuine requests (SERV-223,
+  SERV-249, SERV-252, SERV-263, SERV-272).** On the first day of Blocking the OWASP
+  rules refused a cache plugin clearing its own site's cache from the server
+  itself (every 15 minutes), ServerScrub's own licence check, and real
+  Contact Form 7 messages. A week of Watching mode had also shown Elementor's
+  global classes save and WHMCS support tickets on the refusal list. Any
+  server switched to Blocking would have refused the same. ServerScrub now
+  ships a narrow exception for each one. Each names one method, one path, the
+  OWASP rules that caused the refusal and, where it can, the one field. It
+  never touches the final verdict rules. SQL injection, PHP code and
+  `<script>` sent to those same paths are still refused, as is the cache
+  request from any other address. The exceptions cover:
+  - cache clearing (PURGE), only from the server's own addresses, which are
+    looked up again on every install, update and mode change;
+  - the licence check;
+  - the Contact Form 7 submit endpoint;
+  - Elementor's global classes;
+  - the message field of WHMCS new-ticket and reply pages.
+  - Laravel Livewire component updates, as Filament admin panels send them
+    (SERV-272). On a live billing app, one person creating an invoice was
+    refused 11 times in 11 minutes. Only the four rules that caused it stand
+    aside, and only for Livewire's own requests. Anything in the address
+    line is still checked by all of them.
+
+  Earlier hand-written copies of these rules in cPanel's `modsec2.user.conf`
+  are now reported as no longer needed: in the install and update output, and
+  on the WAF card. The file itself is never changed. WPForms, Gravity Forms
+  and Elementor Pro forms, the WHMCS knowledgebase and client-area pages, and
+  ordinary admin-ajax requests were tested and passed without any exception.
 
 ## [4.43.2] - 2026-12-29
 

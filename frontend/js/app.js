@@ -9244,6 +9244,19 @@ async function loadWafEngine() {
     }
     v.textContent = d.inspection.text;
   }
+  // SERV-249/252/263: hand copies of the shipped exceptions, left for the
+  // operator to remove. textContent only: the notes carry a file path.
+  if (meta) {
+    let hn = document.getElementById('waf-hand-notes');
+    const notes = Array.isArray(d.hand_exception_notes) ? d.hand_exception_notes : [];
+    if (!hn && notes.length) {
+      hn = document.createElement('div');
+      hn.id = 'waf-hand-notes';
+      hn.style.cssText = 'color:var(--txt3);font-size:12px;margin-top:6px';
+      meta.insertAdjacentElement('afterend', hn);
+    }
+    if (hn) { hn.textContent = notes.join(' '); hn.classList.toggle('hidden', !notes.length); }
+  }
 
   // Offer install only when it can actually succeed — a button that always
   // fails is worse than no button.
