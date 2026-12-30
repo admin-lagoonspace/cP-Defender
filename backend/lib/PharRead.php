@@ -151,23 +151,34 @@ class PharRead
 
     /**
      * bzip2 has no incremental API in PHP but bzread(), which unpacks only
-     * what is asked for. It needs a real file descriptor, so the compressed
-     * bytes (no more than the file itself) go to an anonymous tmpfile(),
-     * removed on close.
+     * what is asked for. It needs a real file descriptor opened read-only, so
+     * the compressed bytes go through an anonymous tmpfile().
+     *
+     * Shakaal #29: that copy must not outlive the process. A kill -9 (a
+     * timeout, the OOM killer) skips every finally and close, so the name is
+     * unlinked BEFORE a byte is written: bzopen() and the tmpfile hold open
+     * descriptors to a file no directory lists, which the kernel frees with
+     * the process however it ends. The copy is capped at MAX_BYTES too.
+     * (Windows cannot unlink an open file; there the copy goes on close.)
      *
      * @return string|null|false
      */
     private static function bunzip(string $data, int $cap)
     {
         if (!function_exists('bzopen')) { return false; }
+        if (strlen($data) > self::MAX_BYTES) { return null; }   // the copy is bounded like the output
         $t = @tmpfile();
         if ($t === false) { return false; }
         $out = '';
+        $bz = false;
         try {
-            if (@fwrite($t, $data) !== strlen($data) || !@fflush($t)) { return false; }
+            $path = (string) (stream_get_meta_data($t)['uri'] ?? '');
             // bzopen() refuses the r+ stream itself; its path opens read-only.
-            $bz = @bzopen((string) (stream_get_meta_data($t)['uri'] ?? ''), 'r');
+            // Opened while still empty: bzopen() reads nothing until bzread().
+            $bz = $path === '' ? false : @bzopen($path, 'r');
             if ($bz === false) { return false; }
+            if (DIRECTORY_SEPARATOR === '/') { @unlink($path); }
+            if (@fwrite($t, $data) !== strlen($data) || !@fflush($t)) { return false; }
             while (true) {
                 $part = @bzread($bz, 65536);
                 if ($part === false || @bzerrno($bz) !== 0) { $out = false; break; }
@@ -175,9 +186,9 @@ class PharRead
                 $out .= $part;
                 if (strlen($out) > $cap) { $out = null; break; }
             }
-            @bzclose($bz);
             return $out === '' ? false : $out;
         } finally {
+            if ($bz !== false) { @bzclose($bz); }
             @fclose($t);
         }
     }

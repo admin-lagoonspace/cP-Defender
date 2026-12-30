@@ -184,6 +184,40 @@ if ($bz) {
     $r = PharRead::read(t226_phar_raw($benign, [['src/main.php', bzcompress("<?php echo 1;\n"), 14, 0x2000]]));
     t_eq([['src/main.php', "<?php echo 1;\n"]], $r['entries'], 'a bz2-packed entry unpacks to its bytes');
 }
+// Shakaal #29: bz2 goes through a tmpfile() copy, which a kill -9 mid-read
+// (a timeout, the OOM killer) used to leave in /tmp for good, at any size.
+if ($bz) {
+    t_eq(null, PharRead::unpack(str_repeat('x', PharRead::MAX_BYTES + 1), 'bz2', PharRead::MAX_BYTES),
+         'a bz2 input over 20 MB is "too large" before any copy is made');
+}
+if ($bz && PHP_OS_FAMILY === 'Linux' && is_dir('/proc/self/fd')) {
+    $tmpd = $ctx['sandbox'] . '/bz29';
+    @mkdir($tmpd, 0700, true);
+    // 12 MB that does not compress: bzread() takes a second or two, and the
+    // child is killed while it is in it, with the copy open.
+    $kid = $ctx['sandbox'] . '/bz29.php';
+    file_put_contents($kid, '<?php require ' . var_export($pr, true) . '; $d = bzcompress(random_bytes(12 << 20), 1);'
+        . ' fwrite(STDOUT, "GO\n"); PharRead::unpack($d, "bz2", PharRead::MAX_BYTES); fwrite(STDOUT, "DONE\n");');
+    $pp = proc_open([PHP_BINARY, '-d', 'sys_temp_dir=' . $tmpd, '-d', 'memory_limit=512M', $kid], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    $pid = (int) proc_get_status($pp)['pid'];
+    $seen = null;
+    $until = microtime(true) + 60;
+    while ($seen === null && microtime(true) < $until && proc_get_status($pp)['running']) {
+        foreach (glob("/proc/$pid/fd/*") ?: [] as $fd) {
+            $l = (string) @readlink($fd);
+            if (strpos($l, $tmpd . '/') === 0) { $seen = $l; break; }
+        }
+        if ($seen === null) { usleep(2000); }
+    }
+    if ($seen !== null) { function_exists('posix_kill') ? posix_kill($pid, 9) : exec('kill -9 ' . $pid); }
+    while (proc_get_status($pp)['running']) { usleep(10000); }
+    $said = stream_get_contents($pipes[1]);
+    proc_close($pp);
+    t_ok($seen !== null, 'the child was caught holding its bz2 copy, and killed with -9 there' . ($seen ? '' : ': ' . trim($said)));
+    t_contains((string) $seen, '(deleted)', 'while it read, the copy already had no name in the temp dir');
+    t_eq([], array_values(array_diff(scandir($tmpd) ?: [], ['.', '..'])), 'after kill -9 mid-read, nothing is left in the temp dir');
+    t_ok(strpos($said, 'DONE') === false, 'and the kill really came mid-read, not after');
+}
 t_eq('broken', PharRead::read("BZh9" . str_repeat('x', 40))['kind'], 'bz2 magic with no bz2 behind it is a broken archive, judged as text');
 
 // 3. The verdicts, in memory: the stub as a .php, the inside reported.

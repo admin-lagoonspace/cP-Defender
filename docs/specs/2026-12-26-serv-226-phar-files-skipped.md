@@ -124,3 +124,12 @@ Not done: PHP 7.4 run, Docker tiers, Elementor+Pro and plugin gates (W2).
 Shakaal, look hardest at: whether 2048 MB is too low for a normal prod
 scan (the CLI ran at -1 until now; the fatal handler records any stop), and
 whether the tmpfile used for bz2 is acceptable on prod `/tmp`.
+
+## Hand-off 3 (Wasooli, 2026-12-30): Shakaal #29
+
+The bz2 tmpfile copy is now bzopen()ed while empty, its name unlinked, then
+written: after a kill -9 nothing is left in the temp dir. Input over 20 MB is
+"too large" before any copy is made. On Windows (dev only) an open file cannot
+be unlinked; the copy is removed on close there. Test (Linux): a child is
+killed with -9 while its fd shows the copy "(deleted)"; the temp dir is empty.
+testlinux: 118 PASS, 0 FAIL; the 87f003bf reader fails 3 (copy left behind).
