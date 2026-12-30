@@ -66,6 +66,15 @@ heading or touch VERSION mid-week._
   exhaust the server's memory; gzip and bzip2 archives are both opened. The
   scan and the live monitor now also run under a memory ceiling (settings
   `scan_memory_mb`, default 2048, and `rt_memory_mb`, default 1024).
+- **The WAF banner could stay wrong for an hour after a switch to Blocking (SERV-262).**
+  On cPanel the switch restarts Apache, and the health check that followed
+  sometimes ran before Apache was back. It stored "the self-test could not be
+  sent" and the amber banner said so until the hourly check. The check now
+  waits for Apache, at most 10 seconds. The WAF page also re-checks when the
+  stored result is for a different mode than the one in force (for example
+  after a change made outside the panel), or when an unanswered self-test is
+  more than 30 seconds old, so a page reload shows the WAF as it is. A
+  self-test that still gets no answer is reported as not known, never as a pass.
 
 ## [4.43.2] - 2026-12-29
 

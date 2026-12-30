@@ -32,8 +32,26 @@ class WAFHealth
     private static $probe = null;
     public static function setProbe(?callable $p): void { self::$probe = $p; }
 
+    /**
+     * SERV-262: after a full httpd restart (cPanel's restartsrv_httpd is a
+     * systemctl restart) the re-check sent its self-test before Apache
+     * answered, stored "self-test could not be sent", and the amber banner
+     * said so until the hourly check. Now an unanswered self-test is retried
+     * once a second for at most this many seconds in total.
+     */
+    public const SELF_TEST_WAIT = 10;
+    /** A stored "could not be sent" older than this is re-checked when the panel reads it. */
+    public const UNKNOWN_RECHECK_AFTER = 30;
+    /** @var callable|null tests: (int $seconds): void */
+    private static $sleeper = null;
+    /** @var callable|null tests: (): float, seconds */
+    private static $clock = null;
+    public static function setSleeper(?callable $s): void { self::$sleeper = $s; }
+    public static function setClock(?callable $c): void { self::$clock = $c; }
+    private static function now(): float { return self::$clock !== null ? (float) (self::$clock)() : microtime(true); }
+
     /** @return array{ok:bool,mode:string,self_test:string,problems:array<int,array{code:string,severity:string,text:string}>,checked_at:int} */
-    public static function check(): array
+    public static function check(int $waitFor = 0): array
     {
         $p = [];
         $add = function (string $code, string $sev, string $text) use (&$p) { $p[] = ['code' => $code, 'severity' => $sev, 'text' => $text]; };
@@ -125,7 +143,7 @@ class WAFHealth
 
         $self = 'not_run';
         if ($mode !== 'unknown') {
-            $code = self::send();
+            $code = self::sendWaiting($waitFor);
             if ($code === 403 || $code === 406) {
                 $self = 'blocked';
             } elseif ($code === null) {
@@ -142,13 +160,30 @@ class WAFHealth
         return ['ok' => $ok && !$p, 'mode' => $mode, 'self_test' => $self, 'problems' => $p, 'checked_at' => time()];
     }
 
+    /**
+     * The self-test, retried while nothing answers, for at most $waitFor
+     * seconds in all (SERV-262). Only "not sent" is retried: an answer, any
+     * answer, is the result.
+     */
+    private static function sendWaiting(int $waitFor): ?int
+    {
+        $waitFor = max(0, min($waitFor, self::SELF_TEST_WAIT));
+        $deadline = self::now() + $waitFor;
+        while (true) {
+            $left = $deadline - self::now();
+            $code = self::send($waitFor === 0 ? 5 : (int) max(1, min(5, ceil($left))));
+            if ($code !== null || self::now() + 1 > $deadline) { return $code; }
+            if (self::$sleeper !== null) { (self::$sleeper)(1); } else { sleep(1); }
+        }
+    }
+
     /** The self-test, to this server's own Apache on 127.0.0.1. */
-    private static function send(): ?int
+    private static function send(int $timeout = 5): ?int
     {
         $host = (string) (gethostname() ?: 'localhost');
         $url  = 'http://127.0.0.1' . self::SELF_TEST_PATH;
         if (self::$probe !== null) { return (self::$probe)($url, $host); }
-        $ctx = stream_context_create(['http' => ['method' => 'GET', 'timeout' => 5, 'ignore_errors' => true,
+        $ctx = stream_context_create(['http' => ['method' => 'GET', 'timeout' => $timeout, 'ignore_errors' => true,
                                                   'header' => "Host: $host\r\nUser-Agent: ServerScrub-WAF-self-test\r\nConnection: close\r\n"]]);
         $h = @fopen($url, 'rb', false, $ctx);
         if ($h === false) { return null; }
@@ -167,10 +202,10 @@ class WAFHealth
      * A check that throws is stored as a problem, never left as the old
      * answer: a stale "fine" or a stale "only watching" is the defect.
      */
-    public static function refresh(): array
+    public static function refresh(int $waitFor = self::SELF_TEST_WAIT): array
     {
         try {
-            $h = self::check();
+            $h = self::check($waitFor);
         } catch (Throwable $e) {
             $h = ['ok' => false, 'mode' => 'unknown', 'self_test' => 'not_run', 'checked_at' => time(),
                   'problems' => [['code' => 'check_failed', 'severity' => 'warning',
@@ -178,6 +213,27 @@ class WAFHealth
         }
         Database::setSetting('waf_health', (string) json_encode($h));
         return $h;
+    }
+
+    /**
+     * What the panel shows (SERV-262): the stored check, unless it no longer
+     * describes the engine. A stored mode that differs from the config Apache
+     * loads (changed by any path, not only Apply Mode), or a stored "self-test
+     * could not be sent" older than UNKNOWN_RECHECK_AFTER, is checked again
+     * now, without waiting for Apache, and stored. Null until a check ran.
+     */
+    public static function current(): ?array
+    {
+        $h = json_decode((string) Database::setting('waf_health', 'null'), true);
+        if (!is_array($h)) { return null; }
+        $old = time() - (int) ($h['checked_at'] ?? 0) >= self::UNKNOWN_RECHECK_AFTER;
+        // A check that threw is stored with mode 'unknown'; it is retried on
+        // the same 30 s rule, not on every page load.
+        $threw = in_array('check_failed', array_column((array) ($h['problems'] ?? []), 'code'), true);
+        $stale = $threw ? $old
+               : ((string) ($h['mode'] ?? '') !== WAFInstaller::currentMode()
+                  || (($h['self_test'] ?? '') === 'unknown' && $old));
+        return $stale ? self::refresh(0) : $h;
     }
 
     public static function summary(array $r): string

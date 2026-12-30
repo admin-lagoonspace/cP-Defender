@@ -41,8 +41,8 @@ class WAF {
             'events_today' => $this->countEventsToday(),
             // Written by the scheduler's wafcoverage task; null until it ran.
             'coverage_gaps' => json_decode((string) Database::setting('waf_coverage_gaps', 'null'), true),
-            // Written by the scheduler's wafhealth task (WAFHealth::check()); null until it ran.
-            'health'        => json_decode((string) Database::setting('waf_health', 'null'), true),
+            // The stored health check, re-run when it no longer matches the engine (SERV-262); null until it ran.
+            'health'        => WAFHealth::current(),
         ];
     }
 
@@ -1155,7 +1155,7 @@ class WAF {
         return [
             // The page's MODE tile read "Unknown" on every server without it.
             'mode'         => WAFInstaller::currentMode(),
-            'health'       => json_decode((string) Database::setting('waf_health', 'null'), true),
+            'health'       => WAFHealth::current(),
             'total_events' => (int) $total,
             'events_today' => (int) $today,
             'by_severity'  => $bySev,

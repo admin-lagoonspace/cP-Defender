@@ -479,3 +479,5 @@ major	unit	serv261_protection_standalone	SERV-261: standalone helper refused pro
 major	unit	scheduler_lock_children	SERV-260: the core check held the scheduler lock for 45 min, every tick skipped
 major	unit	schedule_local_zone	SERV-265: scan_time 05:00 fired at 00:00 local on a Toronto server; times were UTC
 major	unit	serv226_phar_scanned	SERV-226: x.phar web shell never read by scan or monitor while x.php was quarantined; archive inside reports only
+major	unit	serv262_waf_restart_health	SERV-262: after a full httpd restart the re-check stored "self-test could not be sent"; banner stale until the hourly check
+major	docker	waf-restart-health	SERV-262: real Apache, full restart that takes 4 s: three switches to Blocking each show the refusal within 15 s, with a failing control
