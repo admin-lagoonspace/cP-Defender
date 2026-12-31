@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Is CSF alone enough? — ServerScrub</title>
+<meta name="description" content="CSF is a good firewall and cPanel still updates it. What it does not cover: malware in account files, attacks inside web requests, and most outgoing spam.">
+<link rel="canonical" href="https://www.serverscrub.com/is-csf-enough.html">
+<link rel="icon" href="/assets/img/favicon.svg?v=10314ba8" type="image/svg+xml">
+<link rel="icon" href="/assets/img/favicon.png?v=3f7d35d7" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/assets/img/icon-180.png?v=82c970e7">
+<link rel="stylesheet" href="/assets/css/site.css?v=ded81e01">
+<meta property="og:title" content="Is CSF alone enough? — ServerScrub">
+<meta property="og:description" content="CSF is a good firewall and cPanel still updates it. What it does not cover: malware in account files, attacks inside web requests, and most outgoing spam.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://www.serverscrub.com/is-csf-enough.html">
+</head>
+<body>
+
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="wrap bar">
+    <a class="brand" href="/"><img src="/assets/img/logo.svg?v=f397e2a1" alt="ServerScrub home" width="205" height="36"></a>
+    <nav aria-label="Main">
+      <a href="/features.html">Features</a>
+      <a href="/pricing.html">Pricing</a>
+      <a href="/install.html">Install</a>
+      <a href="/compare.html">Compare</a>
+      <a class="btn btn-signal" href="https://clientarea.lagoonspace.net/cart.php?a=add&amp;pid=29">Order now</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+<div class="page-head">
+  <div class="wrap">
+    <h1>Is CSF alone enough?</h1>
+    <p class="lede"><strong>Short answer:</strong> as a firewall, yes. For malware and web attacks, no. For
+       outgoing spam, only partly. Keep CSF and add something for those three.</p>
+  </div>
+</div>
+
+<section class="section">
+  <div class="wrap sheet">
+    <div class="sheet-head">
+      <h2>Is CSF still maintained?</h2>
+    </div>
+    <div class="rows">
+      <div class="row">
+        <ul>
+          <li>ConfigServer, its original developer, shut down on 31 August 2025.</li>
+          <li>On cPanel servers, cPanel now maintains its own version, <code>cpanel-csf</code>.</li>
+          <li>It gets security and stability updates only. The latest when we checked was
+              16.37-1, dated 14 December 2026.</li>
+          <li>cPanel does not help with CSF configuration.</li>
+          <li>cPanel's package is for cPanel servers only.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap sheet">
+    <div class="sheet-head">
+      <h2>What CSF does well</h2>
+    </div>
+    <div class="rows">
+      <div class="row">
+        <ul>
+          <li>Controls which ports are open, and to whom.</li>
+          <li>Blocks and allows by address. Country and connection limits are there if you
+              set them.</li>
+          <li>Bans addresses that keep failing to log in, through its daemon, lfd.</li>
+          <li>Emails you about suspicious processes, changed system binaries, and
+              suspicious files in <code>/tmp</code> and <code>/dev/shm</code>.</li>
+          <li>One check: CSF ships in TESTING mode. Until you set <code>TESTING = "0"</code>, lfd does
+              not start and the firewall rules are cleared every few minutes.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap sheet">
+    <div class="sheet-head">
+      <h2>What it leaves open</h2>
+    </div>
+    <div class="rows">
+      <div class="row">
+        <h3>Malware in account files</h3>
+        <ul>
+          <li>A web shell uploaded through a weak plugin arrives over port 443, like any
+              other visit. CSF lets it in, correctly.</li>
+          <li>After that it is a file in <code>public_html</code>. CSF does not scan account files for
+              malware.</li>
+          <li>cxs, from the same developer, did that job. It can no longer be reinstalled
+              or moved to another server.</li>
+        </ul>
+      </div>
+      <div class="row">
+        <h3>Attacks inside web requests</h3>
+        <ul>
+          <li>SQL injection and path traversal travel inside requests on an open port.</li>
+          <li>Seeing them takes a web application firewall (WAF), such as ModSecurity.
+              cPanel offers it with the OWASP rules, but you have to install the rules.</li>
+          <li>CSF helps afterwards: lfd can ban an address that ModSecurity keeps refusing.</li>
+        </ul>
+      </div>
+      <div class="row">
+        <h3>Outgoing spam</h3>
+        <ul>
+          <li>CSF does part of this. By default lfd emails you when one address or one
+              local user sends more than 100 messages in an hour.</li>
+          <li>For mail sent with a stolen mailbox password, it counts by sending address.
+              Spread over many addresses, it can stay under the limit.</li>
+          <li>lfd can also block sign-ins to one mailbox from many addresses. That is off
+              by default.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap sheet">
+    <div class="sheet-head">
+      <h2 id="side-by-side">CSF with ServerScrub next to it</h2>
+    </div>
+    <div>
+      <div class="cmp-wrap" role="region" aria-labelledby="side-by-side" tabindex="0">
+        <table class="cmp">
+          <thead>
+            <tr><th scope="col">Job</th><th scope="col">CSF alone</th><th scope="col" class="us">ServerScrub adds</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Malware in account files</th><td>Not scanned</td><td class="us">A daily scan of <code>/home</code> and a real-time monitor</td></tr>
+            <tr><th scope="row">Attacks in web requests</th><td>Bans addresses a WAF keeps refusing</td><td class="us">ModSecurity with the OWASP rules, run from the same panel. Off until you turn it on</td></tr>
+            <tr><th scope="row">Outgoing spam</th><td>Alerts per address or local user</td><td class="us">Hourly counts per account, and an alert when one source reaches 500 messages (the default)</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="rows">
+        <div class="row">
+          <p>What happens by itself, and what waits for you:</p>
+          <ul>
+            <li><strong>Malware:</strong> certain web shells and attack files can be quarantined
+                automatically, and altered WordPress core files repaired, with a copy kept first.
+                One switch turns this off. Other detections wait for you by default.</li>
+            <li><strong>Blocks:</strong> addresses that keep failing to log in are blocked by default. On
+                new installs, so are addresses that post to a malicious PHP file, for 24
+                hours.</li>
+            <li><strong>WAF:</strong> once on, it starts in "Watching only". The OWASP rules log and do not
+                block. A few critical rules of our own do block. Full blocking is your switch.</li>
+            <li><strong>Spam:</strong> you get the alert in the panel. You choose the account's hourly
+                limit, and ServerScrub sets it in WHM.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap sheet">
+    <div class="sheet-head">
+      <h2>What it does to your CSF</h2>
+    </div>
+    <div class="rows">
+      <div class="row">
+        <ul>
+          <li>Uses it. Blocks and allows go through CSF's own commands, labelled
+              "ServerScrub".</li>
+          <li>Adds one include line each to <code>csf.allow</code> and <code>csf.ignore</code>, and a few process
+              exemptions to <code>csf.pignore</code>, then reloads CSF.</li>
+          <li>Leaves an existing <code>csf.conf</code> alone, unless you set a country block in our
+              panel.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section band">
+  <div class="wrap sheet">
+    <div class="sheet-head">
+      <h2>What it does not do</h2>
+    </div>
+    <div class="rows">
+      <div class="row"><p>It does not stop malicious PHP as it runs.</p></div>
+      <div class="row"><p>It does not scan <code>/home2</code> or other paths until you add them.</p></div>
+      <div class="row"><p>The real-time monitor pauses during JetBackup or rsync runs. The daily scan
+         does not.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap sheet">
+    <div class="sheet-head">
+      <h2>So, is CSF enough?</h2>
+    </div>
+    <div class="rows">
+      <div class="row">
+        <ul>
+          <li>As a firewall: yes. Keep it.</li>
+          <li>For account files and web requests: no. It was not built for them.</li>
+          <li>For outgoing spam: it warns you, but not account by account for mailbox
+              logins.</li>
+        </ul>
+      </div>
+      <div class="row">
+        <p>More detail:</p>
+        <ul>
+          <li><a href="/features.html">Everything ServerScrub does</a></li>
+          <li><a href="/compare.html">ServerScrub, CSF and others side by side</a></li>
+          <li><a href="/replacing-cxs-and-osm.html">Replacing cxs and OSM</a></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap sheet">
+    <div class="sheet-head">
+      <h2>Sources</h2>
+      <p>Read 31 December 2026.</p>
+    </div>
+    <div class="rows">
+      <div class="row">
+        <ul>
+          <li><a href="https://docs.cpanel.net/release-notes/configserver-security-firewall-csf-release-notes/">cPanel's CSF release notes</a>:
+              who maintains it, updates, support, latest version</li>
+          <li><a href="https://raw.githubusercontent.com/cpanel/cpanel-csf/main/etc/csf.conf">cPanel's CSF default settings</a>:
+              what CSF and lfd check, and the defaults</li>
+          <li><a href="https://www.eurovps.com/faq/end-of-life-notice-configserver-software-and-support-ending-august-31-2025/">ConfigServer shutdown notice, via EuroVPS</a>:
+              shutdown date, cxs</li>
+          <li><a href="https://docs.cpanel.net/knowledge-base/security/owasp-modsecurity-crs/">cPanel on the OWASP rules</a>:
+              available, installed separately</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-grid">
+      <div class="foot-brand">
+        <img src="/assets/img/logo.svg?v=f397e2a1" alt="ServerScrub" width="228" height="40">
+        <p>Server security for cPanel and plain Linux. One agent, one licence per server.</p>
+        <p>Support by email, in English, on Eastern (Canada) time.</p>
+      </div>
+      <nav aria-label="Product">
+        <p class="foot-h">Product</p>
+        <a href="/features.html">Features</a>
+        <a href="/pricing.html">Pricing</a>
+        <a href="/install.html">Install</a>
+        <a href="/replacing-cxs-and-osm.html">Replacing cxs and OSM</a>
+        <a href="/compare.html">Compare</a>
+        <a href="/status.html">Release status</a>
+      </nav>
+      <nav aria-label="Account">
+        <p class="foot-h">Get started</p>
+        <a href="https://clientarea.lagoonspace.net/cart.php?a=add&amp;pid=29">Order now</a>
+        <a href="https://clientarea.lagoonspace.net/">Client area</a>
+        <a href="mailto:sales@serverscrub.com">sales@serverscrub.com</a>
+      </nav>
+    </div>
+    <p class="foot-bot">&copy; 2026 ServerScrub. All rights reserved. <a href="/privacy.html">Privacy</a></p>
+  </div>
+</footer>
+
+</body>
+</html>

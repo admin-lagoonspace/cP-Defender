@@ -61,7 +61,7 @@ HT_KEEP_BACKUPS=5
 # and a status page that is not live is worse than none at all.
 # website/check-site.py parses these two arrays and fails when a page
 # references a local file that is not listed, so the two cannot drift.
-PAGES=(index.html features.html pricing.html install.html status.html replacing-cxs-and-osm.html compare.html privacy.html)
+PAGES=(index.html features.html pricing.html install.html status.html replacing-cxs-and-osm.html compare.html is-csf-enough.html privacy.html)
 # One per line, and that formatting is load-bearing. This used to be a
 # single line with an escaped newline sequence in the middle, which bash
 # does NOT treat as a line break inside an array literal: it became a
