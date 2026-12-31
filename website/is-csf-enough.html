@@ -112,10 +112,11 @@
       <div class="row">
         <h3>Outgoing spam</h3>
         <ul>
-          <li>CSF does part of this. By default lfd emails you when one address or one
+          <li>CSF does part of this. By default lfd emails you when one IP address or one
               local user sends more than 100 messages in an hour.</li>
-          <li>For mail sent with a stolen mailbox password, it counts by sending address.
-              Spread over many addresses, it can stay under the limit.</li>
+          <li>For mail sent with a stolen mailbox password, it counts by the IP
+              address the mail comes from. Spread over many IP addresses, it can stay under
+              the limit.</li>
           <li>lfd can also block sign-ins to one mailbox from many addresses. That is off
               by default.</li>
         </ul>
@@ -138,7 +139,7 @@
           <tbody>
             <tr><th scope="row">Malware in account files</th><td>Not scanned</td><td class="us">A daily scan of <code>/home</code> and a real-time monitor</td></tr>
             <tr><th scope="row">Attacks in web requests</th><td>Bans addresses a WAF keeps refusing</td><td class="us">ModSecurity with the OWASP rules, run from the same panel. Off until you turn it on</td></tr>
-            <tr><th scope="row">Outgoing spam</th><td>Alerts per address or local user</td><td class="us">Hourly counts per account, and an alert when one source reaches 500 messages (the default)</td></tr>
+            <tr><th scope="row">Outgoing spam</th><td>Alerts per IP address or local user</td><td class="us">Hourly counts per account, and an alert when one sending source reaches 500 messages (the default) over the current and previous hour</td></tr>
           </tbody>
         </table>
       </div>
@@ -152,6 +153,9 @@
             <li><strong>Blocks:</strong> addresses that keep failing to log in are blocked by default. On
                 new installs, so are addresses that post to a malicious PHP file, for 24
                 hours.</li>
+            <li><strong>PHP in upload folders:</strong> on new installs, PHP files in WordPress upload
+                folders, and in site folders that hold no PHP, are not allowed to run (Apache
+                only).</li>
             <li><strong>WAF:</strong> once on, it starts in "Watching only". The OWASP rules log and do not
                 block. A few critical rules of our own do block. Full blocking is your switch.</li>
             <li><strong>Spam:</strong> you get the alert in the panel. You choose the account's hourly
@@ -189,7 +193,7 @@
       <h2>What it does not do</h2>
     </div>
     <div class="rows">
-      <div class="row"><p>It does not stop malicious PHP as it runs.</p></div>
+      <div class="row"><p>It does not watch PHP scripts while they run.</p></div>
       <div class="row"><p>It does not scan <code>/home2</code> or other paths until you add them.</p></div>
       <div class="row"><p>The real-time monitor pauses during JetBackup or rsync runs. The daily scan
          does not.</p></div>
